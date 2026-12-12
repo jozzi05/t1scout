@@ -5,6 +5,15 @@
 1. Install [mise](https://mise.jdx.dev), then in the repo run `mise run setup`.
    It installs the pinned toolchain and points git at `.githooks/` (secret scan + commit message check).
 2. Docker is needed for integration and compatibility tests.
+3. Web UI (`web/`): `mise run dev:web`, `mise run lint:web`, `mise run test:web`. The component tests run in
+   headless Chromium, which needs system libraries: install them once with
+   `mise exec -C web -- pnpm exec playwright install-deps chromium` (Debian/Ubuntu; it asks for sudo). Without root, run the
+   tests in the Playwright image instead (after `mise run lint:web` has installed `node_modules`):
+   ```bash
+   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/web":/web -w /web \
+     mcr.microsoft.com/playwright:v1.66.0-noble node_modules/.bin/vitest run
+   ```
+   Keep the image tag equal to the `playwright` version in `web/package.json`.
 
 ## Branches
 
