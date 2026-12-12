@@ -22,3 +22,10 @@ run = [
   "git config core.hooksPath .githooks",
   "echo 'git hooks installed (.githooks): secret scan + conventional commits'",
 ]
+
+[tasks."test:tooling"]
+description = "Tests for repo tooling: git guard hook and commit message checker"
+run = [
+  "node --test '.claude/hooks/*.test.mjs'",
+  "scripts/check-commit-msg.test.sh",
+]
