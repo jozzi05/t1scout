@@ -189,7 +189,7 @@ the clients from issue #13.
      on one request (xDrip4iOS, GlucoDataHandler).
    - **Sub-paths:** the xDrip4iOS follower and nightscout-librelink-up drop them; the others keep them.
    - **Units:** Home Assistant labels `settings.thresholds` as mg/dL on every site. `/pebble` follows the site's units
-     and sends `sgv` as a string in mg/dL.
+     (`sgv` is a mg/dL string on mg/dL sites, an mmol/L number on mmol sites).
 
 ## Re-verifying
 
