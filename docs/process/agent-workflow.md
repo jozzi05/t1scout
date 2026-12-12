@@ -1,6 +1,6 @@
 # Agent workflow
 
-How work flows through this repository. Most work is done by Claude agents; the maintainer
+How work flows through this repository. Most work is done by AI agents (Claude Code by default; instructions in `AGENTS.md`); the maintainer
 (`jozzi05`) approves releases.
 
 ## Roles
@@ -8,8 +8,8 @@ How work flows through this repository. Most work is done by Claude agents; the 
 | Role | Who | Does |
 |---|---|---|
 | Maintainer | `jozzi05` | Sets direction, owns repo settings and CI workflows, merges `staging` → `main` releases |
-| Orchestrator | Main Claude session | Plans and writes issues, starts implementer agents, reviews PRs, sets `review/claude` |
-| Implementer | Claude agent in a worktree | Delivers exactly one issue as one PR |
+| Orchestrator | Main agent session | Plans and writes issues, starts implementer agents, reviews PRs, sets `review/claude` |
+| Implementer | Agent in a worktree | Delivers exactly one issue as one PR |
 | Bot account | `t1scout-bot` | Identity for all agent commits and PRs (write access, no admin, no workflow scope) |
 
 ## Lifecycle of a change
