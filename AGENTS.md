@@ -37,6 +37,11 @@ and the ADRs in [docs/adr/](docs/adr/).
 
 ## Code rules
 
+- **Reuse before you write.** Before adding a module, helper, type or component, check
+  [docs/architecture.md](docs/architecture.md) and search the code for something that already does it. Extend or
+  reuse it. If you add a new shared building block, add it to the map in the same PR.
+- **Build only what the issue asks.** No abstractions, options or layers for hypothetical future needs;
+  see the red flags in `.claude/skills/review-architecture/SKILL.md`.
 - **UI: component catalog first.** Before building UI, check the catalog (`/dev/components`). Missing building
   block? Open/implement it as its own issue + PR. Features only assemble catalog components. See [docs/process/ui.md](docs/process/ui.md).
 - **i18n:** every user-visible string goes through translations, with both `en` and `pl`. No hard-coded text.
@@ -44,7 +49,7 @@ and the ADRs in [docs/adr/](docs/adr/).
 - **API compatibility:** behaviour must match the spec in [docs/api/](docs/api/README.md), which is backed by
   compatibility cases run against real Nightscout. Changing API behaviour means updating spec + cases.
 - **Audit log:** every write, auth event, token or settings change records an audit entry.
-- Keep modules small and boring; no speculative abstractions. Single-user scale: a handful of connections.
+- Keep modules small and boring. Single-user scale: a handful of connections, no load to optimise for.
 
 ## Testing
 
