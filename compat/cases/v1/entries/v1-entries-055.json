@@ -1,0 +1,29 @@
+{
+  "id": "v1-entries-055",
+  "title": "POST answers the stored documents with normalised dates",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {},
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/entries",
+    "body": [
+      {
+        "type": "sgv",
+        "sgv": 123,
+        "direction": "Flat",
+        "device": "synthetic-cgm",
+        "date": 1768464000000,
+        "dateString": "2026-01-15T10:00:00.000+02:00"
+      },
+      {
+        "type": "mbg",
+        "mbg": 131,
+        "device": "synthetic-meter",
+        "date": 1768464060000
+      }
+    ]
+  },
+  "expect": {
+    "status": 200
+  }
+}

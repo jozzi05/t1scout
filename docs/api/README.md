@@ -61,5 +61,5 @@ settled by a case against the pinned container before t1scout relies on it.
   (xDrip+, AAPS, Loop, Trio, Juggluco, Nightguard, and others). This decides the v1/v2 surface we support.
 - **Auth:** `api-secret` (SHA1), access tokens, roles and permissions, JWT for v3 ([auth.md](auth.md)).
 - **API v3** and **realtime** (socket.io events and payloads).
-- **Compatibility cases:** request/response cases run against the pinned Nightscout in Docker and against
-  t1scout, compared in CI.
+- **Compatibility cases:** the harness is in [compat/](../../compat/README.md) (`mise run test:compat`); cases exist so far
+  for part of `/api/v1/entries`. Still to come: the remaining IDs, a t1scout target, and running it in CI.

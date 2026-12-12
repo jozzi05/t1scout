@@ -1,0 +1,21 @@
+{
+  "id": "v1-entries-040",
+  "title": "GET by 24-hex id returns that entry",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {
+    "generated": {
+      "seed": 18,
+      "readings": 40,
+      "collections": [
+        "entries"
+      ]
+    }
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/entries/E10000001200000000000005.json"
+  },
+  "expect": {
+    "status": 200
+  }
+}

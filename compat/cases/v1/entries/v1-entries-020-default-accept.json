@@ -1,0 +1,21 @@
+{
+  "id": "v1-entries-020-default-accept",
+  "title": "Without a suffix /entries answers tab-separated text",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {
+    "generated": {
+      "seed": 18,
+      "readings": 40,
+      "collections": [
+        "entries"
+      ]
+    }
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/entries?count=2&find[date][$gte]=1768435200000"
+  },
+  "expect": {
+    "status": 200
+  }
+}

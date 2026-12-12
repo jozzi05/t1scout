@@ -153,5 +153,7 @@ DELETE /api/v1/entries/sgv?find[date][$lte]=1768463700000
 - U-entries-1: Exact field set of in-memory answers (v1-entries-005) versus database answers: the cache path adds
   `mills`; whether the dataloader adds more fields was not traced. Compare both paths against the pinned container.
 - U-entries-2: Whether the cache holds non-sgv types (mbg, cal) in all configurations (dataloader query not fully traced).
-- U-entries-3: Behaviour of `If-Modified-Since` with an unparsable date (code compares against `NaN`; expected: no 304).
-- U-entries-4: The `.html`/`.svg`/`.png` suffixes reach `res.format`'s default branch (JSON) — not verified.
+- ~~U-entries-3~~ Settled by case `v1-entries-014-unparsable-if-modified-since`: an unparsable `If-Modified-Since`
+  is ignored: `200` with the full result and `Last-Modified` set, no 304 (database path; recent data not checked).
+- U-entries-4: The `.svg`/`.png` suffixes reach `res.format`'s default branch (JSON) — not verified. `.html` is settled
+  by case `v1-entries-020-html-suffix`: it answers JSON (`application/json`), like `.json`.
