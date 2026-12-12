@@ -1,0 +1,105 @@
+# API v1: treatments
+
+Boluses, carbs, temp basals, notes, site changes, overrides and every other care-portal event. Shared rules are
+in [query.md](query.md).
+
+Citations: `path:line` at Nightscout **v15.0.9** (`c6a0d8e`). Router: `lib/api/treatments/index.js`
+(below: `api/treatments`). Storage: `lib/server/treatments.js` (below: `server/treatments`).
+
+## Endpoints
+
+| Method | Path | Permission | Source |
+|---|---|---|---|
+| GET | `/api/v1/treatments` (`.json`; other suffixes also answer JSON) | `api:treatments:read` | `api/treatments:83-99` |
+| POST | `/api/v1/treatments` | `api:treatments:read` + `api:treatments:create` | `api/treatments:146` |
+| PUT | `/api/v1/treatments` | `api:treatments:read` + `api:treatments:update` | `api/treatments:194-206` |
+| DELETE | `/api/v1/treatments` | `api:treatments:read` + `api:treatments:delete` | `api/treatments:191` |
+| DELETE | `/api/v1/treatments/{id}` or `/*` | `api:treatments:read` + `api:treatments:delete` | `api/treatments:174-188` |
+
+Write routes exist only when the API secret is set **and** the `careportal` feature is enabled (it is in the
+default feature list; `DISABLE=careportal` removes the routes) (`api/treatments:209-211`, `lib/settings.js:182`).
+Auth details: [auth.md](../auth.md).
+
+## GET `/treatments`
+
+| ID | Behaviour | Source |
+|---|---|---|
+| v1-treatments-001 | Default `count`: **100** without `find`, **1000** with any `find`. | `api/treatments:85-88` |
+| v1-treatments-002 | Default order `created_at` descending; `sort[...]` is passed through. | `server/treatments:273-285` |
+| v1-treatments-003 | Without a `created_at`/`dateString`/`_id` constraint, only `created_at >= <ISO now − 4 days>` is read (string comparison). | `server/treatments:292-310`, `lib/server/query.js:121-139` |
+| v1-treatments-004 | In-memory shortcut: when the query string has no key other than `count` and the cache (last 60 hours) holds at least `count` treatments, the newest `count` cached treatments are returned. A `token`/`secret` query parameter disables the shortcut. | `api/treatments:90-98`, `lib/server/cache.js:27-31` |
+| v1-treatments-005 | `find[eventType]`, `find[notes]`, `find[enteredBy]` accept `/pattern/flags` and become regular expressions; other values are exact strings. | `server/treatments:297-301`, `lib/server/query.js:446-452` |
+| v1-treatments-006 | Typed fields: `absolute amount carbs date duration fat glucose insulin insulinNeedsScaleFactor programmed protein rate targetBottom targetTop unabsorbed percent` number-like, `absorptionTime endmills mills percentage pumpId timeshift utcOffset srvCreated srvModified` integer, `automatic isBasalInsulin isReadOnly isValid` boolean. `created_at`, `eventType`, `enteredBy` etc. are strings. | `lib/server/query-coercion.json` (`treatments`) |
+| v1-treatments-007 | **Every returned treatment has `carbs` and `insulin`**: the API applies `Number()` to both, so a missing value becomes `NaN`, which JSON-encodes as **`null`**; a stored string `"20"` is returned as `20`. | `api/treatments:40-42` |
+| v1-treatments-008 | `deNormalizeDates` on: `created_at` is re-expressed in the stored `utcOffset` (`…+02:00`) and `utcOffset` is removed. | `api/treatments:44-48` |
+| v1-treatments-009 | `Last-Modified` = newest `created_at` (or `timestamp`) among results; `If-Modified-Since` not older → **304**. | `api/treatments:34-77` |
+| v1-treatments-010 | Refused operator → 400 ([v1-query-042](query.md#find-filters)); other errors, including an unparsable date operand → **500** `{"status":500,"message":"Query Error","description":"<error message>"}`. | `api/treatments:28-32` |
+
+## POST `/treatments`
+
+| ID | Behaviour | Source |
+|---|---|---|
+| v1-treatments-020 | Body: one object or an array. No size or shape check (unlike entries). | `api/treatments:103-108` |
+| v1-treatments-021 | Missing `created_at` is set to now. A `created_at` moment cannot parse becomes now as well. | `api/treatments:113-115`, `server/treatments:499` |
+| v1-treatments-022 | `created_at` is stored as UTC ISO with milliseconds (`2026-01-15T08:00:00.000Z`) and `utcOffset` (minutes) is set from the sent offset. | `server/treatments:496-509` |
+| v1-treatments-023 | `eventTime`, if present, replaces `created_at` (via `new Date(eventTime).toISOString()`) and is removed. | `server/treatments:522-540` |
+| v1-treatments-024 | Numeric coercion: `glucose targetTop targetBottom carbs insulin duration percent absolute relative preBolus` are converted with `Number()` (so `"20"` → 20). | `server/treatments:511-520` |
+| v1-treatments-025 | Removed when falsy (including **0**): `targetTop targetBottom carbs insulin percent relative notes preBolus`. Removed when `NaN`: `absolute duration` (so `absolute: 0` and `duration: 0` are kept, a missing `duration` is removed). `glucose` 0/NaN removes `glucose`, `glucoseType` and `units`. | `server/treatments:542-570` |
+| v1-treatments-026 | `eventType: "Announcement"` adds `isAnnouncement: true`. | `server/treatments:535-537` |
+| v1-treatments-027 | Dedup/upsert key, first that applies: (1) `identifier` (with `UUID_HANDLING` also matching a legacy `_id` equal to it); (2) `_id`; (3) `created_at` + `eventType` + each client id present among `syncIdentifier id uuid NSCLIENT_ID`; (4) with no client id: `created_at` + `eventType` + same `carbs` and `insulin` + no client id or `identifier` on the stored record. | `server/treatments:411-434`, `lib/server/treatment-fallback-key.js:25-61` |
+| v1-treatments-028 | A match is **replaced** (`replaceOne`): fields not re-sent are lost, except `srvCreated` and `identifier`, which are carried over. No match → insert. | `server/treatments:90-96,191`, `lib/server/srv-dates.js:82-97` |
+| v1-treatments-029 | `_id`: 24-hex → ObjectId; non-hex string (UUID) → dropped, moved to `identifier` if `UUID_HANDLING` and no `identifier`; empty/non-string → dropped. When `identifier` is present any `_id` is dropped. | `server/treatments:447-464,413-418` |
+| v1-treatments-030 | `identifier` or `eventType` that is neither string nor null → **500** `Mongo Error`. | `server/treatments:21-28,37-43`, `api/treatments:136-139` |
+| v1-treatments-031 | `preBolus` (minutes, non-zero) with `carbs`: the carbs move to a second treatment at `created_at + preBolus` with the same `eventType` (and `notes`); the response contains both. | `server/treatments:52-74,219-259,530-533` |
+| v1-treatments-032 | Response **200**: JSON array of the stored documents in request order, each with `_id` (hex string), normalised `created_at`, `utcOffset`, `srvModified`, `srvCreated`. A single object body still yields an array. | `api/treatments:135-143`, `server/treatments:122-163,268` |
+| v1-treatments-033 | Database errors → **500** `{"status":500,"message":"Mongo Error","description":…}`. | `api/treatments:136-139` |
+
+## PUT `/treatments`
+
+| ID | Behaviour | Source |
+|---|---|---|
+| v1-treatments-040 | Body: one object. Same normalisation as POST (v1-treatments-022…026), then upsert by `identifier` > `_id` > `created_at`+`eventType`(+client ids, but **without** the carbs/insulin rule). | `server/treatments:332-345` |
+| v1-treatments-041 | Response **200** with the saved object (not an array). | `api/treatments:197-204`, `server/treatments:376` |
+| v1-treatments-042 | A PUT without `_id`/`identifier` that matches nothing inserts a new treatment. | `server/treatments:350` (`upsert: true`) |
+
+## DELETE
+
+| ID | Behaviour | Source |
+|---|---|---|
+| v1-treatments-050 | `DELETE /treatments/{id}` sets `find[_id]={id}` (24-hex matches both forms; UUID matches `identifier` or `_id`). | `api/treatments:174-188`, `lib/server/query.js:146-161` |
+| v1-treatments-051 | `DELETE /treatments/*` and `DELETE /treatments?find[...]` delete **everything** matching, within the default 4-day `created_at` window unless `find` constrains dates. `count` does not limit it (default 10 is set but unused). | `api/treatments:153-172,183-186,191`, `server/treatments:312-330` |
+| v1-treatments-052 | Response `200 {"acknowledged":true,"deletedCount":N,"n":N}`; unknown id → `deletedCount: 0`. | `api/treatments:168` |
+
+## Examples (generated data)
+
+```http
+POST /api/v1/treatments HTTP/1.1
+Content-Type: application/json
+
+{"eventType":"Meal Bolus","created_at":"2026-01-15T10:00:00+02:00","carbs":"30","insulin":2.5,"enteredBy":"synthetic-tester","notes":""}
+```
+
+```json
+[{"eventType":"Meal Bolus","created_at":"2026-01-15T08:00:00.000Z","carbs":30,"insulin":2.5,
+  "enteredBy":"synthetic-tester","utcOffset":120,"srvModified":1768464001000,"srvCreated":1768464001000,
+  "_id":"65a4f0000000000000000002"}]
+```
+
+```http
+GET /api/v1/treatments.json?find[eventType]=Note&count=1
+```
+
+```json
+[{"_id":"65a4f0000000000000000003","eventType":"Note","created_at":"2026-01-15T12:30:00.000Z",
+  "notes":"synthetic note","utcOffset":0,"srvModified":1768480201000,"srvCreated":1768480201000,
+  "carbs":null,"insulin":null}]
+```
+
+## Unknowns
+
+- U-treatments-1: PUT with an array body is not guarded; behaviour not traced.
+- U-treatments-2: Field set of the in-memory answer (cache adds `mills`, possibly `endmills`/`duration` from
+  `durationInMilliseconds`; `lib/data/ddata.js:29-60`) versus the database answer. Compare both paths.
+- U-treatments-3: A POST array containing a `preBolus` item and an item that fails: response body on partial
+  failure (`server/treatments:60-73` collects errors as an array).
+- U-treatments-4: `find[eventType]=a/b/c` is parsed as a regex with invalid flags; expected 500 (not verified).
