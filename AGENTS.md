@@ -10,6 +10,10 @@ in the binary. It handles **health data**: treat security and privacy as correct
 Read before working: [CONTRIBUTING.md](CONTRIBUTING.md), [docs/process/agent-workflow.md](docs/process/agent-workflow.md),
 and the ADRs in [docs/adr/](docs/adr/).
 
+**Skills** are step-by-step procedures and review checklists in `.claude/skills/<name>/SKILL.md`. They're plain
+Markdown, usable by any agent, not only Claude. Each starts with a description of when to use it: list the folder
+and follow every skill that applies to your task. Reviews use the `review-*` skills.
+
 ## Hard rules
 
 1. **Never commit secrets or real health data.** Fixtures are generated. No real Nightscout URLs, tokens,
