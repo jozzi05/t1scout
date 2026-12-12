@@ -30,11 +30,11 @@ async function parseBody(res) {
 
 /**
  * Each case first deletes all data on the target, so only throwaway servers are allowed: loopback or a
- * Docker service name (no dot). A real Nightscout site always has a dotted host name.
+ * Docker service name (no dot, not an IP literal). A real Nightscout site has a dotted name or an IP address.
  */
 export function assertThrowawayTarget(baseUrl) {
   const { hostname } = new URL(baseUrl);
-  if (!['localhost', '127.0.0.1', '[::1]'].includes(hostname) && hostname.includes('.')) {
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(hostname) && /[.:]/.test(hostname)) {
     throw new Error(`refusing to run against ${hostname}: cases delete all data; use a local or Docker target`);
   }
 }

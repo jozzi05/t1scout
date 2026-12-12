@@ -41,7 +41,7 @@ test('the runner refuses targets that could be a real site, since cases delete a
   for (const ok of ['http://nightscout:1337', 'http://t1scout:8080', 'http://localhost:1337', 'http://127.0.0.1', 'http://[::1]:1']) {
     assert.doesNotThrow(() => assertThrowawayTarget(ok), ok);
   }
-  for (const bad of ['https://example.herokuapp.com', 'http://192.168.1.20:1337', 'http://ns.local']) {
+  for (const bad of ['https://example.herokuapp.com', 'http://192.168.1.20:1337', 'http://ns.local', 'http://[2001:db8::1]:1337', 'http://[::ffff:7f00:1]']) {
     assert.throws(() => assertThrowawayTarget(bad), /refusing/, bad);
   }
 });
