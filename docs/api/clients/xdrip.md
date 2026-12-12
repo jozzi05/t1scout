@@ -188,7 +188,7 @@ reading with `sgv` 0 (see U-xdrip-4).
 
 | ID | Question | Why it matters |
 |---|---|---|
-| U-xdrip-1 | Does any xDrip+ setup send an access token instead of the API secret? Not found in the uploader or follower code; only SHA-1 of the URL user-info is sent. | Decides whether t1scout must accept SHA-1-of-token in `api-secret` (it should not need to). |
+| U-xdrip-1 | Does any xDrip+ setup send an access token instead of the API secret? Not found in the uploader or follower code; only SHA-1 of the URL user-info is sent. | Decides whether t1scout must accept SHA-1-of-token in `api-secret`. xDrip+ itself doesn't seem to need it, but pinned Nightscout accepts it (`lib/authorization/index.js:201-205`) and Loop and Trio users rely on it (#12), so t1scout should accept it. |
 | U-xdrip-2 | Does pinned Nightscout accept `Content-Encoding: gzip` request bodies on v1 writes (body-parser inflates by default, but limits and errors are untested)? | If yes, t1scout must inflate gzip bodies; xDrip+ enables gzip once it sees `X-Powered-By: Express`. |
 | U-xdrip-3 | Which `dateString`/`sysTime` forms does Nightscout store when given `+0100`-style offsets without a colon? | Affects `find[dateString]` queries by other clients. |
 | U-xdrip-4 | Do follower users ever receive non-`sgv` entries in F1/F2 (query has no `find[type]`)? | xDrip+ would store them as 0 mg/dL readings; t1scout should return exactly what Nightscout returns. |
