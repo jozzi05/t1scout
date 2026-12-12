@@ -1,0 +1,32 @@
+name: Bug
+description: Something behaves wrongly or differently from Nightscout
+labels: ["type: bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not paste real glucose data, tokens, API secrets or your site URL.**
+        Security problems go through [private reporting](https://github.com/jozzi05/t1scout/security/advisories/new), not issues.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected (and what Nightscout does, if relevant)
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Client app and version (if an API issue)
+      placeholder: e.g. xDrip+ 2026.10.01, AAPS 3.4

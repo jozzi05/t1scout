@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+# Second secret scan over every commit about to be pushed.
+set -e
+zero=0000000000000000000000000000000000000000
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue          # branch deletion
+  if [ "$remote_sha" = "$zero" ]; then
+    range="$local_sha --not --remotes=origin"      # new branch: commits not yet on origin
+  else
+    range="$remote_sha..$local_sha"
+  fi
+  "$(dirname "$0")/_tool" gitleaks git --log-opts="$range" --redact --no-banner
+done

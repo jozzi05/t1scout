@@ -1,0 +1,40 @@
+# Build output
+/target/
+**/node_modules/
+**/dist/
+coverage/
+test-results/
+playwright-report/
+**/__screenshots__/**/*.actual.png
+**/__screenshots__/**/*.diff.png
+
+# Local data: never commit databases or health data exports
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+/data/
+*.ndjson
+*export*.json
+!**/fixtures/**/*.json
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# Claude Code: per-user settings
+.claude/settings.local.json

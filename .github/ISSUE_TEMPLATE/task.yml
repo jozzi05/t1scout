@@ -1,0 +1,37 @@
+name: Task
+description: A small, PR-sized piece of work
+labels: ["type: task"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What this delivers and why, in a few sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: What's in, and explicitly what's out.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Checkable statements. Include the tests that prove each one.
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: References
+      description: Spec docs, Nightscout source, ADRs, related issues.
+  - type: textarea
+    id: depends
+    attributes:
+      label: Depends on
+      description: "Issues that must be merged first, e.g. #12."

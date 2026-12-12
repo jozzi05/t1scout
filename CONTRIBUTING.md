@@ -1,0 +1,51 @@
+# Contributing
+
+## Setup
+
+1. Install [mise](https://mise.jdx.dev), then in the repo run `mise run setup`.
+   It installs the pinned toolchain and points git at `.githooks/` (secret scan + commit message check).
+2. Docker is needed for integration and compatibility tests.
+
+## Branches
+
+```
+feature branch ──PR──▶ staging ──release PR──▶ main ──tag──▶ GitHub Release
+```
+
+- `staging` is the integration branch. Every change reaches it through a squash-merged PR.
+- `main` only moves through release PRs from `staging`, merged by the maintainer.
+- Branch names: `<type>/<issue-number>-<short-slug>`, e.g. `feat/12-v1-entries-get`.
+
+## Tickets
+
+Every change starts from a GitHub issue. Keep issues small: one PR, roughly a day of work or less.
+If an issue grows, split it. See [docs/process/tickets.md](docs/process/tickets.md).
+
+## Commits and PR titles: Conventional Commits
+
+```
+<type>(<optional scope>)!: <description>
+```
+
+Types: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `build`, `ci`, `chore`, `style`, `revert`, `security`.
+Add `!` for breaking changes. Keep the subject at 72 characters or fewer.
+
+The `commit-msg` hook checks commits locally. **PR titles must follow the same format**, because PRs are
+squash-merged and the PR title becomes the commit on `staging`.
+
+## Pull requests
+
+PRs are squash-merged and **the PR description becomes the commit body**, so it's the permanent record
+of the change. Fill in every section of the [template](.github/pull_request_template.md):
+what, why, how, how it was tested, screenshots for UI changes, and security/privacy impact.
+
+A PR merges into `staging` automatically once CI passes and the review check (`review/claude`) is green.
+
+## Non-negotiables
+
+- **No secrets and no real health data in the repository.** Tests use generated data only.
+  Never bypass git hooks (`--no-verify`).
+- **UI is built from the component catalog.** Check it first; if a building block is missing, it gets its
+  own issue and PR before any feature uses it. See [docs/process/ui.md](docs/process/ui.md).
+- **Every user-visible string is translated** (English and Polish).
+- **API behaviour matches Nightscout** as documented in [docs/api/](docs/api/README.md).

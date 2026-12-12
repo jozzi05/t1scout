@@ -1,0 +1,24 @@
+# Toolchain for t1scout. Run `mise install` once; everything else is in tasks below.
+[tools]
+rust = { version = "1.100.1", components = "rustfmt,clippy" }
+node = "26.15.0"
+pnpm = "12.29.0"
+gitleaks = "8.30.1"
+"aqua:EmbarkStudios/cargo-deny" = "0.22.3"
+"aqua:mozilla/sccache" = "0.21.0"
+
+[env]
+# Shared compile cache so parallel agent worktrees don't each rebuild everything.
+RUSTC_WRAPPER = "sccache"
+CARGO_INCREMENTAL = "0"
+
+[settings]
+experimental = true
+
+[tasks.setup]
+description = "One-time setup after clone: tools + git hooks"
+run = [
+  "mise install",
+  "git config core.hooksPath .githooks",
+  "echo 'git hooks installed (.githooks): secret scan + conventional commits'",
+]

@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+# Block secrets before they enter history.
+set -e
+"$(dirname "$0")/_tool" gitleaks git --pre-commit --staged --redact --no-banner

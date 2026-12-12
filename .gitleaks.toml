@@ -1,0 +1,35 @@
+# gitleaks config: default rules plus project-specific ones.
+title = "t1scout"
+
+[extend]
+useDefault = true
+
+# Nightscout-style secrets in config or env files.
+[[rules]]
+id = "nightscout-api-secret"
+description = "Nightscout API_SECRET assignment"
+regex = '''(?i)\bAPI_SECRET\s*[:=]\s*["']?([^\s"'#]{12,})'''
+secretGroup = 1
+keywords = ["api_secret"]
+
+# Nightscout access tokens look like `<subject>-<16 hex>`.
+[[rules]]
+id = "nightscout-access-token"
+description = "Nightscout access token in a URL"
+regex = '''(?i)[?&]token=([a-z0-9]+-[a-f0-9]{16})\b'''
+secretGroup = 1
+keywords = ["token="]
+
+# MongoDB connection strings with credentials.
+[[rules]]
+id = "mongodb-uri-with-credentials"
+description = "MongoDB URI with a username and password"
+regex = '''mongodb(?:\+srv)?://[^:\s/]+:([^@\s]+)@'''
+secretGroup = 1
+keywords = ["mongodb"]
+
+[allowlist]
+description = "Obvious placeholders used in docs and tests"
+regexes = [
+  '''(?i)(example|placeholder|changeme|dummy|redacted|x{8,}|<[a-z_-]+>)''',
+]
