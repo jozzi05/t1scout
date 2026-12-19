@@ -75,3 +75,23 @@ jobs:
         with:
           install_args: aqua:rhysd/actionlint aqua:koalaman/shellcheck
       - run: mise run lint:repo
+
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: node pnpm
+      # ESLint (incl. no hard-coded strings), Prettier, TypeScript
+      - run: mise run lint:web
+      # System libraries for headless Chromium (the runner has sudo)
+      - run: pnpm exec playwright install-deps chromium
+        working-directory: web
+      # Lint-rule tests and Vitest browser-mode component tests
+      - run: mise run test:web
+      - run: mise run audit:web
