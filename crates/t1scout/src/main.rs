@@ -29,6 +29,7 @@ async fn main() -> ExitCode {
     let local_addr = listener.local_addr().unwrap_or(addr);
     tracing::info!(
         addr = %local_addr,
+        data_dir = %config.data_dir.display(),
         database_path = %config.database_path.display(),
         "t1scout server listening"
     );
@@ -43,7 +44,21 @@ async fn main() -> ExitCode {
 }
 
 fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // An invalid RUST_LOG falls back to `info`, with a warning once logging works.
+    let (filter, invalid) = match std::env::var("RUST_LOG") {
+        Ok(value) => match EnvFilter::try_new(&value) {
+            Ok(filter) => (filter, None),
+            Err(err) => (EnvFilter::new("info"), Some(err.to_string())),
+        },
+        Err(std::env::VarError::NotPresent) => (EnvFilter::new("info"), None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            (EnvFilter::new("info"), Some("not valid UTF-8".to_owned()))
+        }
+    };
 
     tracing_subscriber::fmt().with_env_filter(filter).init();
+
+    if let Some(err) = invalid {
+        tracing::warn!(error = %err, "RUST_LOG is invalid; using the default level (info)");
+    }
 }

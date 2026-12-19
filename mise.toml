@@ -34,17 +34,17 @@ run = [
 
 [tasks."dev:server"]
 description = "Run the Rust server locally"
-run = "cargo run -p t1scout"
+run = "cargo run --locked -p t1scout"
 
 [tasks."test:server"]
 description = "Run Rust unit and integration tests"
-run = "cargo test --workspace"
+run = "cargo test --locked --workspace"
 
 [tasks."lint:server"]
 description = "Check Rust formatting, clippy lints, and cargo-deny policies"
 run = [
   "cargo fmt --all -- --check",
-  "cargo clippy --workspace --all-targets --all-features -- -D warnings",
+  "cargo clippy --locked --workspace --all-targets --all-features -- -D warnings",
   "cargo deny check",
 ]
 

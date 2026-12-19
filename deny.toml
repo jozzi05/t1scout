@@ -24,6 +24,8 @@ wildcards = "deny"
 highlight = "all"
 workspace-default-features = "allow"
 external-default-features = "allow"
+# Keep the single static binary on rustls (ADR 0001): no native TLS.
+deny = [{ name = "openssl" }, { name = "openssl-sys" }]
 
 [sources]
 unknown-registry = "deny"
