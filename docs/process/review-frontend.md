@@ -41,8 +41,9 @@ and screen-reader users. Accessibility is a requirement of every change, not a l
   `prefers-contrast`, `forced-colors`, `prefers-reduced-motion` and the user's font size (sizes in `rem`, layout
   usable at 200% zoom and 320 px width).
 - Contrast meets WCAG 2.2 AA in every theme (4.5:1 text, 3:1 large text and UI parts, focus indicators included).
-- Tests prove it: queries by role and accessible name, keyboard interaction tests, and an automated accessibility
-  check (axe) on every component state and page. Lint includes the JSX accessibility rules.
+- Tests prove it: role, accessible name and ARIA state asserted on every element a test uses, keyboard
+  interaction tests, and an automated accessibility check (axe) on every component state and page. Lint includes the
+  JSX accessibility rules.
 
 **UI tests check behaviour, not styling.** Assert what the user gets: rendered content, roles and accessible names,
 keyboard and focus, interactions, states. Never assert class names, computed styles, colours,
@@ -52,6 +53,10 @@ UI tests render in English only and never hard-code user-visible text: expected 
 translations by key (the test helper next to `renderWithProviders`), so updating a translation never breaks a test.
 The translation files themselves are checked by unit tests (every `en` key exists in `pl` with the right plural
 forms, no empty values).
+
+Tests find elements by a stable `data-testid` (kebab-case, describing the thing, e.g. `reading-value`, set in the
+component itself), never by CSS selectors, classes, tags or text. On the element found, they assert what assistive
+technology gets: its role, accessible name (from the English translations by key), and ARIA state where relevant.
 
 ## Design review (before code)
 
@@ -74,7 +79,8 @@ dependencies and tests. Check:
 5. **i18n:** every user-visible string (including `aria-label`, `title`, `alt`, placeholders, errors) exists in `en`
    and real Polish `pl`, with proper plural forms.
 6. **Tests:** behaviour only (see above): component states, page states (loading, empty, error) against the mocked
-   API client, queries by role and label; screenshots (light/dark, mobile/desktop where relevant) for review;
+   API client, elements found by test id with their accessibility asserted; screenshots (light/dark,
+   mobile/desktop where relevant) for review;
    end-to-end only for API + UI paths.
 
 ## Code review (before merge)
