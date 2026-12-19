@@ -1,6 +1,6 @@
 # ADR 0004: Frontend stack
 
-- Status: proposed
+- Status: accepted (2026-12-19, PR #73)
 - Date: 2026-12-12 (revised 2026-12-19)
 
 ## Context
