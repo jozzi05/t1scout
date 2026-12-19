@@ -58,6 +58,16 @@ Tests find elements by a stable `data-testid` (kebab-case, describing the thing,
 component itself), never by CSS selectors, classes, tags or text. On the element found, they assert what assistive
 technology gets: its role, accessible name (from the English translations by key), and ARIA state where relevant.
 
+**Specs use page objects, composed like the UI.** A spec never touches test ids or the DOM directly:
+- Every catalog component ships a **component object** next to it (`web/src/components/<Name>/<Name>.po.ts`). It
+  knows the component's test ids, exposes what a user can do with it (`press()`, `fill(value)`, `select(option)`)
+  and what they can perceive (`value()`, `isDisabled()`, `expectAccessible()` for role, name and ARIA state). It is
+  scoped to a root element, so the same object works wherever the component appears.
+- A **page object** (`<Page>.po.ts` next to the page) is built from component objects and smaller page objects
+  (`dashboardPage.header.menuButton.press()`), adding only what is specific to that page.
+- A new component or page comes with its object in the same pull request; an existing object is extended rather
+  than duplicated. Locators written inline in a spec, or a second object for the same component, are findings.
+
 ## Design review (before code)
 
 The plan names the components (existing catalog components it reuses and any new ones), routes, data flow, state,
@@ -79,7 +89,7 @@ dependencies and tests. Check:
 5. **i18n:** every user-visible string (including `aria-label`, `title`, `alt`, placeholders, errors) exists in `en`
    and real Polish `pl`, with proper plural forms.
 6. **Tests:** behaviour only (see above): component states, page states (loading, empty, error) against the mocked
-   API client, elements found by test id with their accessibility asserted; screenshots (light/dark,
+   API client through page objects (elements found by test id, accessibility asserted); screenshots (light/dark,
    mobile/desktop where relevant) for review;
    end-to-end only for API + UI paths.
 
