@@ -37,8 +37,14 @@ and the ADRs in [docs/adr/](docs/adr/).
 
 ## Code rules
 
-- **UI: component catalog first.** Before building UI, check the catalog (`/dev/components`). Missing building
-  block? Open/implement it as its own issue + PR. Features only assemble catalog components. See [docs/process/ui.md](docs/process/ui.md).
+- **UI: component catalog first.** Check [web/src/components/README.md](web/src/components/README.md) before
+  writing UI; features only assemble catalog components. Missing building block? Implement it as its own issue +
+  PR. Style with theme tokens only (`web/src/styles.css`). See [docs/process/ui.md](docs/process/ui.md) and
+  [ADR 0004](docs/adr/0004-frontend-stack.md).
+- **Accessibility:** WCAG 2.2 AA for people with low vision, colour-vision deficiencies and screen readers.
+  Interactive components build on React Aria Components; nothing is signalled by colour alone.
+- **UI specs:** test behaviour, never styling; find elements by `data-testid`, assert role, accessible name and
+  state on them, run `expectNoAxeViolations()`; render in English and take expected text from `en('key')`.
 - **i18n:** every user-visible string goes through translations, with both `en` and `pl`. No hard-coded text.
 - **Units:** never assume mg/dL; support mmol/L everywhere.
 - **API compatibility:** behaviour must match the spec in [docs/api/](docs/api/README.md), which is backed by
@@ -62,4 +68,5 @@ Every change ships with tests that prove it, wherever a test makes sense (includ
 - `mise run setup`: once per clone or worktree (toolchain + git hooks).
 - `mise run test:tooling`: tests for the git guard hook and commit message checker.
 - `mise run lint:repo`: actionlint for GitHub workflows and shellcheck for shell scripts.
+- `mise run lint:web`, `mise run test:web` (or `mise run test:web:docker`), `mise run audit:web`: the web UI.
 

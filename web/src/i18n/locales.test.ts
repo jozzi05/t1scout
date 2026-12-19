@@ -1,21 +1,9 @@
 import { describe, expect, test } from 'vitest';
 
 import { languages, resources } from '.';
+import { baseKeys, leaves, pluralProblems } from './plurals';
 
-/** All leaves of a nested translation object as `[dotted.key, value]`, e.g. `['app.tagline', '…']`. */
-function leaves(value: unknown, prefix = ''): [string, unknown][] {
-  if (typeof value !== 'object' || value === null) return [[prefix, value]];
-  return Object.entries(value).flatMap(([key, child]) =>
-    leaves(child, prefix ? `${prefix}.${key}` : key),
-  );
-}
-
-const keysOf = (lng: (typeof languages)[number]) =>
-  leaves(resources[lng].translation)
-    .map(([key]) => key)
-    .sort();
-
-describe('translations', () => {
+describe('translation checks', () => {
   test('leaves flattens nested keys', () => {
     expect(leaves({ a: { b: 'x', c: 'y' }, d: 'z' })).toEqual([
       ['a.b', 'x'],
@@ -24,12 +12,64 @@ describe('translations', () => {
     ]);
   });
 
-  test.each(languages.filter((lng) => lng !== 'en'))(
-    '%s has exactly the same keys as en',
-    (lng) => {
-      expect(keysOf(lng)).toEqual(keysOf('en'));
+  // Fixtures: English has two cardinal plural forms, Polish four (one, few, many, other).
+  const en = { entries: { count_one: '{{count}} entry', count_other: '{{count}} entries' } };
+  const pl = {
+    entries: {
+      count_one: '{{count}} wpis',
+      count_few: '{{count}} wpisy',
+      count_many: '{{count}} wpisów',
+      count_other: '{{count}} wpisu',
     },
-  );
+  };
+
+  test('plural keys of different languages share one base key', () => {
+    expect(baseKeys(en)).toEqual(['entries.count']);
+    expect(baseKeys(pl)).toEqual(baseKeys(en));
+  });
+
+  test('accepts complete plural forms for each language', () => {
+    expect(pluralProblems('en', en)).toEqual([]);
+    expect(pluralProblems('pl', pl)).toEqual([]);
+  });
+
+  test('accepts _zero in any language', () => {
+    expect(pluralProblems('en', { n_zero: 'none', n_one: 'one', n_other: 'many' })).toEqual([]);
+  });
+
+  test('reports a missing Polish category', () => {
+    const withoutFew = Object.fromEntries(
+      Object.entries(pl.entries).filter(([key]) => key !== 'count_few'),
+    );
+    expect(pluralProblems('pl', { entries: withoutFew })).toEqual([
+      'pl: missing entries.count_few',
+    ]);
+  });
+
+  test('reports a category the language does not have', () => {
+    expect(pluralProblems('en', { entries: { ...en.entries, count_few: 'x' } })).toEqual([
+      'en: unexpected entries.count_few',
+    ]);
+  });
+
+  test('checks ordinal plurals separately', () => {
+    expect(
+      pluralProblems('en', {
+        place_ordinal_one: '{{count}}st',
+        place_ordinal_other: '{{count}}th',
+      }),
+    ).toEqual(['en: missing place_ordinal_few', 'en: missing place_ordinal_two']);
+  });
+});
+
+describe('translations', () => {
+  test.each(languages.filter((lng) => lng !== 'en'))('%s has the same keys as en', (lng) => {
+    expect(baseKeys(resources[lng].translation)).toEqual(baseKeys(resources.en.translation));
+  });
+
+  test.each(languages)('%s has every plural category of its language', (lng) => {
+    expect(pluralProblems(lng, resources[lng].translation)).toEqual([]);
+  });
 
   test.each(languages)('%s values are non-empty strings', (lng) => {
     for (const [key, value] of leaves(resources[lng].translation)) {

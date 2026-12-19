@@ -4,9 +4,16 @@ import { useTranslation } from 'react-i18next';
 export function App() {
   const { t } = useTranslation();
   return (
-    <main className="bg-surface text-fg grid min-h-screen place-content-center gap-2 p-6 text-center">
-      <h1 className="text-accent text-4xl font-semibold">{t('app.name')}</h1>
-      <p className="text-fg-muted text-lg">{t('app.tagline')}</p>
+    <main
+      data-testid="app"
+      className="grid min-h-dvh place-content-center gap-2 bg-surface p-6 text-center font-body text-on-surface"
+    >
+      <h1 data-testid="app-heading" className="font-heading text-3xl font-semibold text-primary">
+        {t('app.name')}
+      </h1>
+      <p data-testid="app-tagline" className="text-lg text-muted">
+        {t('app.tagline')}
+      </p>
     </main>
   );
 }

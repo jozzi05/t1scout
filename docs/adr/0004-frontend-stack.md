@@ -1,52 +1,170 @@
 # ADR 0004: Frontend stack
 
 - Status: proposed
-- Date: 2026-12-12
+- Date: 2026-12-12 (revised 2026-12-19)
 
 ## Context
 
 ADR 0001 settled on React + Vite + TypeScript for the UI, embedded in the binary as static assets, tested with
 Vitest browser mode. This ADR picks the libraries around that core. Constraints: a single user with a handful of
-screens, every string in English and Polish, accessibility as a requirement, a small team
-(so strong types and lint rules beat conventions), and few dependencies to keep up to date.
+screens, every string in English and Polish, a small team (so strong types and lint rules beat conventions),
+and few dependencies to keep up to date.
+
+The UI is for people with diabetes, including people with low vision, colour-vision deficiencies or who use a
+screen reader. It shows values people act on. Accessibility is a requirement from the first screen, not a
+later pass.
 
 ## Decision
 
 The skeleton (`web/`) installs only what it uses today. The rest is decided here and added by the first
-issue that needs it, so its first use is reviewed with it.
+issue that needs it, so its first use is reviewed with it. Dependencies and tools are kept at their latest
+stable version; an older one needs a written reason here.
 
 | Concern | Choice | Installed now? | Why |
 |---|---|---|---|
-| Package manager | **pnpm** (pinned in `mise.toml`) | yes | Strict `node_modules` (no phantom dependencies), fast, lockfile supply-chain checks. |
-| Language | **TypeScript 6.0, `strict`** plus `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` | yes | Catches mistakes at compile time. Pinned to `~6.0` because typescript-eslint doesn't support TS 7 yet (peer range `<6.1`). |
-| i18n | **i18next + react-i18next** | yes | Plurals, interpolation and locale-aware formatting built in; typed keys (`t('app.tagline')` is checked against `en.json`). One i18n instance per render via `createI18n(lng)`, so tests render any language. |
-| Styling | **Tailwind CSS v4** with design tokens in `@theme` (`web/src/styles.css`) | yes | Tokens are CSS variables, so a component uses `bg-surface`, never a raw colour, and dark mode is a token swap. No CSS-in-JS runtime. |
-| Lint | **ESLint** (typescript-eslint `strictTypeChecked`, react-hooks, react-refresh, **eslint-plugin-i18next**) | yes | See below. |
+| Package manager | **pnpm** (pinned in `mise.toml`) | yes | Strict `node_modules` (no phantom dependencies), fast, lockfile supply-chain checks (new releases are only taken after a minimum age). |
+| Language | **TypeScript 7, `strict`** plus `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` | yes | Catches mistakes at compile time. See "TypeScript 7 and 6" below. |
+| i18n | **i18next + react-i18next** | yes | Plurals, interpolation and locale-aware formatting built in; typed keys (`t('app.tagline')` is checked against `en.json`). One i18n instance per render via `createI18n(lng)`, passed through `<I18nextProvider>` only (no global instance), and `<html lang>` follows the active language. |
+| Styling | **Tailwind CSS v4**, theme tokens only (`web/src/styles.css`) | yes | See "Theme and design tokens". No CSS-in-JS runtime. |
+| Font | **Inter** (variable, self-hosted via `@fontsource-variable/inter`, SIL OFL 1.1) | yes | Legible at small sizes, Latin Extended for Polish; served from our binary, so no third-party requests. |
+| Lint | **ESLint** (typescript-eslint `strictTypeChecked`, react-hooks, react-refresh, **eslint-plugin-i18next**, **eslint-plugin-better-tailwindcss**, **eslint-plugin-jsx-a11y-x**) | yes | See below. |
 | Format | **Prettier** | yes | Standard. ESLint runs with `eslint-config-prettier` so they don't argue. |
-| Tests | **Vitest browser mode**, Playwright provider, headless Chromium; `vitest-browser-react` | yes | Real browser layout and focus behaviour, which component tests and screenshots need (jsdom can't screenshot). |
+| Tests | **Vitest browser mode**, Playwright provider, headless Chromium; `vitest-browser-react`; **axe-core** | yes | Real browser layout, focus and accessibility tree. See "Testing". |
+| Accessible primitives | **React Aria Components** | no: first catalog component | The base of every interactive component: unstyled, accessible behaviour (focus, keyboard, ARIA, screen reader announcements) that we style with tokens; Adobe-maintained; built-in i18n of its own strings incl. Polish. |
 | Routing | **TanStack Router** | no: first page | Type-safe routes and search params (report ranges and filters live in the URL), file-free code routes are fine at our size. |
 | Data fetching | **TanStack Query** | no: typed API client issue | Caching, refetch and loading/error states without effects; pairs with the mocked typed API client in page tests. |
-| Accessible primitives | **React Aria Components** | no: first catalog component | Unstyled, accessible behaviour (focus, keyboard, ARIA) that we style with tokens; Adobe-maintained; built-in i18n of its own strings incl. Polish. |
+
+### TypeScript 7 and 6
+
+Type checking (`tsc --noEmit` in `mise run lint:web`) runs **TypeScript 7** (installed as `@typescript/native`,
+an alias of `typescript@7`). typescript-eslint still needs the TypeScript 6 compiler API: TypeScript 7.0 has no
+API, 7.1's API is new, and typescript-eslint's support for it (`projectService.EXPERIMENTAL_backend`) is
+experimental; its peer range is `typescript <6.1`. So the `typescript` package name points at
+`@typescript/typescript6`, the compatibility package the TypeScript team publishes for exactly this
+side-by-side setup, and is used only by typescript-eslint. Remove it, and make `typescript` the 7.x package
+again, once a typescript-eslint release supports TypeScript 7 without an experimental flag.
+
+### Theme and design tokens
+
+`web/src/styles.css` is the only place that defines how the UI looks; **a restyle edits only that file.**
+Tailwind's default palette and its radius, shadow, font, font-weight and text-size scales are cleared in
+`@theme`, and only our tokens exist as utilities:
+
+- **Colours by role:** `surface`, `surface-raised`, `on-surface`, `muted`, `border`, `focus-ring`,
+  `primary`/`on-primary`, `secondary`/`on-secondary`, `accent`/`on-accent`, `danger`/`warning`/`success` with
+  their `on-*`, glucose `glucose-urgent-low`, `glucose-low`, `glucose-in-range`, `glucose-high`,
+  `glucose-urgent-high`, and `stale`.
+- **Neutral scales, not component names:** radius `sm`/`md`/`lg`/`full`, shadow `sm`/`md`/`lg`, text size
+  `sm`/`base`/`lg`/`xl`/`2xl`/`3xl` (each with its line height), weight `normal`/`medium`/`semibold`, font
+  roles `body`/`heading`/`mono`. Components pick a step (`rounded-md`); a component never gets its own token.
+- Breakpoints and the spacing scale are Tailwind's. All sizes are in `rem`, so they follow the browser's
+  font size setting.
+
+Colour themes:
+
+- Each colour is `light-dark(<light>, <dark>)`. The page follows the system setting by default
+  (`color-scheme: light dark`); `data-color-scheme="light|dark"` forces one for a subtree. The `dark:` variant
+  follows the same rules but is rarely needed: dark mode is a token swap.
+- **Another theme (high contrast, a colour-vision friendly set, …) is just another block of `--color-*`
+  overrides**, selected by `data-theme="<name>"` or a media query; components don't change. The
+  `prefers-contrast: more` block is the first example. How to add one: `web/src/components/README.md`.
+- The base CSS respects `prefers-reduced-motion` (no animation or smooth scrolling), `forced-colors` (system
+  colours for focus) and gives everything a visible `:focus-visible` outline in `focus-ring`.
+
+Enforced, not just agreed:
+
+- **Lint** (`eslint-plugin-better-tailwindcss` with our `styles.css` as its entry point): classes that don't
+  exist in our theme (`bg-blue-500`, `rounded-3xl`, `text-4xl`, `shadow-2xl`) are errors, as are arbitrary
+  values (`p-[7px]`, `bg-[#fff]`, `[color:red]`) and variable shorthands (`bg-(--x)`). Inline `style` and
+  `dangerouslySetInnerHTML` are banned. `web/eslint.config.test.js` proves each rule both ways.
+- **Theme test** (`web/theme.test.js`): for the default theme and every override block, in light and dark,
+  every colour stays in the sRGB gamut, every `on-*` pair and every text colour on `surface`/`surface-raised`
+  meets **WCAG AA** contrast (4.5:1 text, 3:1 borders and focus ring), and the five glucose colours stay
+  apart (OKLab distance ≥ 0.05) under simulated protan, deutan and tritan vision. Glucose ranges and status
+  are still never shown by colour alone: always with text or a symbol.
+
+### Accessibility
+
+Target: **WCAG 2.2 AA**.
+
+- Every interactive component is built on **React Aria Components** (keyboard, focus management, ARIA and
+  screen reader announcements come from there); we only add token styling. No hand-rolled widgets.
+- Lint: **eslint-plugin-jsx-a11y-x** (`strict`), the ESLint 10 compatible fork of `eslint-plugin-jsx-a11y`
+  maintained by the eslint-community organisation (the original doesn't support ESLint 10 yet). Switch back
+  if the original adds ESLint 10 support and the fork falls behind.
+- Tests: every component and page test runs **axe-core** (`expectNoAxeViolations()` from `src/test/axe.ts`,
+  WCAG 2.2 A/AA rules and best practices) in both browser setups, so contrast is also checked as rendered.
+- Every page has a `main` landmark and one `h1`; `<html lang>` follows the language.
+
+### Component catalog (design system first)
+
+UI is assembled from a catalog of components; features never style elements themselves.
+
+```
+web/src/components/<Name>/
+  <Name>.tsx          component: React Aria based, token utilities only, typed props, test ids
+  <Name>.test.tsx     behaviour and accessibility tests for every state
+  <Name>.catalog.tsx  its catalog entry: every state and variant
+web/src/components/README.md   index of all components + token reference (read before writing UI)
+```
+
+The catalog page (`/dev/components`) renders every `*.catalog.tsx`. It exists only in development: the route is
+registered behind `import.meta.env.DEV` and loaded with a lazy `import()`, so Vite drops it, and every catalog
+module, from release builds. There is no flag to turn it on in a release.
 
 ### No hard-coded strings: enforced by lint
 
-`i18next/no-literal-string` runs in `jsx-only` mode on `src/**/*.tsx` (tests excluded). It rejects JSX text
-**and** string attributes such as `aria-label`, `title`, `alt` and `placeholder`; attributes that are never
-shown (`className`, `id`, `role`, `type`, `href`, `data-testid`, …) are allowed. `web/eslint.config.test.js`
-proves both sides, so loosening the rule fails a test. `src/i18n/locales.test.ts` fails when `en` and `pl`
-don't have exactly the same keys or a value is empty.
+`i18next/no-literal-string` runs in `jsx-only` mode on `src/**/*.tsx` (tests excluded). It rejects JSX text,
+string literals in JSX expressions, **and** string attributes such as `aria-label`, `title`, `alt` and
+`placeholder`, on HTML and custom components alike; attributes that are never shown (`className`, `id`,
+`role`, `type`, `href`, `data-testid`, …) are allowed. `web/eslint.config.test.js` proves both sides, so
+loosening the rule fails a test. `src/i18n/locales.test.ts` fails when `pl` lacks a key of `en` (plural keys
+compared by base key), a plural key lacks a category its language needs (`Intl.PluralRules`: Polish needs
+`_one`, `_few`, `_many`, `_other`), or a value is empty.
 
-### Screenshots
+Known gaps the rule does not catch, so reviews must: strings in `.ts` files (e.g. error messages, labels in
+config objects), string constants declared outside JSX and then rendered (`const label = 'Close'`), default
+values of props, and template literals in attributes (`` aria-label={`Close`} ``).
 
-Component tests save screenshots with `page.screenshot()` next to the spec (`src/__screenshots__/`) and they
-are committed, so reviewers see UI changes in the diff. They are not yet compared pixel by pixel
-(`toMatchScreenshot`): font rendering differs between machines, so baselines only make sense once CI runs
-the tests in one fixed image. Revisit when CI for the web is set up.
+### Testing
+
+- **Specs test behaviour, never styling.** They render (`renderWithProviders()` from `src/test/render.tsx`)
+  and check content, roles and accessible names, keyboard and focus, interactions and states. No assertions on
+  class names, computed styles, colours or sizes, and no screenshot comparison: visual regressions are checked
+  separately. The token rules are static analysis (lint and theme test), not UI tests.
+- **Elements are found by `data-testid`** (`page.getByTestId('app-heading')`), never by CSS selector, tag,
+  text or role; accessibility is then asserted on the found element (`toHaveRole`, `toHaveAccessibleName`,
+  `aria-*` state) plus `expectNoAxeViolations()`. Test ids are kebab-case, describe the thing, and live in the
+  component itself. Lint bans DOM/CSS queries and role/text locators in specs (`web/eslint.config.test.js`).
+- **English only, never hard-coded:** specs render in English and take expected text from the English
+  resource by key (`en('app.tagline')` from `src/test/render.tsx`), so editing a translation never breaks a
+  spec. Polish is covered by the checks on the translation files.
+- **Two browser setups:** every spec runs on desktop (1280×800, light) and on a phone (390×844, dark).
+- **Screenshots are for review and debugging only.** `screenshot()` saves one per call to
+  `web/test-results/screenshots/<setup>/`, and Vitest saves one of every failed test to
+  `web/test-results/attachments/`. They are gitignored, never committed and never compared. CI uploads
+  `web/test-results/` as an artifact when the `web` job fails.
+- **One fixed image:** CI runs the web job in the Playwright image `mcr.microsoft.com/playwright:v<version>-noble`
+  pinned by digest, with the same version as the installed `playwright` package; `mise run test:web:docker`
+  runs the same image locally, so screenshots look the same everywhere. `web/playwright-image.test.js` keeps
+  the two image references and the package version in step.
 
 ## Alternatives considered
 
 - **Biome instead of ESLint + Prettier:** one fast tool, but no type-aware rules comparable to
   `strictTypeChecked` and no equivalent of the i18next literal-string rule. Rejected: the lint rules are the point.
+- **Storybook for the catalog:** the standard tool, with docs and visual testing add-ons, but it is a second
+  build system with a large dependency tree to keep current, its own config for Tailwind and i18n, and stories
+  in its own format. Rejected: a dev-only route rendering `*.catalog.tsx` files gives us the catalog with the
+  app's real providers and no extra toolchain. Revisit if the catalog needs docs or interaction tooling we'd
+  otherwise build.
+- **Screenshot comparison (`toMatchScreenshot` baselines):** catches visual regressions automatically, but
+  pixel comparisons are flaky across font rendering and browser updates and turn every token change into a
+  baseline update. Rejected for now; visual regressions are reviewed from the screenshots instead.
+- **Default Tailwind scales with a "use tokens" convention:** less setup, but nothing stops `bg-blue-500` or
+  `rounded-lg` from creeping in, and then a restyle means editing components. Rejected: cleared scales plus lint.
+- **Component-named tokens (`rounded-card`, `shadow-dialog`):** read nicely, but every new component adds a
+  token and the theme turns into a list of components. Rejected for neutral scales.
 - **React Router (v7):** mature, but route params and search params are typed less tightly than TanStack
   Router's, and its framework mode pulls toward server rendering we don't need.
 - **Plain `fetch` + effects / SWR:** fewer dependencies, but loading/error/stale handling would be rewritten per
@@ -57,14 +175,16 @@ the tests in one fixed image. Revisit when CI for the web is set up.
   shadcn copies styled code into the repo (we want our own catalog); Headless UI has fewer components.
 - **Lingui / FormatJS (react-intl):** solid, but Lingui needs a compile step and macros; react-intl's ICU
   messages are heavier than we need. i18next has the widest tooling, including the lint rule above.
-- **jsdom / happy-dom tests:** faster to start, but no real layout, so no screenshots and weaker focus tests.
-- **TypeScript 7 (native compiler):** faster type checks, but typescript-eslint can't use it yet. Move once it can.
-- **eslint-plugin-jsx-a11y:** wanted, but it doesn't support ESLint 10 yet. Role/label queries in component
-  tests cover accessible names meanwhile; add the plugin when it supports ESLint 10.
+- **jsdom / happy-dom tests:** faster to start, but no real layout or accessibility tree, so weaker focus and
+  axe checks.
+- **Google Fonts / system fonts only:** a font CDN sends every visitor's IP to a third party; system fonts
+  differ per platform and some lack good Polish glyphs. Self-hosting costs little: browsers download only
+  the subsets a page uses (Latin 48 kB, Latin Extended 85 kB).
 
 ## Consequences
 
 - Node + pnpm are a development and build dependency; the release binary embeds the built assets only.
-- Running `mise run test:web` needs Chromium's system libraries (`playwright install-deps chromium`, which needs
-  root). Contributors without them can run the tests in `mcr.microsoft.com/playwright:v<version>-noble`.
+- `mise run test:web` needs Chromium's system libraries on the host (`playwright install-deps chromium`, which
+  needs root). `mise run test:web:docker` needs only Docker.
+- A restyle or a new theme is a change to `web/src/styles.css` alone, and the theme test checks its contrast.
 - Router, Query and React Aria are added by the issues that first use them, not up front.

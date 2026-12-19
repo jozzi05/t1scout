@@ -1,0 +1,69 @@
+# Component catalog
+
+**Read this before writing any UI.** Features and pages only assemble the components listed here. If what
+you need is missing, build it here first, in its own issue and PR ([docs/process/ui.md](../../../docs/process/ui.md)).
+
+## Components
+
+| Component  | What it is for | Built on |
+| ---------- | -------------- | -------- |
+| _none yet_ |                |          |
+
+Each component lives in `src/components/<Name>/`:
+
+- `<Name>.tsx`: the component. Interactive behaviour from React Aria Components; styling with theme tokens
+  only; a `data-testid` on each part a test needs; every visible string through `t()`.
+- `<Name>.test.tsx`: behaviour and accessibility of every state (found by test id; role, accessible name and
+  state asserted on it; `expectNoAxeViolations()`; `screenshot()`).
+- `<Name>.catalog.tsx`: its entry on the dev-only catalog page, showing every state and variant.
+
+## Theme tokens
+
+Defined in [`src/styles.css`](../styles.css); Tailwind's own palette and scales are removed, so these are the
+only values that exist. Lint rejects anything else, including arbitrary values (`p-[7px]`) and inline styles.
+
+**Colours** (as `bg-*`, `text-*`, `border-*`, `outline-*`, …), each with a light and a dark value:
+
+| Token                                                                                          | Use                                                                             |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `surface`                                                                                      | page background                                                                 |
+| `surface-raised`                                                                               | cards, popovers, inputs on top of the page                                      |
+| `on-surface`                                                                                   | body text on either surface                                                     |
+| `muted`                                                                                        | secondary text on either surface                                                |
+| `border`                                                                                       | borders and dividers of controls (3:1 on surfaces)                              |
+| `focus-ring`                                                                                   | keyboard focus outline (the base CSS already applies it on `:focus-visible`)    |
+| `primary` / `on-primary`                                                                       | main action; links (`primary` as text)                                          |
+| `secondary` / `on-secondary`                                                                   | secondary action                                                                |
+| `accent` / `on-accent`                                                                         | highlights                                                                      |
+| `danger` / `on-danger`                                                                         | errors, destructive actions; `danger` also as error text                        |
+| `warning` / `on-warning`                                                                       | warnings (fill only, with `on-warning` text)                                    |
+| `success` / `on-success`                                                                       | confirmations                                                                   |
+| `glucose-urgent-low`, `glucose-low`, `glucose-in-range`, `glucose-high`, `glucose-urgent-high` | glucose ranges, as text or marks on surfaces; always with a label or symbol too |
+| `stale`                                                                                        | values that are too old to trust                                                |
+
+**Shape and type** (neutral scales; pick a step, never add a component-specific token):
+
+| Kind                         | Utilities                                                            |
+| ---------------------------- | -------------------------------------------------------------------- |
+| Radius                       | `rounded-sm`, `rounded-md`, `rounded-lg`, `rounded-full`             |
+| Shadow                       | `shadow-sm`, `shadow-md`, `shadow-lg`                                |
+| Text size (with line height) | `text-sm`, `text-base`, `text-lg`, `text-xl`, `text-2xl`, `text-3xl` |
+| Weight                       | `font-normal`, `font-medium`, `font-semibold`                        |
+| Font                         | `font-body`, `font-heading`, `font-mono`                             |
+| Spacing, breakpoints         | Tailwind's scale (`p-4`, `gap-2`, `md:`)                             |
+
+## Themes
+
+Colours follow the system light/dark setting; `data-color-scheme="light|dark"` forces one for a subtree.
+To add a theme (high contrast, colour-vision friendly, …):
+
+1. In `src/styles.css`, add a block that overrides only the colours that change, each as
+   `light-dark(oklch(<light>), oklch(<dark>))`:
+   ```css
+   [data-theme='high-contrast'] {
+     --color-muted: light-dark(oklch(0.21 0.02 260), oklch(0.96 0.005 260));
+   }
+   ```
+2. Select it with `data-theme="<name>"` on `<html>` (or a media query, like the `prefers-contrast` block).
+3. Run `mise run test:web`: `theme.test.js` checks the new block's contrast, gamut and glucose colour
+   separation like the default theme. No component changes.

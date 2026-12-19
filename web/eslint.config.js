@@ -1,14 +1,46 @@
 import js from '@eslint/js';
 import prettier from 'eslint-config-prettier';
+import betterTailwind from 'eslint-plugin-better-tailwindcss';
 import i18next from 'eslint-plugin-i18next';
+import jsxA11y from 'eslint-plugin-jsx-a11y-x';
 import reactHooks from 'eslint-plugin-react-hooks';
 import reactRefresh from 'eslint-plugin-react-refresh';
 import { defineConfig, globalIgnores } from 'eslint/config';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
+/** Inline styles and raw HTML (see the styling block below). */
+const noStyleBypass = [
+  {
+    selector: 'JSXAttribute[name.name="style"]',
+    message: 'No inline styles: use token utilities (or add a token to src/styles.css).',
+  },
+  {
+    selector: 'JSXAttribute[name.name="dangerouslySetInnerHTML"]',
+    message: 'No raw HTML: render text through React so it is escaped.',
+  },
+];
+
+/**
+ * Specs find elements by `data-testid` only, then assert role, accessible name and state on them; CSS
+ * selectors, text and role queries make tests break on markup or copy changes (docs/adr/0004-frontend-stack.md).
+ */
+const testIdLocatorsOnly = [
+  {
+    selector:
+      'CallExpression[callee.property.name=/^(querySelector|querySelectorAll|getElementById|getElementsByClassName|getElementsByTagName|getElementsByName|closest)$/]',
+    message: 'Find elements with getByTestId, not DOM/CSS queries.',
+  },
+  {
+    selector:
+      'CallExpression[callee.property.name=/^(getByRole|getByText|getByLabelText|getByPlaceholder|getByAltText|getByTitle|locator|elementLocator)$/]',
+    message:
+      'Find elements with getByTestId, then assert role and name on them (toHaveRole, toHaveAccessibleName).',
+  },
+];
+
 export default defineConfig([
-  globalIgnores(['dist', 'coverage']),
+  globalIgnores(['dist', 'coverage', 'test-results']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [
@@ -23,10 +55,48 @@ export default defineConfig([
     },
   },
   {
+    // Accessibility of JSX (labels, alt text, valid ARIA, keyboard handlers for click handlers, …), strict
+    // set. React Aria Components handle behaviour; this catches what markup gets wrong.
+    files: ['src/**/*.tsx'],
+    extends: [jsxA11y.configs.strict],
+  },
+  {
+    // Styling only through the theme's tokens (src/styles.css, docs/adr/0004-frontend-stack.md).
+    // The theme clears Tailwind's default palette, radius, shadow, font and text scales, so `bg-blue-500`,
+    // `rounded-3xl` or `text-4xl` are unknown classes. Arbitrary values (`p-[7px]`, `[color:red]`) and
+    // variable shorthands (`bg-(--x)`) bypass the tokens and are restricted. Inline `style` bypasses them
+    // too, and `dangerouslySetInnerHTML` would render unsanitised HTML from data; both are banned.
+    files: ['src/**/*.tsx'],
+    extends: [betterTailwind.configs['correctness-error']],
+    settings: { 'better-tailwindcss': { entryPoint: 'src/styles.css' } },
+    rules: {
+      'better-tailwindcss/no-restricted-classes': [
+        'error',
+        {
+          restrict: [
+            {
+              pattern: String.raw`[\[\]]`,
+              message: 'Arbitrary values bypass the design tokens: use a token utility.',
+            },
+            {
+              pattern: String.raw`\(--`,
+              message: 'CSS variable shorthands bypass the design tokens: use a token utility.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': ['error', ...noStyleBypass],
+    },
+  },
+  {
+    files: ['src/**/*.test.{ts,tsx}'],
+    rules: { 'no-restricted-syntax': ['error', ...noStyleBypass, ...testIdLocatorsOnly] },
+  },
+  {
     // Every user-visible string goes through i18n (docs/process/ui.md). `jsx-only` checks JSX text *and*
     // attributes such as aria-label, title, alt and placeholder; non-visible attributes are excluded.
     files: ['src/**/*.tsx'],
-    ignores: ['src/**/*.test.tsx'],
+    ignores: ['src/**/*.test.tsx', 'src/test/**'],
     plugins: { i18next },
     rules: {
       'i18next/no-literal-string': [
@@ -36,7 +106,6 @@ export default defineConfig([
           'jsx-attributes': {
             exclude: [
               'className',
-              'style',
               'type',
               'key',
               'id',

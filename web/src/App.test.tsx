@@ -1,34 +1,23 @@
-import './styles.css';
-
-import { I18nextProvider } from 'react-i18next';
 import { describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
-import { render } from 'vitest-browser-react';
 
 import { App } from './App';
-import { createI18n, type Language } from './i18n';
-
-function renderIn(lng: Language) {
-  return render(
-    <I18nextProvider i18n={createI18n(lng)}>
-      <App />
-    </I18nextProvider>,
-  );
-}
+import { expectNoAxeViolations } from './test/axe';
+import { en, renderWithProviders, screenshot } from './test/render';
 
 describe('App', () => {
-  test('shows the app name as the page heading and the English tagline', async () => {
-    await renderIn('en');
-    await expect.element(page.getByRole('heading', { level: 1, name: 't1scout' })).toBeVisible();
-    await expect.element(page.getByText('Your glucose data, on your own server.')).toBeVisible();
-    await page.screenshot({ path: '__screenshots__/App.en.png' });
-  });
+  test('is a main landmark with the app name as the level-1 heading and the tagline', async () => {
+    await renderWithProviders(<App />);
 
-  test('shows the Polish tagline', async () => {
-    await renderIn('pl');
-    await expect
-      .element(page.getByText('Twoje dane o glukozie, na Twoim własnym serwerze.'))
-      .toBeVisible();
-    await page.screenshot({ path: '__screenshots__/App.pl.png' });
+    await expect.element(page.getByTestId('app')).toHaveRole('main');
+    const heading = page.getByTestId('app-heading');
+    await expect.element(heading).toHaveRole('heading');
+    await expect.element(heading).toHaveAccessibleName(en('app.name'));
+    await expect.element(page.getByTestId('app-tagline')).toHaveTextContent(en('app.tagline'));
+    expect(document.documentElement.lang).toBe('en');
+
+    // axe also requires exactly this level-1 heading (page-has-heading-one) and the main landmark.
+    await expectNoAxeViolations();
+    await screenshot();
   });
 });

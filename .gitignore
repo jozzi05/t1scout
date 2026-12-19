@@ -5,8 +5,9 @@
 coverage/
 test-results/
 playwright-report/
-**/__screenshots__/**/*.actual.png
-**/__screenshots__/**/*.diff.png
+# Test screenshots are for review and debugging only, never committed (docs/adr/0004-frontend-stack.md)
+**/__screenshots__/
+**/.vitest/
 
 # Local data: never commit databases or health data exports
 *.sqlite
