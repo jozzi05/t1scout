@@ -45,8 +45,13 @@ and screen-reader users. Accessibility is a requirement of every change, not a l
   check (axe) on every component state and page. Lint includes the JSX accessibility rules.
 
 **UI tests check behaviour, not styling.** Assert what the user gets: rendered content, roles and accessible names,
-keyboard and focus, interactions, states, translated text. Never assert class names, computed styles, colours,
+keyboard and focus, interactions, states. Never assert class names, computed styles, colours,
 sizes or pixels. Visual regressions are checked separately.
+
+UI tests render in English only and never hard-code user-visible text: expected text comes from the English
+translations by key (the test helper next to `renderWithProviders`), so updating a translation never breaks a test.
+The translation files themselves are checked by unit tests (every `en` key exists in `pl` with the right plural
+forms, no empty values).
 
 ## Design review (before code)
 
@@ -69,7 +74,7 @@ dependencies and tests. Check:
 5. **i18n:** every user-visible string (including `aria-label`, `title`, `alt`, placeholders, errors) exists in `en`
    and real Polish `pl`, with proper plural forms.
 6. **Tests:** behaviour only (see above): component states, page states (loading, empty, error) against the mocked
-   API client, queries by role and label; screenshots (light/dark, en/pl, mobile/desktop where relevant) for review;
+   API client, queries by role and label; screenshots (light/dark, mobile/desktop where relevant) for review;
    end-to-end only for API + UI paths.
 
 ## Code review (before merge)
@@ -83,8 +88,9 @@ mise run audit:web   # pnpm audit --audit-level high
 ```
 
 Then check every point above in the code and look at the screenshots. They are a review aid and are attached to
-failed CI runs; CI does not compare them (pixel comparison is flaky). Clipped or overflowing text, especially the
-longer Polish strings, is a finding. Also: strict TypeScript (no `any`, unexplained `!` or `@ts-ignore`); minimal
+failed CI runs; CI does not compare them (pixel comparison is flaky). Clipped or overflowing text is a finding; for
+layouts with long labels, check the Polish text by hand (it is often longer).
+Also: strict TypeScript (no `any`, unexplained `!` or `@ts-ignore`); minimal
 effects with correct dependencies; stable keys; subscriptions and timers cleaned up; lazy loading where the bundle
 grows; lockfile changes match `package.json`; each new dependency justified with its size and maintenance status and at
 its latest stable version (packages, Node, pnpm and tools in `mise.toml`; an older version only with a written reason
