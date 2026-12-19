@@ -61,7 +61,8 @@ dependencies and tests. Check:
    text); tokens and secrets never in `localStorage`, URLs, logs or error reports ([auth.md](../api/auth.md)); no
    secrets in the bundle or `import.meta.env`; works under a strict Content Security Policy (no inline scripts,
    no `eval`); external links use `rel="noopener noreferrer"`; few, maintained dependencies.
-4. **Accessibility and medical display** (see "Accessible from day one"): React Aria for interactive behaviour; keyboard use and visible focus;
+4. **Accessibility and medical display** (see "Accessible from day one"): React Aria for interactive behaviour;
+   keyboard use and visible focus;
    labels and accessible names; WCAG AA contrast in both themes; low and high never signalled by colour alone;
    units always shown and converted by the shared formatter; stale data visibly marked; locale-aware dates and
    numbers.
@@ -85,7 +86,9 @@ Then check every point above in the code and look at the screenshots. They are a
 failed CI runs; CI does not compare them (pixel comparison is flaky). Clipped or overflowing text, especially the
 longer Polish strings, is a finding. Also: strict TypeScript (no `any`, unexplained `!` or `@ts-ignore`); minimal
 effects with correct dependencies; stable keys; subscriptions and timers cleaned up; lazy loading where the bundle
-grows; lockfile changes match `package.json`; each new dependency justified with its size and maintenance status.
+grows; lockfile changes match `package.json`; each new dependency justified with its size and maintenance status and at
+its latest stable version (packages, Node, pnpm and tools in `mise.toml`; an older version only with a written reason
+next to it, so updates are never blocked silently).
 
 ## Verdict
 

@@ -25,7 +25,8 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - One error type per module, converted to HTTP in one place (`IntoResponse`).
    - Small public surface; no trait with a single implementation; no configuration nobody asked for.
    - The Nightscout behaviour in [docs/api/](../api/) is covered, including its quirks.
-3. **Dependencies:** each new crate justified, maintained, licence allowed by `deny.toml`, minimal features
+3. **Dependencies:** each new crate justified, maintained, at its **latest stable version** (an older one only with a
+   written reason next to it), licence allowed by `deny.toml`, minimal features
    (`default-features = false` where sensible).
 4. **Tests:** the plan lists them: success, validation errors, permission failures, the compatibility case IDs from
    `docs/api/`, edge cases.
@@ -75,7 +76,8 @@ mise run test:server
 - Domain logic unit-tested without I/O; deterministic (fixed clock and ids, no sleeps).
 - The compatibility cases named in the issue.
 
-**Dependencies:** justified, minimal features, `cargo-deny` clean, `Cargo.lock` changes match `Cargo.toml`.
+**Dependencies:** justified, latest stable versions (crates, toolchain and tools in `mise.toml`; an older version only
+with a written reason), minimal features, `cargo-deny` clean, `Cargo.lock` changes match `Cargo.toml`.
 
 ## Verdict
 
