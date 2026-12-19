@@ -1,0 +1,224 @@
+// Guards the lint rules that the UI conventions rely on (docs/adr/0004-frontend-stack.md):
+// no hard-coded user-visible strings, styling only through theme tokens, no inline styles, no raw HTML.
+// Each rule is proven in both directions, so loosening it fails a test.
+// Runs with `node --test` because ESLint runs in Node, not in the browser test runner.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { ESLint } from 'eslint';
+
+const eslint = new ESLint({ cwd: import.meta.dirname });
+
+/**
+ * Lints `code` as if it were a component file (or a spec) and returns `[ruleId, message]` for every
+ * problem. The path must belong to the TypeScript project; the content is what's linted.
+ */
+async function lint(code, filePath = 'src/App.tsx') {
+  const [result] = await eslint.lintText(code, { filePath });
+  return result.messages.map((m) => [m.ruleId, m.message]);
+}
+
+async function literalStringErrors(code) {
+  return (await lint(code))
+    .filter(([rule]) => rule === 'i18next/no-literal-string')
+    .map(([, message]) => message.split(': ')[1].split('\n')[0]);
+}
+
+/** Problems reported for a single `className`, excluding the literal-string rule. */
+async function classErrors(className) {
+  const messages = await lint(`export const Probe = () => <div className="${className}" />;\n`);
+  return messages.filter(([rule]) => rule?.startsWith('better-tailwindcss/'));
+}
+
+test('rejects hard-coded text and user-visible attributes in JSX', async () => {
+  const errors = await literalStringErrors(`
+export function Probe() {
+  return (
+    <div>
+      <button aria-label="Close" title="Close dialog" />
+      <img alt="logo" src="/logo.svg" />
+      <input placeholder="Search" />
+      <p>Hello</p>
+    </div>
+  );
+}
+`);
+  assert.deepEqual(errors, [
+    'aria-label="Close"',
+    'title="Close dialog"',
+    'alt="logo"',
+    'placeholder="Search"',
+    '<p>Hello</p>',
+  ]);
+});
+
+test('accepts translated text and non-visible attributes', async () => {
+  const errors = await literalStringErrors(`
+import { useTranslation } from 'react-i18next';
+export function Probe() {
+  const { t } = useTranslation();
+  return (
+    <main className="grid p-6" role="main" id="x" data-testid="probe">
+      <button type="button" aria-label={t('app.name')}>{t('app.tagline')}</button>
+    </main>
+  );
+}
+`);
+  assert.deepEqual(errors, []);
+});
+
+for (const [className, why] of [
+  ['bg-blue-500', 'palette colour'],
+  ['text-white', 'palette colour'],
+  ['rounded-3xl', 'radius not in the theme'],
+  ['shadow-2xl', 'shadow not in the theme'],
+  ['text-4xl', 'text size not in the theme'],
+  ['font-bold', 'font weight not in the theme'],
+  ['p-[7px]', 'arbitrary value'],
+  ['bg-[#fff]', 'arbitrary colour'],
+  ['hover:text-[13px]', 'arbitrary value behind a variant'],
+  ['[color:red]', 'arbitrary property'],
+  ['bg-(--color-primary)', 'CSS variable shorthand'],
+]) {
+  test(`rejects ${className} (${why})`, async () => {
+    const errors = await classErrors(className);
+    assert.equal(errors.length, 1, JSON.stringify(errors));
+  });
+}
+
+test('accepts theme token utilities', async () => {
+  // One class at a time: several colour classes on one element would (rightly) conflict.
+  const tokenClasses = [
+    'bg-surface',
+    'bg-surface-raised',
+    'text-on-surface',
+    'text-muted',
+    'border-border',
+    'bg-primary/90',
+    'text-on-primary',
+    'hover:bg-secondary',
+    'bg-accent',
+    'focus-visible:outline-focus-ring',
+    'bg-danger',
+    'text-on-warning',
+    'text-glucose-in-range',
+    'text-stale',
+    'rounded-md',
+    'rounded-full',
+    'shadow-sm',
+    'shadow-lg',
+    'font-body',
+    'font-semibold',
+    'text-sm',
+    'text-3xl',
+    'p-4',
+    'md:p-6',
+    'dark:border-border',
+  ];
+  const errors = await Promise.all(tokenClasses.map(classErrors));
+  assert.deepEqual(errors.flat(), []);
+});
+
+test('rejects inaccessible markup (jsx-a11y)', async () => {
+  const rules = (
+    await lint(`
+export const Probe = ({ onPick }: { onPick: () => void }) => (
+  <div>
+    <img src="/chart.png" />
+    <div onClick={onPick} />
+    <a href="#">x</a>
+  </div>
+);
+`)
+  )
+    .map(([rule]) => rule)
+    .filter((rule) => rule?.startsWith('jsx-a11y-x/'));
+  for (const expected of [
+    'jsx-a11y-x/alt-text',
+    'jsx-a11y-x/click-events-have-key-events',
+    'jsx-a11y-x/no-static-element-interactions',
+    'jsx-a11y-x/anchor-is-valid',
+  ]) {
+    assert.ok(rules.includes(expected), `${expected} in ${JSON.stringify(rules)}`);
+  }
+});
+
+test('accepts accessible markup (jsx-a11y)', async () => {
+  const errors = (
+    await lint(`
+import { useTranslation } from 'react-i18next';
+export function Probe({ onPick }: { onPick: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <main>
+      <img src="/chart.png" alt={t('app.name')} />
+      <button type="button" onClick={onPick}>{t('app.tagline')}</button>
+    </main>
+  );
+}
+`)
+  ).filter(([rule]) => rule?.startsWith('jsx-a11y-x/'));
+  assert.deepEqual(errors, []);
+});
+
+test('rejects inline styles and raw HTML', async () => {
+  const errors = (
+    await lint(`
+export const Probe = () => (
+  <div style={{ color: 'red' }}>
+    <p dangerouslySetInnerHTML={{ __html: '<b>x</b>' }} />
+  </div>
+);
+`)
+  ).filter(([rule]) => rule === 'no-restricted-syntax');
+  assert.deepEqual(
+    errors.map(([, message]) => message.split(':')[0]),
+    ['No inline styles', 'No raw HTML'],
+  );
+});
+
+const SPEC = 'src/App.test.tsx';
+
+test('rejects CSS, text and role locators in specs', async () => {
+  const errors = (
+    await lint(
+      `
+import { page } from 'vitest/browser';
+export async function probe(container: HTMLElement) {
+  container.querySelector('.title');
+  document.querySelectorAll('h1');
+  page.getByRole('button');
+  page.getByText('Save');
+  page.getByLabelText('Name');
+  page.elementLocator(container);
+}
+`,
+      SPEC,
+    )
+  ).filter(([rule]) => rule === 'no-restricted-syntax');
+  assert.equal(errors.length, 6, JSON.stringify(errors));
+});
+
+test('accepts test-id locators in specs', async () => {
+  const errors = (
+    await lint(
+      `
+import { expect } from 'vitest';
+import { page } from 'vitest/browser';
+export async function probe() {
+  const heading = page.getByTestId('app-heading');
+  await expect.element(heading).toHaveRole('heading');
+}
+`,
+      SPEC,
+    )
+  ).filter(([rule]) => rule === 'no-restricted-syntax');
+  assert.deepEqual(errors, []);
+});
+
+test('still rejects inline styles in specs', async () => {
+  const errors = (
+    await lint(`export const Probe = () => <div style={{ color: 'red' }} />;`, SPEC)
+  ).filter(([rule]) => rule === 'no-restricted-syntax');
+  assert.equal(errors.length, 1);
+});

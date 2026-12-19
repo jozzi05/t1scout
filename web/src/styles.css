@@ -1,0 +1,162 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter/wght.css';
+
+/*
+ * The theme. Every design token of the UI lives in this file, and a restyle only edits it.
+ * How to add a theme: src/components/README.md ("Themes").
+ *
+ * Tailwind's default palette, radius, shadow, font and text-size scales are cleared, so only the
+ * tokens below exist as utilities: colours by role (`bg-primary`, `text-on-surface`) and neutral scales
+ * for shape and type (`rounded-md`, `shadow-sm`, `text-lg`, `font-body`). `bg-blue-500`, `rounded-3xl` or
+ * `text-4xl` are unknown classes and fail lint (web/eslint.config.js). Breakpoints and the spacing
+ * scale (`--spacing`) are kept. Sizes are in rem, so they follow the user's browser font size.
+ *
+ * Colours are `light-dark(<light>, <dark>)` and follow the system setting by default (`color-scheme`);
+ * `data-color-scheme="light|dark"` on an element forces one for its subtree. A different token set (high
+ * contrast, colour-vision friendly, …) is another block that overrides `--color-*` variables, selected by
+ * `data-theme="<name>"` or a media query (see `prefers-contrast` below).
+ *
+ * web/theme.test.js checks every colour block: AA contrast for each pair the UI draws on top of each
+ * other, in both colour schemes, sRGB gamut, and that the glucose range colours stay distinguishable
+ * under simulated colour-vision deficiencies. A restyle that breaks one of these fails the tests.
+ */
+@theme {
+  --color-*: initial;
+  --radius-*: initial;
+  --shadow-*: initial;
+  --inset-shadow-*: initial;
+  --drop-shadow-*: initial;
+  --text-shadow-*: initial;
+  --text-*: initial;
+  --font-*: initial;
+  --font-weight-*: initial;
+
+  /* Surfaces and text */
+  --color-surface: light-dark(oklch(0.985 0.002 260), oklch(0.18 0.01 260));
+  --color-surface-raised: light-dark(oklch(1 0 0), oklch(0.23 0.012 260));
+  --color-on-surface: light-dark(oklch(0.21 0.02 260), oklch(0.96 0.005 260));
+  --color-muted: light-dark(oklch(0.46 0.02 260), oklch(0.76 0.015 260));
+  --color-border: light-dark(oklch(0.6 0.015 260), oklch(0.55 0.015 260));
+  --color-focus-ring: light-dark(oklch(0.5 0.16 255), oklch(0.78 0.1 255));
+
+  /* Brand roles */
+  --color-primary: light-dark(oklch(0.48 0.16 255), oklch(0.78 0.1 255));
+  --color-on-primary: light-dark(oklch(1 0 0), oklch(0.18 0.03 255));
+  --color-secondary: light-dark(oklch(0.44 0.03 260), oklch(0.82 0.03 260));
+  --color-on-secondary: light-dark(oklch(1 0 0), oklch(0.18 0.01 260));
+  --color-accent: light-dark(oklch(0.48 0.17 305), oklch(0.8 0.11 305));
+  --color-on-accent: light-dark(oklch(1 0 0), oklch(0.18 0.03 305));
+
+  /* Status: always shown with an icon or text, never by colour alone. */
+  --color-danger: light-dark(oklch(0.5 0.19 27), oklch(0.75 0.15 25));
+  --color-on-danger: light-dark(oklch(1 0 0), oklch(0.18 0.03 25));
+  --color-warning: light-dark(oklch(0.83 0.15 80), oklch(0.83 0.14 80));
+  --color-on-warning: light-dark(oklch(0.22 0.03 80), oklch(0.2 0.03 80));
+  --color-success: light-dark(oklch(0.5 0.085 180), oklch(0.8 0.11 180));
+  --color-on-success: light-dark(oklch(1 0 0), oklch(0.18 0.03 180));
+
+  /*
+   * Glucose ranges and stale data, used as text or marks on `surface`/`surface-raised`. Chosen to differ
+   * in lightness as well as hue, so they stay apart for protan, deutan and tritan colour vision; still
+   * never the only signal: a range is also named in text or shown with a symbol.
+   */
+  --color-glucose-urgent-low: light-dark(oklch(0.39 0.15 22), oklch(0.65 0.17 20));
+  --color-glucose-low: light-dark(oklch(0.56 0.12 40), oklch(0.8 0.11 40));
+  --color-glucose-in-range: light-dark(oklch(0.54 0.11 167), oklch(0.9 0.13 189));
+  --color-glucose-high: light-dark(oklch(0.48 0.1 80), oklch(0.91 0.18 100));
+  --color-glucose-urgent-high: light-dark(oklch(0.54 0.23 341), oklch(0.65 0.19 310));
+  --color-stale: light-dark(oklch(0.5 0.01 260), oklch(0.7 0.01 260));
+
+  /* Shape: neutral scales, not component names. Components pick a step (`rounded-md`, `shadow-sm`). */
+  --radius-sm: 0.25rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-full: 9999px;
+  --shadow-sm: 0 1px 2px 0 oklch(0 0 0 / 0.1);
+  --shadow-md: 0 1px 3px 0 oklch(0 0 0 / 0.1), 0 2px 6px -1px oklch(0 0 0 / 0.08);
+  --shadow-lg: 0 10px 15px -3px oklch(0 0 0 / 0.15), 0 4px 6px -4px oklch(0 0 0 / 0.12);
+
+  /* Type: font roles, a weight scale and a size scale (each size with its line height). */
+  --font-body: 'Inter Variable', system-ui, sans-serif;
+  --font-heading: 'Inter Variable', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 1rem;
+  --text-base--line-height: 1.5rem;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.75rem;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.5rem;
+  --text-2xl--line-height: 2rem;
+  --text-3xl: 2.25rem;
+  --text-3xl--line-height: 2.5rem;
+}
+
+/* The user asked for more contrast: muted text and borders become as strong as body text. */
+@media (prefers-contrast: more) {
+  :root {
+    --color-muted: light-dark(oklch(0.21 0.02 260), oklch(0.96 0.005 260));
+    --color-border: light-dark(oklch(0.21 0.02 260), oklch(0.96 0.005 260));
+    --color-focus-ring: light-dark(oklch(0.4 0.12 255), oklch(0.86 0.06 255));
+  }
+}
+
+/* `dark:` for the rare tweak that isn't a token swap; follows the same rules as the colours. */
+@custom-variant dark {
+  &:where([data-color-scheme='dark'], [data-color-scheme='dark'] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:not([data-color-scheme='light'], [data-color-scheme='light'] *)) {
+      @slot;
+    }
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+  }
+  [data-color-scheme='light'] {
+    color-scheme: light;
+  }
+  [data-color-scheme='dark'] {
+    color-scheme: dark;
+  }
+  body {
+    background-color: var(--color-surface);
+    color: var(--color-on-surface);
+    font-family: var(--font-body);
+  }
+
+  /* A visible focus indicator on everything focusable by keyboard (WCAG 2.4.7, 2.4.11). */
+  :focus-visible {
+    outline: 0.125rem solid var(--color-focus-ring);
+    outline-offset: 0.125rem;
+  }
+
+  /* Windows High Contrast and other forced-colour modes: use the system's colours for focus. */
+  @media (forced-colors: active) {
+    :focus-visible {
+      outline-color: Highlight;
+    }
+  }
+
+  /* The user asked for less motion: no animations or smooth scrolling. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}

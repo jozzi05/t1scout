@@ -1,31 +1,53 @@
 # UI development
 
+The stack, the theme and the testing rules are decided in [ADR 0004](../adr/0004-frontend-stack.md).
+This page is the day-to-day process.
+
+## Who the UI is for
+
+People with diabetes, including people with low vision, colour-vision deficiencies or who use a screen
+reader, looking at values they act on. Target: WCAG 2.2 AA from the first screen. Interactive components are
+built on React Aria Components; nothing is signalled by colour alone; every page has a `main` landmark, one
+`h1` and the right `<html lang>`.
+
 ## Component catalog first
 
-The UI is built from a small catalog of reusable components. The catalog is a page,
-`/dev/components`, that shows every component in every state. It is only included in development
-builds, or when `T1SCOUT_COMPONENT_CATALOG=1` is set, and is excluded from release builds.
+The UI is built from a small catalog of reusable components in `web/src/components/`, indexed in
+[web/src/components/README.md](../../web/src/components/README.md). The catalog page, `/dev/components`,
+shows every component in every state. It exists only in development builds (`pnpm dev`): the route is behind
+`import.meta.env.DEV` and lazily imported, so release builds don't contain it. There is no switch to enable it
+in a release.
 
 Rules:
 
-1. Before starting UI work, check the catalog for what you need.
-2. If a building block is missing, it gets **its own issue and PR**: component, catalog entry,
-   component tests and screenshots, with no feature code.
-3. Feature work only assembles catalog components. No one-off styled elements inside features.
-
-This keeps the UI consistent and maintenance small.
+1. **Before writing UI, read `web/src/components/README.md`** and reuse what is there.
+2. If a building block is missing, it gets **its own issue and PR**: component, catalog entry, tests, with no
+   feature code. Layout: `web/src/components/<Name>/{<Name>.tsx,<Name>.test.tsx,<Name>.catalog.tsx}`; add a row
+   to the README index.
+3. Feature work only assembles catalog components. No styled elements inside features or pages.
+4. Styling uses only the theme's tokens (`web/src/styles.css`); lint rejects anything else. A restyle or a new
+   theme edits only that file.
 
 ## Testing
 
 - **Component tests:** Vitest browser mode, one spec per component, covering each state shown in the catalog.
-- **Page tests and screenshots:** pages render against a **mocked typed API client** that returns fixture
-  data in the exact API format, so every page can be rendered and screenshotted quickly without a server.
+- **Page tests:** pages render against a **mocked typed API client** that returns fixture data in the exact
+  API format, so every page can be rendered quickly without a server.
 - **End-to-end (few):** Playwright against the real binary with a seeded temporary SQLite database,
   only for flows mocks can't prove (import, login, uploader → chart update).
 
-Screenshots cover light/dark, English/Polish and mobile/desktop where relevant, and go into the PR.
+How specs are written (details in ADR 0004):
+
+- Test behaviour, never styling: no assertions on classes, computed styles, colours or sizes.
+- Find elements with `page.getByTestId('kebab-case-id')`; then assert `toHaveRole`, `toHaveAccessibleName`
+  and `aria-*` state on them, and run `expectNoAxeViolations()`.
+- Render in English with `renderWithProviders()`, and take expected text from `en('some.key')`; never type
+  user-visible text into a spec.
+- Call `screenshot()` after rendering each state. The pictures (`web/test-results/screenshots/`) are for the
+  author and reviewers to look at; they are not committed or compared. A failed CI run uploads them.
 
 ## i18n and units
 
-- Every user-visible string uses a translation key with `en` and `pl` values. CI fails on missing keys.
+- Every user-visible string uses a translation key with `en` and `pl` values. CI fails on missing keys and
+  missing Polish plural forms.
 - Glucose values are stored in mg/dL and displayed in the user's unit (mg/dL or mmol/L) via one shared formatter.
