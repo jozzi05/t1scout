@@ -1,0 +1,85 @@
+# API v1: profile
+
+Therapy profiles (basal, carb ratio, sensitivity, targets). Each document is a profile **set**: `defaultProfile`,
+`store` (named profiles), `startDate`, `units`, … Shared rules are in [query.md](query.md).
+
+Citations: `path:line` at Nightscout **v15.0.9** (`c6a0d8e`). Router: `lib/api/profile/index.js`
+(below: `api/profile`). Storage: `lib/server/profile.js` (below: `server/profile`).
+
+## Endpoints
+
+| Method | Path | Permission | Source |
+|---|---|---|---|
+| GET | `/api/v1/profile` (`.json`) | `api:profile:read` | `api/profile:58-63` |
+| GET | `/api/v1/profile/current` | `api:profile:read` | `api/profile:66-77` |
+| GET | `/api/v1/profiles` (with `find`) | `api:profile:read` | `api/profile:31-55` |
+| POST | `/api/v1/profile` | `api:profile:read` + `api:profile:create` | `api/profile:93-123` |
+| PUT | `/api/v1/profile` | `api:profile:read` + `api:profile:update` | `api/profile:126-148` |
+| DELETE | `/api/v1/profile` (prune) | `api:profile:read` + `api:profile:delete` | `api/profile:150-167` |
+| DELETE | `/api/v1/profile/{id}` | `api:profile:read` + `api:profile:delete` | `api/profile:169-179` |
+
+Auth details: [auth.md](../auth.md). All responses are JSON regardless of suffix.
+
+## Reads
+
+| ID | Behaviour | Source |
+|---|---|---|
+| v1-profile-001 | `GET /profile` returns profile documents newest first by `startDate` desc, then `_id` desc; **no `find`**, no date window. Default `count` 10. | `api/profile:58-63`, `server/profile:13,134-147` |
+| v1-profile-002 | `GET /profile` ignores read errors: the body is `null` with status 200. | `api/profile:60-62`, `lib/storage/run-with-callback.js` (callback `(err, null)`) |
+| v1-profile-003 | `GET /profile/current` returns **one object** (not an array): the first by `startDate` desc, `_id` desc; `null` if none. Read error → 500 `Internal Server Error`. | `api/profile:66-77`, `server/profile:196-200` |
+| v1-profile-004 | `GET /profiles` supports `find`; default `count` 10; sort `startDate` desc, `_id` desc, or `sort[f]=1` (asc) / anything else (desc). | `api/profile:31-55`, `server/profile:149-193` |
+| v1-profile-005 | `GET /profiles` without a `startDate`/`dateString`/`_id` constraint only returns profiles with `startDate >= <ISO now − 4 days>` (string comparison), so a plain `/profiles` usually returns `[]` for long-lived profiles. | `server/profile:153-157`, `lib/server/query.js:121-139` |
+| v1-profile-006 | `GET /profiles` errors: refused operator → 400; anything else → 500 `{"status":500,"message":"Unable to read profiles"}`. | `api/profile:45-49` |
+| v1-profile-007 | `find` values are not given the legacy numeric `date`/`sgv` reading; typed fields: `isValid` and `loopSettings.*` booleans/numbers, `utcOffset`, `srvCreated`, `srvModified`. | `server/profile:151-157`, `lib/server/query-coercion.json` (`profile`) |
+| v1-profile-008 | Soft-deleted profiles (`isValid:false`) are hidden from all three reads. | `server/profile:145,176,198` |
+
+## POST `/profile`
+
+| ID | Behaviour | Source |
+|---|---|---|
+| v1-profile-020 | Body: one object or an array (NightscoutKit sends arrays). No size check. | `api/profile:94-99` |
+| v1-profile-021 | `_id` (if present, not null) must be 24-hex, else **400** `Invalid _id format` (`Must be 24-character hex string or omit for auto-generation. Got: <value>`). | `api/profile:101-106` |
+| v1-profile-022 | Missing `created_at` → now (UTC ISO). `startDate` must be a string, finite number, date or null, else **500** `Mongo Error`. `startDate` is stored as sent (not normalised). | `server/profile:52-65,259-268` |
+| v1-profile-023 | **Plain insert, no dedup**: re-posting a document with an `_id` that exists fails the request with **500** `Mongo Error` (duplicate key); without `_id` every POST adds a new profile document. | `server/profile:67-79` (`insertMany`) |
+| v1-profile-024 | Response **200**: JSON array of the inserted documents with `_id`, `created_at`, `srvModified`, `srvCreated`. | `server/profile:73-80`, `api/profile:113-122` |
+
+## PUT `/profile`
+
+| ID | Behaviour | Source |
+|---|---|---|
+| v1-profile-030 | Body: one object. `_id` 24-hex replaces that profile (`replaceOne` upsert, `srvCreated`/`identifier` carried). A non-hex `_id` → 400 `Invalid _id format`. **No `_id`** → a new ObjectId, i.e. inserts a new profile. | `api/profile:126-148`, `server/profile:94-132` |
+| v1-profile-031 | Missing `created_at` → now; an existing `created_at` is kept as sent. | `server/profile:113-115` |
+| v1-profile-032 | Response **200** with the saved object (not an array). | `api/profile:143` |
+
+## DELETE
+
+| ID | Behaviour | Source |
+|---|---|---|
+| v1-profile-040 | `DELETE /profile/{id}`: `id` must be 24-hex, else 400 `Invalid _id format`. Deletes the profile in both id forms. Response is always **`200 {}`**, even if nothing was deleted or the delete failed. | `api/profile:169-179`, `server/profile:202-212` |
+| v1-profile-041 | `DELETE /profile?keep=N` prunes: keeps the newest `N` profiles (default 100, allowed 10…10 000, else **400** `Invalid keep count` / `Must be a whole number between 10 and 10000.`) and deletes older ones, plus all without `startDate`. Response `{"acknowledged":true,"deletedCount":N,"n":N}` (`{"deletedCount":0,"n":0}` when nothing to prune). | `api/profile:80-89,150-167`, `server/profile:214-257` |
+
+## Examples (generated data)
+
+```http
+POST /api/v1/profile HTTP/1.1
+Content-Type: application/json
+
+{"defaultProfile":"Synthetic","startDate":"2026-01-15T00:00:00.000Z","units":"mmol","store":{"Synthetic":{
+ "dia":5,"timezone":"UTC","units":"mmol","carbratio":[{"time":"00:00","value":10,"timeAsSeconds":0}],
+ "sens":[{"time":"00:00","value":2.5,"timeAsSeconds":0}],"basal":[{"time":"00:00","value":0.8,"timeAsSeconds":0}],
+ "target_low":[{"time":"00:00","value":5,"timeAsSeconds":0}],"target_high":[{"time":"00:00","value":7,"timeAsSeconds":0}]}}}
+```
+
+Response: a one-element array with the document plus `created_at`, `srvModified`, `srvCreated`, `_id`.
+
+```http
+GET /api/v1/profile/current.json
+```
+
+Returns that document as an object (not an array).
+
+## Unknowns
+
+- U-profile-1: Whether `/profile` and `/profiles` accept a `startDate` stored as a number in the 4-day window
+  comparison (string bound vs number value never match in MongoDB). Assumed: numeric `startDate` profiles are
+  invisible to plain `/profiles`.
