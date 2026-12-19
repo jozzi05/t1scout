@@ -21,6 +21,29 @@ IDs like `v1-treatments-052` refer to the v1 endpoint spec in `docs/api/v1/` (is
 | Loop | `LoopKit/Loop` @ `70b68bf`, `LoopKit/NightscoutService` @ `0027693`, `LoopKit/NightscoutKit` @ `ece8646` | v1 | `api-secret` (SHA-1 of the entered secret; an access token works too) | entries (array), treatments (POST array, PUT, DELETE by 24-hex id or UUID), devicestatus (array), profile (array, with `loopSettings`) | `experiments/test` (credential check); `profile/current` (onboarding import) | none (remote commands arrive as Apple push, sent by Nightscout's server) | upload per new reading, loop cycle or change | [loop.md](loop.md) |
 | Trio | `nightscout/Trio` @ `0b29cd5` | v1 | `api-secret` (SHA-1; an access token works too) | entries, treatments, devicestatus (single object), profile (single object); DELETE treatments and entries **by `find` query** | `treatments.json` (carbs, temp targets, other uploaders excluded), `entries/sgv.json` (Nightscout as CGM source), `profile.json?count=1` (import) | none | uploads on change; reads every 1 min | [trio.md](trio.md) |
 | Nightguard | `nightscout/nightguard` @ `b98f4c7` | v3 with v1 fallback; v2 token exchange and `properties` | access token: v3 JWT via `/api/v2/authorization/request/token=<token>`; v1 and v2 `?token=` | treatments (temp target, carbs, site/sensor/battery change; v3 POST or v1 POST) | v3 `version`, `entries` and `treatments` search; v1 `entries.json`, `treatments`, `devicestatus.json`, `status.json`, `profile.json`; v2 `properties` | none | 30 s timer, fetches when the newest reading is > 5 min old (1 min optional) | [nightguard.md](nightguard.md) |
+| xDrip4iOS | `JohanDegraeve/xdripswift` @ `72aa309` | v1 | `api-secret` SHA-1 and/or `?token=` (raw token in `api-secret` for the credential check) | entries (`sgv`, `cal`, `mbg`; DELETE by `find`, `$in` up to 50), treatments (POST, PUT, DELETE by id; `eventTime`), devicestatus (uploader battery) | `treatments` and `profile`, `devicestatus` (no suffix), `experiments/test`; follower and import: `entries/sgv.json`, `treatments.json`, `devicestatus.json` | none | uploads per reading (≥ 4.75 min apart; 0.75 min optional); follower every 15 s | [xdrip4ios.md](xdrip4ios.md) |
+| GlucoDataHandler | `pachi81/GlucoDataHandler` @ `c175362` | v1 + `/pebble` | `api-secret` SHA-1 and/or `?token=` | entries (array, with `delta`; needs **200**) | `/pebble` (current + IOB/COB), `entries/current.json`, `entries/sgv.json` | none | every 1 min (1–15 configurable) | [glucodatahandler.md](glucodatahandler.md) |
+| Nightscout Reporter | `zreptil/nightscout-reporter-angular` @ `c21559a` | v1 | `?token=` (browser; needs `cors` enabled) | entries, only via the optional LibreLinkUp upload (through the author's CORS proxy, `api-secret` SHA-1) | per report day: `entries.json`, `treatments.json`, `devicestatus.json`, `activity.json`; `profile.json` (`count` up to 1 000 000), `status.json` | none | on demand; watch view every 60 s | [nightscout-reporter.md](nightscout-reporter.md) |
+| nightscout-librelink-up | `timoschlueter/nightscout-librelink-up` @ `bff2317` | v1 (default) or v3 | v1: `api-secret` = configured value (README: SHA-1 of an access token); v3: JWT from `/api/v2/authorization/request/<value>` before every call | entries (v1 array needs **200**; v3 one POST per reading, needs **201**) | v1 `entries?count=1` (no suffix); v3 `entries?limit=1&sort$desc=date` | none | cron every 5 min (configurable) | [nightscout-librelink-up.md](nightscout-librelink-up.md) |
+| Home Assistant | `home-assistant/core` @ `7b31521` + `py-nightscout` 1.2.2 (PyPI) | v1 | `api-secret` SHA-1 of the entered key | none | `entries/sgv.json` (no query), `status.json` (thresholds) | none | entries every 1 min, status every 1 h | [home-assistant.md](home-assistant.md) |
+| Gluroo (closed source) | public docs, read 2026-12-12 | v1 relayed (no v3, no socket.io) | the user's API secret (form unknown) | only relays a looping app's uploads (pilot proxy); no longer writes its own data (since 2026-11-02) | relays the app's reads (pilot proxy) | none | after the app's uploads | [gluroo.md](gluroo.md) |
+
+The last six rows come from issue #13 (other widely used clients). They were picked by how often people point
+them at Nightscout. Signals used: listed on Nightscout's own follower and watch pages
+(`nightscout.github.io/nightscout/downloaders/` and `…/wearable/`, read 2026-12-12: xDrip4iOS, GlucoDataHandler,
+Home Assistant), GitHub stars and forks shown on 2026-12-12 (xdripswift 470/690, nightscout-librelink-up 300/355,
+GlucoDataHandler 242/60), Nightscout Reporter as the usual tool for doctor reports, and the names in the issue
+(Gluroo). Store install counts could not be read.
+
+Follow-up candidates, not surveyed here:
+
+- **Sugarmate** (closed source): no public documentation of its Nightscout connection was found. Nightscout's docs
+  only say it adds Nightscout as a data source by URL and does not work when `bridge` is in `ENABLE`.
+- **Shuggah** (closed source), **Loop Follow**, **Nightscout X**, **Nightscouter**, **Nightwatch**, **AAPSClient**
+  (an AAPS build, so [aaps.md](aaps.md) likely covers it).
+- **Watch faces and complications:** Garmin (CGM Connect, CGM Gauge, CGM+), Fitbit (Glance, Sentinel), WatchDrip+,
+  ZightScout, NightWear, Pebble urchin. Several probably use `/pebble` or `/api/v2/properties`.
+- **Desktop and display tools:** trndi, GlucoseBar, GlucoseTray, Nightscout menu-bar apps, M5Stack NightscoutMon.
 
 ## Endpoint matrix
 
@@ -53,6 +76,34 @@ token is set (see [nightguard.md](nightguard.md#choosing-v3-or-v1)).
 
 AAPS uses no v1 endpoint.
 
+API v1, clients from issue #13. `x4i` = xDrip4iOS, `GDH` = GlucoDataHandler, `NR` = Nightscout Reporter,
+`LLU` = nightscout-librelink-up (v1 mode), `HA` = Home Assistant. Gluroo only relays other apps' requests.
+
+| Endpoint | x4i | GDH | NR | LLU | HA | Notes |
+|---|---|---|---|---|---|---|
+| `POST /api/v1/entries` | W (array; random 24-char `_id`; watch: one item, 24-hex `_id`) | W (array, `delta`; needs **200**) | W (LibreLinkUp, via proxy) | W (array; needs **200**) | | |
+| `GET /api/v1/entries` (no suffix) | R (watch read-back, `Accept: application/json`) | | | R (`count=1`, axios `Accept`) | | JSON only via `Accept` (`v1-entries-020`); U-llu-1 |
+| `GET /api/v1/entries.json` | | | R (day: `find[date]` both sides, `count=100000`; `count=20`; binary search with `count=2`) | | | |
+| `GET /api/v1/entries/sgv.json` | R (follower, import: `count`, `find[date][$gte]`/`$lt`) | R (`find[date][$gt]`, `count`) | | | R (no query) | |
+| `GET /api/v1/entries/current.json` | | R (fallback) | | | | |
+| `DELETE /api/v1/entries.json?find[...]` | D (`find[type]=sgv` + `date` window, or `find[date][$in][]` ≤ 50) | | | | | U-xdrip4ios-1 |
+| `POST /api/v1/devicestatus` | W (uploader battery) | | | | | |
+| `GET /api/v1/devicestatus` (no suffix) | R (no `count`) | | | | | |
+| `GET /api/v1/devicestatus.json` | R (import) | | R (day, `count=100000`) | | | |
+| `POST /api/v1/treatments` | W (array; `eventTime`) | | | | | |
+| `PUT /api/v1/treatments` | W (single object with `_id`) | | | | | |
+| `GET /api/v1/treatments` (no suffix) | R (`find[created_at][$gte]` 24 h; `find[_id]`, `count=1`) | | | | | |
+| `GET /api/v1/treatments.json` | R (import) | | R (day; profile switches, notes, care changes: `$regex`, `$ne`, `$eq`) | | | |
+| `DELETE /api/v1/treatments/{id}` | D | | | | | |
+| `GET /api/v1/status.json` | | | R (`settings`, `extendedSettings`) | | R (`name`, `version`, `thresholds`, `authDefaultRoles`) | |
+| `GET /api/v1/profile` (no suffix) | R (no `count`, first used) | | | | | |
+| `GET /api/v1/profile.json` | | | R (`count` 1 000 000 down to 10) | | | |
+| `GET /api/v1/activity.json` | | | R (day) | | | not in the v1 spec yet |
+| `GET /api/v1/experiments/test` | R (credential check; raw token in `api-secret` possible) | | | | | not in the v1 spec yet |
+
+Outside `/api`: **`GET /pebble`** is GlucoDataHandler's main read (current reading, `iob`, `cob`), served by pinned
+Nightscout in `lib/server/pebble.js`. No spec covers it yet (U-gdh-1).
+
 ### API v2
 
 | Endpoint | AAPS | Juggluco (v3 mode) | NG |
@@ -62,6 +113,9 @@ AAPS uses no v1 endpoint.
 | `/api/v2/authorization/roles` GET/POST/PUT | W (admin token, client control) | | |
 | `/api/v2/authorization/subjects` GET/POST, `/{id}` DELETE | W (admin token, client control) | | |
 | `GET /api/v2/properties` | | | R (`upbat`, `iob`, `cob`, `delta`; optional) |
+
+nightscout-librelink-up (v3 mode) also uses `GET /api/v2/authorization/request/{accessToken}`: before **every**
+request, with the **SHA-1 of the access token** as the path value (`auth-token-005`).
 
 NightscoutKit contains `POST /api/v2/notifications/loop`, but the Loop app never calls it. It is the caregiver
 side of remote commands (see [loop.md](loop.md#source)).
@@ -79,10 +133,14 @@ side of remote commands (see [loop.md](loop.md#source)).
 | `food` | R (search `limit=1000`), W (create only) | | |
 | `settings` | R (by id, search), W (POST, PATCH, **PUT upsert**), D (`?permanent=true`) | | |
 
+nightscout-librelink-up (v3 mode) also uses `entries`: R (search `limit=1&sort$desc=date`; an empty result stops the
+upload), W (POST, one per reading, sent in parallel; needs **201**, so a deduplicated create's 200 counts as failure).
+
 ### Realtime
 
 Only AAPS uses socket.io (client library 2.1.2: Socket.IO protocol v5). Namespaces `/storage` and `/alarm`; see
-[aaps.md](aaps.md#realtime-socketio). xDrip+, Juggluco, Loop, Trio and Nightguard do not use socket.io.
+[aaps.md](aaps.md#realtime-socketio). xDrip+, Juggluco, Loop, Trio and Nightguard do not use socket.io, nor do
+the clients from issue #13.
 
 ## Consequences for t1scout
 
@@ -113,6 +171,25 @@ Only AAPS uses socket.io (client library 2.1.2: Socket.IO protocol v5). Namespac
    `/api/v1/verifyauth`, `/api/v1/notifications`, the `.csv`/`.tsv`/`.txt` formats, the legacy socket.io `/`
    namespace (`authorize`, `dataUpdate`), and `/api/v2/notifications/loop` (used by caregiver apps, which aren't
    surveyed).
+8. **Added by the issue #13 clients** (xDrip4iOS, GlucoDataHandler, Nightscout Reporter, nightscout-librelink-up,
+   Home Assistant; Gluroo adds nothing of its own):
+   - **`GET /pebble`** (GlucoDataHandler), outside `/api` and in no spec yet.
+   - **`GET /api/v1/activity.json`** (Reporter) and `GET /api/v1/experiments/test` (xDrip4iOS too); both still
+     outside the v1 spec.
+   - **CORS** for browser clients (Reporter), as in `v1-query-004`, with `?token=` auth on GETs.
+   - **No-suffix GETs negotiated by `Accept`:** `/api/v1/profile`, `/devicestatus`, `/treatments` (xDrip4iOS) and
+     `/entries` (xDrip4iOS watch, nightscout-librelink-up).
+   - **Large and odd queries:** `count` up to 1 000 000, `$regex`, a value with a stray `'` that must simply not
+     match (Reporter), and `$in` lists of up to 50 items on DELETE (xDrip4iOS).
+   - **Exact codes:** GlucoDataHandler and nightscout-librelink-up (v1) need **200** from `POST /api/v1/entries`;
+     nightscout-librelink-up (v3) needs **201** for every create. xDrip4iOS treats HTTP 500 with
+     `description.code: 66` as success.
+   - **Auth forms:** the raw access token in `api-secret` (xDrip4iOS credential check), the SHA-1 of an access token
+     in `api-secret` and in the v2 token-exchange path (nightscout-librelink-up), `api-secret` and `?token=` together
+     on one request (xDrip4iOS, GlucoDataHandler).
+   - **Sub-paths:** the xDrip4iOS follower and nightscout-librelink-up drop them; the others keep them.
+   - **Units:** Home Assistant labels `settings.thresholds` as mg/dL on every site. `/pebble` follows the site's units
+     (`sgv` is a mg/dL string on mg/dL sites, an mmol/L number on mmol sites).
 
 ## Re-verifying
 
