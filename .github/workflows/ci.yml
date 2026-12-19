@@ -1,0 +1,77 @@
+# Checks for every pull request into staging/main and every push to them.
+# Rule: every check the repo has runs here. A PR that adds a lint or test task adds its job here.
+# Job names are stable: the staging and main rulesets require them.
+#
+# Security: triggers are pull_request and push only (never pull_request_target), the token is
+# read-only, no secrets are used, and actions are pinned to full commit SHAs.
+name: ci
+
+on:
+  pull_request:
+    branches: [staging, main]
+  push:
+    branches: [staging, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secret-scan:
+    name: secret-scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: gitleaks
+      # Whole history, not just the PR's commits: cheap at this size and catches anything missed.
+      - run: gitleaks git --redact --no-banner --exit-code 1 .
+
+  tooling:
+    name: tooling
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: node
+      - run: mise run test:tooling
+
+  pr-title:
+    name: pr-title
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The title goes through an environment variable, never into the script text, so a crafted
+      # title cannot inject shell commands.
+      - env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: printf '%s\n' "$PR_TITLE" | scripts/check-commit-msg.sh -
+
+  repo-lint:
+    name: repo-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: aqua:rhysd/actionlint aqua:koalaman/shellcheck
+      - run: mise run lint:repo

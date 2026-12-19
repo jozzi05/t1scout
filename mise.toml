@@ -6,6 +6,8 @@ pnpm = "12.29.0"
 gitleaks = "8.30.1"
 "aqua:EmbarkStudios/cargo-deny" = "0.22.3"
 "aqua:mozilla/sccache" = "0.21.0"
+"aqua:rhysd/actionlint" = "1.7.12"
+"aqua:koalaman/shellcheck" = "0.12.0"
 
 [env]
 # Shared compile cache so parallel agent worktrees don't each rebuild everything.
@@ -28,4 +30,11 @@ description = "Tests for repo tooling: git guard hook and commit message checker
 run = [
   "node --test '.claude/hooks/*.test.mjs'",
   "scripts/check-commit-msg.test.sh",
+]
+
+[tasks."lint:repo"]
+description = "Lint repo plumbing: GitHub workflows (actionlint) and shell scripts (shellcheck)"
+run = [
+  "actionlint",
+  "git ls-files -z .githooks scripts | xargs -0 grep -lZ -E '^#!/(usr/bin/env |bin/)(ba)?sh' | xargs -0 -r shellcheck",
 ]
