@@ -247,26 +247,26 @@ surveyed yet.
 ## Compatibility vs. our defaults
 
 How each legacy behaviour maps onto [ADR 0003](../adr/0003-auth-and-audit.md). "Keep" means byte-compatible
-behaviour for clients; "Change" means a deliberate difference, with the client impact stated. Items marked
-**Decide** need a maintainer decision (listed again in the PR).
+behaviour for clients; "Change" means a deliberate difference, with the client impact stated. D1–D4 refer to
+the [decisions](#decisions) below.
 
 | Legacy behaviour | IDs | t1scout | Client impact |
 |---|---|---|---|
-| `api-secret` header / `?secret=` / body `secret` as SHA-1 (any case) or SHA-512 hex | auth-secret-006…008 | **Keep** while legacy secret is enabled. Store only the digests; compare in constant time. Strip body `secret` like Nightscout. Never log query strings containing `secret`/`token`. | None. |
+| `api-secret` header / `?secret=` / body `secret` as SHA-1 (any case) or SHA-512 hex | auth-secret-006…008 | **Keep** while legacy secret is enabled. Store only keyed hashes of the digests (D2); compare in constant time. Strip body `secret` like Nightscout. Never log query strings containing `secret`/`token`. | None. |
 | Plain-text secret not accepted | auth-secret-006 | **Keep** (accepting it would widen the attack surface). | None. |
-| Minimum length 12 | auth-secret-002 | **Change:** 32 (ADR), with generator and permanent UI warning; legacy secret can be turned off. **Decide** how an imported 12–31 character secret is handled. | Clients keep working only if the user keeps their old secret; see decisions. |
+| Minimum length 12 | auth-secret-002 | **Change:** 32 for new secrets (ADR), with generator and permanent UI warning; legacy secret can be turned off. An imported 12–31 character secret is accepted as legacy and expires after 90 days (D1). | None on migration; devices must be given a new credential within 90 days (D1). |
 | Secret grants `*` | auth-secret-009 | **Keep** for compatibility; the UI offers one-click replacement by per-device tokens. | None. |
 | Secret slot also accepts an access token or its SHA-1 | auth-secret-010, auth-token-005 | **Keep**, matching only the exact token or exact SHA-1 hex of it. Prefix matching (16–40 hex) is not reproduced. | A client that sends a truncated hash would fail; none surveyed does (U-auth-2). |
-| Access tokens derived from `API_SECRET` + subject `_id`; not stored; change when the secret changes; served by `GET /subjects` | auth-token-002…005, auth-v2-003 | **Change:** random per-device tokens, stored hashed, individually revocable (ADR). Token format `<name>-<16+ hex>` kept so clients that parse or validate it keep working. `GET /subjects` cannot serve a token after creation; **Decide** what it returns (U-auth-3). | Existing tokens only survive migration if import re-derives them (see decisions). |
-| Tokens also get the default roles | auth-token-007, auth-v3-006 | **Keep** the union rule, but defaults in t1scout grant nothing (reads require auth), so in practice a token has exactly its roles. | A token that relied on `readable` defaults loses reads unless its role grants them. Migration must add `readable` to such subjects if the source site was world-readable. |
-| Roles and Shiro permission strings, built-in roles | auth-role-001…002, auth-perm-001…003 | **Keep** the strings and matching semantics (including comma = all, `*` per part) so the v2 admin API and AAPS client control work. | None. |
+| Access tokens derived from `API_SECRET` + subject `_id`; not stored; change when the secret changes; served by `GET /subjects` | auth-token-002…005, auth-v2-003 | **Change:** new tokens are random, stored as keyed hashes, individually revocable (ADR). Token format `<name>-<16+ hex>` kept so clients that parse or validate it keep working. Existing tokens are re-derived at import and kept as legacy (D2). `GET /subjects` serves `accessToken` only for migrated tokens and tokens created through the v2 API (D3). | None on migration; legacy tokens expire after 90 days (D1). |
+| Tokens also get the default roles | auth-token-007, auth-v3-006 | **Change:** t1scout has no default roles; a credential has exactly its roles. Migration adds the source site's default roles to every migrated subject explicitly (D4). | None on migration (D4). |
+| Roles and Shiro permission strings, built-in roles | auth-role-001…002, auth-perm-001…003 | **Keep at the edge only:** the v2 admin API and migration accept and return these strings with their matching semantics (including comma = all, `*` per part), translated to and from t1scout's explicit permission model (#71). | None. |
 | `AUTH_DEFAULT_ROLES=readable` (world-readable) | auth-role-003…005, auth-perm-004 | **Change:** default is `denied`; public read is opt-in (ADR). | xDrip+ followers without a secret, Nightscout web viewers and other anonymous readers get 401 until the user enables public read or gives them a token. |
 | `TREATMENTS_AUTH=off` adds `careportal` | auth-role-004 | **Change:** not supported; anonymous writes are never possible. | None surveyed. |
 | Bad credential → no permissions (not defaults) | auth-perm-004 | **Keep**. | None. |
 | v1: 401 `Invalid/Missing` for both "bad credential" and "not permitted" | auth-v1-005 | **Keep** (clients key on 401). | None. |
 | v1: `Bearer` (case-sensitive) must be a JWT; `?token=` may be token or JWT; empty Bearer = anonymous | auth-v1-002…004 | **Keep**. | None. |
 | v3: Bearer JWT only; empty → 401 `Missing or bad…`; unresolved → 401 `Bad access token…`; missing permission → 403 | auth-v3-002…005 | **Keep** exactly; AAPS depends on the 401 on empty Bearer. | None. |
-| JWT: HS256, `{accessToken}`, 8 h, exchange endpoint unthrottled, JWT re-exchangeable | auth-jwt-001…007 | **Keep** response shape, `exp`/`iat` in seconds and 8 h lifetime. **Change:** signing key generated per installation and stored in the database (not shared per image); exchange endpoint rate-limited; JWTs carry the token's id so revoking a token invalidates its JWTs. | None, as long as a refused exchange answers 401. |
+| JWT: HS256, `{accessToken}`, 8 h, exchange endpoint unthrottled, JWT re-exchangeable | auth-jwt-001…007 | **Keep** response shape, `exp`/`iat` in seconds and 8 h lifetime. **Change:** signing key generated per installation and kept with the other keys outside the database (D2; not shared per image); exchange endpoint rate-limited; JWTs carry the token's id so revoking a token invalidates its JWTs. | None, as long as a refused exchange answers 401. |
 | `API3_SECURITY_ENABLE=false` | auth-v3-009 | **Change:** not supported. | None surveyed. |
 | `verifyauth` reports `*:*:` checks, always 200 | auth-v1-010…013 | **Keep** shape and semantics. | None. |
 | `/debug/check/{permission}` registers arbitrary strings in `seenPermissions` | auth-v1-006, auth-v2-002 | **Keep** the answer; **Change:** do not grow a list from caller input. | None. |
@@ -277,13 +277,49 @@ behaviour for clients; "Change" means a deliberate difference, with the client i
 | No audit trail for auth events | | **Change:** sign-ins, failed auth, token create/revoke, role changes, secret enable/disable/rotate are audited. Reads only if opted in. | None. |
 | People sign in with the API secret (web UI) | auth-ws-005 | **Change:** people use passkeys or GitHub (ADR); the API secret is for devices only. | Web UI is t1scout's own; no client impact. |
 
+## Decisions
+
+Taken with the maintainer on 2026-12-19; recorded in the amendment to [ADR 0003](../adr/0003-auth-and-audit.md).
+Principle: legacy API surfaces may be weaker than t1scout's own standard, but never weaker than Nightscout, and
+legacy credentials are always visible in the UI and easy to replace.
+
+- **D1. Credentials below our standard.** An imported 12–31 character secret, and every other imported credential
+  that doesn't meet t1scout's standard, is accepted as **legacy** so that no device stops working on migration day.
+  Legacy credentials expire **90 days** after migration, with notifications before the deadline; the migration
+  screen says so clearly. Rotation is built in: create a replacement, and the old credential stays valid for a
+  chosen overlap before it expires; "expire now" is available for compromised credentials. New secrets need 32+
+  characters.
+- **D2. Existing access tokens and secret storage.** The import re-derives every existing access token
+  (auth-token-003) from the `API_SECRET` given at start and the subjects' `_id`s, and stores them as legacy (D1).
+  The plain secret is kept in memory only for this and is never logged or stored. The database is the source of
+  truth: `API_SECRET` / `API_SECRET_FILE` only bootstrap it on first start (the file form is recommended; the UI
+  warns while the environment still holds the secret; a later, different value is logged and ignored). Only
+  **keyed hashes** are stored: HMAC-SHA256 with a key kept outside the database, over the SHA-1 and SHA-512
+  digests of the secret and over each legacy token and its SHA-1, so a database copy alone cannot authenticate.
+  Recovery is a one-shot command on the host (`t1scout admin reset-secret`), audited; there is no reset switch in
+  the environment. Failed attempts back off per client IP; an expired credential is answered like an invalid one
+  (401). When the secret is rotated or expires, the UI lists tokens created with it for review.
+- **D3. `accessToken` in `GET /api/v2/authorization/subjects`.** AAPS client control reads new and existing client
+  tokens back from this list (`ClientTokens.kt:122`, `:151`, `:173` in `nightscout/AndroidAPS` @ `9c8787b`). So
+  migrated tokens and tokens created through the v2 API are stored as a keyed hash (for verification) **plus** an
+  AES-256-GCM encrypted copy (key outside the database), and `GET /subjects` returns them to callers with
+  `admin:api:subjects:read`; every such read is audited. Tokens created in the t1scout UI are stored as keyed
+  hashes only, shown once, and returned without `accessToken`. The keys are generated on first start into the data
+  directory (mode 0600) or supplied as Docker secrets; backups must keep them separate from database backups.
+- **D4. Default roles.** Nightscout adds its default roles to every token (`lib/authorization/index.js:261`;
+  shipped default `readable` = `*:*:read`). t1scout has no default roles. Migration adds the source site's
+  default roles (read from `settings.authDefaultRoles` in `status.json`, or asked for when importing a dump)
+  to every migrated subject explicitly, marked "added during migration". For anonymous readers of a public source
+  site, the migration screen offers follower tokens (recommended) or keeping public read on with a permanent
+  warning. The permission model itself is decided in #71.
+
 ## Unknowns
 
 - U-auth-1: `shiro-trie` 0.4.10 has no git tag; the cited head has `package.json` 0.4.10 but may differ from the
   npm tarball. Verify the permission-matching cases (auth-perm-001…003) against the pinned container.
 - U-auth-2: Does any client send a truncated SHA-1 of an access token, or a token with a different name prefix
   (both match in Nightscout, auth-token-005)? Not seen in the surveyed clients.
-- U-auth-3: What `GET /api/v2/authorization/subjects` should return for `accessToken` in t1scout, and whether
+- U-auth-3 (settled by D3): What `GET /api/v2/authorization/subjects` should return for `accessToken` in t1scout, and whether
   AAPS client control reads it there (the AAPS survey lists the call, not the fields it reads).
 - U-auth-4: Behaviour when `secret` or `api-secret` arrives as an array (`?secret[]=…`): `isApiKey` calls
   `toLowerCase` on it (`enclave:51`), which throws inside an `async` function; whether the request hangs or

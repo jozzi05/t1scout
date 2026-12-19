@@ -25,3 +25,21 @@ but it shouldn't be the default for people.
 ## Consequences
 
 Existing clients keep working unchanged, while new setups default to strong auth and a full change history.
+
+## Amendment (2026-12-19): legacy credentials and migration
+
+Decided with the auth spec ([docs/api/auth.md](../api/auth.md#decisions), D1–D4):
+
+- **Principle:** legacy API surfaces may be weaker than t1scout's own standard, but never weaker than Nightscout,
+  and legacy credentials are always visible and easy to replace.
+- Imported credentials below the standard (e.g. a 12–31 character secret, re-derived Nightscout access tokens) are
+  accepted as **legacy** and expire after 90 days, with notifications and built-in rotation (replacement plus a
+  chosen overlap; "expire now" for compromised credentials). New secrets need 32+ characters.
+- Credentials are stored as **keyed hashes** (HMAC with a key outside the database). Exception to "stored hashed":
+  migrated tokens and tokens created through the v2 authorization API also keep an encrypted copy, because AAPS
+  client control reads tokens back from `GET /api/v2/authorization/subjects`. Reads of that copy are admin-only
+  and audited. Tokens created in the t1scout UI are hashed only and shown once.
+- The database is the source of truth for the secret; `API_SECRET` / `API_SECRET_FILE` only bootstrap it. Recovery
+  is a host command, not an environment switch. Keys and the JWT signing key live outside the database.
+- **No default roles.** Migration adds the source site's default roles to migrated subjects explicitly. The
+  permission model is decided in #71.
