@@ -32,9 +32,39 @@ run = [
   "scripts/check-commit-msg.test.sh",
 ]
 
+[tasks."dev:web"]
+description = "Run the web UI dev server (Vite)"
+dir = "web"
+run = ["pnpm install --frozen-lockfile", "pnpm dev"]
+
+[tasks."test:web"]
+description = "Run web tests: lint-rule tests (Node) and component tests (Vitest browser mode, headless Chromium)"
+dir = "web"
+run = [
+  "pnpm install --frozen-lockfile",
+  "pnpm exec playwright install chromium",
+  "node --test eslint.config.test.js",
+  "pnpm exec vitest run",
+]
+
+[tasks."lint:web"]
+description = "Lint the web UI: ESLint (incl. no hard-coded strings), Prettier check, TypeScript type check"
+dir = "web"
+run = [
+  "pnpm install --frozen-lockfile",
+  "pnpm exec eslint --max-warnings 0 .",
+  "pnpm exec prettier --check .",
+  "pnpm exec tsc --noEmit",
+]
+
 [tasks."lint:repo"]
 description = "Lint repo plumbing: GitHub workflows (actionlint) and shell scripts (shellcheck)"
 run = [
   "actionlint",
   "git ls-files -z .githooks scripts | xargs -0 grep -lZ -E '^#!/(usr/bin/env |bin/)(ba)?sh' | xargs -0 -r shellcheck",
 ]
+
+[tasks."audit:web"]
+description = "Audit web dependencies: fail on high or critical advisories"
+dir = "web"
+run = ["pnpm install --frozen-lockfile", "pnpm audit --audit-level high"]

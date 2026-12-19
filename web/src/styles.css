@@ -1,0 +1,21 @@
+@import 'tailwindcss';
+
+/*
+ * Design tokens. Components use these (e.g. `bg-surface`, `text-fg`), never raw colours.
+ * The catalog work extends this set; keep it small until a component needs more.
+ */
+@theme {
+  --color-surface: oklch(0.99 0 0);
+  --color-fg: oklch(0.21 0.02 260);
+  --color-fg-muted: oklch(0.45 0.02 260);
+  --color-accent: oklch(0.5 0.15 250);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-surface: oklch(0.18 0.01 260);
+    --color-fg: oklch(0.96 0 0);
+    --color-fg-muted: oklch(0.75 0.01 260);
+    --color-accent: oklch(0.75 0.12 250);
+  }
+}
