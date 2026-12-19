@@ -61,4 +61,5 @@ Every change ships with tests that prove it, wherever a test makes sense (includ
 
 - `mise run setup`: once per clone or worktree (toolchain + git hooks).
 - `mise run test:tooling`: tests for the git guard hook and commit message checker.
+- `mise run lint:repo`: actionlint for GitHub workflows and shellcheck for shell scripts.
 
