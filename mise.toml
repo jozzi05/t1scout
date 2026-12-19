@@ -5,7 +5,7 @@ node = "26.15.1"
 pnpm = "12.30.1"
 gitleaks = "8.30.1"
 "aqua:EmbarkStudios/cargo-deny" = "0.22.3"
-"aqua:mozilla/sccache" = "0.21.0"
+"aqua:mozilla/sccache" = "0.22.0"
 "aqua:rhysd/actionlint" = "1.7.12"
 "aqua:koalaman/shellcheck" = "0.12.0"
 
@@ -59,6 +59,22 @@ run = [
   "pnpm exec eslint --max-warnings 0 .",
   "pnpm exec prettier --check .",
   "pnpm exec tsc --noEmit",
+]
+
+[tasks."dev:server"]
+description = "Run the Rust server locally"
+run = "cargo run --locked -p t1scout"
+
+[tasks."test:server"]
+description = "Run Rust unit and integration tests"
+run = "cargo test --locked --workspace"
+
+[tasks."lint:server"]
+description = "Check Rust formatting, clippy lints, and cargo-deny policies"
+run = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --locked --workspace --all-targets --all-features -- -D warnings",
+  "cargo deny check",
 ]
 
 [tasks."lint:repo"]

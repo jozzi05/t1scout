@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/t1scout"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "AGPL-3.0-or-later"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "warn"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+allow_attributes_without_reason = "warn"
+unimplemented = "warn"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+overflow-checks = true
+codegen-units = 1

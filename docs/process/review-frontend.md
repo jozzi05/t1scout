@@ -1,0 +1,108 @@
+# Review standard: frontend
+
+Every change under `web/` is reviewed against this document twice: **the plan before work starts** (design review)
+and **the code before merge** (code review). Changes to the standard update this file in the same pull request.
+The stack is decided in [ADR 0004](../adr/0004-frontend-stack.md); the process for UI work is in [ui.md](ui.md).
+
+The UI shows data people act on (glucose, insulin, carbs). A wrong unit, a stale value shown as fresh or an alarm
+colour that can't be read is a safety problem, not a cosmetic one.
+
+## Rules
+
+**Design system first.** Screens are assembled from the component catalog (`web/src/components/`, indexed in its
+`README.md`). Check the catalog before writing UI. A missing component is built as a catalog component, with its
+states, tests and screenshots, in its own pull request before the feature that needs it. Styling elements inside a
+page, or adding a near-duplicate of an existing component, is not accepted.
+
+**Restyle by editing the theme only.** Tailwind's default palette and scales are cleared; components use only the
+tokens our theme defines:
+- colours by role: `primary`, `secondary`, `accent` (each with `on-*`), `surface`, `surface-raised`, `on-surface`,
+  `muted`, `border`, `focus-ring`, `danger`/`warning`/`success`, and glucose `urgent-low`/`low`/`in-range`/`high`/
+  `urgent-high` and `stale`;
+- radius, shadow and text size as a small neutral scale (`rounded-sm|md|lg|full`, `shadow-sm|md|lg`,
+  `text-sm|base|lg|xl…`) whose values live in the theme. Tokens are never named after components: the component
+  (a card, a button) chooses from the scale.
+
+Never palette colours (`bg-blue-500`), arbitrary values (`p-[7px]`, `rounded-[7px]`, `bg-[#fff]`) or inline
+`style`. Lint rejects classes the theme doesn't define.
+
+**Accessible from day one.** t1scout is built for people with disabilities, including low vision, colour blindness
+and screen-reader users. Accessibility is a requirement of every change, not a later pass:
+- Interactive components are built on unstyled, accessible primitives (React Aria Components), which provide
+  keyboard, focus and screen-reader behaviour; we add only token styling. Hand-rolled interactive widgets are not
+  accepted when a primitive exists.
+- Every screen works with a screen reader and with the keyboard alone: semantic HTML first, correct roles and
+  accessible names, headings in order, landmarks, visible focus, live regions for values that update (new readings,
+  alarms), no keyboard traps.
+- Nothing is conveyed by colour alone. Glucose ranges, alarms and states always carry text or an icon with an
+  accessible name as well.
+- The theme supports alternative themes without code changes: all colour comes from role tokens, so themes for
+  colour blindness (deuteranopia, protanopia, tritanopia) and high contrast are a token set. Styles respect
+  `prefers-contrast`, `forced-colors`, `prefers-reduced-motion` and the user's font size (sizes in `rem`, layout
+  usable at 200% zoom and 320 px width).
+- Contrast meets WCAG 2.2 AA in every theme (4.5:1 text, 3:1 large text and UI parts, focus indicators included).
+- Tests prove it: role, accessible name and ARIA state asserted on every element a test uses, keyboard
+  interaction tests, and an automated accessibility check (axe) on every component state and page. Lint includes the
+  JSX accessibility rules.
+
+**UI tests check behaviour, not styling.** Assert what the user gets: rendered content, roles and accessible names,
+keyboard and focus, interactions, states. Never assert class names, computed styles, colours,
+sizes or pixels. Visual regressions are checked separately.
+
+UI tests render in English only and never hard-code user-visible text: expected text comes from the English
+translations by key (the test helper next to `renderWithProviders`), so updating a translation never breaks a test.
+The translation files themselves are checked by unit tests (every `en` key exists in `pl` with the right plural
+forms, no empty values).
+
+Tests find elements by a stable `data-testid` (kebab-case, describing the thing, e.g. `reading-value`, set in the
+component itself), never by CSS selectors, classes, tags or text. On the element found, they assert what assistive
+technology gets: its role, accessible name (from the English translations by key), and ARIA state where relevant.
+
+## Design review (before code)
+
+The plan names the components (existing catalog components it reuses and any new ones), routes, data flow, state,
+dependencies and tests. Check:
+
+1. **Architecture:** fits ADR 0004 and design-system-first; data through the typed API client and TanStack Query, no
+   fetching in effects; state local, derived values computed; typed routes and search params; no new global state
+   library or abstraction without an ADR.
+2. **Styling:** the token rule above; dark mode is a token swap; mobile first.
+3. **Security:** no `dangerouslySetInnerHTML` or unsanitised HTML/Markdown from data (notes and treatments carry user
+   text); tokens and secrets never in `localStorage`, URLs, logs or error reports ([auth.md](../api/auth.md)); no
+   secrets in the bundle or `import.meta.env`; works under a strict Content Security Policy (no inline scripts,
+   no `eval`); external links use `rel="noopener noreferrer"`; few, maintained dependencies.
+4. **Accessibility and medical display** (see "Accessible from day one"): React Aria for interactive behaviour;
+   keyboard use and visible focus;
+   labels and accessible names; WCAG AA contrast in both themes; low and high never signalled by colour alone;
+   units always shown and converted by the shared formatter; stale data visibly marked; locale-aware dates and
+   numbers.
+5. **i18n:** every user-visible string (including `aria-label`, `title`, `alt`, placeholders, errors) exists in `en`
+   and real Polish `pl`, with proper plural forms.
+6. **Tests:** behaviour only (see above): component states, page states (loading, empty, error) against the mocked
+   API client, elements found by test id with their accessibility asserted; screenshots (light/dark,
+   mobile/desktop where relevant) for review;
+   end-to-end only for API + UI paths.
+
+## Code review (before merge)
+
+Run first; any failure blocks:
+
+```bash
+mise run lint:web    # ESLint (strict types, hooks, literal strings, token rules) + tsc
+mise run test:web    # Vitest browser mode; writes screenshots for review (not compared)
+mise run audit:web   # pnpm audit --audit-level high
+```
+
+Then check every point above in the code and look at the screenshots. They are a review aid and are attached to
+failed CI runs; CI does not compare them (pixel comparison is flaky). Clipped or overflowing text is a finding; for
+layouts with long labels, check the Polish text by hand (it is often longer).
+Also: strict TypeScript (no `any`, unexplained `!` or `@ts-ignore`); minimal
+effects with correct dependencies; stable keys; subscriptions and timers cleaned up; lazy loading where the bundle
+grows; lockfile changes match `package.json`; each new dependency justified with its size and maintenance status and at
+its latest stable version (packages, Node, pnpm and tools in `mise.toml`; an older version only with a written reason
+next to it, so updates are never blocked silently).
+
+## Verdict
+
+Findings are `blocker`, `major` or `minor`, each with a location and a concrete fix. A change is accepted only with
+no blockers and no majors.
