@@ -14,15 +14,21 @@ colour that can't be read is a safety problem, not a cosmetic one.
 states, tests and screenshots, in its own pull request before the feature that needs it. Styling elements inside a
 page, or adding a near-duplicate of an existing component, is not accepted.
 
-**Restyle by editing the theme only.** Components use semantic token utilities only:
+**Restyle by editing the theme only.** Tailwind's default palette and scales are cleared; components use only the
+tokens our theme defines:
 - colours by role: `primary`, `secondary`, `accent` (each with `on-*`), `surface`, `surface-raised`, `on-surface`,
   `muted`, `border`, `focus-ring`, `danger`/`warning`/`success`, and glucose `urgent-low`/`low`/`in-range`/`high`/
   `urgent-high` and `stale`;
-- radius, shadow, font and text size through named tokens (`rounded-control`, `rounded-card`, `shadow-card`,
-  `font-body`, `text-reading`, …).
+- radius, shadow and text size as a small neutral scale (`rounded-sm|md|lg|full`, `shadow-sm|md|lg`,
+  `text-sm|base|lg|xl…`) whose values live in the theme. Tokens are never named after components: the component
+  (a card, a button) chooses from the scale.
 
-Never palette colours (`bg-blue-500`), raw radius or shadow utilities (`rounded-lg`, `shadow-md`), arbitrary values
-(`p-[7px]`, `bg-[#fff]`) or inline `style`. Tailwind's defaults are cleared in the theme and lint rejects these.
+Never palette colours (`bg-blue-500`), arbitrary values (`p-[7px]`, `rounded-[7px]`, `bg-[#fff]`) or inline
+`style`. Lint rejects classes the theme doesn't define.
+
+**UI tests check behaviour, not styling.** Assert what the user gets: rendered content, roles and accessible names,
+keyboard and focus, interactions, states, translated text. Never assert class names, computed styles, colours,
+sizes or pixels. Visual regressions are checked separately.
 
 ## Design review (before code)
 
@@ -43,8 +49,9 @@ dependencies and tests. Check:
    numbers.
 5. **i18n:** every user-visible string (including `aria-label`, `title`, `alt`, placeholders, errors) exists in `en`
    and real Polish `pl`, with proper plural forms.
-6. **Tests:** component states, page states (loading, empty, error) against the mocked API client, queries by role
-   and label, screenshots (light/dark, en/pl, mobile/desktop where relevant), end-to-end only for API + UI paths.
+6. **Tests:** behaviour only (see above): component states, page states (loading, empty, error) against the mocked
+   API client, queries by role and label; screenshots (light/dark, en/pl, mobile/desktop where relevant) for review;
+   end-to-end only for API + UI paths.
 
 ## Code review (before merge)
 
