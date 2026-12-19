@@ -5,6 +5,17 @@
 1. Install [mise](https://mise.jdx.dev), then in the repo run `mise run setup`.
    It installs the pinned toolchain and points git at `.githooks/` (secret scan + commit message check).
 2. Docker is needed for integration and compatibility tests.
+3. Web UI (`web/`): `mise run dev:web`, `mise run lint:web`, `mise run test:web`, `mise run audit:web`.
+   The component tests run in headless Chromium, which needs system libraries: install them once with
+   `mise exec -C web -- pnpm exec playwright install-deps chromium` (Debian/Ubuntu; it asks for sudo). Or run
+   the tests in the same pinned Playwright image CI uses, with only Docker installed (Linux, macOS, Windows):
+   ```bash
+   mise run test:web:docker
+   ```
+   Its `node_modules` lives in a Docker volume, separate from your host's. Screenshots of every test land in
+   `web/test-results/` (not committed) for you to look at.
+4. **Before writing UI**, read [web/src/components/README.md](web/src/components/README.md): features only
+   assemble catalog components.
 
 ## Branches
 
@@ -49,7 +60,8 @@ against it before work starts, and the code before merge.
 
 - **No secrets and no real health data in the repository.** Tests use generated data only.
   Never bypass git hooks (`--no-verify`).
-- **UI is built from the component catalog.** Check it first; if a building block is missing, it gets its
-  own issue and PR before any feature uses it. See [docs/process/ui.md](docs/process/ui.md).
+- **UI is built from the component catalog.** Check [web/src/components/README.md](web/src/components/README.md)
+  first; if a building block is missing, it gets its own issue and PR before any feature uses it.
+  See [docs/process/ui.md](docs/process/ui.md).
 - **Every user-visible string is translated** (English and Polish).
 - **API behaviour matches Nightscout** as documented in [docs/api/](docs/api/README.md).
