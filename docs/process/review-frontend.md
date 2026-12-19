@@ -26,6 +26,24 @@ tokens our theme defines:
 Never palette colours (`bg-blue-500`), arbitrary values (`p-[7px]`, `rounded-[7px]`, `bg-[#fff]`) or inline
 `style`. Lint rejects classes the theme doesn't define.
 
+**Accessible from day one.** t1scout is built for people with disabilities, including low vision, colour blindness
+and screen-reader users. Accessibility is a requirement of every change, not a later pass:
+- Interactive components are built on unstyled, accessible primitives (React Aria Components), which provide
+  keyboard, focus and screen-reader behaviour; we add only token styling. Hand-rolled interactive widgets are not
+  accepted when a primitive exists.
+- Every screen works with a screen reader and with the keyboard alone: semantic HTML first, correct roles and
+  accessible names, headings in order, landmarks, visible focus, live regions for values that update (new readings,
+  alarms), no keyboard traps.
+- Nothing is conveyed by colour alone. Glucose ranges, alarms and states always carry text or an icon with an
+  accessible name as well.
+- The theme supports alternative themes without code changes: all colour comes from role tokens, so themes for
+  colour blindness (deuteranopia, protanopia, tritanopia) and high contrast are a token set. Styles respect
+  `prefers-contrast`, `forced-colors`, `prefers-reduced-motion` and the user's font size (sizes in `rem`, layout
+  usable at 200% zoom and 320 px width).
+- Contrast meets WCAG 2.2 AA in every theme (4.5:1 text, 3:1 large text and UI parts, focus indicators included).
+- Tests prove it: queries by role and accessible name, keyboard interaction tests, and an automated accessibility
+  check (axe) on every component state and page. Lint includes the JSX accessibility rules.
+
 **UI tests check behaviour, not styling.** Assert what the user gets: rendered content, roles and accessible names,
 keyboard and focus, interactions, states, translated text. Never assert class names, computed styles, colours,
 sizes or pixels. Visual regressions are checked separately.
@@ -43,7 +61,7 @@ dependencies and tests. Check:
    text); tokens and secrets never in `localStorage`, URLs, logs or error reports ([auth.md](../api/auth.md)); no
    secrets in the bundle or `import.meta.env`; works under a strict Content Security Policy (no inline scripts,
    no `eval`); external links use `rel="noopener noreferrer"`; few, maintained dependencies.
-4. **Accessibility and medical display:** React Aria for interactive behaviour; keyboard use and visible focus;
+4. **Accessibility and medical display** (see "Accessible from day one"): React Aria for interactive behaviour; keyboard use and visible focus;
    labels and accessible names; WCAG AA contrast in both themes; low and high never signalled by colour alone;
    units always shown and converted by the shared formatter; stale data visibly marked; locale-aware dates and
    numbers.
