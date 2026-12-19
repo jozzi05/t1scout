@@ -3,6 +3,7 @@
 | Where | What |
 |---|---|
 | [roadmap.md](roadmap.md) | Phases and milestones |
+| [glossary.md](glossary.md) | Diabetes, Nightscout, API and project terms |
 | [adr/](adr/) | Architecture decision records: why things are the way they are |
 | [api/](api/README.md) | Nightscout API compatibility specification (the benchmark) |
 | [../AGENTS.md](../AGENTS.md) | Instructions for AI agents (any tool; `CLAUDE.md` imports it) |
