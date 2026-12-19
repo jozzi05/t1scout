@@ -41,6 +41,10 @@ what, why, how, how it was tested, screenshots for UI changes, and security/priv
 
 A PR merges into `staging` automatically once CI passes and the review check (`review/claude`) is green.
 
+Changes are reviewed against a written standard: [review-rust.md](docs/process/review-rust.md) for Rust and
+[review-frontend.md](docs/process/review-frontend.md) for the web UI. For anything non-trivial, the plan is reviewed
+against it before work starts, and the code before merge.
+
 ## Non-negotiables
 
 - **No secrets and no real health data in the repository.** Tests use generated data only.

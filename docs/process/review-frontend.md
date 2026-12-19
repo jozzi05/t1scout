@@ -1,0 +1,68 @@
+# Review standard: frontend
+
+Every change under `web/` is reviewed against this document twice: **the plan before work starts** (design review)
+and **the code before merge** (code review). Changes to the standard update this file in the same pull request.
+The stack is decided in [ADR 0004](../adr/0004-frontend-stack.md); the process for UI work is in [ui.md](ui.md).
+
+The UI shows data people act on (glucose, insulin, carbs). A wrong unit, a stale value shown as fresh or an alarm
+colour that can't be read is a safety problem, not a cosmetic one.
+
+## Rules
+
+**Design system first.** Screens are assembled from the component catalog (`web/src/components/`, indexed in its
+`README.md`). Check the catalog before writing UI. A missing component is built as a catalog component, with its
+states, tests and screenshots, in its own pull request before the feature that needs it. Styling elements inside a
+page, or adding a near-duplicate of an existing component, is not accepted.
+
+**Restyle by editing the theme only.** Components use semantic token utilities only:
+- colours by role: `primary`, `secondary`, `accent` (each with `on-*`), `surface`, `surface-raised`, `on-surface`,
+  `muted`, `border`, `focus-ring`, `danger`/`warning`/`success`, and glucose `urgent-low`/`low`/`in-range`/`high`/
+  `urgent-high` and `stale`;
+- radius, shadow, font and text size through named tokens (`rounded-control`, `rounded-card`, `shadow-card`,
+  `font-body`, `text-reading`, …).
+
+Never palette colours (`bg-blue-500`), raw radius or shadow utilities (`rounded-lg`, `shadow-md`), arbitrary values
+(`p-[7px]`, `bg-[#fff]`) or inline `style`. Tailwind's defaults are cleared in the theme and lint rejects these.
+
+## Design review (before code)
+
+The plan names the components (existing catalog components it reuses and any new ones), routes, data flow, state,
+dependencies and tests. Check:
+
+1. **Architecture:** fits ADR 0004 and design-system-first; data through the typed API client and TanStack Query, no
+   fetching in effects; state local, derived values computed; typed routes and search params; no new global state
+   library or abstraction without an ADR.
+2. **Styling:** the token rule above; dark mode is a token swap; mobile first.
+3. **Security:** no `dangerouslySetInnerHTML` or unsanitised HTML/Markdown from data (notes and treatments carry user
+   text); tokens and secrets never in `localStorage`, URLs, logs or error reports ([auth.md](../api/auth.md)); no
+   secrets in the bundle or `import.meta.env`; works under a strict Content Security Policy (no inline scripts,
+   no `eval`); external links use `rel="noopener noreferrer"`; few, maintained dependencies.
+4. **Accessibility and medical display:** React Aria for interactive behaviour; keyboard use and visible focus;
+   labels and accessible names; WCAG AA contrast in both themes; low and high never signalled by colour alone;
+   units always shown and converted by the shared formatter; stale data visibly marked; locale-aware dates and
+   numbers.
+5. **i18n:** every user-visible string (including `aria-label`, `title`, `alt`, placeholders, errors) exists in `en`
+   and real Polish `pl`, with proper plural forms.
+6. **Tests:** component states, page states (loading, empty, error) against the mocked API client, queries by role
+   and label, screenshots (light/dark, en/pl, mobile/desktop where relevant), end-to-end only for API + UI paths.
+
+## Code review (before merge)
+
+Run first; any failure blocks:
+
+```bash
+mise run lint:web    # ESLint (strict types, hooks, literal strings, token rules) + tsc
+mise run test:web    # Vitest browser mode; writes screenshots for review (not compared)
+mise run audit:web   # pnpm audit --audit-level high
+```
+
+Then check every point above in the code and look at the screenshots. They are a review aid and are attached to
+failed CI runs; CI does not compare them (pixel comparison is flaky). Clipped or overflowing text, especially the
+longer Polish strings, is a finding. Also: strict TypeScript (no `any`, unexplained `!` or `@ts-ignore`); minimal
+effects with correct dependencies; stable keys; subscriptions and timers cleaned up; lazy loading where the bundle
+grows; lockfile changes match `package.json`; each new dependency justified with its size and maintenance status.
+
+## Verdict
+
+Findings are `blocker`, `major` or `minor`, each with a location and a concrete fix. A change is accepted only with
+no blockers and no majors.

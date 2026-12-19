@@ -10,5 +10,7 @@
 | [process/agent-workflow.md](process/agent-workflow.md) | How changes flow from issue to release; worktrees; safety nets |
 | [process/tickets.md](process/tickets.md) | Issue size, labels, milestones |
 | [process/ui.md](process/ui.md) | Component catalog, UI testing, i18n |
+| [process/review-rust.md](process/review-rust.md) | Review standard for Rust changes: plan and code |
+| [process/review-frontend.md](process/review-frontend.md) | Review standard for frontend changes: design system, tokens, plan and code |
 
 New decisions get an ADR: copy the format of an existing one and use the next number.

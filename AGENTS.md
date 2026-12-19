@@ -18,8 +18,8 @@ and the ADRs in [docs/adr/](docs/adr/).
    If you believe it's a false positive, stop and report it. Don't work around it.
 3. **Never push to `main` or `staging`.** Work on a feature branch in a worktree; open a PR into `staging`.
 4. **Don't read credentials**: `~/.ssh`, `~/.config/gh`, `.env*`, `*.pem`. You never need them.
-5. **Don't edit `.github/workflows/`.** The bot token can't push workflow changes. If CI needs changing,
-   write the change in the PR description (or a patch under `docs/process/pending-ci/`) for the maintainer.
+5. **CI changes keep the hardening.** Workflows trigger on `pull_request` and `push` only (never
+   `pull_request_target`), use read-only permissions and `persist-credentials: false`, and pin actions by SHA.
 6. **One issue → one branch → one small PR.** If it grows, stop and propose a split.
 
 ## Workflow
@@ -34,6 +34,9 @@ and the ADRs in [docs/adr/](docs/adr/).
 - PR body: fill **every** section of `.github/pull_request_template.md`. It becomes the squash
   commit body on `staging`, so it's the permanent history.
 - Use `gh` for issues and PRs (`gh issue view 12`, `gh pr create --base staging`).
+- Review standards: Rust changes follow [docs/process/review-rust.md](docs/process/review-rust.md), `web/` changes
+  follow [docs/process/review-frontend.md](docs/process/review-frontend.md). Write the plan first and check it against
+  the standard's design section; check the code against its code section before opening the PR.
 
 ## Code rules
 
