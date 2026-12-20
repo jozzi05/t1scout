@@ -3,8 +3,16 @@
     "name": "t1scout",
     "tagline": "Your glucose data, on your own server."
   },
+  "button": {
+    "pending": "Please wait"
+  },
   "catalog": {
     "title": "Component catalog",
-    "empty": "No components in the catalog yet."
+    "empty": "No components in the catalog yet.",
+    "sample": {
+      "save": "Save",
+      "delete": "Delete",
+      "close": "Close"
+    }
   }
 }

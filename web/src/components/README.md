@@ -5,9 +5,13 @@ you need is missing, build it here first, in its own issue and PR ([docs/process
 
 ## Components
 
-| Component  | What it is for | Built on |
-| ---------- | -------------- | -------- |
-| _none yet_ |                |          |
+| Component | What it is for                                                                 | Built on                           |
+| --------- | ------------------------------------------------------------------------------ | ---------------------------------- |
+| `Button`  | Primary, secondary, quiet and danger actions, with pending and disabled states | React Aria `Button`, `ProgressBar` |
+
+Usage notes:
+
+- `Button`: one `primary` per view; `danger` labels name the action (e.g. "Delete reading", never colour alone); icon-only buttons need `aria-label`; pass a specific `data-testid` when a screen has several buttons. `isPending` does not block form submission: the form must ignore submits while a save is pending (a single-field form still submits on Enter).
 
 Each component lives in `src/components/<Name>/`:
 

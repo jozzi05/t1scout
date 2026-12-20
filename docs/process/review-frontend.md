@@ -81,7 +81,11 @@ spec, it goes through the object:
   root element, so the same object works wherever the component appears.
 - Every object has `static find(container: Container = page)` that looks up its root via
   `container.getByTestId(...)`; pass the container (e.g. the render result's `locator` or a parent locator)
-  when more than one instance may be rendered.
+  when more than one instance may be rendered. Components used several times per screen accept options,
+  `static find(container: Container = page, { testId = '...', ... })`, so callers can target a specific instance.
+- To prove a disabled or pending control fires no action on click, Playwright's actionability check would time
+  out on a normal click; expose a dedicated forced-press helper (e.g. `pressIgnoringState()` calling
+  `click({ force: true })`) on the component object instead of calling `{ force: true }` inline in specs.
 - Specs read as steps and pass variable text into the object's `expect*` methods (taken from `en('key')`).
   In object-based specs, inline `expect`/`expect.element` on an object's locators or return values is a finding.
   (The simple-spec exception above still allows inline expects on direct `getByTestId` lookups.)
