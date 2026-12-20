@@ -26,11 +26,13 @@ run = [
 ]
 
 [tasks."test:tooling"]
-description = "Tests for repo tooling: git guard hook, commit message checker, and docker volume helper"
+description = "Tests for repo tooling: git guard hook, commit message checker, dockerignore, Dockerfile versions, and docker volume helper"
 run = [
   "node --test '.claude/hooks/*.test.mjs'",
   "scripts/check-commit-msg.test.sh",
   "scripts/test-web-docker.test.sh",
+  "scripts/check-dockerignore.test.sh",
+  "scripts/check-dockerfile-versions.sh",
 ]
 
 [tasks."dev:web"]
@@ -131,3 +133,7 @@ run = [
   "pnpm exec playwright install chromium",
   "node --test 'e2e/*.test.js'",
 ]
+
+[tasks."test:docker"]
+description = "Build and smoke-test the Docker image and compose.yaml (needs Docker)"
+run = "scripts/docker-smoke.sh"

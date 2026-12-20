@@ -1,0 +1,14 @@
+# Re-exclusion placed before a `!` re-include rule
+*
+!Cargo.toml
+**/.env*
+!web/
+
+.git
+**/target
+web/node_modules
+**/*.pem
+**/*.key
+**/*.sqlite*
+**/*.db
+**/*.db-*

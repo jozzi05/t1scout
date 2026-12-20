@@ -1,0 +1,14 @@
+# Missing **/*.sqlite* exclusion
+*
+!Cargo.toml
+!crates/
+!web/
+
+.git
+**/target
+web/node_modules
+**/.env*
+**/*.pem
+**/*.key
+**/*.db
+**/*.db-*

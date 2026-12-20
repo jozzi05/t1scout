@@ -1,0 +1,28 @@
+# Allowlist: ignore everything by default so secrets, keys, local databases,
+# and build artifacts never enter the Docker build context.
+*
+
+# Re-include only what the Dockerfile stages need.
+!Cargo.toml
+!Cargo.lock
+!crates/
+!web/
+
+# Re-exclude VCS metadata, build outputs, dependencies, test artifacts, secrets,
+# and local SQLite databases that may exist inside the re-included directories
+# (must stay after the last `!` rule).
+.git
+**/target
+web/node_modules
+web/dist
+web/test-results
+web/playwright-report
+web/coverage
+web/.vitest
+web/**/__screenshots__
+**/.env*
+**/*.pem
+**/*.key
+**/*.sqlite*
+**/*.db
+**/*.db-*

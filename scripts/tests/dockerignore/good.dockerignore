@@ -1,0 +1,18 @@
+# Valid allowlist .dockerignore
+*
+
+!Cargo.toml
+!Cargo.lock
+!crates/
+!web/
+
+.git
+**/target
+web/node_modules
+web/dist
+**/.env*
+**/*.pem
+**/*.key
+**/*.sqlite*
+**/*.db
+**/*.db-*

@@ -1,4 +1,5 @@
 pub mod config;
+pub mod healthcheck;
 pub mod ui;
 
 use std::future::Future;
