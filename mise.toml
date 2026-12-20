@@ -21,15 +21,15 @@ experimental = true
 description = "One-time setup after clone: tools + git hooks"
 run = [
   "mise install",
+  "pnpm install --frozen-lockfile",
   "git config core.hooksPath .githooks",
-  "echo 'git hooks installed (.githooks): secret scan + conventional commits'",
+  "echo 'git hooks installed (.githooks): secret scan + commitlint'",
 ]
 
 [tasks."test:tooling"]
-description = "Tests for repo tooling: git guard hook, commit message checker, and docker volume helper"
+description = "Tests for repo tooling: git guard hook, commitlint config, and docker volume helper"
 run = [
-  "node --test '.claude/hooks/*.test.mjs'",
-  "scripts/check-commit-msg.test.sh",
+  "node --test '.claude/hooks/*.test.mjs' scripts/commitlint-config.test.mjs",
   "scripts/test-web-docker.test.sh",
 ]
 

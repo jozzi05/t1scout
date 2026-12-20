@@ -30,7 +30,7 @@ and the ADRs in [docs/adr/](docs/adr/).
   ```
   Never let a tool create worktrees inside the project folder.
 - Branch names: `<type>/<issue>-<slug>`. Commits and **PR titles**: Conventional Commits
-  (`feat(api): …`, `fix(ui): …`); checked by `scripts/check-commit-msg.sh`.
+  (`feat(api): …`, `fix(ui): …`); checked by commitlint using `commitlint.config.mjs`.
 - PR body: fill **every** section of `.github/pull_request_template.md`. It becomes the squash
   commit body on `staging`, so it's the permanent history.
 - Use `gh` for issues and PRs (`gh issue view 12`, `gh pr create --base staging`).
@@ -69,7 +69,7 @@ Every change ships with tests that prove it, wherever a test makes sense (includ
 ## Commands
 
 - `mise run setup`: once per clone or worktree (toolchain + git hooks).
-- `mise run test:tooling`: tests for the git guard hook and commit message checker.
+- `mise run test:tooling`: tests for the git guard hook, commitlint config and Docker volume helper.
 - `mise run lint:repo`: actionlint for GitHub workflows and shellcheck for shell scripts.
 - `mise run lint:web`, `mise run test:web` (or `mise run test:web:docker`), `mise run audit:web`: the web UI.
 - `mise run build`: release binary with the UI embedded; then `mise run test:server:embedded` and
