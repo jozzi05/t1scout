@@ -31,7 +31,7 @@ When the pin moves, every citation must be re-checked.
 
 Not covered here: `/api/v1/verifyauth`, `/activity`, `/notifications`, `/adminnotifies`, `/experiments`,
 `/alexa`, `/googlehome` (scope decided by the client survey), and authentication itself, which is specified in
-[auth.md](auth.md) (issue #16). Each endpoint lists only the permission string it checks.
+[auth.md](auth.md) (issue #51). Each endpoint lists only the permission string it checks.
 
 ### Compatibility case IDs
 
