@@ -67,7 +67,9 @@ export function CatalogPage({ entries = discoveredEntries }: CatalogPageProps) {
                         >
                           {state.id}
                         </h3>
-                        <div>{state.render()}</div>
+                        <div data-testid={`catalog-state-content-${entrySlug}-${state.id}`}>
+                          {state.render()}
+                        </div>
                       </section>
                     );
                   })}

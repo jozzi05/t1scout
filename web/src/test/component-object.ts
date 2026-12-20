@@ -3,6 +3,9 @@ import type { Locator } from 'vitest/browser';
 
 type Role = Parameters<ReturnType<typeof expect.element>['toHaveRole']>[0];
 
+/** Where a `find()` looks: the vitest `page`, a render result's `locator`, or any parent `Locator`. */
+export type Container = Pick<Locator, 'getByTestId'>;
+
 /**
  * Base class for component and page objects (`<Name>.po.ts`). Scopes all queries to `root` so the
  * same object works wherever the component appears.
