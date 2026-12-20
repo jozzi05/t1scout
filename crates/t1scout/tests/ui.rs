@@ -1,0 +1,298 @@
+//! The UI router against a small fixture embed (tests/fixtures/ui), composed with the server's routes the
+//! same way the release binary composes it with the real web build.
+#![allow(
+    clippy::expect_used,
+    reason = "helpers outside #[test] fns; a failed expectation fails the test"
+)]
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::response::Response;
+use http_body_util::BodyExt;
+use rust_embed::RustEmbed;
+use tower::ServiceExt;
+
+#[derive(RustEmbed)]
+#[folder = "tests/fixtures/ui"]
+struct Fixture;
+
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; \
+font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; \
+frame-ancestors 'none'";
+
+fn app() -> Router {
+    t1scout::router_with_ui(t1scout::ui::router::<Fixture>())
+}
+
+async fn send(method: Method, uri: &str, headers: &[(header::HeaderName, &str)]) -> Response {
+    let mut request = Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        request = request.header(name, *value);
+    }
+    app()
+        .oneshot(request.body(Body::empty()).expect("request should build"))
+        .await
+        .expect("router should respond")
+}
+
+async fn get(uri: &str) -> Response {
+    send(Method::GET, uri, &[]).await
+}
+
+fn header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+async fn body(response: Response) -> Vec<u8> {
+    response
+        .into_body()
+        .collect()
+        .await
+        .expect("body should read")
+        .to_bytes()
+        .to_vec()
+}
+
+fn fixture(name: &str) -> Vec<u8> {
+    Fixture::get(name).expect("fixture file").data.into_owned()
+}
+
+fn assert_security_headers(headers: &HeaderMap) {
+    assert_eq!(header(headers, header::CONTENT_SECURITY_POLICY), Some(CSP));
+    assert_eq!(
+        header(headers, header::X_CONTENT_TYPE_OPTIONS),
+        Some("nosniff")
+    );
+    assert_eq!(
+        header(headers, header::REFERRER_POLICY),
+        Some("no-referrer")
+    );
+    assert_eq!(header(headers, header::X_FRAME_OPTIONS), Some("DENY"));
+}
+
+#[tokio::test]
+async fn root_serves_index_html_without_caching() {
+    let response = get("/").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers().clone();
+    assert_eq!(
+        header(&headers, header::CONTENT_TYPE),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(header(&headers, header::CACHE_CONTROL), Some("no-cache"));
+    assert!(header(&headers, header::ETAG).is_some());
+    assert_security_headers(&headers);
+    assert_eq!(body(response).await, fixture("index.html"));
+}
+
+#[tokio::test]
+async fn hashed_assets_are_cached_for_a_year() {
+    for (path, content_type) in [
+        ("/assets/app-abc123.js", "text/javascript; charset=utf-8"),
+        ("/assets/app-abc123.css", "text/css; charset=utf-8"),
+    ] {
+        let response = get(path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let headers = response.headers().clone();
+        assert_eq!(
+            header(&headers, header::CONTENT_TYPE),
+            Some(content_type),
+            "{path}"
+        );
+        assert_eq!(
+            header(&headers, header::CACHE_CONTROL),
+            Some("public, max-age=31536000, immutable"),
+            "{path}"
+        );
+        assert_security_headers(&headers);
+        let name = path.trim_start_matches('/');
+        assert_eq!(body(response).await, fixture(name), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn unhashed_files_revalidate() {
+    let response = get("/favicon.svg").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header(response.headers(), header::CONTENT_TYPE),
+        Some("image/svg+xml")
+    );
+    assert_eq!(
+        header(response.headers(), header::CACHE_CONTROL),
+        Some("no-cache")
+    );
+}
+
+#[tokio::test]
+async fn client_routes_fall_back_to_index_html() {
+    for path in ["/settings/x", "/settings/profile/", "/apiary"] {
+        let response = get(path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            header(response.headers(), header::CONTENT_TYPE),
+            Some("text/html; charset=utf-8"),
+            "{path}"
+        );
+        assert_eq!(
+            header(response.headers(), header::CACHE_CONTROL),
+            Some("no-cache"),
+            "{path}"
+        );
+        assert_security_headers(response.headers());
+        assert_eq!(body(response).await, fixture("index.html"), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn api_404s_are_not_swallowed_by_the_ui() {
+    for method in [Method::GET, Method::POST] {
+        for path in [
+            "/api",
+            "/api/",
+            "/api/v1/nope",
+            "/api/v3/nope",
+            "/api/v1/entries.json",
+            "//api/v1/entries",
+            "/API/v1/entries",
+        ] {
+            let response = send(method.clone(), path, &[]).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
+            let content_type = header(response.headers(), header::CONTENT_TYPE).map(str::to_owned);
+            assert!(
+                !content_type.is_some_and(|t| t.contains("html")),
+                "{method} {path}"
+            );
+            assert!(body(response).await.is_empty(), "{method} {path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn reserved_prefixes_and_missing_files_are_404_and_not_stored() {
+    for path in [
+        "/pebble",
+        "/socket.io/x",
+        "/healthz/x",
+        "/missing.js",
+        "/assets/missing-abc123.js",
+        "/assets/",
+        "/assets/foo",
+        "/Pebble",
+        "/settings//x",
+        "/../index.html",
+        "/%2e%2e/index.html",
+    ] {
+        let response = get(path).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            header(response.headers(), header::CACHE_CONTROL),
+            Some("no-store"),
+            "{path}"
+        );
+        assert_security_headers(response.headers());
+        assert!(body(response).await.is_empty(), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn head_has_headers_and_an_empty_body() {
+    let response = send(Method::HEAD, "/assets/app-abc123.js", &[]).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let length = fixture("assets/app-abc123.js").len().to_string();
+    assert_eq!(
+        header(response.headers(), header::CONTENT_LENGTH),
+        Some(length.as_str())
+    );
+    assert_eq!(
+        header(response.headers(), header::CACHE_CONTROL),
+        Some("public, max-age=31536000, immutable")
+    );
+    assert_security_headers(response.headers());
+    assert!(body(response).await.is_empty());
+}
+
+#[tokio::test]
+async fn other_methods_are_405() {
+    for method in [Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS] {
+        for path in ["/", "/settings/x"] {
+            let response = send(method.clone(), path, &[]).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::METHOD_NOT_ALLOWED,
+                "{method} {path}"
+            );
+            assert_eq!(header(response.headers(), header::ALLOW), Some("GET, HEAD"));
+            assert_eq!(
+                header(response.headers(), header::CACHE_CONTROL),
+                Some("no-store")
+            );
+            assert!(header(response.headers(), header::ETAG).is_none());
+            assert_security_headers(response.headers());
+        }
+    }
+}
+
+#[tokio::test]
+async fn matching_etag_is_304() {
+    let first = get("/assets/app-abc123.js").await;
+    let etag = header(first.headers(), header::ETAG)
+        .expect("etag")
+        .to_owned();
+    assert!(
+        etag.starts_with('"') && etag.ends_with('"') && etag.len() == 66,
+        "{etag}"
+    );
+
+    let weak = format!("W/{etag}");
+    let list = format!("\"other\", {etag}");
+    for value in [etag.as_str(), weak.as_str(), list.as_str(), "*"] {
+        let response = send(
+            Method::GET,
+            "/assets/app-abc123.js",
+            &[(header::IF_NONE_MATCH, value)],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{value}");
+        assert_eq!(
+            header(response.headers(), header::ETAG),
+            Some(etag.as_str())
+        );
+        assert_eq!(
+            header(response.headers(), header::CACHE_CONTROL),
+            Some("public, max-age=31536000, immutable")
+        );
+        assert_security_headers(response.headers());
+        assert!(body(response).await.is_empty());
+    }
+
+    let stale = send(
+        Method::GET,
+        "/assets/app-abc123.js",
+        &[(header::IF_NONE_MATCH, "\"other\"")],
+    )
+    .await;
+    assert_eq!(stale.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn never_304_for_404_or_405() {
+    let missing = send(Method::GET, "/missing.js", &[(header::IF_NONE_MATCH, "*")]).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let post = send(Method::POST, "/", &[(header::IF_NONE_MATCH, "*")]).await;
+    assert_eq!(post.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+#[tokio::test]
+async fn healthz_is_unaffected_by_the_ui() {
+    let response = get("/healthz").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header(response.headers(), header::CONTENT_TYPE),
+        Some("application/json")
+    );
+    assert!(header(response.headers(), header::CONTENT_SECURITY_POLICY).is_none());
+    let json: serde_json::Value = serde_json::from_slice(&body(response).await).expect("JSON body");
+    assert_eq!(json, serde_json::json!({ "status": "ok" }));
+}
