@@ -13,8 +13,10 @@ Each component lives in `src/components/<Name>/`:
 
 - `<Name>.tsx`: the component. Interactive behaviour from React Aria Components; styling with theme tokens
   only; a `data-testid` on each part a test needs; every visible string through `t()`.
-- `<Name>.test.tsx`: behaviour and accessibility of every state (found by test id; role, accessible name and
-  state asserted on it; `expectNoAxeViolations()`; `screenshot()`).
+- `<Name>.po.ts`: its component object, extending `ComponentObject` (`src/test/component-object.ts`). Scopes
+  `data-testid` lookups to the component root and exposes actions, perceivable values and `expectAccessible()`.
+- `<Name>.test.tsx`: behaviour and accessibility of every state, tested through `<Name>.po.ts`
+  (`expectAccessible()`, `expectNoAxeViolations()`, `screenshot()`).
 - `<Name>.catalog.tsx`: its entry on the dev-only catalog page, showing every state and variant.
 
 ## Theme tokens

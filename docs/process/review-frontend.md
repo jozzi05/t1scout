@@ -68,11 +68,13 @@ Tests find elements by a stable `data-testid` (kebab-case, describing the thing,
 component itself), never by CSS selectors, classes, tags or text. On the element found, they assert what assistive
 technology gets: its role, accessible name (from the English translations by key), and ARIA state where relevant.
 
-**Specs use page objects, composed like the UI.** A spec never touches test ids or the DOM directly:
-- Every catalog component ships a **component object** next to it (`web/src/components/<Name>/<Name>.po.ts`). It
-  knows the component's test ids, exposes what a user can do with it (`press()`, `fill(value)`, `select(option)`)
-  and what they can perceive (`value()`, `isDisabled()`, `expectAccessible()` for role, name and ARIA state). It is
-  scoped to a root element, so the same object works wherever the component appears.
+**Specs use page objects, composed like the UI.** A spec never touches test ids or the DOM directly (lint bans
+`getByTestId` in `src/**/*.test.{ts,tsx}` outside `src/test/**`):
+- Every catalog component ships a **component object** next to it (`web/src/components/<Name>/<Name>.po.ts`)
+  extending `ComponentObject` (`web/src/test/component-object.ts`). It knows the component's test ids, exposes
+  what a user can do with it (`press()`, `fill(value)`, `select(option)`) and what they can perceive
+  (`value()`, `isDisabled()`, `expectAccessible()` for role, name and ARIA state). It is scoped to a root
+  element, so the same object works wherever the component appears.
 - A **page object** (`<Page>.po.ts` next to the page) is built from component objects and smaller page objects
   (`dashboardPage.header.menuButton.press()`), adding only what is specific to that page.
 - A new component or page comes with its object in the same pull request; an existing object is extended rather
