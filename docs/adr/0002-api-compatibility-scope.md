@@ -22,17 +22,23 @@ v3 authentication itself obtains its JWT from a v2 endpoint.
 
 Clients keep working, while the code we carry stays as small as real usage allows.
 
-## Amendment (2026-12-20): keep `/pebble` and `/api/v2/properties`
+## Amendment (2026-12-20): legacy endpoints are deprecated and off by default
 
 The client survey of watch faces and complications (issue #67, [docs/api/clients/](../api/clients/README.md))
-found current users of `/pebble`, which this ADR named as an example of an endpoint to drop:
+found current users of `/pebble`, which this ADR named as an example of an endpoint to drop. Maintainer decision
+on PR #92: **security comes first; full compatibility never justifies a security hole.**
 
-- **`GET /pebble` is kept.** It is the main read of GlucoDataHandler (Wear OS complications) and of the Glance
-  Fitbit face, and the only read of the cgm-pebble face; urchin uses it optionally. t1scout implements the fields
-  these clients read (see the survey's recommendation), not the raw-BG and bolus-wizard extras.
-- **`GET /api/v2/properties` is kept**, with a subset of keys. Nightguard, Glance and nsfitbit read it, all as
-  optional data with every key checked, so missing keys only hide a field. This already follows from "v1 and v2
-  only where real clients use them"; it is listed here so the scope is explicit.
+- **An integration that doesn't follow good practice is dropped**, even if a current client uses it. t1scout does
+  not add an insecure path (for example an anonymous read on a site without public read) just to serve a client.
+- **Every endpoint kept only for older clients is deprecated from day one.** It is behind a feature flag that is
+  **off by default**. The settings UI names each flag, says which clients need it and what it exposes, and points
+  to the endpoint to use instead.
+- **`GET /pebble`** is such a legacy endpoint: GlucoDataHandler (Wear OS complications) and the Glance Fitbit face
+  read it, cgm-pebble only reads it, urchin uses it optionally. When enabled, t1scout implements the fields these
+  clients read (see the survey's recommendation), not the raw-BG and bolus-wizard extras, and still requires a
+  credential unless the site has public read.
+- **`GET /api/v2/properties`** is a legacy endpoint too, with a subset of keys. Nightguard, Glance and nsfitbit read
+  it, all as optional data with every key checked, so missing keys (or a disabled flag) only hide a field.
 
-The rule "old endpoints with no known current users are dropped" is unchanged. `/pebble` no longer serves as its
-example.
+The rule "old endpoints with no known current users are dropped" is unchanged; `/pebble` no longer serves as its
+example. The feature flags and their settings UI are tracked in their own issue.

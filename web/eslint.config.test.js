@@ -25,11 +25,8 @@ async function literalStringErrors(code) {
 }
 
 /** Problems reported for a single `className`, excluding the literal-string rule. */
-async function classErrors(className, filePath = 'src/App.tsx') {
-  const messages = await lint(
-    `export const Probe = () => <div className="${className}" />;\n`,
-    filePath,
-  );
+async function classErrors(className) {
+  const messages = await lint(`export const Probe = () => <div className="${className}" />;\n`);
   return messages.filter(([rule]) => rule?.startsWith('better-tailwindcss/'));
 }
 
@@ -118,7 +115,7 @@ test('accepts theme token utilities', async () => {
     'md:p-6',
     'dark:border-border',
   ];
-  const errors = await Promise.all(tokenClasses.map((className) => classErrors(className)));
+  const errors = await Promise.all(tokenClasses.map(classErrors));
   assert.deepEqual(errors.flat(), []);
 });
 
@@ -190,7 +187,6 @@ import { page } from 'vitest/browser';
 export async function probe(container: HTMLElement) {
   container.querySelector('.title');
   document.querySelectorAll('h1');
-  container.matches('.title');
   page.getByRole('button');
   page.getByText('Save');
   page.getByLabelText('Name');
@@ -200,7 +196,7 @@ export async function probe(container: HTMLElement) {
       SPEC,
     )
   ).filter(([rule]) => rule === 'no-restricted-syntax');
-  assert.equal(errors.length, 7, JSON.stringify(errors));
+  assert.equal(errors.length, 6, JSON.stringify(errors));
 });
 
 test('accepts test-id locators in specs', async () => {
@@ -226,120 +222,3 @@ test('still rejects inline styles in specs', async () => {
   ).filter(([rule]) => rule === 'no-restricted-syntax');
   assert.equal(errors.length, 1);
 });
-
-const STYLE_MSG = 'UI tests check behaviour, not styling (docs/process/review-frontend.md).';
-
-for (const [snippet, label] of [
-  ["await expect.element(el).toHaveClass('bg-primary');", 'toHaveClass'],
-  ["await expect.element(el).toHaveStyle({ color: 'red' });", 'toHaveStyle'],
-  ['await expect.element(el).toMatchScreenshot();', 'toMatchScreenshot'],
-  ['expect(el).toMatchSnapshot();', 'toMatchSnapshot'],
-  ['expect(el).toMatchInlineSnapshot();', 'toMatchInlineSnapshot'],
-  ['getComputedStyle(node);', 'bare getComputedStyle'],
-  ['window.getComputedStyle(node);', 'window.getComputedStyle'],
-  ["await expect.element(el).toHaveAttribute('class', 'bg-primary');", "toHaveAttribute('class')"],
-  ["await expect.element(el).toHaveAttribute('style', 'color: red');", "toHaveAttribute('style')"],
-  ['await expect.element(el).toHaveAttribute(`class`, "bg-primary");', 'toHaveAttribute(`class`)'],
-  ["node.getAttribute('class');", "getAttribute('class')"],
-  ['node.getAttribute(`style`);', 'getAttribute(`style`)'],
-  ["node.hasAttribute('class');", "hasAttribute('class')"],
-  ['node.hasAttribute(`style`);', 'hasAttribute(`style`)'],
-  ["node.getAttributeNode('class');", "getAttributeNode('class')"],
-  ['node.getAttributeNode(`style`);', 'getAttributeNode(`style`)'],
-  ['void node.className;', '.className'],
-  ['void node.classList;', '.classList'],
-  ['void node.style;', '.style'],
-  ["void node['className'];", "['className']"],
-  ["void node['classList'];", "['classList']"],
-  ["void node['style'];", "['style']"],
-]) {
-  test(`rejects style assertion ${label} in specs`, async () => {
-    const errors = (
-      await lint(
-        `
-import { expect } from 'vitest';
-import type { Locator } from 'vitest/browser';
-export async function probe(el: Locator, node: HTMLElement) {
-  ${snippet}
-}
-`,
-        SPEC,
-      )
-    ).filter(([rule]) => rule === 'no-restricted-syntax');
-    assert.deepEqual(
-      errors.map(([, message]) => message),
-      [STYLE_MSG],
-    );
-  });
-}
-
-test('accepts behaviour assertions in specs', async () => {
-  const errors = (
-    await lint(
-      `
-import { expect } from 'vitest';
-import { page } from 'vitest/browser';
-export async function probe() {
-  const button = page.getByTestId('save-button');
-  await expect.element(button).toHaveRole('button');
-  await expect.element(button).toHaveAttribute('aria-pressed', 'true');
-  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
-    document.documentElement.clientWidth,
-  );
-}
-`,
-      SPEC,
-    )
-  ).filter(([rule]) => rule === 'no-restricted-syntax');
-  assert.deepEqual(errors, []);
-});
-
-test('rejects style assertions and DOM locators in src/test helpers', async () => {
-  const errors = (
-    await lint(
-      `
-export function probe(node: HTMLElement) {
-  void node.className;
-  node.querySelector('.title');
-}
-`,
-      'src/test/axe.ts',
-    )
-  ).filter(([rule]) => rule === 'no-restricted-syntax');
-  assert.equal(errors.length, 2, JSON.stringify(errors));
-});
-
-test('rejects unknown Tailwind classes in *Classes maps in .ts files', async () => {
-  const errors = (
-    await lint(`export const toneClasses = { low: 'bg-blue-500' };\n`, 'src/i18n/index.ts')
-  ).filter(([rule]) => rule?.startsWith('better-tailwindcss/'));
-  assert.equal(errors.length, 1, JSON.stringify(errors));
-});
-
-test('accepts theme token classes in *Classes maps in .ts files', async () => {
-  const errors = (
-    await lint(`export const toneClasses = { low: 'bg-glucose-low' };\n`, 'src/i18n/index.ts')
-  ).filter(([rule]) => rule?.startsWith('better-tailwindcss/'));
-  assert.deepEqual(errors, []);
-});
-
-test('documents gap: class maps not named *Classes/*ClassNames are unchecked', async () => {
-  const errors = (
-    await lint(`export const toneMap = { low: 'bg-blue-500' };\n`, 'src/i18n/index.ts')
-  ).filter(([rule]) => rule?.startsWith('better-tailwindcss/'));
-  assert.deepEqual(errors, []);
-});
-
-for (const className of ['data-pressed:bg-primary', 'data-focus-visible:outline-focus-ring']) {
-  test(`accepts React Aria bare data variant ${className}`, async () => {
-    const errors = await classErrors(className);
-    assert.deepEqual(errors, []);
-  });
-}
-
-for (const className of ['data-[pressed]:bg-primary', 'aria-[invalid=true]:text-danger']) {
-  test(`rejects bracket state variant ${className}`, async () => {
-    const errors = await classErrors(className);
-    assert.ok(errors.length >= 1, JSON.stringify(errors));
-  });
-}

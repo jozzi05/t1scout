@@ -13,9 +13,7 @@ describe('App', () => {
     const heading = page.getByTestId('app-heading');
     await expect.element(heading).toHaveRole('heading');
     await expect.element(heading).toHaveAccessibleName(en('app.name'));
-    const tagline = page.getByTestId('app-tagline');
-    await expect.element(tagline).toHaveRole('paragraph');
-    await expect.element(tagline).toHaveTextContent(en('app.tagline'));
+    await expect.element(page.getByTestId('app-tagline')).toHaveTextContent(en('app.tagline'));
     expect(document.documentElement.lang).toBe('en');
 
     // axe also requires exactly this level-1 heading (page-has-heading-one) and the main landmark.

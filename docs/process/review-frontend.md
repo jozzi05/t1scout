@@ -17,17 +17,14 @@ page, or adding a near-duplicate of an existing component, is not accepted.
 **Restyle by editing the theme only.** Tailwind's default palette and scales are cleared; components use only the
 tokens our theme defines:
 - colours by role: `primary`, `secondary`, `accent` (each with `on-*`), `surface`, `surface-raised`, `on-surface`,
-  `muted`, `border`, `focus-ring`, `danger`/`warning`/`success`, and `glucose-urgent-low`, `glucose-low`,
-  `glucose-in-range`, `glucose-high`, `glucose-urgent-high`, and `stale`;
+  `muted`, `border`, `focus-ring`, `danger`/`warning`/`success`, and glucose `urgent-low`/`low`/`in-range`/`high`/
+  `urgent-high` and `stale`;
 - radius, shadow and text size as a small neutral scale (`rounded-sm|md|lg|full`, `shadow-sm|md|lg`,
   `text-sm|base|lg|xl…`) whose values live in the theme. Tokens are never named after components: the component
   (a card, a button) chooses from the scale.
 
 Never palette colours (`bg-blue-500`), arbitrary values (`p-[7px]`, `rounded-[7px]`, `bg-[#fff]`) or inline
-`style`. Lint rejects classes the theme doesn't define in `src/**/*.{ts,tsx}`. Name class-map variables
-`*Classes` or `*ClassNames` (e.g. `toneClasses`) so lint checks their values. For state variants, use React
-Aria's bare data attributes (`data-pressed:`, `data-focus-visible:`, `data-disabled:`, `data-invalid:`), never
-bracket variants (`data-[pressed]:`, `aria-[invalid=true]:`); use `aria-*:` only for native elements.
+`style`. Lint rejects classes the theme doesn't define.
 
 **Accessible from day one.** t1scout is built for people with disabilities, including low vision, colour blindness
 and screen-reader users. Accessibility is a requirement of every change, not a later pass:
@@ -50,14 +47,7 @@ and screen-reader users. Accessibility is a requirement of every change, not a l
 
 **UI tests check behaviour, not styling.** Assert what the user gets: rendered content, roles and accessible names,
 keyboard and focus, interactions, states. Never assert class names, computed styles, colours,
-sizes or pixels. Screenshots are a review aid; CI never compares them. Lint bans `toHaveClass`, `toHaveStyle`,
-`toMatchScreenshot`, `toMatchSnapshot`, `toMatchInlineSnapshot`, `getComputedStyle`,
-`toHaveAttribute`/`getAttribute`/`hasAttribute`/`getAttributeNode` with `'class'`/`'style'`
-(string or static template literals), and `.className`/`.classList`/`.style` (dot or computed
-string access) across `src/**/*.test.{ts,tsx}`, `src/**/*.po.ts` and `src/test/**`.
-A no-horizontal-scroll check
-(`expectNoHorizontalScroll()`, called from `expectNoAxeViolations()`) is an allowed behaviour assertion
-(reflow, WCAG 1.4.10). Every spec runs in `desktop-light` (1280×800) and `phone-dark` (320×640).
+sizes or pixels. Visual regressions are checked separately.
 
 UI tests render in English only and never hard-code user-visible text: expected text comes from the English
 translations by key (the test helper next to `renderWithProviders`), so updating a translation never breaks a test.

@@ -27,11 +27,6 @@ Rules:
 3. Feature work only assembles catalog components. No styled elements inside features or pages.
 4. Styling uses only the theme's tokens (`web/src/styles.css`); lint rejects anything else. A restyle or a new
    theme edits only that file.
-   - Class maps in `.ts` and `.tsx` files must be named `*Classes` or `*ClassNames` (e.g. `toneClasses`) so
-     token lint checks their values. Maps with other names are not checked.
-   - State variants: use React Aria's bare data attributes (`data-pressed:`, `data-focus-visible:`,
-     `data-disabled:`, `data-invalid:`), never bracket variants (`data-[pressed]:`). Use `aria-*:` variants
-     only for native ARIA attributes on plain HTML elements (e.g. `aria-invalid:border-danger` on an `<input>`).
 
 ## Testing
 

@@ -253,10 +253,14 @@ the clients from issue #13 or the watch clients from issue #67.
 
 ## Recommendation: `/pebble` and `/api/v2/properties`
 
-**Keep both.** ADR 0002 planned to drop `/pebble` as an endpoint "with no known current users"; the survey found
-current users, so ADR 0002 is amended (2026-12-20).
+**Both are legacy: deprecated from day one, each behind a feature flag that is off by default.** ADR 0002 planned
+to drop `/pebble` as an endpoint "with no known current users"; the survey found current users, so ADR 0002 is
+amended (2026-12-20): security comes first, endpoints kept for older clients are off unless the user enables them,
+and the settings UI says which clients need each flag, what it exposes and which endpoint to use instead. Enabling
+a flag never adds an anonymous path: credentials are required unless the site has public read, so urchin and
+Glance's `properties` call still work only on sites with public read.
 
-**`GET /pebble`: keep, with the fields clients read.**
+**`GET /pebble`: legacy flag, with the fields clients read.**
 
 - Users: GlucoDataHandler (main read, Wear OS complications; active), Glance (main read; Fitbit), cgm-pebble (only
   read) and urchin (optional). Gluroo's own Nightscout-compatible server implements it too ([gluroo.md](gluroo.md)).
@@ -270,7 +274,7 @@ current users, so ADR 0002 is amended (2026-12-20).
 - Permission: entries read.
 - Exact shapes per plugin state and unit: U-gdh-1.
 
-**`GET /api/v2/properties`: keep, with a subset of keys.**
+**`GET /api/v2/properties`: legacy flag, with a subset of keys.**
 
 - Users: Nightguard (main screen: battery, IOB, COB, delta), Glance and nsfitbit. All three treat the endpoint as
   optional and check each key before use, so a **subset is safe**: missing keys only hide a field.
