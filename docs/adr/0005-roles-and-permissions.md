@@ -1,6 +1,6 @@
 # ADR 0005: Roles and permissions
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-20
 
 ## Context
