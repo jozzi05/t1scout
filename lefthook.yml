@@ -1,0 +1,18 @@
+# Git hooks for t1scout. Installed by `mise run setup` (`lefthook install`).
+# Tools run through mise so the same pins apply in every worktree.
+
+pre-commit:
+  commands:
+    gitleaks:
+      run: mise exec -- gitleaks git --pre-commit --staged --redact --no-banner
+
+pre-push:
+  commands:
+    gitleaks:
+      run: scripts/hooks/pre-push-scan.sh
+      use_stdin: true
+
+commit-msg:
+  commands:
+    commitlint:
+      run: pnpm exec commitlint --edit {1}

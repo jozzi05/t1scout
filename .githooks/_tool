@@ -1,9 +1,0 @@
-#!/usr/bin/env sh
-# Runs a mise-managed tool. Fails closed: a missing tool blocks the commit/push
-# instead of silently skipping the check.
-MISE="${MISE:-$(command -v mise || echo "$HOME/.local/bin/mise")}"
-if [ ! -x "$MISE" ]; then
-  echo "✗ mise not found; cannot run '$1'. Install mise and run 'mise run setup'." >&2
-  exit 1
-fi
-exec "$MISE" exec -C "$(git rev-parse --show-toplevel)" -- "$@"
