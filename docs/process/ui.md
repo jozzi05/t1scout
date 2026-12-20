@@ -25,6 +25,12 @@ Rules:
    tests, with no feature code. Layout:
    `web/src/components/<Name>/{<Name>.tsx,<Name>.po.ts,<Name>.test.tsx,<Name>.catalog.tsx}`; add a row to the
    README index.
+   Each `<Name>.catalog.tsx` default-exports a `CatalogEntry` (`{ name, states: [{ id, render }] }`, typed in
+   `web/src/catalog/entry.ts`), where `name` matches the `<Name>` folder and each state `id` is kebab-case.
+   `web/src/catalog/entries.ts` discovers them automatically via `import.meta.glob`. Identifiers on the dev-only
+   catalog page (component names, state ids) are not translated; any prose on it (title, empty state) is.
+   `web/src/catalog/` is dev tooling, the one place with styled elements outside catalog components (tokens only,
+   minimal layout).
 3. Feature work only assembles catalog components. No styled elements inside features or pages.
 4. Styling uses only the theme's tokens (`web/src/styles.css`); lint rejects anything else. A restyle or a new
    theme edits only that file.

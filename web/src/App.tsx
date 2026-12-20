@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 
-/** Placeholder root. Replaced by the router and real pages once the component catalog exists. */
+/** Placeholder root. Replaced by the router and real pages once catalog components exist. */
 export function App() {
   const { t } = useTranslation();
   return (
