@@ -9,6 +9,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
+use axum::routing::get;
 use rust_embed::RustEmbed;
 use tower::ServiceExt;
 
@@ -75,10 +76,72 @@ async fn unknown_path_without_ui_carries_one_nosniff() {
     assert_one_nosniff(&response);
 }
 
+fn assert_no_ui_headers(response: &Response) {
+    for name in [
+        header::CONTENT_SECURITY_POLICY,
+        header::REFERRER_POLICY,
+        header::X_FRAME_OPTIONS,
+    ] {
+        assert!(
+            response.headers().get(&name).is_none(),
+            "unexpected UI-only header {name}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn ui_response_carries_one_nosniff() {
     let app = t1scout::router_with_ui(t1scout::ui::router::<Fixture>());
     let response = send(app, Method::GET, "/").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_one_nosniff(&response);
+}
+
+#[tokio::test]
+async fn server_responses_carry_no_ui_only_headers() {
+    let cases = [
+        (t1scout::router(), Method::GET, "/healthz", StatusCode::OK),
+        (
+            t1scout::router(),
+            Method::POST,
+            "/healthz",
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+        (
+            t1scout::router(),
+            Method::GET,
+            "/api/v1/nope",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            t1scout::router(),
+            Method::POST,
+            "/api/v1/nope",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            t1scout::router_with_ui(Router::new()),
+            Method::GET,
+            "/nope",
+            StatusCode::NOT_FOUND,
+        ),
+    ];
+
+    for (app, method, path, expected_status) in cases {
+        let response = send(app, method.clone(), path).await;
+        assert_eq!(response.status(), expected_status, "{method} {path}");
+        assert_one_nosniff(&response);
+        assert_no_ui_headers(&response);
+    }
+}
+
+#[tokio::test]
+async fn nosniff_layer_overrides_handler_header() {
+    let ui = Router::new().route(
+        "/custom",
+        get(|| async { ([(header::X_CONTENT_TYPE_OPTIONS, "bogus")], "ok") }),
+    );
+    let response = send(t1scout::router_with_ui(ui), Method::GET, "/custom").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_one_nosniff(&response);
 }
