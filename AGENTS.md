@@ -72,4 +72,6 @@ Every change ships with tests that prove it, wherever a test makes sense (includ
 - `mise run test:tooling`: tests for the git guard hook and commit message checker.
 - `mise run lint:repo`: actionlint for GitHub workflows and shellcheck for shell scripts.
 - `mise run lint:web`, `mise run test:web` (or `mise run test:web:docker`), `mise run audit:web`: the web UI.
+- `mise run build`: release binary with the UI embedded; then `mise run test:server:embedded` and
+  `mise run test:ui:embedded` (CSP smoke test).
 

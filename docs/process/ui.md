@@ -28,6 +28,28 @@ Rules:
 4. Styling uses only the theme's tokens (`web/src/styles.css`); lint rejects anything else. A restyle or a new
    theme edits only that file.
 
+## Build and serving
+
+Release builds embed `web/dist` in the server binary (`mise run build`); the server answers every path no API
+route matches with the UI (crates/t1scout/src/ui.rs). In development the UI comes from the Vite dev server
+(`mise run dev:web`), which forwards exactly `/api`, `/healthz`, `/pebble` and `/socket.io` (and paths below
+them, not `/apiary`) to `mise run dev:server`. Vitest never gets this proxy: specs use the mocked API client.
+
+- **Client routes never contain dots** in any path segment (`/settings/profile`, not `/report.v2`): a path whose
+  last segment has a dot is treated as a file and is a 404 when no such file exists, never `index.html`.
+- **Client routes never contain empty segments** (`/settings//x`); only a trailing `/` is allowed.
+- **Client routes never start with a server prefix**, in any letter case: `/api`, `/pebble`, `/socket.io`,
+  `/healthz` (and each Nightscout root route added later) are never answered with the UI, nor is `/assets/`.
+- **`web/public/assets/` is reserved.** The server caches everything under `assets/` as immutable for a year, so
+  only Vite's content-hashed output may go there; `mise run build:web` fails if that folder exists. Unhashed
+  public files (e.g. `favicon.svg`) live directly in `web/public/` and are revalidated on every load.
+- **Strict Content Security Policy.** The UI is served with `script-src 'self'; style-src 'self'; img-src 'self'`
+  and no `data:` URLs (the full policy and its rationale live in one place, `crates/t1scout/src/ui.rs`): no inline
+  scripts, no `<style>` injection or `style` attributes in markup, no `eval`. The build inlines no assets
+  (`assetsInlineLimit: 0`) and ships no source maps. `mise run test:ui:embedded` builds the release binary, loads
+  its UI in headless Chromium and fails on any violation, uncaught error, failed request or same-origin
+  response with status 400 or above.
+
 ## Testing
 
 - **Component tests:** Vitest browser mode, one spec per component, covering each state shown in the catalog.

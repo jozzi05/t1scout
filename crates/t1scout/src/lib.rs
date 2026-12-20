@@ -1,8 +1,10 @@
 pub mod config;
+pub mod ui;
 
 use std::future::Future;
 
-use axum::routing::get;
+use axum::http::StatusCode;
+use axum::routing::{any, get};
 use axum::{Json, Router};
 use serde::Serialize;
 use tokio::net::TcpListener;
@@ -16,9 +18,31 @@ async fn healthz() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
 }
 
-/// Build the HTTP router.
+/// Unknown paths under `/api`: a plain 404, so the UI fallback can never answer them with HTML. API routes
+/// added later are more specific and win over the `/api/{*rest}` catch-all.
+async fn api_not_found() -> StatusCode {
+    StatusCode::NOT_FOUND
+}
+
+/// Build the HTTP router. With the `embed-ui` feature, paths no route matches are served by the embedded UI;
+/// without it they are 404 (in development the UI comes from the Vite dev server).
 pub fn router() -> Router {
-    Router::new().route("/healthz", get(healthz))
+    #[cfg(feature = "embed-ui")]
+    let ui = ui::router::<ui::WebDist>();
+    #[cfg(not(feature = "embed-ui"))]
+    let ui = Router::new();
+    router_with_ui(ui)
+}
+
+/// The HTTP router with `ui` as the fallback for every path no route matches. Routes are registered here,
+/// before the fallback.
+pub fn router_with_ui(ui: Router) -> Router {
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/api", any(api_not_found))
+        .route("/api/", any(api_not_found))
+        .route("/api/{*rest}", any(api_not_found))
+        .fallback_service(ui)
 }
 
 /// Run the HTTP server on `listener` until `shutdown` resolves.
