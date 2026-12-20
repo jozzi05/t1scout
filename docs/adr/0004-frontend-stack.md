@@ -139,7 +139,9 @@ values of props, and template literals in attributes (`` aria-label={`Close`} ``
 - **English only, never hard-coded:** specs render in English and take expected text from the English
   resource by key (`en('app.tagline')` from `src/test/render.tsx`), so editing a translation never breaks a
   spec. Polish is covered by the checks on the translation files.
-- **Two browser setups:** every spec runs on desktop (1280×800, light) and on a phone (390×844, dark).
+- **Two browser setups:** every spec runs on desktop (1280×800, light) and on a narrow phone (320×640, dark)
+  — revised 2026-12-20 from 390×844 to 320×640 (narrowest width for WCAG 1.4.10 reflow) rather than adding a
+  third setup, to keep test runs and CI fast.
 - **Screenshots are for review and debugging only.** `screenshot()` saves one per call to
   `web/test-results/screenshots/<setup>/`, and Vitest saves one of every failed test to
   `web/test-results/attachments/`. They are gitignored, never committed and never compared. CI uploads

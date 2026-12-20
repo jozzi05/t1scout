@@ -26,10 +26,11 @@ run = [
 ]
 
 [tasks."test:tooling"]
-description = "Tests for repo tooling: git guard hook and commit message checker"
+description = "Tests for repo tooling: git guard hook, commit message checker, and docker volume helper"
 run = [
   "node --test '.claude/hooks/*.test.mjs'",
   "scripts/check-commit-msg.test.sh",
+  "scripts/test-web-docker.test.sh",
 ]
 
 [tasks."dev:web"]
