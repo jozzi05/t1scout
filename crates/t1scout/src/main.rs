@@ -2,6 +2,7 @@ use std::process::ExitCode;
 
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::LevelFilter;
 
 use t1scout::config::Config;
 
@@ -49,21 +50,9 @@ async fn main() -> ExitCode {
 }
 
 fn init_tracing() {
-    // An invalid RUST_LOG falls back to `info`, with a warning once logging works.
-    let (filter, invalid) = match std::env::var("RUST_LOG") {
-        Ok(value) => match EnvFilter::try_new(&value) {
-            Ok(filter) => (filter, None),
-            Err(err) => (EnvFilter::new("info"), Some(err.to_string())),
-        },
-        Err(std::env::VarError::NotPresent) => (EnvFilter::new("info"), None),
-        Err(std::env::VarError::NotUnicode(_)) => {
-            (EnvFilter::new("info"), Some("not valid UTF-8".to_owned()))
-        }
-    };
-
+    // Invalid directives are skipped with a note on stderr; an empty or unset value means info.
+    let filter = EnvFilter::builder()
+        .with_default_directive(LevelFilter::INFO.into())
+        .from_env_lossy();
     tracing_subscriber::fmt().with_env_filter(filter).init();
-
-    if let Some(err) = invalid {
-        tracing::warn!(error = %err, "RUST_LOG is invalid; using the default level (info)");
-    }
 }
