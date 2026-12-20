@@ -1,14 +1,15 @@
 //! Serves the web UI embedded in the binary: static files, the SPA fallback for client routes, caching and
-//! the security headers every UI response carries.
+//! the UI-only security headers (CSP, referrer policy, frame options; `nosniff` is router-wide in `lib.rs`).
 //!
 //! The UI router is the server's fallback: explicit routes (`/healthz`, `/api/...`) are matched first, and
 //! reserved Nightscout prefixes never fall back to `index.html`.
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use rust_embed::RustEmbed;
+use tower_http::set_header::SetResponseHeaderLayer;
 
 /// The built web UI (`web/dist`). Missing at compile time is allowed (lint and plain test builds don't need a
 /// web build); [`check_embedded`] makes such a binary fail at start-up instead of serving 404s.
@@ -30,13 +31,19 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; st
 img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
 form-action 'self'; frame-ancestors 'none'";
 
-/// The security headers set on every UI response, including 304, 404 and 405.
-const SECURITY_HEADERS: [(&str, &str); 4] = [
-    ("content-security-policy", CONTENT_SECURITY_POLICY),
-    ("x-content-type-options", "nosniff"),
-    ("referrer-policy", "no-referrer"),
+/// The UI-only security headers set on every UI response, including 304, 404 and 405.
+/// `X-Content-Type-Options: nosniff` is covered by the router-wide layer in `lib.rs`.
+const UI_SECURITY_HEADERS: [(HeaderName, HeaderValue); 3] = [
+    (
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+    ),
+    (
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    ),
     // For browsers that don't support CSP `frame-ancestors`.
-    ("x-frame-options", "DENY"),
+    (header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY")),
 ];
 
 /// First path segments that belong to the server, never to the UI: an unknown path below them is a 404,
@@ -222,20 +229,20 @@ async fn serve<A: RustEmbed>(method: Method, uri: Uri, headers: HeaderMap) -> Re
         .into_response()
 }
 
-async fn security_headers(mut response: Response) -> Response {
-    let headers = response.headers_mut();
-    for (name, value) in SECURITY_HEADERS {
-        headers.insert(name, HeaderValue::from_static(value));
-    }
-    response
+/// Adds each `UI_SECURITY_HEADERS` entry as an overriding layer, so a handler can neither weaken nor duplicate them.
+fn with_security_headers(router: Router) -> Router {
+    UI_SECURITY_HEADERS
+        .into_iter()
+        .fold(router, |router, (name, value)| {
+            router.layer(SetResponseHeaderLayer::overriding(name, value))
+        })
 }
 
 /// The UI router for the files of `A`: GET and HEAD on any path, meant as the server's fallback. Generic so
-/// tests can embed a small fixture instead of a real web build.
+/// tests can embed a small fixture instead of a real web build. Mount it through `crate::router_with_ui`, which adds
+/// `X-Content-Type-Options: nosniff` router-wide; this router alone does not send it.
 pub fn router<A: RustEmbed + Send + Sync + 'static>() -> Router {
-    Router::new()
-        .fallback(serve::<A>)
-        .layer(axum::middleware::map_response(security_headers))
+    with_security_headers(Router::new().fallback(serve::<A>))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -412,5 +419,41 @@ mod tests {
     fn check_requires_index() {
         assert_eq!(check::<Fixture>(), Ok(()));
         assert_eq!(check::<NoIndex>(), Err(UiError::MissingIndex));
+    }
+
+    #[tokio::test]
+    async fn with_security_headers_overrides_handler_headers() {
+        use axum::http::Request;
+        use axum::routing::get;
+        use tower::ServiceExt;
+
+        let app = with_security_headers(Router::new().route(
+            "/",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_SECURITY_POLICY, "bogus"),
+                        (header::X_FRAME_OPTIONS, "SAMEORIGIN"),
+                    ],
+                    "ok",
+                )
+            }),
+        ));
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("router should respond");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        for (name, expected) in UI_SECURITY_HEADERS {
+            let values: Vec<_> = response.headers().get_all(&name).iter().collect();
+            assert_eq!(values, vec![&expected], "header {name}");
+        }
     }
 }

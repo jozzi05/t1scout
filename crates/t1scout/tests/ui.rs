@@ -59,16 +59,15 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 fn assert_security_headers(headers: &HeaderMap) {
-    assert_eq!(header(headers, header::CONTENT_SECURITY_POLICY), Some(CSP));
-    assert_eq!(
-        header(headers, header::X_CONTENT_TYPE_OPTIONS),
-        Some("nosniff")
-    );
-    assert_eq!(
-        header(headers, header::REFERRER_POLICY),
-        Some("no-referrer")
-    );
-    assert_eq!(header(headers, header::X_FRAME_OPTIONS), Some("DENY"));
+    for (name, expected) in [
+        (header::CONTENT_SECURITY_POLICY, CSP),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+    ] {
+        assert_eq!(header(headers, name.clone()), Some(expected), "{name}");
+        assert_eq!(headers.get_all(&name).iter().count(), 1, "{name}");
+    }
 }
 
 #[tokio::test]
