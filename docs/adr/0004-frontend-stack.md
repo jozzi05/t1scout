@@ -136,6 +136,8 @@ values of props, and template literals in attributes (`` aria-label={`Close`} ``
   text or role; accessibility is then asserted on the found element (`toHaveRole`, `toHaveAccessibleName`,
   `aria-*` state) plus `expectNoAxeViolations()`. Test ids are kebab-case, describe the thing, and live in the
   component itself. Lint bans DOM/CSS queries and role/text locators in specs (`web/eslint.config.test.js`).
+  Specs interact through page/component objects (`*.po.ts` extending `web/src/test/component-object.ts`); a
+  simple spec may call `getByTestId` directly (amended 2026-12-20).
 - **English only, never hard-coded:** specs render in English and take expected text from the English
   resource by key (`en('app.tagline')` from `src/test/render.tsx`), so editing a translation never breaks a
   spec. Polish is covered by the checks on the translation files.

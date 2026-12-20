@@ -15,6 +15,12 @@ const eslint = new ESLint({ cwd: import.meta.dirname });
  */
 async function lint(code, filePath = 'src/App.tsx') {
   const [result] = await eslint.lintText(code, { filePath });
+  const unlinted = result.messages.filter((m) => m.fatal || m.ruleId === null);
+  assert.equal(
+    unlinted.length,
+    0,
+    `Expected ${filePath} to be linted cleanly, got ${JSON.stringify(unlinted)}`,
+  );
   return result.messages.map((m) => [m.ruleId, m.message]);
 }
 
@@ -181,6 +187,12 @@ export const Probe = () => (
 });
 
 const SPEC = 'src/App.test.tsx';
+const PAGE_OBJECT = 'src/App.po.ts';
+
+test('lint helper fails on fatal or ruleless messages', async () => {
+  await assert.rejects(() => lint('export const broken = ;\n', 'src/App.tsx'));
+  await assert.rejects(() => lint('export const ignored = 1;\n', 'dist/ignored.ts'));
+});
 
 test('rejects CSS, text and role locators in specs', async () => {
   const errors = (
@@ -203,7 +215,7 @@ export async function probe(container: HTMLElement) {
   assert.equal(errors.length, 7, JSON.stringify(errors));
 });
 
-test('accepts test-id locators in specs', async () => {
+test('accepts test-id locators in specs (simple specs may skip page objects)', async () => {
   const errors = (
     await lint(
       `
@@ -218,6 +230,44 @@ export async function probe() {
     )
   ).filter(([rule]) => rule === 'no-restricted-syntax');
   assert.deepEqual(errors, []);
+});
+
+test('accepts test-id locators in page objects', async () => {
+  const errors = (
+    await lint(
+      `
+import { expect } from 'vitest';
+import { page } from 'vitest/browser';
+import type { Locator } from 'vitest/browser';
+export async function probe(root: Locator) {
+  const heading = page.getByTestId('app-heading');
+  root.getByTestId('app-tagline');
+  await expect.element(heading).toHaveRole('heading');
+}
+`,
+      PAGE_OBJECT,
+    )
+  ).filter(([rule]) => rule === 'no-restricted-syntax');
+  assert.deepEqual(errors, []);
+});
+
+test('still rejects style assertions and role/text locators in page objects', async () => {
+  const errors = (
+    await lint(
+      `
+import { expect } from 'vitest';
+import { page } from 'vitest/browser';
+import type { Locator } from 'vitest/browser';
+export async function probe(el: Locator) {
+  await expect.element(el).toHaveClass('bg-primary');
+  page.getByRole('button');
+  page.getByText('Save');
+}
+`,
+      PAGE_OBJECT,
+    )
+  ).filter(([rule]) => rule === 'no-restricted-syntax');
+  assert.equal(errors.length, 3, JSON.stringify(errors));
 });
 
 test('still rejects inline styles in specs', async () => {
@@ -278,11 +328,10 @@ test('accepts behaviour assertions in specs', async () => {
     await lint(
       `
 import { expect } from 'vitest';
-import { page } from 'vitest/browser';
-export async function probe() {
-  const button = page.getByTestId('save-button');
-  await expect.element(button).toHaveRole('button');
-  await expect.element(button).toHaveAttribute('aria-pressed', 'true');
+import type { Locator } from 'vitest/browser';
+export async function probe(el: Locator) {
+  await expect.element(el).toHaveRole('button');
+  await expect.element(el).toHaveAttribute('aria-pressed', 'true');
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(
     document.documentElement.clientWidth,
   );

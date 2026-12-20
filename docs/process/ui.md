@@ -21,9 +21,10 @@ in a release.
 Rules:
 
 1. **Before writing UI, read `web/src/components/README.md`** and reuse what is there.
-2. If a building block is missing, it gets **its own issue and PR**: component, catalog entry, tests, with no
-   feature code. Layout: `web/src/components/<Name>/{<Name>.tsx,<Name>.test.tsx,<Name>.catalog.tsx}`; add a row
-   to the README index.
+2. If a building block is missing, it gets **its own issue and PR**: component, catalog entry, page object,
+   tests, with no feature code. Layout:
+   `web/src/components/<Name>/{<Name>.tsx,<Name>.po.ts,<Name>.test.tsx,<Name>.catalog.tsx}`; add a row to the
+   README index.
 3. Feature work only assembles catalog components. No styled elements inside features or pages.
 4. Styling uses only the theme's tokens (`web/src/styles.css`); lint rejects anything else. A restyle or a new
    theme edits only that file.
@@ -66,8 +67,12 @@ them, not `/apiary`) to `mise run dev:server`. Vitest never gets this proxy: spe
 How specs are written (details in ADR 0004):
 
 - Test behaviour, never styling: no assertions on classes, computed styles, colours or sizes.
-- Find elements with `page.getByTestId('kebab-case-id')`; then assert `toHaveRole`, `toHaveAccessibleName`
-  and `aria-*` state on them, and run `expectNoAxeViolations()`.
+- Use page and component objects (`<Name>.po.ts` extending `web/src/test/component-object.ts`), which call
+  `getByTestId('kebab-case-id')`. A simple spec (no interactions, test ids looked up only in that spec) may
+  call `getByTestId` directly; once it interacts, the component or page has a `.po.ts`, or the lookup is
+  repeated in another spec, it goes through the object. Objects assert `toHaveRole`, `toHaveAccessibleName`
+  and `aria-*` state in `expectAccessible()` (a simple spec asserts them inline), and specs call
+  `expectNoAxeViolations()`.
 - Render in English with `renderWithProviders()`, and take expected text from `en('some.key')`; never type
   user-visible text into a spec.
 - Call `screenshot()` after rendering each state. The pictures (`web/test-results/screenshots/`) are for the
