@@ -5,8 +5,8 @@
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
 )]
 
-use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -87,4 +87,86 @@ fn invalid_rust_log_does_not_stop_startup() {
         command.env("RUST_LOG", "t1scout=notalevel");
     });
     wait_for_info_listening(&mut child.0);
+}
+
+fn wait_for_exit(child: &mut Child) -> (ExitStatus, String, String) {
+    let mut stdout = child.stdout.take().expect("stdout should be piped");
+    let mut stderr = child.stderr.take().expect("stderr should be piped");
+    let stdout_handle = thread::spawn(move || {
+        let mut buf = String::new();
+        stdout
+            .read_to_string(&mut buf)
+            .expect("stdout should be readable");
+        buf
+    });
+    let stderr_handle = thread::spawn(move || {
+        let mut buf = String::new();
+        stderr
+            .read_to_string(&mut buf)
+            .expect("stderr should be readable");
+        buf
+    });
+
+    let deadline = Instant::now() + LISTEN_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait should succeed") {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for t1scout process to exit"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+
+    let stdout_text = stdout_handle.join().expect("stdout reader should finish");
+    let stderr_text = stderr_handle.join().expect("stderr reader should finish");
+    (status, stdout_text, stderr_text)
+}
+
+#[test]
+fn invalid_port_env_exits_with_code_2_and_names_variable() {
+    let mut child = spawn_server(|command| {
+        command.env("T1SCOUT_PORT", "abc").stderr(Stdio::piped());
+    });
+    let (status, stdout, stderr) = wait_for_exit(&mut child.0);
+
+    assert_eq!(
+        status.code(),
+        Some(2),
+        "expected exit code 2, stderr: {stderr}"
+    );
+    assert!(
+        !stdout.contains(LISTENING_MSG),
+        "server should not start listening on invalid config: {stdout}"
+    );
+    assert!(
+        stderr.contains("T1SCOUT_PORT"),
+        "stderr should name T1SCOUT_PORT: {stderr}"
+    );
+}
+
+#[test]
+fn help_lists_all_env_vars() {
+    let mut child = spawn_server(|command| {
+        command.arg("--help").stderr(Stdio::piped());
+    });
+    let (status, stdout, stderr) = wait_for_exit(&mut child.0);
+
+    assert!(
+        status.success(),
+        "expected --help to exit 0, got {status}, stderr: {stderr}"
+    );
+    for var in [
+        "T1SCOUT_BIND_ADDRESS",
+        "T1SCOUT_PORT",
+        "T1SCOUT_DATA_DIR",
+        "T1SCOUT_DATABASE_PATH",
+    ] {
+        let expected = format!("[env: {var}");
+        assert!(
+            stdout.contains(&expected),
+            "stdout should contain {expected:?}:\n{stdout}"
+        );
+    }
 }

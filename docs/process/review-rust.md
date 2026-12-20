@@ -45,8 +45,12 @@ mise run test:server
   `#[allow]` needs a `reason`). Start-up code may fail with a clear message.
 - Typed errors with `thiserror`. A wrapped parse error is a field named `reason`, shown in the message and not
   exposed as `source()`, so error-chain reporters don't print it twice.
+- CLI and environment variable parsing uses `clap`'s error, not a hand-written enum.
 - Error formats match what Nightscout clients expect (`docs/api/`). No swallowed `Result`s.
 - Messages may include the offending value only for non-secret settings; secrets are never echoed.
+- `clap` prints invalid values in parse errors and `hide_env_values` only affects help, so secret settings are
+  parsed as plain strings, wrapped in `secrecy`, and validated after parsing with an error that never echoes the
+  value.
 
 **Async**
 - No blocking calls in async code (std file I/O, `std::thread::sleep`, CPU-heavy loops, blocking SQLite): use

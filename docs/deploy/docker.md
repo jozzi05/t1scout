@@ -78,6 +78,8 @@ All persistent state (the SQLite database and, later, keys) lives under `/data` 
 | `T1SCOUT_DATABASE_PATH` | `$T1SCOUT_DATA_DIR/t1scout.sqlite` | Override for the SQLite database file path. |
 | `RUST_LOG` | `info` | `tracing_subscriber` filter (e.g. `info`, `t1scout=debug`). |
 
+Run `t1scout --help` (in a container: `docker run --rm <image> --help`, the binary is the entrypoint) to list every setting with its environment variable name and corresponding CLI flag. Precedence is CLI flag > environment variable > default.
+
 ## Security and read-only root filesystem
 
 - **Minimal base:** `gcr.io/distroless/static-debian13:nonroot` contains only CA certificates,
