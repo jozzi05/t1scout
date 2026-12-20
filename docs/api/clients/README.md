@@ -27,13 +27,29 @@ IDs like `v1-treatments-052` refer to the v1 endpoint spec in `docs/api/v1/` (is
 | nightscout-librelink-up | `timoschlueter/nightscout-librelink-up` @ `bff2317` | v1 (default) or v3 | v1: `api-secret` = configured value (README: SHA-1 of an access token); v3: JWT from `/api/v2/authorization/request/<value>` before every call | entries (v1 array needs **200**; v3 one POST per reading, needs **201**) | v1 `entries?count=1` (no suffix); v3 `entries?limit=1&sort$desc=date` | none | cron every 5 min (configurable) | [nightscout-librelink-up.md](nightscout-librelink-up.md) |
 | Home Assistant | `home-assistant/core` @ `7b31521` + `py-nightscout` 1.2.2 (PyPI) | v1 | `api-secret` SHA-1 of the entered key | none | `entries/sgv.json` (no query), `status.json` (thresholds) | none | entries every 1 min, status every 1 h | [home-assistant.md](home-assistant.md) |
 | Gluroo (closed source) | public docs, read 2026-12-12 | v1 relayed (no v3, no socket.io) | the user's API secret (form unknown) | only relays a looping app's uploads (pilot proxy); no longer writes its own data (since 2026-11-02) | relays the app's reads (pilot proxy) | none | after the app's uploads | [gluroo.md](gluroo.md) |
+| Glance (Fitbit) | `Rytiggy/Glance` @ `26647db` | `/pebble` + v2 `properties` | `?token=` on `/pebble` only; `properties` anonymous | none | `/pebble?count=47`; `properties` (predictions, basal, battery, sensor age; optional) | none | every 3–5 min | [glance.md](glance.md) |
+| nsfitbit (Fitbit) | `sulkaharo/nsfitbit` @ `fb87785` | v1 + v2 `properties` | `api-secret` **as typed** (works with an access token, not with the plain secret) | none | `entries.json?count=48`, `treatments.json?count=120`, `profile.json?count=1`, `properties` (IOB, COB, Loop/OpenAPS) | none | ~1 min once a reading is due | [nsfitbit.md](nsfitbit.md) |
+| Pebble faces: urchin, cgm-pebble | `mddub/urchin-cgm` @ `eb59b66`, `nightscout/cgm-pebble` @ `ed9366d` | v1 + `/pebble` | urchin: none (public read only); cgm-pebble: whatever is in the typed URL | none | urchin: `entries/sgv.json`, `treatments.json`, `devicestatus.json` (`$or`/`$exists`/`$not`), `entries/cal.json`, `profile.json`, `/pebble` (IOB/COB, optional); cgm-pebble: `/pebble` only | none | ~5.5 min (urchin) | [pebble-watchfaces.md](pebble-watchfaces.md) |
+| NightWear (Wear OS) | `rahim/nightwear` @ `238960a` | v1 | `api-secret` SHA-1 | none | `entries/sgv` **no suffix, parses tab-separated text**; `status.json` (setup) | none | when the newest reading is ≥ 5 min old (15 s check) | [nightwear.md](nightwear.md) |
+| Garmin xDrip+/Nightscout face | `swissalpine/Garmin-xDrip-Watchface` @ `206f617` | v1 | `?token=` | none | `entries/sgv.json?count=11` | none | ~5 min, aligned to readings | [garmin-xdrip-watchface.md](garmin-xdrip-watchface.md) |
+| ZightScout (Zepp OS) | `marcioamaro/ZightScout` @ `11e65e1` | v1 | `?token=` + `api-secret` SHA-1 of the token + `Bearer <raw token>`, all at once | treatments (one `Note` "verify" per token check) | `entries.json` (`count` 144 or 2, `_` cache buster), `status` (no suffix) | none | 5 min (0–60 configurable) | [zightscout.md](zightscout.md) |
+| Garmin, Fitbit closed source | public docs, read 2026-12-20 | unknown | readable access token (CGM+ GB) | unknown | unknown | unknown | unknown | [watch-closed-source.md](watch-closed-source.md) |
 
-The last six rows come from issue #13 (other widely used clients). They were picked by how often people point
-them at Nightscout. Signals used: listed on Nightscout's own follower and watch pages
+The six rows from xDrip4iOS to Gluroo come from issue #13 (other widely used clients). They were picked by how often
+people point them at Nightscout. Signals used: listed on Nightscout's own follower and watch pages
 (`nightscout.github.io/nightscout/downloaders/` and `…/wearable/`, read 2026-12-12: xDrip4iOS, GlucoDataHandler,
 Home Assistant), GitHub stars and forks shown on 2026-12-12 (xdripswift 470/690, nightscout-librelink-up 300/355,
 GlucoDataHandler 242/60), Nightscout Reporter as the usual tool for doctor reports, and the names in the issue
 (Gluroo). Store install counts could not be read.
+
+The watch rows come from issue #67 (watch faces and complications). They are the watch clients named on Nightscout's
+watch page (`nightscout.github.io/nightscout/wearable/`, read 2026-12-20) or found by a GitHub search for Nightscout
+watch faces, that have public source with Nightscout code; GitHub stars on 2026-12-20: Glance 103, urchin 58,
+nsfitbit 18, NightWear 12, the Garmin face 2 (its older README-only repository 31), ZightScout 0. **WatchDrip+ is
+not a Nightscout client**: it gets data from xDrip+ and AAPS on the phone (see
+[watch-closed-source.md](watch-closed-source.md#other-watches-named-on-nsw)). Most watch clients are maintained
+less actively than the phone apps (last commits: Glance 2024-11, nsfitbit 2024-10, NightWear 2022-11,
+urchin 2016-11, cgm-pebble 2015-11); the Garmin face and ZightScout are current.
 
 Follow-up candidates, not surveyed here:
 
@@ -41,8 +57,8 @@ Follow-up candidates, not surveyed here:
   only say it adds Nightscout as a data source by URL and does not work when `bridge` is in `ENABLE`.
 - **Shuggah** (closed source), **Loop Follow**, **Nightscout X**, **Nightscouter**, **Nightwatch**, **AAPSClient**
   (an AAPS build, so [aaps.md](aaps.md) likely covers it).
-- **Watch faces and complications:** Garmin (CGM Connect, CGM Gauge, CGM+), Fitbit (Glance, Sentinel), WatchDrip+,
-  ZightScout, NightWear, Pebble urchin. Several probably use `/pebble` or `/api/v2/properties`.
+- **Closed-source watch apps:** Garmin CGM+ GB, CGM Connect, NightscoutWatch2/Data2, CGM Gauge; Fitbit Sentinel.
+  Only a capture against a test site would show their requests (U-watch-1…3).
 - **Desktop and display tools:** trndi, GlucoseBar, GlucoseTray, Nightscout menu-bar apps, M5Stack NightscoutMon.
 
 ## Endpoint matrix
@@ -104,6 +120,26 @@ API v1, clients from issue #13. `x4i` = xDrip4iOS, `GDH` = GlucoDataHandler, `NR
 Outside `/api`: **`GET /pebble`** is GlucoDataHandler's main read (current reading, `iob`, `cob`), served by pinned
 Nightscout in `lib/server/pebble.js`. No spec covers it yet (U-gdh-1).
 
+API v1, watch clients from issue #67. `GL` = Glance, `NF` = nsfitbit, `UR` = urchin, `NW` = NightWear,
+`GA` = Garmin xDrip+/Nightscout face, `ZS` = ZightScout. cgm-pebble uses only `/pebble`.
+
+| Endpoint | GL | NF | UR | NW | GA | ZS | Notes |
+|---|---|---|---|---|---|---|---|
+| `GET /api/v1/entries/sgv` (no suffix) | | | | R (no query; **parses TSV**) | | | `v1-entries-020`, `v1-entries-021` |
+| `GET /api/v1/entries.json` | | R (`count=48`) | | | | R (`count` 144 or 2, `_=<ms>`) | |
+| `GET /api/v1/entries/sgv.json` | | | R (`count=1000`, `find[date][$gt]`) | | R (`count=11`) | | |
+| `GET /api/v1/entries/cal.json` | | | R (`count`) | | | | raw BG option |
+| `GET /api/v1/treatments.json` | | R (`count=120`) | R (`find[eventType]`, `find[insulin][$exists]`, `find[created_at][$gt]`) | | | | |
+| `POST /api/v1/treatments.json` | | | | | | W (`[{"eventType":"Note","notes":"verify"}]`, token check) | 401 = read-only token |
+| `GET /api/v1/devicestatus.json` | | | R (`find[$or]…[$exists]`, `find[loop.failureReason][$not][$exists]`) | | | | |
+| `GET /api/v1/profile.json` | | R (`count=1`) | R | | | | |
+| `GET /api/v1/status.json` | | | | R (setup; body must contain `nightscout`) | | | |
+| `GET /api/v1/status` (no suffix) | | | | | | R (`settings.units`; gets HTML) | `v1-status-001` |
+
+Outside `/api`, **`GET /pebble`**: Glance (main read, `count=47`, `?token=`), urchin (optional IOB/COB status line, no
+auth), cgm-pebble (the only read, URL typed in full). All read `bgs[]` and the extra fields on `bgs[0]` (`bgdelta`,
+`iob`, `cob`, `battery`).
+
 ### API v2
 
 | Endpoint | AAPS | Juggluco (v3 mode) | NG |
@@ -113,6 +149,11 @@ Nightscout in `lib/server/pebble.js`. No spec covers it yet (U-gdh-1).
 | `/api/v2/authorization/roles` GET/POST/PUT | W (admin token, client control) | | |
 | `/api/v2/authorization/subjects` GET/POST, `/{id}` DELETE | W (admin token, client control) | | |
 | `GET /api/v2/properties` | | | R (`upbat`, `iob`, `cob`, `delta`; optional) |
+
+Watch clients from issue #67 also read `GET /api/v2/properties`, always optional and with every key checked before
+use: Glance (**anonymously**: `ar2`, `loop`, `openaps`, `rawbg`, `basal`, `upbat`, `sage`) and nsfitbit (`api-secret`:
+`iob`, `cob`, `bwp`, `loop`, `openaps`). See [glance.md](glance.md#fields-read) and
+[nsfitbit.md](nsfitbit.md#fields-read).
 
 nightscout-librelink-up (v3 mode) also uses `GET /api/v2/authorization/request/{accessToken}`: before **every**
 request, with the **SHA-1 of the access token** as the path value (`auth-token-005`).
@@ -140,7 +181,7 @@ upload), W (POST, one per reading, sent in parallel; needs **201**, so a dedupli
 
 Only AAPS uses socket.io (client library 2.1.2: Socket.IO protocol v5). Namespaces `/storage` and `/alarm`; see
 [aaps.md](aaps.md#realtime-socketio). xDrip+, Juggluco, Loop, Trio and Nightguard do not use socket.io, nor do
-the clients from issue #13.
+the clients from issue #13 or the watch clients from issue #67.
 
 ## Consequences for t1scout
 
@@ -190,6 +231,55 @@ the clients from issue #13.
    - **Sub-paths:** the xDrip4iOS follower and nightscout-librelink-up drop them; the others keep them.
    - **Units:** Home Assistant labels `settings.thresholds` as mg/dL on every site. `/pebble` follows the site's units
      (`sgv` is a mg/dL string on mg/dL sites, an mmol/L number on mmol sites).
+9. **Added by the watch clients from issue #67** (Glance, nsfitbit, urchin, cgm-pebble, NightWear, the Garmin face,
+   ZightScout):
+   - **`GET /pebble`** is the main read of Glance and the only read of cgm-pebble; urchin uses it for an optional
+     status line. Glance needs `Content-Type: application/json` on it.
+   - **`GET /api/v2/properties`**, optional, from Glance (anonymous) and nsfitbit.
+   - **The tab-separated default format** of `GET /api/v1/entries/sgv` without suffix (NightWear).
+   - **Query operators** `$or`, `$exists` and `$not` in `find` on devicestatus and treatments (urchin).
+   - **Auth forms:** a raw access token in `api-secret` (nsfitbit); a raw token as `Bearer` together with
+     `api-secret` = SHA-1 of the token and `?token=` (ZightScout), which pinned Nightscout serves because a failed
+     JWT falls back to `api-secret` (`lib/authorization/index.js:191-206`).
+   - **Anonymous reads:** urchin never sends a credential and Glance sends none to `/api/v2/properties`. With
+     t1scout's default of no public read ([auth.md](../auth.md)), urchin needs public read enabled and Glance loses
+     its optional extras.
+   - **A write from a follower:** ZightScout posts a `Note` treatment to test whether a token can write.
+   - **Sub-paths:** nsfitbit keeps only the host (and drops a port); the others keep sub-paths.
+   - **Permission of `/pebble`:** pinned Nightscout checks `api:pebble,entries:read`, and a comma in a checked
+     string requires **every** expansion (`auth-perm-002`), so a token needs both `api:pebble:read` and
+     `api:entries:read` (the `readable` role has both). This contradicts the "either" reading in U-gdh-2, which a
+     case should settle.
+
+## Recommendation: `/pebble` and `/api/v2/properties`
+
+**Keep both.** ADR 0002 planned to drop `/pebble` as an endpoint "with no known current users"; the survey found
+current users, so ADR 0002 is amended (2026-12-20).
+
+**`GET /pebble`: keep, with the fields clients read.**
+
+- Users: GlucoDataHandler (main read, Wear OS complications; active), Glance (main read; Fitbit), cgm-pebble (only
+  read) and urchin (optional). Gluroo's own Nightscout-compatible server implements it too ([gluroo.md](gluroo.md)).
+  Without it Glance shows nothing and GlucoDataHandler loses IOB and COB.
+- Scope: query `count` (default 1) and `units` (`mmol` or the site's units), `?token=` and `api-secret` auth,
+  `Content-Type: application/json`. Body `{"status":[{"now":<ms>}],"bgs":[…],"cals":[…]}`; each `bgs` item has
+  `sgv` (mg/dL **string**, or mmol/L number), `trend` (number), `direction`, `datetime` (ms); `bgs[0]` adds
+  `bgdelta`, `battery` (when an uploader battery is known), `iob` and `cob` (when t1scout computes them)
+  (`lib/server/pebble.js:35-135`, `:185-213`). `filtered`/`unfiltered`/`noise`, `cals`, `bwp` and `bwpo` only as
+  Nightscout gives them (raw BG and bolus wizard features); no surveyed client depends on them.
+- Permission: entries read.
+- Exact shapes per plugin state and unit: U-gdh-1.
+
+**`GET /api/v2/properties`: keep, with a subset of keys.**
+
+- Users: Nightguard (main screen: battery, IOB, COB, delta), Glance and nsfitbit. All three treat the endpoint as
+  optional and check each key before use, so a **subset is safe**: missing keys only hide a field.
+- Scope, first: `GET /api/v2/properties` and the selection form `/api/v2/properties/<key>[,<key>…]`
+  (`lib/api2/properties.js:36-84`), with keys `delta`, `iob`, `cob`, `upbat` and `basal` (read by the surveyed
+  clients) and `bgnow` (served by Gluroo's server, so probably read by closed-source clients), in Nightscout's
+  shapes (U-nightguard-2, U-glance-1, U-nsfitbit-2). Later, only with the matching t1scout features: `loop`,
+  `openaps`, `ar2`, `bwp`, `rawbg`, `sage`.
+- Permission: entries read and treatments read, as in pinned Nightscout (`lib/api2/properties.js:44-45`).
 
 ## Re-verifying
 

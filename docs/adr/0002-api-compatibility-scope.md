@@ -21,3 +21,18 @@ v3 authentication itself obtains its JWT from a v2 endpoint.
 ## Consequences
 
 Clients keep working, while the code we carry stays as small as real usage allows.
+
+## Amendment (2026-12-20): keep `/pebble` and `/api/v2/properties`
+
+The client survey of watch faces and complications (issue #67, [docs/api/clients/](../api/clients/README.md))
+found current users of `/pebble`, which this ADR named as an example of an endpoint to drop:
+
+- **`GET /pebble` is kept.** It is the main read of GlucoDataHandler (Wear OS complications) and of the Glance
+  Fitbit face, and the only read of the cgm-pebble face; urchin uses it optionally. t1scout implements the fields
+  these clients read (see the survey's recommendation), not the raw-BG and bolus-wizard extras.
+- **`GET /api/v2/properties` is kept**, with a subset of keys. Nightguard, Glance and nsfitbit read it, all as
+  optional data with every key checked, so missing keys only hide a field. This already follows from "v1 and v2
+  only where real clients use them"; it is listed here so the scope is explicit.
+
+The rule "old endpoints with no known current users are dropped" is unchanged. `/pebble` no longer serves as its
+example.
