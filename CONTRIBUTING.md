@@ -56,6 +56,12 @@ Changes are reviewed against a written standard: [review-rust.md](docs/process/r
 [review-frontend.md](docs/process/review-frontend.md) for the web UI. For anything non-trivial, the plan is reviewed
 against it before work starts, and the code before merge.
 
+## Dependency updates
+
+Dependabot opens weekly version update PRs against `staging`. Read each dependency's changelog for
+grouped patch and minor updates. Review major updates individually for breaking changes and migration
+steps. CI must pass before merging, but passing CI never replaces review.
+
 ## Non-negotiables
 
 - **No secrets and no real health data in the repository.** Tests use generated data only.
