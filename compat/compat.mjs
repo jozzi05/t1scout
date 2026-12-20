@@ -1,0 +1,80 @@
+#!/usr/bin/env node
+// Compatibility harness CLI. Usage: see compat/README.md.
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { loadCases } from './lib/cases.mjs';
+import { createClient, runCase } from './lib/runner.mjs';
+import { diff, report } from './lib/compare.mjs';
+import { generate } from './lib/generate.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const USAGE = `usage:
+  compat.mjs record <base-url> [--out <dir>] [--filter <id-prefix>]
+  compat.mjs compare <left> <right> [--filter <id-prefix>]   (each side: base URL or recordings dir)
+  compat.mjs generate [--seed <n>] [--readings <n>]
+env: COMPAT_API_SECRET  API secret of the targets (sent as SHA-1 in the api-secret header)`;
+
+const { values: opts, positionals: [command, ...args] } = parseArgs({
+  allowPositionals: true,
+  options: {
+    out: { type: 'string', default: join(here, 'recorded', 'nightscout-15.0.9') },
+    filter: { type: 'string', default: '' },
+    seed: { type: 'string', default: '1' },
+    readings: { type: 'string', default: '288' },
+  },
+});
+
+const isUrl = (s) => /^https?:\/\//.test(s);
+
+/** Returns a function id → {response, problems} for a URL target or a recordings directory. */
+function source(target) {
+  if (isUrl(target)) {
+    const request = createClient(target, process.env.COMPAT_API_SECRET);
+    return (c) => runCase(request, c);
+  }
+  if (!existsSync(target)) throw new Error(`${target}: not a URL and no such directory`);
+  return async (c) => {
+    const file = join(target, `${c.id}.json`);
+    if (!existsSync(file)) throw new Error(`no recording ${file}`);
+    return { response: JSON.parse(readFileSync(file, 'utf8')), problems: [] };
+  };
+}
+
+async function main() {
+  const cases = () => loadCases(join(here, 'cases'), opts.filter);
+  if (command === 'generate') {
+    console.log(JSON.stringify(generate({ seed: Number(opts.seed), readings: Number(opts.readings) }), null, 2));
+  } else if (command === 'record' && args.length === 1) {
+    const run = source(args[0]);
+    mkdirSync(opts.out, { recursive: true });
+    let failed = 0;
+    for (const c of cases()) {
+      const { response, problems } = await run(c);
+      writeFileSync(join(opts.out, `${c.id}.json`), `${JSON.stringify(response, null, 2)}\n`);
+      console.log(`${problems.length ? 'FAIL ' : 'rec  '} ${c.id}${problems.length ? `: ${problems.join('; ')}` : ''}`);
+      failed += problems.length ? 1 : 0;
+    }
+    return failed ? 1 : 0;
+  } else if (command === 'compare' && args.length === 2) {
+    const [left, right] = args.map(source);
+    const results = [];
+    for (const c of cases()) {
+      try {
+        const [l, r] = [await left(c), await right(c)];
+        results.push({ id: c.id, differences: [...l.problems, ...r.problems, ...diff(l.response, r.response)] });
+      } catch (e) {
+        results.push({ id: c.id, differences: [], error: e.message });
+      }
+    }
+    console.log(report(results, args[0], args[1]));
+    return results.some((r) => r.error || r.differences.length) ? 1 : 0;
+  } else {
+    console.error(USAGE);
+    return 2;
+  }
+  return 0;
+}
+
+process.exitCode = await main();

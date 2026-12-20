@@ -1,0 +1,29 @@
+{
+  "id": "v1-entries-008",
+  "title": "A non-numeric find[date] bound answers 500 Mongo Error",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {
+    "generated": {
+      "seed": 18,
+      "readings": 40,
+      "collections": [
+        "entries"
+      ]
+    }
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/entries.json?find[date][$gte]=abc"
+  },
+  "expect": {
+    "status": 500
+  },
+  "normalise": {
+    "ignoreKeys": [
+      "description"
+    ]
+  },
+  "unknowns": [
+    "U-query-3"
+  ]
+}

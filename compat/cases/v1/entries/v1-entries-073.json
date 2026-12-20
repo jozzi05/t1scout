@@ -1,0 +1,21 @@
+{
+  "id": "v1-entries-073",
+  "title": "DELETE by type answers the delete counters",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {
+    "generated": {
+      "seed": 18,
+      "readings": 40,
+      "collections": [
+        "entries"
+      ]
+    }
+  },
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/entries/sgv?find[date][$lte]=1768435800000"
+  },
+  "expect": {
+    "status": 200
+  }
+}

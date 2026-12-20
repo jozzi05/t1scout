@@ -1,0 +1,18 @@
+{
+  "id": "v1-entries-051",
+  "title": "A single object without date is accepted and not stored",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {},
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/entries",
+    "body": {
+      "type": "sgv",
+      "sgv": 120,
+      "device": "synthetic-cgm"
+    }
+  },
+  "expect": {
+    "status": 200
+  }
+}

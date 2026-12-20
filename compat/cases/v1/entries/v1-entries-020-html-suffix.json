@@ -1,0 +1,24 @@
+{
+  "id": "v1-entries-020-html-suffix",
+  "title": "The .html suffix falls through to the default format",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {
+    "generated": {
+      "seed": 18,
+      "readings": 40,
+      "collections": [
+        "entries"
+      ]
+    }
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/entries.html?count=2&find[date][$gte]=1768435200000"
+  },
+  "expect": {
+    "status": 200
+  },
+  "unknowns": [
+    "U-entries-4"
+  ]
+}

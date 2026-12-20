@@ -1,0 +1,23 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": [
+    {
+      "_id": "e10000001200000000000005",
+      "sysTime": "2026-01-15T00:20:00.000Z",
+      "type": "sgv",
+      "date": 1768436400000,
+      "dateString": "2026-01-15T00:20:00.000Z",
+      "delta": 16,
+      "device": "synthetic-cgm",
+      "direction": "SingleUp",
+      "noise": 1,
+      "sgv": 120,
+      "srvCreated": "<server-time>",
+      "srvModified": "<server-time>",
+      "utcOffset": 0
+    }
+  ]
+}
