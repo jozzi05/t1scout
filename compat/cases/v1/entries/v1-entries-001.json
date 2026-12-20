@@ -1,0 +1,21 @@
+{
+  "id": "v1-entries-001",
+  "title": "Default count is 10",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {
+    "generated": {
+      "seed": 18,
+      "readings": 40,
+      "collections": [
+        "entries"
+      ]
+    }
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/entries.json?find[date][$gte]=1768435200000"
+  },
+  "expect": {
+    "status": 200
+  }
+}

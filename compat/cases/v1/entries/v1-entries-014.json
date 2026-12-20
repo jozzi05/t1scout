@@ -1,0 +1,28 @@
+{
+  "id": "v1-entries-014",
+  "title": "If-Modified-Since equal to the newest record answers 304",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {
+    "generated": {
+      "seed": 18,
+      "readings": 40,
+      "collections": [
+        "entries"
+      ]
+    }
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/entries.json?count=1&find[date][$gte]=1768435200000",
+    "headers": {
+      "if-modified-since": "Thu, 15 Jan 2026 03:15:00 GMT"
+    }
+  },
+  "expect": {
+    "status": 304
+  },
+  "compareHeaders": [
+    "content-type",
+    "last-modified"
+  ]
+}

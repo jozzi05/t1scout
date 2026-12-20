@@ -1,0 +1,31 @@
+{
+  "id": "v1-entries-014-unparsable-if-modified-since",
+  "title": "An unparsable If-Modified-Since is ignored",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {
+    "generated": {
+      "seed": 18,
+      "readings": 40,
+      "collections": [
+        "entries"
+      ]
+    }
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/entries.json?count=1&find[date][$gte]=1768435200000",
+    "headers": {
+      "if-modified-since": "not-a-date"
+    }
+  },
+  "expect": {
+    "status": 200
+  },
+  "compareHeaders": [
+    "content-type",
+    "last-modified"
+  ],
+  "unknowns": [
+    "U-entries-3"
+  ]
+}

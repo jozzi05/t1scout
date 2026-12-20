@@ -81,10 +81,23 @@ run = [
 description = "Lint repo plumbing: GitHub workflows (actionlint) and shell scripts (shellcheck)"
 run = [
   "actionlint",
-  "git ls-files -z .githooks scripts | xargs -0 grep -lZ -E '^#!/(usr/bin/env |bin/)(ba)?sh' | xargs -0 -r shellcheck",
+  "git ls-files -z .githooks scripts compat | xargs -0 grep -lZ -E '^#!/(usr/bin/env |bin/)(ba)?sh' | xargs -0 -r shellcheck",
 ]
 
 [tasks."audit:web"]
 description = "Audit web dependencies: fail on high or critical advisories"
 dir = "web"
 run = ["pnpm install --frozen-lockfile", "pnpm audit --audit-level high"]
+
+[tasks."test:compat:unit"]
+description = "Fast unit tests for the API compatibility harness (no Docker)"
+run = "node --test 'compat/test/*.test.mjs'"
+
+[tasks."test:compat"]
+description = "API compatibility cases against the pinned Nightscout in Docker, compared with the recordings"
+depends = ["test:compat:unit"]
+run = "compat/docker.sh compare recorded/nightscout-15.0.9 http://nightscout:1337"
+
+[tasks."compat:record"]
+description = "Re-record expected responses from the pinned Nightscout (review the diff before committing)"
+run = "compat/docker.sh record http://nightscout:1337"

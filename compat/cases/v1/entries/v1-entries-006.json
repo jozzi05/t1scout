@@ -1,0 +1,21 @@
+{
+  "id": "v1-entries-006",
+  "title": "An ISO string in find[date] is read as its year and matches everything",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {
+    "generated": {
+      "seed": 18,
+      "readings": 40,
+      "collections": [
+        "entries"
+      ]
+    }
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/entries.json?count=5&find[date][$gte]=2026-01-15T03:10:00.000Z"
+  },
+  "expect": {
+    "status": 200
+  }
+}

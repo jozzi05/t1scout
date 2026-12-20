@@ -1,0 +1,21 @@
+{
+  "id": "v1-entries-021-csv",
+  "title": ".csv has five quoted columns, no header row",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {
+    "generated": {
+      "seed": 18,
+      "readings": 40,
+      "collections": [
+        "entries"
+      ]
+    }
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/entries.csv?count=3&find[date][$gte]=1768435200000"
+  },
+  "expect": {
+    "status": 200
+  }
+}

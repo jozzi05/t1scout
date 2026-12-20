@@ -1,0 +1,21 @@
+{
+  "id": "v1-entries-003",
+  "title": "Results are newest first even with sort ascending",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {
+    "generated": {
+      "seed": 18,
+      "readings": 40,
+      "collections": [
+        "entries"
+      ]
+    }
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/entries.json?count=3&sort[date]=1&find[date][$gt]=1768435200000"
+  },
+  "expect": {
+    "status": 200
+  }
+}

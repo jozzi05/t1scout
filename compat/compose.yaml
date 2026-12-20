@@ -1,0 +1,52 @@
+# Pinned reference Nightscout for the API compatibility harness (see compat/README.md).
+# Everything runs on an internal network with no route outside; the runner joins it to send the requests.
+name: t1scout-compat
+
+x-placeholder-secret:
+  # PLACEHOLDER, not a real secret: API secret of the throwaway local test container only.
+  &api-secret local-compat-placeholder-secret
+
+services:
+  mongo:
+    image: mongo:5.0.32@sha256:5e3e87afd24d75e722884d777c5713d254f7e88ba65381b5d6484f75a21b73e3
+    networks: [compat]
+    tmpfs: [/data/db]
+    healthcheck:
+      test: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping').ok"]
+      interval: 2s
+      retries: 30
+
+  nightscout:
+    # v15.0.9 = commit c6a0d8ed65637bc90d3090e6e7a0f752041c57fd (docs/api/README.md)
+    image: nightscout/cgm-remote-monitor:15.0.9@sha256:28ec928271a293745724f934df2ed9f2cddaf66442de734c2780662171b611a2
+    networks: [compat]
+    depends_on:
+      mongo: { condition: service_healthy }
+    environment:
+      TZ: Etc/UTC
+      INSECURE_USE_HTTP: 'true'
+      NIGHTSCOUT_HOSTNAME: 0.0.0.0
+      MONGO_CONNECTION: mongodb://mongo:27017/nightscout
+      API_SECRET: *api-secret
+      AUTH_DEFAULT_ROLES: denied
+      DISPLAY_UNITS: mg/dl
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://localhost:1337/api/v1/status.json').then(r => process.exit(r.status < 500 ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      retries: 60
+
+  runner:
+    image: node:26.15.0-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e
+    profiles: [runner]
+    networks: [compat]
+    depends_on:
+      nightscout: { condition: service_healthy }
+    working_dir: /compat
+    volumes: [.:/compat]
+    environment:
+      COMPAT_API_SECRET: *api-secret
+    entrypoint: [node, compat.mjs]
+
+networks:
+  compat:
+    internal: true

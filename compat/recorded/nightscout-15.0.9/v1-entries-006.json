@@ -1,0 +1,80 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": [
+    {
+      "_id": "e10000001200000000000029",
+      "sysTime": "2026-01-15T03:15:00.000Z",
+      "type": "sgv",
+      "date": 1768446900000,
+      "dateString": "2026-01-15T03:15:00.000Z",
+      "delta": 10,
+      "device": "synthetic-cgm",
+      "direction": "SingleUp",
+      "noise": 1,
+      "sgv": 106,
+      "srvCreated": "<server-time>",
+      "srvModified": "<server-time>",
+      "utcOffset": 0
+    },
+    {
+      "_id": "e10000001200000000000028",
+      "sysTime": "2026-01-15T03:10:00.000Z",
+      "type": "sgv",
+      "date": 1768446600000,
+      "dateString": "2026-01-15T03:10:00.000Z",
+      "delta": 7,
+      "device": "synthetic-cgm",
+      "direction": "FortyFiveUp",
+      "noise": 1,
+      "sgv": 96,
+      "srvCreated": "<server-time>",
+      "srvModified": "<server-time>",
+      "utcOffset": 0
+    },
+    {
+      "_id": "e10000001200000000000027",
+      "sysTime": "2026-01-15T03:05:00.000Z",
+      "type": "sgv",
+      "date": 1768446300000,
+      "dateString": "2026-01-15T03:05:00.000Z",
+      "delta": 4,
+      "device": "synthetic-cgm",
+      "direction": "Flat",
+      "noise": 1,
+      "sgv": 89,
+      "srvCreated": "<server-time>",
+      "srvModified": "<server-time>",
+      "utcOffset": 0
+    },
+    {
+      "_id": "e10000001200000000000026",
+      "sysTime": "2026-01-15T03:00:01.000Z",
+      "type": "mbg",
+      "date": 1768446001000,
+      "dateString": "2026-01-15T03:00:01.000Z",
+      "device": "synthetic-meter",
+      "mbg": 77,
+      "srvCreated": "<server-time>",
+      "srvModified": "<server-time>",
+      "utcOffset": 0
+    },
+    {
+      "_id": "e10000001200000000000025",
+      "sysTime": "2026-01-15T03:00:00.000Z",
+      "type": "sgv",
+      "date": 1768446000000,
+      "dateString": "2026-01-15T03:00:00.000Z",
+      "delta": 0,
+      "device": "synthetic-cgm",
+      "direction": "Flat",
+      "noise": 1,
+      "sgv": 85,
+      "srvCreated": "<server-time>",
+      "srvModified": "<server-time>",
+      "utcOffset": 0
+    }
+  ]
+}
