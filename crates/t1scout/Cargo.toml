@@ -8,8 +8,16 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Release builds embed the built web UI (web/dist); `mise run build` turns this on. Without it the server
+# serves only the API and the UI comes from the Vite dev server (`mise run dev:web`).
+embed-ui = []
+
 [dependencies]
 axum = "0.8"
+# Embeds web/dist (and the test fixture) at compile time. `debug-embed` embeds in debug builds too, so no
+# request ever reads from disk; `mime-guess` gives each file's content type.
+rust-embed = { version = "8.14", features = ["debug-embed", "mime-guess", "deterministic-timestamps"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }

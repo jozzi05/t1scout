@@ -17,6 +17,11 @@ async fn main() -> ExitCode {
         }
     };
 
+    if let Err(err) = t1scout::ui::check_embedded() {
+        tracing::error!(error = %err, "cannot serve the web UI");
+        return ExitCode::FAILURE;
+    }
+
     let addr = config.socket_addr();
     let listener = match TcpListener::bind(addr).await {
         Ok(listener) => listener,

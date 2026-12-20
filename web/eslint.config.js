@@ -28,7 +28,7 @@ const noStyleBypass = [
 const testIdLocatorsOnly = [
   {
     selector:
-      'CallExpression[callee.property.name=/^(querySelector|querySelectorAll|getElementById|getElementsByClassName|getElementsByTagName|getElementsByName|closest)$/]',
+      'CallExpression[callee.property.name=/^(querySelector|querySelectorAll|getElementById|getElementsByClassName|getElementsByTagName|getElementsByName|closest|matches)$/]',
     message: 'Find elements with getByTestId, not DOM/CSS queries.',
   },
   {
@@ -36,6 +36,37 @@ const testIdLocatorsOnly = [
       'CallExpression[callee.property.name=/^(getByRole|getByText|getByLabelText|getByPlaceholder|getByAltText|getByTitle|locator|elementLocator)$/]',
     message:
       'Find elements with getByTestId, then assert role and name on them (toHaveRole, toHaveAccessibleName).',
+  },
+];
+
+/**
+ * Specs, page objects and test helpers check behaviour, never styling (docs/process/review-frontend.md).
+ * A no-horizontal-scroll check (reflow, WCAG 1.4.10) is an allowed behaviour assertion.
+ */
+const noStyleAssertions = [
+  {
+    selector:
+      'CallExpression[callee.property.name=/^(toHaveClass|toHaveStyle|toMatchScreenshot|toMatchSnapshot|toMatchInlineSnapshot|getComputedStyle)$/]',
+    message: 'UI tests check behaviour, not styling (docs/process/review-frontend.md).',
+  },
+  {
+    selector: 'CallExpression[callee.name="getComputedStyle"]',
+    message: 'UI tests check behaviour, not styling (docs/process/review-frontend.md).',
+  },
+  {
+    selector:
+      'CallExpression[callee.property.name=/^(toHaveAttribute|getAttribute|hasAttribute|getAttributeNode)$/][arguments.0.type="Literal"][arguments.0.value=/^(class|style)$/]',
+    message: 'UI tests check behaviour, not styling (docs/process/review-frontend.md).',
+  },
+  {
+    selector:
+      'CallExpression[callee.property.name=/^(toHaveAttribute|getAttribute|hasAttribute|getAttributeNode)$/][arguments.0.type="TemplateLiteral"][arguments.0.expressions.length=0][arguments.0.quasis.0.value.cooked=/^(class|style)$/]',
+    message: 'UI tests check behaviour, not styling (docs/process/review-frontend.md).',
+  },
+  {
+    selector:
+      'MemberExpression[property.name=/^(className|classList|style)$/], MemberExpression[computed=true][property.value=/^(className|classList|style)$/]',
+    message: 'UI tests check behaviour, not styling (docs/process/review-frontend.md).',
   },
 ];
 
@@ -66,9 +97,22 @@ export default defineConfig([
     // `rounded-3xl` or `text-4xl` are unknown classes. Arbitrary values (`p-[7px]`, `[color:red]`) and
     // variable shorthands (`bg-(--x)`) bypass the tokens and are restricted. Inline `style` bypasses them
     // too, and `dangerouslySetInnerHTML` would render unsanitised HTML from data; both are banned.
-    files: ['src/**/*.tsx'],
+    files: ['src/**/*.{ts,tsx}'],
     extends: [betterTailwind.configs['correctness-error']],
-    settings: { 'better-tailwindcss': { entryPoint: 'src/styles.css' } },
+    settings: {
+      'better-tailwindcss': {
+        entryPoint: 'src/styles.css',
+        selectors: {
+          extends: [
+            {
+              kind: 'variable',
+              name: '^.*(?:Classes|ClassNames?)$',
+              match: [{ type: 'strings' }, { type: 'objectValues' }],
+            },
+          ],
+        },
+      },
+    },
     rules: {
       'better-tailwindcss/no-restricted-classes': [
         'error',
@@ -89,8 +133,15 @@ export default defineConfig([
     },
   },
   {
-    files: ['src/**/*.test.{ts,tsx}'],
-    rules: { 'no-restricted-syntax': ['error', ...noStyleBypass, ...testIdLocatorsOnly] },
+    files: ['src/**/*.test.{ts,tsx}', 'src/**/*.po.ts', 'src/test/**'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...noStyleBypass,
+        ...testIdLocatorsOnly,
+        ...noStyleAssertions,
+      ],
+    },
   },
   {
     // Every user-visible string goes through i18n (docs/process/ui.md). `jsx-only` checks JSX text *and*
@@ -121,7 +172,7 @@ export default defineConfig([
     },
   },
   {
-    files: ['*.js'],
+    files: ['*.js', 'e2e/**/*.js'],
     extends: [js.configs.recommended],
     languageOptions: { globals: globals.node },
   },

@@ -16,6 +16,11 @@
    `web/test-results/` (not committed) for you to look at.
 4. **Before writing UI**, read [web/src/components/README.md](web/src/components/README.md): features only
    assemble catalog components.
+5. Release binary with the UI inside: `mise run build` (builds `web/dist`, then `target/release/t1scout` with
+   the `embed-ui` feature); check it with `mise run test:server:embedded` and `mise run test:ui:embedded`
+   (CSP smoke test in headless Chromium). In development run `mise run dev:server` and `mise run dev:web`
+   together: the Vite dev server forwards `/api`, `/healthz`, `/pebble` and `/socket.io` to the Rust server
+   (`T1SCOUT_DEV_API` overrides its address).
 
 ## Branches
 

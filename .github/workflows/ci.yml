@@ -151,3 +151,33 @@ jobs:
           path: web/test-results/
           if-no-files-found: ignore
           retention-days: 7
+
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The release binary with the UI embedded, its embedded-UI tests and the CSP smoke test in headless
+    # Chromium. Same pinned Playwright image as the `web` job, so the browser is pinned too.
+    container:
+      image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The image has no C toolchain; Rust needs one to link.
+      - run: apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: rust node pnpm aqua:mozilla/sccache
+      # Builds web/dist and target/release/t1scout with the UI embedded (`build` is a dependency, so the
+      # smoke test never runs a stale binary), then the CSP smoke test against that binary.
+      - run: mise run test:ui:embedded
+      - run: mise run test:server:embedded
+      # Screenshot and server log of a failed smoke-test page, for debugging a failed run.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-test-results
+          path: web/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
