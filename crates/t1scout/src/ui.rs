@@ -53,7 +53,7 @@ const RESERVED_PREFIXES: [&str; 4] = ["api", "pebble", "socket.io", "healthz"];
 /// Longest path the UI answers; longer ones are 404.
 const MAX_PATH_LEN: usize = 1024;
 
-/// Vite's output directory for content-hashed files (`build.assetsDir` in web/vite.config.ts).
+/// Vite's output directory for content-hashed files (`build.assetsDir` in web/vite.base.ts).
 const HASHED_ASSETS_DIR: &str = "assets/";
 
 const INDEX: &str = "index.html";
