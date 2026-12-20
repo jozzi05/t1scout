@@ -170,6 +170,22 @@ async fn api_404s_are_not_swallowed_by_the_ui() {
 }
 
 #[tokio::test]
+async fn favicon_with_trailing_slash_is_404_and_not_html() {
+    let response = get("/favicon.svg/").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let content_type = header(response.headers(), header::CONTENT_TYPE);
+    assert!(
+        !content_type.is_some_and(|value| value.contains("text/html")),
+        "{content_type:?}"
+    );
+    assert_eq!(
+        header(response.headers(), header::CACHE_CONTROL),
+        Some("no-store")
+    );
+    assert_security_headers(response.headers());
+}
+
+#[tokio::test]
 async fn reserved_prefixes_and_missing_files_are_404_and_not_stored() {
     for path in [
         "/pebble",

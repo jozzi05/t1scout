@@ -22,10 +22,10 @@ const SERVER_ROUTES = ['^/api(?:[/?]|$)', '^/healthz(?:[/?]|$)', '^/pebble(?:[/?
 const SOCKET_IO_ROUTE = '^/socket\\.io(?:[/?]|$)';
 
 /**
- * Dev server only: forward server routes to the Rust server. Never in Vitest (mode `test`), so specs can't
- * reach a local server holding real health data; they use the mocked API client. T1SCOUT_DEV_API overrides
- * the target; it is read from the process environment only (no .env files) and never exposed to the app
- * (not a VITE_ variable). Empty means the default.
+ * Dev server only: forward server routes to the Rust server. Never in Vitest (mode `test` or VITEST set),
+ * so specs can't reach a local server holding real health data; they use the mocked API client.
+ * T1SCOUT_DEV_API overrides the target; it is read from the process environment only (no .env files) and
+ * never exposed to the app (not a VITE_ variable). Empty means the default.
  */
 function devProxy(mode: string): Record<string, ProxyOptions> {
   const override = loadEnv(mode, false, 'T1SCOUT_DEV_')['T1SCOUT_DEV_API'];
@@ -41,7 +41,8 @@ function devProxy(mode: string): Record<string, ProxyOptions> {
 }
 
 export default defineConfig(({ command, mode }) => {
-  const proxy = command === 'serve' && mode !== 'test' ? devProxy(mode) : undefined;
+  const inVitest = Boolean(loadEnv(mode, false, 'VITEST')['VITEST']);
+  const proxy = command === 'serve' && mode !== 'test' && !inVitest ? devProxy(mode) : undefined;
 
   return {
     plugins: [react(), tailwindcss()],

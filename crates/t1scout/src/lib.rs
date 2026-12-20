@@ -3,7 +3,8 @@ pub mod ui;
 
 use std::future::Future;
 
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::Response;
 use axum::routing::{any, get};
 use axum::{Json, Router};
 use serde::Serialize;
@@ -24,6 +25,18 @@ async fn api_not_found() -> StatusCode {
     StatusCode::NOT_FOUND
 }
 
+/// `X-Content-Type-Options` value applied to every HTTP response.
+const NOSNIFF: HeaderValue = HeaderValue::from_static("nosniff");
+
+/// Inserts [`NOSNIFF`] on every response. Outermost layer of [`router_with_ui`], so it covers `/healthz`,
+/// `/api` 404s, the UI fallback and axum's own 405/404. CSP and frame options stay UI-only (`ui.rs`).
+async fn nosniff(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(header::X_CONTENT_TYPE_OPTIONS, NOSNIFF);
+    response
+}
+
 /// Build the HTTP router. With the `embed-ui` feature, paths no route matches are served by the embedded UI;
 /// without it they are 404 (in development the UI comes from the Vite dev server).
 pub fn router() -> Router {
@@ -35,7 +48,8 @@ pub fn router() -> Router {
 }
 
 /// The HTTP router with `ui` as the fallback for every path no route matches. Routes are registered here,
-/// before the fallback.
+/// before the fallback. The outermost layer adds `X-Content-Type-Options: nosniff` to every response;
+/// routes must be registered before it. Only nosniff goes router-wide: CSP and frame options stay UI-only.
 pub fn router_with_ui(ui: Router) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
@@ -43,6 +57,7 @@ pub fn router_with_ui(ui: Router) -> Router {
         .route("/api/", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
         .fallback_service(ui)
+        .layer(axum::middleware::map_response(nosniff))
 }
 
 /// Run the HTTP server on `listener` until `shutdown` resolves.

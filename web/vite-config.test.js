@@ -1,8 +1,9 @@
 // The dev proxy in vite.config.ts: only the dev server forwards server routes to the Rust server, never
-// Vitest (specs must not reach a local server with real health data), and only exact server prefixes are
-// forwarded. Resolves the real config the way Vite and Vitest do. Runs with `node --test`.
+// Vitest (mode `test` or VITEST set; specs must not reach a local server with real health data), and only
+// exact server prefixes are forwarded. Resolves the real config the way Vite and Vitest do. Runs with
+// `node --test`.
 import assert from 'node:assert/strict';
-import { afterEach, test } from 'node:test';
+import { afterEach, beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { resolveConfig } from 'vite';
@@ -10,11 +11,19 @@ import { resolveConfig } from 'vite';
 const CONFIG_FILE = fileURLToPath(new URL('vite.config.ts', import.meta.url));
 const DEFAULT_TARGET = 'http://127.0.0.1:1337';
 const ENV = 'T1SCOUT_DEV_API';
+const VITEST_ENV = 'VITEST';
 const savedEnv = process.env[ENV];
+const savedVitest = process.env[VITEST_ENV];
+
+beforeEach(() => {
+  delete process.env[VITEST_ENV];
+});
 
 afterEach(() => {
   if (savedEnv === undefined) delete process.env[ENV];
   else process.env[ENV] = savedEnv;
+  if (savedVitest === undefined) delete process.env[VITEST_ENV];
+  else process.env[VITEST_ENV] = savedVitest;
 });
 
 async function proxyFor(command, mode) {
@@ -35,6 +44,12 @@ function forwarding(proxy, url) {
 test('Vitest (mode test) gets no proxy', async () => {
   process.env[ENV] = 'http://127.0.0.1:9';
   assert.equal(await proxyFor('serve', 'test'), undefined);
+});
+
+test('VITEST in the environment gets no proxy even for serve+development', async () => {
+  process.env[VITEST_ENV] = 'true';
+  process.env[ENV] = 'not a url';
+  assert.equal(await proxyFor('serve', 'development'), undefined);
 });
 
 test('a production build gets no proxy', async () => {

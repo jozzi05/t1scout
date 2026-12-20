@@ -98,8 +98,9 @@ fn resolve(path: &str, is_embedded: impl Fn(&str) -> bool) -> Resolution<'_> {
         return Resolution::NotFound;
     }
     // Client routes never contain dots (docs/process/ui.md), so a dotted last segment is a missing file:
-    // a 404, never HTML that a browser would try to run as a script or stylesheet.
-    let last = name.rsplit('/').next().unwrap_or_default();
+    // a 404, never HTML that a browser would try to run as a script or stylesheet. `segments` already has
+    // the trailing slash stripped, so `/favicon.svg/` is still a dotted last segment.
+    let last = segments.rsplit('/').next().unwrap_or_default();
     if last.contains('.') {
         return Resolution::NotFound;
     }
@@ -296,6 +297,7 @@ mod tests {
             ),
             ("/settings/profile", Resolution::Index),
             ("/settings/", Resolution::Index),
+            ("/v1.2/settings/", Resolution::Index),
             ("/apiary", Resolution::Index),
             ("/api", Resolution::NotFound),
             ("/api/", Resolution::NotFound),
@@ -317,6 +319,10 @@ mod tests {
             ("/assets/foo", Resolution::NotFound),
             ("/Assets/foo", Resolution::NotFound),
             ("/missing.js", Resolution::NotFound),
+            ("/favicon.svg/", Resolution::NotFound),
+            ("/missing.js/", Resolution::NotFound),
+            ("/assets/app-abc123.js/", Resolution::NotFound),
+            ("/index.html/", Resolution::NotFound),
             ("/assets/missing-abc123.js", Resolution::NotFound),
             ("/../etc/passwd", Resolution::NotFound),
             ("/assets/../index.html", Resolution::NotFound),
