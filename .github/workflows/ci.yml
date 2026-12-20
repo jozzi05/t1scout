@@ -122,6 +122,22 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install_args: node pnpm
+      # Store path, pnpm version, and the Playwright image tag from this job's container line.
+      - id: pnpm-store
+        working-directory: web
+        run: |
+          echo "path=$(mise exec -- pnpm store path)" >> "$GITHUB_OUTPUT"
+          echo "version=$(mise exec -- pnpm --version)" >> "$GITHUB_OUTPUT"
+          image=$(grep -oE 'mcr\.microsoft\.com/playwright:[^@[:space:]]+' "$GITHUB_WORKSPACE/.github/workflows/ci.yml" | head -n 1)
+          test -n "$image"
+          echo "playwright=${image##*:}" >> "$GITHUB_OUTPUT"
+      # Key: OS + Playwright tag + pnpm version + lockfile hash. restore-keys drops the hash; pnpm checks integrity.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ steps.pnpm-store.outputs.playwright }}-pnpm-${{ steps.pnpm-store.outputs.version }}-${{ hashFiles('web/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ steps.pnpm-store.outputs.playwright }}-pnpm-${{ steps.pnpm-store.outputs.version }}-
       # ESLint (incl. no hard-coded strings, tokens only, a11y), Prettier, TypeScript
       - run: mise run lint:web
       # Lint-rule, theme and image tests (Node), component tests (Vitest browser mode, headless Chromium)
