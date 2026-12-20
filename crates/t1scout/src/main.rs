@@ -1,5 +1,6 @@
 use std::process::ExitCode;
 
+use clap::Parser;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
@@ -10,13 +11,7 @@ use t1scout::config::Config;
 async fn main() -> ExitCode {
     init_tracing();
 
-    let config = match Config::from_env() {
-        Ok(config) => config,
-        Err(err) => {
-            tracing::error!(error = %err, "invalid configuration");
-            return ExitCode::FAILURE;
-        }
-    };
+    let config = Config::try_parse().unwrap_or_else(|err| err.exit());
 
     if let Err(err) = t1scout::ui::check_embedded() {
         tracing::error!(error = %err, "cannot serve the web UI");
@@ -36,7 +31,7 @@ async fn main() -> ExitCode {
     tracing::info!(
         addr = %local_addr,
         data_dir = %config.data_dir.display(),
-        database_path = %config.database_path.display(),
+        database_path = %config.database_path().display(),
         "t1scout server listening"
     );
 

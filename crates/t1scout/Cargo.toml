@@ -15,6 +15,8 @@ embed-ui = []
 
 [dependencies]
 axum = "0.8"
+# `color` is off so help and errors stay plain text in container logs.
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "env", "help", "usage", "error-context", "suggestions"] }
 # Embeds web/dist (and the test fixture) at compile time. `debug-embed` embeds in debug builds too, so no
 # request ever reads from disk; `mime-guess` gives each file's content type.
 rust-embed = { version = "8.14", features = ["debug-embed", "mime-guess", "deterministic-timestamps"] }
