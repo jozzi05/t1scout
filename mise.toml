@@ -39,7 +39,7 @@ dir = "web"
 run = ["pnpm install --frozen-lockfile", "pnpm dev"]
 
 [tasks."test:web"]
-description = "Run web tests: lint-rule and theme tests (Node), component tests (Vitest browser mode, headless Chromium)"
+description = "Run web tests: theme and config tests (Node), component tests (Vitest browser mode, headless Chromium)"
 dir = "web"
 run = [
   "pnpm install --frozen-lockfile",

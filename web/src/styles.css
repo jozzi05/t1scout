@@ -1,6 +1,10 @@
 @import 'tailwindcss';
 @import '@fontsource-variable/inter/wght.css';
 
+/* Tailwind scans even unimported files. Never generate utilities from lint fixtures. */
+@source not './lint-fixtures';
+@source not './test/lint-fixture.ts';
+
 /*
  * The theme. Every design token of the UI lives in this file, and a restyle only edits it.
  * How to add a theme: src/components/README.md ("Themes").

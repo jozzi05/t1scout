@@ -1,5 +1,5 @@
 import { playwright } from '@vitest/browser-playwright';
-import { defineConfig, mergeConfig } from 'vitest/config';
+import { configDefaults, defineConfig, mergeConfig } from 'vitest/config';
 
 import { baseConfig } from './vite.base.ts';
 
@@ -18,6 +18,7 @@ export default mergeConfig(
   defineConfig({
     test: {
       include: ['src/**/*.test.{ts,tsx}'],
+      exclude: [...configDefaults.exclude, 'src/lint-fixtures/**'],
       setupFiles: ['src/test/setup.ts'],
       // Failure screenshots and other attachments, next to the review screenshots (not committed).
       attachmentsDir: 'test-results/attachments',

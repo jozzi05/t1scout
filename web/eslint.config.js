@@ -72,6 +72,8 @@ const noStyleAssertions = [
 
 export default defineConfig([
   globalIgnores(['dist', 'coverage', 'test-results']),
+  // ESLint 10 only warns by default; an unused fixture directive must fail lint.
+  { linterOptions: { reportUnusedDisableDirectives: 'error' } },
   {
     files: ['**/*.{ts,tsx}'],
     extends: [
@@ -106,6 +108,7 @@ export default defineConfig([
           extends: [
             {
               kind: 'variable',
+              // Class maps outside *Classes/*ClassNames (or *ClassName) go unchecked.
               name: '^.*(?:Classes|ClassNames?)$',
               match: [{ type: 'strings' }, { type: 'objectValues' }],
             },
