@@ -42,4 +42,4 @@ Decided with the auth spec ([docs/api/auth.md](../api/auth.md#decisions), D1–D
 - The database is the source of truth for the secret; `API_SECRET` / `API_SECRET_FILE` only bootstrap it. Recovery
   is a host command, not an environment switch. Keys and the JWT signing key live outside the database.
 - **No default roles.** Migration adds the source site's default roles to migrated subjects explicitly. The
-  permission model is decided in #71.
+  permission model is [ADR 0005](0005-roles-and-permissions.md).
