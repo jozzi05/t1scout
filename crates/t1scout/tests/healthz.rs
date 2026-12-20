@@ -1,3 +1,5 @@
+mod common;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
@@ -6,9 +8,13 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tower::ServiceExt;
 
+use crate::common::TestEnv;
+
 #[tokio::test]
 async fn healthz_router_returns_ok_json() {
-    let response = t1scout::router()
+    let env = TestEnv::new().await;
+    let response = env
+        .router()
         .oneshot(
             Request::builder()
                 .uri("/healthz")
@@ -39,14 +45,16 @@ async fn healthz_router_returns_ok_json() {
 
 #[tokio::test]
 async fn server_serves_healthz_and_shuts_down_gracefully() {
+    let env = TestEnv::new().await;
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("should bind ephemeral port");
     let addr = listener.local_addr().expect("should have local addr");
 
+    let state = env.state();
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let server_task = tokio::spawn(async move {
-        t1scout::serve(listener, async {
+        t1scout::serve(listener, state, async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -82,4 +90,5 @@ async fn server_serves_healthz_and_shuts_down_gracefully() {
         .await
         .expect("server task should not panic")
         .expect("server should shut down cleanly");
+    env.store.close().await;
 }

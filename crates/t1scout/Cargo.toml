@@ -21,8 +21,10 @@ clap = { version = "4.6", default-features = false, features = ["std", "derive",
 # request ever reads from disk; `mime-guess` gives each file's content type.
 rust-embed = { version = "8.14", features = ["debug-embed", "mime-guess", "deterministic-timestamps"] }
 serde = { version = "1", features = ["derive"] }
+# `sqlite-bundled` instead of the `sqlite` umbrella so native extension loading is not compiled in.
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "migrate", "macros"] }
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "time"] }
 # Sets the fixed response headers; #104 and #105 build on it.
 tower-http = { version = "0.7.1", features = ["set-header"] }
 tracing = "0.1"
@@ -31,5 +33,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 [dev-dependencies]
 http-body-util = "0.1"
 serde_json = "1"
+tempfile = "3.27"
 tokio = { version = "1", features = ["io-util"] }
 tower = { version = "0.5", features = ["util"] }
