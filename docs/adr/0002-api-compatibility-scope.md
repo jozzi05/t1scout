@@ -32,8 +32,11 @@ on PR #92: **security comes first; full compatibility never justifies a security
   not add an insecure path (for example an anonymous read on a site without public read) just to serve a client.
 - **Every old endpoint is deprecated from day one and off by default.** This covers the whole legacy surface: API
   v1, API v2, `api-secret` header authentication, and endpoints kept for older clients such as `/pebble`. Each
-  sits behind a feature flag. A fresh install serves only API v3, plus the v2 authorization endpoint that v3 uses
-  to obtain its JWT, which counts as part of v3. This replaces the opt-out setting in the Decision above.
+  sits behind a feature flag. A fresh install serves only API v3. This replaces the opt-out setting in the
+  Decision above.
+- **One exception, to keep migration easy:** `/api/v2/authorization/request`, the v2 path where v3 clients
+  obtain their JWT, is a legacy endpoint like the others but **on by default**, so v3 clients keep working on a
+  fresh install. t1scout also serves the same exchange at its own v3 path.
 - **The migration screen walks the user through the flags.** It asks which clients they use, suggests the flags
   those clients need, and says plainly that these endpoints are deprecated, will be dropped in a future release
   and will not be maintained. The settings UI shows the same for each flag: which clients need it, what it
