@@ -1,3 +1,5 @@
+# Weekly version updates. Security updates are not scheduled here: GitHub opens them as soon as an advisory
+# affects a dependency (needs Dependabot alerts + security updates enabled; see CONTRIBUTING.md).
 version: 2
 updates:
   - package-ecosystem: cargo

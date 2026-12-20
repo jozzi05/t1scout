@@ -62,6 +62,12 @@ Dependabot opens weekly version update PRs against `staging`. Read each dependen
 grouped patch and minor updates. Review major updates individually for breaking changes and migration
 steps. CI must pass before merging, but passing CI never replaces review.
 
+Security updates don't follow the weekly schedule. With Dependabot alerts and Dependabot security updates
+enabled (Settings → Code security), GitHub checks dependencies against new advisories continuously and opens
+a separate security update PR against `staging` as soon as a fix is available. Review and merge these first.
+Alert notifications are set per account (Settings → Notifications → Dependabot alerts) and by watching the
+repository with "Security alerts" selected.
+
 ## Non-negotiables
 
 - **No secrets and no real health data in the repository.** Tests use generated data only.
