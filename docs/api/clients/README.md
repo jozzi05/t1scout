@@ -255,8 +255,9 @@ the clients from issue #13 or the watch clients from issue #67.
 
 **Both are legacy: deprecated from day one, each behind a feature flag that is off by default.** ADR 0002 planned
 to drop `/pebble` as an endpoint "with no known current users"; the survey found current users, so ADR 0002 is
-amended (2026-12-20): security comes first, endpoints kept for older clients are off unless the user enables them,
-and the settings UI says which clients need each flag, what it exposes and which endpoint to use instead. Enabling
+amended (2026-12-20): security comes first, every old endpoint (all of v1 and v2, `api-secret`, and these two) is
+off unless the user enables it, the migration screen suggests flags per client with a deprecation notice, and the
+settings UI says which clients need each flag, what it exposes and which endpoint to use instead. Enabling
 a flag never adds an anonymous path: credentials are required unless the site has public read, so urchin and
 Glance's `properties` call still work only on sites with public read.
 

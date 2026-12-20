@@ -30,9 +30,14 @@ on PR #92: **security comes first; full compatibility never justifies a security
 
 - **An integration that doesn't follow good practice is dropped**, even if a current client uses it. t1scout does
   not add an insecure path (for example an anonymous read on a site without public read) just to serve a client.
-- **Every endpoint kept only for older clients is deprecated from day one.** It is behind a feature flag that is
-  **off by default**. The settings UI names each flag, says which clients need it and what it exposes, and points
-  to the endpoint to use instead.
+- **Every old endpoint is deprecated from day one and off by default.** This covers the whole legacy surface: API
+  v1, API v2, `api-secret` header authentication, and endpoints kept for older clients such as `/pebble`. Each
+  sits behind a feature flag. A fresh install serves only API v3, plus the v2 authorization endpoint that v3 uses
+  to obtain its JWT, which counts as part of v3. This replaces the opt-out setting in the Decision above.
+- **The migration screen walks the user through the flags.** It asks which clients they use, suggests the flags
+  those clients need, and says plainly that these endpoints are deprecated, will be dropped in a future release
+  and will not be maintained. The settings UI shows the same for each flag: which clients need it, what it
+  exposes, and the endpoint to use instead.
 - **`GET /pebble`** is such a legacy endpoint: GlucoDataHandler (Wear OS complications) and the Glance Fitbit face
   read it, cgm-pebble only reads it, urchin uses it optionally. When enabled, t1scout implements the fields these
   clients read (see the survey's recommendation), not the raw-BG and bolus-wizard extras, and still requires a
