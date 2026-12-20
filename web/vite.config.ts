@@ -3,13 +3,14 @@ import react from '@vitejs/plugin-react';
 import { playwright } from '@vitest/browser-playwright';
 import { defineConfig } from 'vitest/config';
 
-// Every test runs in two browser setups: desktop in the light theme and a phone in the dark theme.
+// Every test runs in two browser setups: desktop in the light theme and a narrow phone (320×640, the
+// narrowest width for WCAG 1.4.10 reflow) in the dark theme.
 // Screenshots from `screenshot()` (src/test/render.tsx) go to test-results/screenshots/<setup>/ and those of
 // failed tests to test-results/attachments/. They are for reviewing a change and debugging a failed run:
 // not committed and never compared.
 const instances = [
   { name: 'desktop-light', viewport: { width: 1280, height: 800 }, colorScheme: 'light' },
-  { name: 'mobile-dark', viewport: { width: 390, height: 844 }, colorScheme: 'dark' },
+  { name: 'phone-dark', viewport: { width: 320, height: 640 }, colorScheme: 'dark' },
 ] as const;
 
 export default defineConfig({
