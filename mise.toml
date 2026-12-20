@@ -102,3 +102,32 @@ run = "compat/docker.sh compare recorded/nightscout-15.0.9 http://nightscout:133
 [tasks."compat:record"]
 description = "Re-record expected responses from the pinned Nightscout (review the diff before committing)"
 run = "compat/docker.sh record http://nightscout:1337"
+
+[tasks."build:web"]
+description = "Build the web UI into web/dist (fails if web/public/assets/ exists: that path is for hashed build output)"
+dir = "web"
+run = [
+  "if [ -e public/assets ]; then echo 'web/public/assets/ is reserved for hashed build output (docs/process/ui.md): move those files elsewhere' >&2; exit 1; fi",
+  "pnpm install --frozen-lockfile",
+  "pnpm build",
+]
+
+[tasks.build]
+description = "Build the release binary with the web UI embedded (target/release/t1scout)"
+depends = ["build:web"]
+run = "cargo build --release --locked -p t1scout --features embed-ui"
+
+[tasks."test:server:embedded"]
+description = "Test the release build's embedded UI (needs web/dist: run `mise run build` first)"
+run = "cargo test --locked -p t1scout --features embed-ui --test ui_embedded"
+
+[tasks."test:ui:embedded"]
+description = "CSP smoke test: the release binary's UI loads in headless Chromium without CSP violations or failed requests"
+# Builds first, so the test never runs against a stale release binary.
+depends = ["build"]
+dir = "web"
+run = [
+  "pnpm install --frozen-lockfile",
+  "pnpm exec playwright install chromium",
+  "node --test 'e2e/*.test.js'",
+]

@@ -172,7 +172,7 @@ export default defineConfig([
     },
   },
   {
-    files: ['*.js'],
+    files: ['*.js', 'e2e/**/*.js'],
     extends: [js.configs.recommended],
     languageOptions: { globals: globals.node },
   },

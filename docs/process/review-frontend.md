@@ -96,7 +96,9 @@ dependencies and tests. Check:
 3. **Security:** no `dangerouslySetInnerHTML` or unsanitised HTML/Markdown from data (notes and treatments carry user
    text); tokens and secrets never in `localStorage`, URLs, logs or error reports ([auth.md](../api/auth.md)); no
    secrets in the bundle or `import.meta.env`; works under a strict Content Security Policy (no inline scripts,
-   no `eval`); external links use `rel="noopener noreferrer"`; few, maintained dependencies.
+   no `eval`); external links use `rel="noopener noreferrer"`; few, maintained dependencies. CSP compliance is
+   proven by an automated smoke test against the built app (`mise run test:ui:embedded`); the CSP lives in one
+   place (`crates/t1scout/src/ui.rs`); loosening it is a reviewed decision.
 4. **Accessibility and medical display** (see "Accessible from day one"): React Aria for interactive behaviour;
    keyboard use and visible focus;
    labels and accessible names; WCAG AA contrast in both themes; low and high never signalled by colour alone;
@@ -117,6 +119,7 @@ Run first; any failure blocks:
 mise run lint:web    # ESLint (strict types, hooks, literal strings, token rules) + tsc
 mise run test:web    # Vitest browser mode; writes screenshots for review (not compared)
 mise run audit:web   # pnpm audit --audit-level high
+mise run test:ui:embedded  # runs `mise run build` first, then the CSP smoke test against the release binary
 ```
 
 Then check every point above in the code and look at the screenshots. They are a review aid and are attached to
