@@ -131,3 +131,11 @@ run = [
   "pnpm exec playwright install chromium",
   "node --test 'e2e/*.test.js'",
 ]
+
+[tasks."lint:docker"]
+description = "Lint the Dockerfile with hadolint (needs Docker)"
+run = "docker run --rm -i hadolint/hadolint:v2.14.0@sha256:27086352fd5e1907ea2b934eb1023f217c5ae087992eb59fde121dce9c9ff21e < Dockerfile"
+
+[tasks."test:docker"]
+description = "Build and smoke-test the Docker image and compose.yaml (needs Docker)"
+run = "scripts/docker-smoke.sh"
