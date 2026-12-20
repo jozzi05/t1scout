@@ -11,7 +11,7 @@ Build and start t1scout locally:
 docker compose up -d --build
 ```
 
-Verify the container is healthy and serving both the API health endpoint and the UI:
+Verify the container is running and serving the health endpoint:
 
 ```bash
 docker compose ps
@@ -73,7 +73,7 @@ All persistent state (the SQLite database and, later, keys) lives under `/data` 
 | Variable | Image default | Description |
 |---|---|---|
 | `T1SCOUT_BIND_ADDRESS` | `0.0.0.0` | Address the server binds to inside the container (`127.0.0.1` when running the binary directly outside Docker). |
-| `T1SCOUT_PORT` | `1337` | TCP port the server listens on (and `t1scout healthcheck` probes). |
+| `T1SCOUT_PORT` | `1337` | TCP port the server listens on. |
 | `T1SCOUT_DATA_DIR` | `/data` | Directory for persistent data. |
 | `T1SCOUT_DATABASE_PATH` | `$T1SCOUT_DATA_DIR/t1scout.sqlite` | Override for the SQLite database file path. |
 | `RUST_LOG` | `info` | `tracing_subscriber` filter (e.g. `info`, `t1scout=debug`). |
@@ -86,13 +86,10 @@ All persistent state (the SQLite database and, later, keys) lives under `/data` 
 - **Read-only rootfs:** `compose.yaml` sets `read_only: true`, mounts `/tmp` as a small `noexec,nosuid`
   tmpfs (`64m`), drops all Linux capabilities (`cap_drop: [ALL]`), and enables `no-new-privileges:true`.
   Only `/data` is writable for persistent state.
-- **Built-in healthcheck:** because distroless has no `curl` or shell, the image uses
-  `t1scout healthcheck`, which probes `GET /healthz` over loopback within a 3 s overall deadline
-  (strictly below Docker's `--timeout=5s`). During start-up it probes every 2 s (`--start-interval`,
-  Docker Engine 25+; older engines ignore it and probe every 30 s).
-- **Version guard:** a Dependabot PR that bumps the `node` or `rust` base image fails
-  `scripts/check-dockerfile-versions.sh` until `mise.toml` (and the Cargo `rust-version` for Rust) is bumped in
-  the same PR. That is intended: the image and the local toolchain stay on the same versions.
+- **Health checks:** the image has no `HEALTHCHECK` (distroless has no shell or `curl`). Let the
+  orchestrator probe `GET /healthz` instead (e.g. a Kubernetes HTTP probe or your reverse proxy).
+- **Checks:** `mise run lint:docker` lints the `Dockerfile` with hadolint; `mise run test:docker` builds the
+  image, starts `compose.yaml` and checks `/healthz`, the UI, the hardening and the image size.
 
 ## Multi-architecture builds
 

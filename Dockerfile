@@ -1,7 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# Toolchain versions must stay in sync with mise.toml and Cargo.toml
-# (scripts/check-dockerfile-versions.sh verifies this in `mise run test:tooling`).
+# Toolchain versions should match mise.toml and Cargo.toml.
 # Base image tags are written literally in FROM lines (not via ARG) so Dependabot can update them.
 ARG PNPM_VERSION=12.30.1
 
@@ -30,6 +29,8 @@ ARG TARGETARCH
 WORKDIR /src
 
 # musl-tools provides musl-gcc for linking musl targets and compiling C dependencies (e.g. libsqlite3-sys).
+# Package versions come from the digest-pinned base image; apt version pins would only add churn.
+# hadolint ignore=DL3008
 RUN apt-get update && \
     apt-get install -y --no-install-recommends musl-tools && \
     rm -rf /var/lib/apt/lists/* && \
@@ -74,10 +75,5 @@ EXPOSE 1337
 
 ENV T1SCOUT_BIND_ADDRESS=0.0.0.0 \
     T1SCOUT_DATA_DIR=/data
-
-# Keep --timeout (5s) strictly greater than HEALTHCHECK_DEADLINE (3s) in
-# crates/t1scout/src/healthcheck.rs so the binary exits cleanly before Docker kills it.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --start-interval=2s --retries=3 \
-    CMD ["/usr/local/bin/t1scout", "healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/t1scout"]

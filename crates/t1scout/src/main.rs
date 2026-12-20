@@ -5,25 +5,8 @@ use tracing_subscriber::EnvFilter;
 
 use t1scout::config::Config;
 
-fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1);
-    match (args.next(), args.next()) {
-        (None, None) => run_server(),
-        (Some(arg), None) if arg == "healthcheck" => match t1scout::healthcheck::run() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("healthcheck failed: {err}");
-                ExitCode::FAILURE
-            }
-        },
-        _ => {
-            eprintln!("usage: t1scout [healthcheck]");
-            ExitCode::from(2)
-        }
-    }
-}
-
-fn run_server() -> ExitCode {
+#[tokio::main]
+async fn main() -> ExitCode {
     init_tracing();
 
     let config = match Config::from_env() {
@@ -39,21 +22,6 @@ fn run_server() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(err) => {
-            tracing::error!(error = %err, "failed to build async runtime");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    runtime.block_on(serve_main(config))
-}
-
-async fn serve_main(config: Config) -> ExitCode {
     let addr = config.socket_addr();
     let listener = match TcpListener::bind(addr).await {
         Ok(listener) => listener,
