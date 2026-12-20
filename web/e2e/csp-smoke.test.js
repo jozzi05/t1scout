@@ -114,7 +114,7 @@ test('the UI is served with the exact Content Security Policy', async () => {
   assert.equal(response.headers.get('content-security-policy'), CSP);
 });
 
-for (const path of ['/', '/settings/x']) {
+for (const path of ['/', '/settings/x', '/dev/components']) {
   test(`${path} renders without CSP violations or failed requests`, async () => {
     const page = await browser.newPage();
     try {
@@ -148,6 +148,7 @@ for (const path of ['/', '/settings/x']) {
         const response = await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle' });
         assert.equal(response?.status(), 200);
         await page.getByTestId('app-heading').waitFor({ state: 'visible' });
+        assert.equal(await page.getByTestId('catalog-page').count(), 0);
 
         const violations = await page.evaluate(() => globalThis.__cspViolations);
         assert.deepEqual(violations, []);

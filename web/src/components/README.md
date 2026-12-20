@@ -18,6 +18,19 @@ Each component lives in `src/components/<Name>/`:
 - `<Name>.test.tsx`: behaviour and accessibility of every state, tested through `<Name>.po.ts`
   (`expectAccessible()`, `expectNoAxeViolations()`, `screenshot()`).
 - `<Name>.catalog.tsx`: its entry on the dev-only catalog page, showing every state and variant.
+  Default-export a `CatalogEntry` (`web/src/catalog/entry.ts`):
+  ```ts
+  import type { CatalogEntry } from '../../catalog/entry';
+
+  export default {
+    name: 'Button', // must match the folder name; not translated
+    states: [
+      { id: 'default', render: () => <Button /> }, // kebab-case state id; not translated
+    ],
+  } satisfies CatalogEntry;
+  ```
+  `src/catalog/` is dev tooling, the one place with styled elements outside catalog components (theme tokens
+  only, minimal layout). It is not listed in the components table above.
 
 ## Theme tokens
 

@@ -2,5 +2,9 @@
   "app": {
     "name": "t1scout",
     "tagline": "Twoje dane o glukozie, na Twoim własnym serwerze."
+  },
+  "catalog": {
+    "title": "Katalog komponentów",
+    "empty": "Brak komponentów w katalogu."
   }
 }
