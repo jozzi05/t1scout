@@ -45,7 +45,7 @@ Rust build artifacts are shared through `sccache`, so a fresh worktree doesn't r
 | Layer | Catches |
 |---|---|
 | `.githooks/pre-commit` | Secrets in staged changes (gitleaks) |
-| `.githooks/commit-msg` | Non-Conventional commit messages |
+| `.githooks/commit-msg` | Commit messages that fail the same commitlint rules as PR titles in CI |
 | `.githooks/pre-push` | Secrets anywhere in the pushed commits |
 | `.claude/hooks/guard-git.mjs` | Agents skipping hooks, unsetting hooks, pushing to `main`/`staging` |
 | `.claude/settings.json` deny rules | Agents reading credentials |

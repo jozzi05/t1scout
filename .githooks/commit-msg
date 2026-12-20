@@ -1,2 +1,2 @@
 #!/usr/bin/env sh
-exec "$(git rev-parse --show-toplevel)/scripts/check-commit-msg.sh" "$1"
+exec pnpm exec commitlint --edit "$1"

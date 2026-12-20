@@ -3,7 +3,8 @@
 ## Setup
 
 1. Install [mise](https://mise.jdx.dev), then in the repo run `mise run setup`.
-   It installs the pinned toolchain and points git at `.githooks/` (secret scan + commit message check).
+   Run it in each worktree to install the pinned toolchain and root dependencies and enable
+   `.githooks/` (secret scan + commitlint).
 2. Docker is needed for integration and compatibility tests.
 3. Web UI (`web/`): `mise run dev:web`, `mise run lint:web`, `mise run test:web`, `mise run audit:web`.
    The component tests run in headless Chromium, which needs system libraries: install them once with
@@ -44,10 +45,12 @@ If an issue grows, split it. See [docs/process/tickets.md](docs/process/tickets.
 ```
 
 Types: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `build`, `ci`, `chore`, `style`, `revert`, `security`.
-Add `!` for breaking changes. Keep the subject at 72 characters or fewer.
+Add `!` for breaking changes. Keep the entire header at 72 characters or fewer. Start scopes with a
+lowercase letter or digit, then use lowercase letters, digits, `/` or `-`. Put one space after `:`.
 
-The `commit-msg` hook checks commits locally. **PR titles must follow the same format**, because PRs are
-squash-merged and the PR title becomes the commit on `staging`.
+The `commit-msg` hook and CI use the same [commitlint rules](commitlint.config.mjs).
+**PR titles must follow the same format**, because PRs are squash-merged and the PR title becomes
+the commit header on `staging`.
 
 ## Pull requests
 
