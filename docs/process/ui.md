@@ -45,10 +45,12 @@ Rules:
 How specs are written (details in ADR 0004):
 
 - Test behaviour, never styling: no assertions on classes, computed styles, colours or sizes.
-- Use page and component objects (`<Name>.po.ts` extending `web/src/test/component-object.ts`): lint bans
-  `getByTestId` in specs; page objects and `src/test/**` helpers call `getByTestId('kebab-case-id')`.
-  Objects assert `toHaveRole`, `toHaveAccessibleName` and `aria-*` state in `expectAccessible()`, and specs
-  call `expectNoAxeViolations()`.
+- Use page and component objects (`<Name>.po.ts` extending `web/src/test/component-object.ts`), which call
+  `getByTestId('kebab-case-id')`. A simple spec (no interactions, test ids looked up only in that spec) may
+  call `getByTestId` directly; once it interacts, the component or page has a `.po.ts`, or the lookup is
+  repeated in another spec, it goes through the object. Objects assert `toHaveRole`, `toHaveAccessibleName`
+  and `aria-*` state in `expectAccessible()` (a simple spec asserts them inline), and specs call
+  `expectNoAxeViolations()`.
 - Render in English with `renderWithProviders()`, and take expected text from `en('some.key')`; never type
   user-visible text into a spec.
 - Call `screenshot()` after rendering each state. The pictures (`web/test-results/screenshots/`) are for the

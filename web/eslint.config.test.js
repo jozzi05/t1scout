@@ -215,26 +215,21 @@ export async function probe(container: HTMLElement) {
   assert.equal(errors.length, 7, JSON.stringify(errors));
 });
 
-test('rejects getByTestId calls in specs', async () => {
+test('accepts test-id locators in specs (simple specs may skip page objects)', async () => {
   const errors = (
     await lint(
       `
+import { expect } from 'vitest';
 import { page } from 'vitest/browser';
-export function probe(screen: { getByTestId: (id: string) => void }, getByTestId: (id: string) => void) {
-  page.getByTestId('app');
-  screen.getByTestId('app');
-  getByTestId('app');
-  page['getByTestId']('app');
+export async function probe() {
+  const heading = page.getByTestId('app-heading');
+  await expect.element(heading).toHaveRole('heading');
 }
 `,
       SPEC,
     )
   ).filter(([rule]) => rule === 'no-restricted-syntax');
-  assert.equal(errors.length, 4, JSON.stringify(errors));
-  for (const [, message] of errors) {
-    assert.match(message, /<Name>\.po\.ts/);
-    assert.match(message, /web\/src\/test\/component-object\.ts/);
-  }
+  assert.deepEqual(errors, []);
 });
 
 test('accepts test-id locators in page objects', async () => {
@@ -251,21 +246,6 @@ export async function probe(root: Locator) {
 }
 `,
       PAGE_OBJECT,
-    )
-  ).filter(([rule]) => rule === 'no-restricted-syntax');
-  assert.deepEqual(errors, []);
-});
-
-test('accepts test-id locators in src/test helper specs', async () => {
-  const errors = (
-    await lint(
-      `
-import { page } from 'vitest/browser';
-export function probe() {
-  page.getByTestId('probe');
-}
-`,
-      'src/test/axe.test.tsx',
     )
   ).filter(([rule]) => rule === 'no-restricted-syntax');
   assert.deepEqual(errors, []);

@@ -70,28 +70,6 @@ const noStyleAssertions = [
   },
 ];
 
-/**
- * Specs go through page/component objects instead of calling `getByTestId` directly
- * (docs/process/review-frontend.md). Page objects and test helpers (`src/test/**`) may call it.
- */
-const testIdsInPageObjectsOnly = [
-  {
-    selector: 'CallExpression[callee.property.name="getByTestId"]',
-    message:
-      'Find elements through a page object (<Name>.po.ts extending web/src/test/component-object.ts).',
-  },
-  {
-    selector: 'CallExpression[callee.computed=true][callee.property.value="getByTestId"]',
-    message:
-      'Find elements through a page object (<Name>.po.ts extending web/src/test/component-object.ts).',
-  },
-  {
-    selector: 'CallExpression[callee.name="getByTestId"]',
-    message:
-      'Find elements through a page object (<Name>.po.ts extending web/src/test/component-object.ts).',
-  },
-];
-
 export default defineConfig([
   globalIgnores(['dist', 'coverage', 'test-results']),
   {
@@ -162,19 +140,6 @@ export default defineConfig([
         ...noStyleBypass,
         ...testIdLocatorsOnly,
         ...noStyleAssertions,
-      ],
-    },
-  },
-  {
-    files: ['src/**/*.test.{ts,tsx}'],
-    ignores: ['src/test/**'],
-    rules: {
-      'no-restricted-syntax': [
-        'error',
-        ...noStyleBypass,
-        ...testIdLocatorsOnly,
-        ...noStyleAssertions,
-        ...testIdsInPageObjectsOnly,
       ],
     },
   },
