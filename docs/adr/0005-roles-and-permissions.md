@@ -98,7 +98,9 @@ through the v2 API (§5). urchin sends no credential at all, so it only works wi
 ### 4. Translating Nightscout strings into permissions
 
 Shiro strings exist only at the edge: the v2 authorization API, the few v1/v2 endpoints that echo or test them,
-and migration. Inside, every check is an explicit permission.
+and migration. They are translated when they arrive and are **never stored**: roles hold explicit permissions
+only, every check is a lookup of one explicit permission, and any string t1scout returns is generated from the
+explicit permissions (§5). Shiro matching is a stateless function at the edge, not part of the data model.
 
 **Each permission has one Nightscout string**, the string pinned Nightscout checks for the same operation:
 `<resource>:<action>` ↔ `api:<collection>:<action>` for the data resources (`app-settings` ↔ `api:settings:*`,
@@ -131,8 +133,8 @@ The grants the surveyed clients and Nightscout's built-in roles use:
 Built-in roles: auth-role-001; `aaps-client`: [aaps.md](../api/clients/aaps.md#authorization-admin-api-v2-master-phone-with-an-admin-token-only).
 
 A granted string that gives nothing (e.g. `api:pebble:read` alone, `notifications:loop:push`,
-`admin:api:permissions:read`, `*:*:write`, a typo) is kept as text on the role and shown as "not used by
-t1scout" (§7); it grants nothing.
+`admin:api:permissions:read`, `*:*:write`, a typo) grants nothing and is dropped. The audit entry for the
+role change records it, and migration lists it in its report (§8).
 
 **Rule (checks).** Endpoints check explicit permissions. The table below is the contract for every Nightscout
 check that a surveyed client's requests reach: "back" is the string t1scout writes for that permission (§5).
@@ -175,21 +177,26 @@ A permission set is written as Shiro strings by these steps, in order:
 
 1. If the role holds every permission `*` gives, write `*`.
 2. Else, if it holds every read `*:*:read` gives, write `*:*:read` and drop those reads.
-3. Write each remaining permission's Nightscout string. t1scout-only permissions are not written.
+3. Write each remaining permission's Nightscout string, in the order of the resource table (§1) and, within a
+   resource, in the order read, list, create, update, delete, ack. t1scout-only permissions are not written.
 
 This never writes a string that grants more than the role holds, and translating the output back (§4) gives the
-same permissions. Then:
+same permissions. The output is the same for every role with the same permissions, whoever created it. Then:
 
-- **Client-created and migrated roles keep their strings.** A role created or replaced through the v2 API, or
-  created by migration, stores the strings it was given and returns them unchanged, until someone edits its
-  permissions in t1scout; from then on it is presented by the steps above. AAPS needs this: it compares its role's
-  `permissions` with its own list and rewrites the role whenever they differ (`ClientTokens.kt:198-208` in
-  `nightscout/AndroidAPS` @ `9c8787b`). An edit in t1scout is still visible to AAPS, which sets the role back, as
-  it intends.
+- **Every role is presented by the steps above; no role keeps the strings it was given.** AAPS compares its
+  role's `permissions` with its own list and rewrites the role whenever they differ (`ClientTokens.kt:198-208` in
+  `nightscout/AndroidAPS` @ `9c8787b`). The list it writes for `aaps-client` (`*:*:read`, `api:settings:admin`,
+  `api:settings:create`, `api:settings:update`, `notifications:*:ack`,
+  [aaps.md](../api/clients/aaps.md#authorization-admin-api-v2-master-phone-with-an-admin-token-only)) is
+  exactly what the steps generate from its permissions, in the same order, so AAPS sees no difference. A
+  compatibility test pins this. If a later resource or a t1scout edit changes the output, AAPS writes its role
+  again, as it intends.
 - **`GET /roles`** lists every role with `{_id, name, permissions, notes}` as above. t1scout has no built-in
   roles, so none are added (AAPS ignores roles without `_id`, `ClientTokens.kt:198`).
-- **`POST`/`PUT /roles`** translate the strings (§4); the role's t1scout-only permissions are kept unchanged; the
-  escalation rule (§2) applies to the result. The role's origin is "created by a client".
+- **`POST`/`PUT /roles`** translate the strings (§4) and store only the resulting permissions; the role's
+  t1scout-only permissions are kept unchanged; the escalation rule (§2) applies to the result. The role keeps the
+  name the client gave it (AAPS finds its role by the name `aaps-client`), and its origin is "created by a
+  client".
 - **`GET /subjects`** lists each token's role names as stored, including roles "added during migration", and
   `accessToken` as decided in D3 and limited by §2. A subject may name a role that doesn't exist; like Nightscout
   (auth-role-002) that name grants nothing but is kept. AAPS recognises its client tokens by `roles ==
@@ -204,7 +211,7 @@ same permissions. Then:
 ### 6. Deliberate differences from Nightscout
 
 - **No default roles** (ADR 0003, D4). Nightscout gives every token the default roles; t1scout doesn't.
-- **`*` doesn't reach t1scout-only permissions.** The API secret and migrated `admin` roles can do everything
+- **`*` doesn't reach t1scout-only permissions.** The API secret and migrated `legacy-admin` roles can do everything
   Nightscout's admin could, but not manage people, site settings, the audit log or imports.
 - **`/api/v1/experiments/test` needs only a valid credential.** Nightscout checks `authorization:debug:test`,
   which only `*` grants, so Loop and xDrip4iOS can only verify the API secret. The endpoint reveals nothing but
@@ -220,8 +227,8 @@ same permissions. Then:
 - **Roles** as a permission matrix: one row per resource, one checkbox per action, with a short description of
   each. No wildcard, "all" or "everything" option exists in the model or the UI; templates are the only
   shortcut, and creating a role from a template shows the ticked matrix before saving.
-- Each role's **origin** ("created by AAPS using token *aaps-phone*", "created during migration"), and any
-  Nightscout strings it was given that grant nothing, listed read-only as "not used by t1scout".
+- Each role's **origin** ("created by AAPS using token *aaps-phone*", "created during migration"). No Nightscout
+  strings are shown: a role is only its permission matrix.
 - **Tokens and users** with their roles and the resulting permissions as a read-only matrix, and roles "added
   during migration" marked as such, with a one-click remove.
 - That **there are no default roles**: the create forms for tokens and users require choosing roles and say that
@@ -234,14 +241,22 @@ same permissions. Then:
 
 Following D4:
 
-- Every stored role, and every built-in role a subject or the default roles refer to, becomes a t1scout role of
-  the same name marked "created during migration", translated by §4 and keeping its original strings (§5).
-  Strings that grant nothing are listed in the migration report.
-- Each subject becomes a token with the same role names. The source's default roles are added to it, marked
-  "added during migration", **unless the token's own roles already hold every permission they would add**. This
-  keeps `aaps-client` tokens recognisable to AAPS on the shipped `readable` default (§5) and avoids noise.
+- Every stored role, and every built-in role a subject or the default roles refer to, becomes a t1scout role
+  named **`legacy-<name>`** (`legacy-admin`, `legacy-readable`, `legacy-careportal`, …), marked "created during
+  migration", holding the explicit permissions §4 gives its strings. The strings themselves are not kept; the
+  migration report lists, per role, the strings it had, the permissions it got and the strings that granted
+  nothing. The `legacy-` prefix shows at a glance which roles came from Nightscout and should be replaced by
+  roles made from templates.
+- **Exception: roles a client manages by name keep their name.** Today that is only `aaps-client`, which AAPS
+  creates and recognises by name (§5). It is migrated as `aaps-client` with explicit permissions, origin "created
+  by a client", so AAPS client control keeps working after migration. A source role that is already named
+  `legacy-<something>` keeps its name.
+- Each subject becomes a token with the translated role names (`readable` → `legacy-readable`, `aaps-client`
+  unchanged). The source's default roles are added to it as their `legacy-` roles, marked "added during
+  migration", **unless the token's own roles already hold every permission they would add**. This keeps
+  `aaps-client` tokens recognisable to AAPS on the shipped `readable` default (§5) and avoids noise.
 - Anonymous access on a public source site is handled as in D4: follower tokens (recommended) or public read with
-  the source's default roles as its role.
+  the source's default roles (as `legacy-` roles) as its role.
 
 ### Later
 
@@ -254,8 +269,11 @@ permission, never add one, so they fit this model without changing it.
   used by the v2 API, `verifyauth` and migration, and is tested against the tables above.
 - Templates give each surveyed client a working role without granting more than it uses; a too-narrow role shows
   up as a 401/403, not as a silent leak.
-- Roles made by clients round-trip byte for byte, so AAPS client control works unchanged.
+- No Shiro string is stored anywhere, so nothing inside t1scout can match by wildcard. Roles from Nightscout are
+  visibly `legacy-*` and hold explicit permissions like any other role.
+- AAPS client control works unchanged because the generated strings equal the list AAPS writes; a compatibility
+  test guards this, since a mismatch would make AAPS rewrite its role on every sync.
 - Adding a resource later doesn't change any existing role, because nothing is granted by pattern inside t1scout.
-  A client role keeps what its strings gave when it was written: a stored `*:*:read` picks up a new resource only
-  when the client writes the role again.
+  A client role holds what its strings gave when it was written: `*:*:read` picks up a new resource only when the
+  client writes the role again.
 - Users coming from Nightscout lose "every token can read everything"; migration makes that explicit instead.
