@@ -76,7 +76,10 @@ Enforced, not just agreed:
 - **Lint** (`eslint-plugin-better-tailwindcss` with our `styles.css` as its entry point): classes that don't
   exist in our theme (`bg-blue-500`, `rounded-3xl`, `text-4xl`, `shadow-2xl`) are errors, as are arbitrary
   values (`p-[7px]`, `bg-[#fff]`, `[color:red]`) and variable shorthands (`bg-(--x)`). Inline `style` and
-  `dangerouslySetInnerHTML` are banned. `web/eslint.config.test.js` proves each rule both ways.
+  `dangerouslySetInnerHTML` are banned. Class maps not named `*Classes`, `*ClassNames` or `*ClassName` go unchecked.
+  Each intended violation in `web/src/lint-fixtures/` has an `eslint-disable-next-line` for its rule.
+  With `reportUnusedDisableDirectives: 'error'`, weakening a rule so it misses that violation fails lint.
+  Real source and unsuppressed examples must lint cleanly.
 - **Theme test** (`web/theme.test.js`): for the default theme and every override block, in light and dark,
   every colour stays in the sRGB gamut, every `on-*` pair and every text colour on `surface`/`surface-raised`
   meets **WCAG AA** contrast (4.5:1 text, 3:1 borders and focus ring), and the five glucose colours stay
@@ -117,8 +120,8 @@ module, from release builds. There is no flag to turn it on in a release.
 `i18next/no-literal-string` runs in `jsx-only` mode on `src/**/*.tsx` (tests excluded). It rejects JSX text,
 string literals in JSX expressions, **and** string attributes such as `aria-label`, `title`, `alt` and
 `placeholder`, on HTML and custom components alike; attributes that are never shown (`className`, `id`,
-`role`, `type`, `href`, `data-testid`, …) are allowed. `web/eslint.config.test.js` proves both sides, so
-loosening the rule fails a test. `src/i18n/locales.test.ts` fails when `pl` lacks a key of `en` (plural keys
+`role`, `type`, `href`, `data-testid`, …) are allowed. `src/lint-fixtures/Component.tsx` checks JSX text and
+each visible attribute above. `src/i18n/locales.test.ts` fails when `pl` lacks a key of `en` (plural keys
 compared by base key), a plural key lacks a category its language needs (`Intl.PluralRules`: Polish needs
 `_one`, `_few`, `_many`, `_other`), or a value is empty.
 
@@ -135,7 +138,8 @@ values of props, and template literals in attributes (`` aria-label={`Close`} ``
 - **Elements are found by `data-testid`** (`page.getByTestId('app-heading')`), never by CSS selector, tag,
   text or role; accessibility is then asserted on the found element (`toHaveRole`, `toHaveAccessibleName`,
   `aria-*` state) plus `expectNoAxeViolations()`. Test ids are kebab-case, describe the thing, and live in the
-  component itself. Lint bans DOM/CSS queries and role/text locators in specs (`web/eslint.config.test.js`).
+  component itself. Lint bans DOM/CSS queries and role/text locators in specs, page objects and test helpers
+  (see `src/lint-fixtures/fixture.test.tsx`, `src/lint-fixtures/fixture.po.ts` and `src/test/lint-fixture.ts`).
   Specs interact through page/component objects (`*.po.ts` extending `web/src/test/component-object.ts`); a
   simple spec may call `getByTestId` directly (amended 2026-12-20).
 - **English only, never hard-coded:** specs render in English and take expected text from the English

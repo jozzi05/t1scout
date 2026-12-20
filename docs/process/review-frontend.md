@@ -139,6 +139,9 @@ grows; lockfile changes match `package.json`; each new dependency justified with
 its latest stable version (packages, Node, pnpm and tools in `mise.toml`; an older version only with a written reason
 next to it, so updates are never blocked silently).
 
+Lint rules the UI conventions rely on have a fixture violation in `web/src/lint-fixtures/`; a new or changed
+rule adds or updates its fixture line.
+
 ## Verdict
 
 Findings are `blocker`, `major` or `minor`, each with a location and a concrete fix. A change is accepted only with
