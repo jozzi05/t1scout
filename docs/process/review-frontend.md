@@ -75,11 +75,19 @@ Once a spec interacts, the component or page already has a `.po.ts`, or the same
 spec, it goes through the object:
 - Every catalog component ships a **component object** next to it (`web/src/components/<Name>/<Name>.po.ts`)
   extending `ComponentObject` (`web/src/test/component-object.ts`). It knows the component's test ids, exposes
-  what a user can do with it (`press()`, `fill(value)`, `select(option)`) and what they can perceive
-  (`value()`, `isDisabled()`, `expectAccessible()` for role, name and ARIA state). It is scoped to a root
-  element, so the same object works wherever the component appears.
+  what a user can do with it (`press()`, `fill(value)`, `select(option)`) and asserts what they can perceive
+  via `expect*` methods (`expectAccessible()` for role, name and ARIA state, `expectValue(expected)`,
+  `expectDisabled()`). Getters stay allowed only as private helpers or for interaction flow. It is scoped to a
+  root element, so the same object works wherever the component appears.
+- Every object has `static find(container: Container = page)` that looks up its root via
+  `container.getByTestId(...)`; pass the container (e.g. the render result's `locator` or a parent locator)
+  when more than one instance may be rendered.
+- Specs read as steps and pass variable text into the object's `expect*` methods (taken from `en('key')`).
+  In object-based specs, inline `expect`/`expect.element` on an object's locators or return values is a finding.
+  (The simple-spec exception above still allows inline expects on direct `getByTestId` lookups.)
 - A **page object** (`<Page>.po.ts` next to the page) is built from component objects and smaller page objects
-  (`dashboardPage.header.menuButton.press()`), adding only what is specific to that page.
+  created with `Child.find(this.root)` (scoped to its own root, not `page`), adding only what is specific to
+  that page (`dashboardPage.header.menuButton.press()`).
 - A new component or page comes with its object in the same pull request; an existing object is extended rather
   than duplicated. Locators duplicated across specs, inline lookups of a component or page that has an object,
   or a second object for the same component are findings.
