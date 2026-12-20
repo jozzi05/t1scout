@@ -78,7 +78,8 @@ How specs are written (details in ADR 0004):
   call `getByTestId` directly; once it interacts, the component or page has a `.po.ts`, or the lookup is
   repeated in another spec, it goes through the object. Objects assert `toHaveRole`, `toHaveAccessibleName`
   and `aria-*` state in `expectAccessible()` (a simple spec asserts them inline), and specs call
-  `expectNoAxeViolations()`.
+  `expectNoAxeViolations()`. Specs get objects with `X.find(locator)` and assert through their `expect*`
+  methods (details in [review-frontend.md](review-frontend.md)).
 - Render in English with `renderWithProviders()`, and take expected text from `en('some.key')`; never type
   user-visible text into a spec.
 - Call `screenshot()` after rendering each state. The pictures (`web/test-results/screenshots/`) are for the

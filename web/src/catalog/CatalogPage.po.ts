@@ -24,7 +24,7 @@ export class CatalogPageObject extends ComponentObject {
   /** Asserts the empty state is shown with its message. */
   async expectEmptyState(): Promise<void> {
     await this.expectPart(this.empty(), 'paragraph');
-    await expect.element(this.empty()).toHaveTextContent(en('catalog.empty'));
+    await this.expectText(this.empty(), en('catalog.empty'));
   }
 
   /** Asserts the empty state is not shown. */
@@ -44,9 +44,9 @@ export class CatalogPageObject extends ComponentObject {
     await this.expectPart(this.stateHeading(name, id), 'heading', id);
   }
 
-  /** Asserts the rendered content of a state of a component entry shows `text`. */
+  /** Asserts the rendered content of a state of a component entry shows exactly `text`. */
   async expectStateHasText(name: string, id: string, text: string): Promise<void> {
-    await expect.element(this.stateContent(name, id)).toHaveTextContent(text);
+    await this.expectText(this.stateContent(name, id), text);
   }
 
   /** Asserts the entries appear in the given order (at least two names). */

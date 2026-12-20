@@ -1,13 +1,17 @@
+import { expect } from 'vitest';
 import { page } from 'vitest/browser';
 
-import { ComponentObject } from './test/component-object';
+import { ComponentObject, type Container } from './test/component-object';
 import { en } from './test/render';
 
 /** Page object for the placeholder `App` screen. */
 export class AppPage extends ComponentObject {
-  /** Locates the rendered `App` root in the current page. */
-  static find(): AppPage {
-    return new AppPage(page.getByTestId('app'));
+  /**
+   * Locates the rendered `App` root inside `container`. Pass the container when more than one may be
+   * rendered; the default looks in the whole page and fails if more than one matches.
+   */
+  static find(container: Container = page): AppPage {
+    return new AppPage(container.getByTestId('app'));
   }
 
   override async expectAccessible(): Promise<void> {
@@ -17,14 +21,13 @@ export class AppPage extends ComponentObject {
     await this.expectPart(this.part('app-tagline'), 'paragraph');
   }
 
-  /** Returns the rendered tagline text. */
-  async tagline(): Promise<string> {
-    const element = await this.part('app-tagline').findElement();
-    return element.textContent;
+  /** Asserts the rendered tagline shows exactly `text`. */
+  async expectTagline(text: string): Promise<void> {
+    await this.expectText(this.part('app-tagline'), text);
   }
 
-  /** Returns the active `<html lang>` value. */
-  documentLanguage(): string {
-    return document.documentElement.lang;
+  /** Asserts the active `<html lang>` value (read from the document, not the component root). */
+  async expectDocumentLanguage(lang: string): Promise<void> {
+    await expect.poll(() => document.documentElement.lang).toBe(lang);
   }
 }
