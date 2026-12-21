@@ -53,7 +53,8 @@ docker run -d \
 
 ## Data volume and backups
 
-All persistent state (the SQLite database and, later, keys) lives under `/data` (`T1SCOUT_DATA_DIR`).
+All persistent state lives under `/data` (`T1SCOUT_DATA_DIR`): the SQLite database (`t1scout.sqlite`)
+along with its WAL sidecar files (`t1scout.sqlite-wal`, `t1scout.sqlite-shm`) and, later, keys.
 
 - **Named volume (recommended):** `compose.yaml` defines `t1scout-data:/data`. Docker initialises
   its ownership from the `/data` directory in the image (`65532:65532`).
@@ -64,9 +65,18 @@ All persistent state (the SQLite database and, later, keys) lives under `/data` 
   sudo chown 65532:65532 /srv/t1scout
   ```
 
-- **Backups:** stop the container before copying raw SQLite files from the volume, or use SQLite's
-  online backup API once database tooling is added, so WAL files and the main database are captured
-  consistently.
+- **Local filesystem required:** the data directory must reside on a local filesystem. SQLite WAL
+  mode relies on shared memory (`-shm`) and does not work reliably over network filesystems (NFS,
+  SMB).
+- **Permissions:** directories and database files created by t1scout are owner-only (`0700` for
+  directories, `0600` for files; SQLite applies the same mode to `-wal` and `-shm`). Existing paths
+  keep their permissions.
+- **Durability:** t1scout runs SQLite in WAL mode with `synchronous=NORMAL`, which can lose the
+  last few committed transactions on a sudden OS crash or power loss but never corrupts the
+  database.
+- **Backups:** the distroless image has no `sqlite3` binary. Stop the container cleanly
+  (`docker compose down` or `docker stop`, which checkpoints the WAL into `t1scout.sqlite`), then
+  copy the volume.
 
 ## Environment variables
 

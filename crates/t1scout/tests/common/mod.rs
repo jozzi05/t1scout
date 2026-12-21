@@ -1,0 +1,40 @@
+#![allow(
+    dead_code,
+    clippy::expect_used,
+    reason = "shared test helpers; not every integration test uses every helper"
+)]
+
+use axum::Router;
+use tempfile::TempDir;
+
+use t1scout::AppState;
+use t1scout::config::DATABASE_FILE_NAME;
+use t1scout::store::Store;
+
+/// Per-test isolated storage environment. Keep alive for the duration of the test so the temporary
+/// directory (and its SQLite database) stays on disk.
+pub struct TestEnv {
+    pub dir: TempDir,
+    pub store: Store,
+}
+
+impl TestEnv {
+    pub async fn new() -> Self {
+        let dir = TempDir::new().expect("temp dir should be created");
+        let path = dir.path().join(DATABASE_FILE_NAME);
+        let store = Store::open(&path).await.expect("test store should open");
+        Self { dir, store }
+    }
+
+    pub fn state(&self) -> AppState {
+        AppState::new(self.store.clone())
+    }
+
+    pub fn router(&self) -> Router {
+        t1scout::router(self.state())
+    }
+
+    pub fn router_with_ui(&self, ui: Router) -> Router {
+        t1scout::router_with_ui(self.state(), ui)
+    }
+}

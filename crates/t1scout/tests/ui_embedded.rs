@@ -6,12 +6,16 @@
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
 )]
 
+mod common;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use rust_embed::RustEmbed;
 use tower::ServiceExt;
+
+use crate::common::TestEnv;
 
 /// Same folder as the binary's embed, read here to list what was built.
 #[derive(RustEmbed)]
@@ -20,7 +24,8 @@ use tower::ServiceExt;
 struct Dist;
 
 async fn get(uri: &str) -> Response {
-    t1scout::router()
+    let env = TestEnv::new().await;
+    env.router()
         .oneshot(
             Request::builder()
                 .uri(uri)

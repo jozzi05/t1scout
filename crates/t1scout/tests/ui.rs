@@ -5,13 +5,16 @@
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
 )]
 
-use axum::Router;
+mod common;
+
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use rust_embed::RustEmbed;
 use tower::ServiceExt;
+
+use crate::common::TestEnv;
 
 #[derive(RustEmbed)]
 #[folder = "tests/fixtures/ui"]
@@ -21,16 +24,13 @@ const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-
 font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; \
 frame-ancestors 'none'";
 
-fn app() -> Router {
-    t1scout::router_with_ui(t1scout::ui::router::<Fixture>())
-}
-
 async fn send(method: Method, uri: &str, headers: &[(header::HeaderName, &str)]) -> Response {
+    let env = TestEnv::new().await;
     let mut request = Request::builder().method(method).uri(uri);
     for (name, value) in headers {
         request = request.header(name, *value);
     }
-    app()
+    env.router_with_ui(t1scout::ui::router::<Fixture>())
         .oneshot(request.body(Body::empty()).expect("request should build"))
         .await
         .expect("router should respond")

@@ -1,44 +1,57 @@
-//! Startup logging: unset `RUST_LOG` logs at info, and an invalid value does not stop the server.
+//! Binary startup tests: logging, configuration errors, database creation, migration failure, and shutdown.
 #![allow(
     clippy::expect_used,
     clippy::panic,
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
 )]
 
-use std::io::{BufRead, BufReader, Read};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use sqlx::Connection;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+use tempfile::TempDir;
+
+use t1scout::config::DATABASE_FILE_NAME;
+use t1scout::store::Store;
+
 const LISTEN_TIMEOUT: Duration = Duration::from_secs(30);
 const LISTENING_MSG: &str = "t1scout server listening";
 
-struct KillOnDrop(Child);
+struct ServerGuard {
+    child: Child,
+    data_dir: TempDir,
+}
 
-impl Drop for KillOnDrop {
+impl Drop for ServerGuard {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
-fn spawn_server(configure: impl FnOnce(&mut Command)) -> KillOnDrop {
+fn spawn_server(configure: impl FnOnce(&mut Command, &TempDir)) -> ServerGuard {
+    let data_dir = TempDir::new().expect("temp dir should be created");
     let mut command = Command::new(env!("CARGO_BIN_EXE_t1scout"));
     command
         .env("T1SCOUT_PORT", "0")
         .env("T1SCOUT_BIND_ADDRESS", "127.0.0.1")
-        .env("T1SCOUT_DATA_DIR", env!("CARGO_TARGET_TMPDIR"))
+        .env("T1SCOUT_DATA_DIR", data_dir.path())
         .env_remove("T1SCOUT_DATABASE_PATH")
         .env("NO_COLOR", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    configure(&mut command);
+    configure(&mut command, &data_dir);
     let child = command.spawn().expect("t1scout binary should start");
-    KillOnDrop(child)
+    ServerGuard { child, data_dir }
 }
 
-fn wait_for_info_listening(child: &mut Child) {
+fn wait_for_info_listening(child: &mut Child) -> String {
     let stdout = child.stdout.take().expect("stdout should be piped");
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -59,7 +72,7 @@ fn wait_for_info_listening(child: &mut Child) {
         match rx.recv_timeout(remaining) {
             Ok(Ok(line)) => {
                 if line.contains("INFO") && line.contains(LISTENING_MSG) {
-                    return;
+                    return line;
                 }
             }
             Ok(Err(err)) => panic!("failed to read server stdout: {err}"),
@@ -73,37 +86,50 @@ fn wait_for_info_listening(child: &mut Child) {
     }
 }
 
+fn extract_bound_addr(listening_line: &str) -> &str {
+    let (_, rest) = listening_line
+        .split_once("addr=")
+        .expect("listening line should contain addr=");
+    rest.split_whitespace()
+        .next()
+        .expect("addr= should be followed by socket address")
+}
+
 #[test]
 fn unset_rust_log_logs_at_info() {
-    let mut child = spawn_server(|command| {
+    let mut server = spawn_server(|command, _| {
         command.env_remove("RUST_LOG");
     });
-    wait_for_info_listening(&mut child.0);
+    wait_for_info_listening(&mut server.child);
 }
 
 #[test]
 fn invalid_rust_log_does_not_stop_startup() {
-    let mut child = spawn_server(|command| {
+    let mut server = spawn_server(|command, _| {
         command.env("RUST_LOG", "t1scout=notalevel");
     });
-    wait_for_info_listening(&mut child.0);
+    wait_for_info_listening(&mut server.child);
 }
 
 fn wait_for_exit(child: &mut Child) -> (ExitStatus, String, String) {
-    let mut stdout = child.stdout.take().expect("stdout should be piped");
-    let mut stderr = child.stderr.take().expect("stderr should be piped");
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
     let stdout_handle = thread::spawn(move || {
         let mut buf = String::new();
-        stdout
-            .read_to_string(&mut buf)
-            .expect("stdout should be readable");
+        if let Some(mut stdout) = stdout {
+            stdout
+                .read_to_string(&mut buf)
+                .expect("stdout should be readable");
+        }
         buf
     });
     let stderr_handle = thread::spawn(move || {
         let mut buf = String::new();
-        stderr
-            .read_to_string(&mut buf)
-            .expect("stderr should be readable");
+        if let Some(mut stderr) = stderr {
+            stderr
+                .read_to_string(&mut buf)
+                .expect("stderr should be readable");
+        }
         buf
     });
 
@@ -126,10 +152,10 @@ fn wait_for_exit(child: &mut Child) -> (ExitStatus, String, String) {
 
 #[test]
 fn invalid_port_env_exits_with_code_2_and_names_variable() {
-    let mut child = spawn_server(|command| {
+    let mut server = spawn_server(|command, _| {
         command.env("T1SCOUT_PORT", "abc").stderr(Stdio::piped());
     });
-    let (status, stdout, stderr) = wait_for_exit(&mut child.0);
+    let (status, stdout, stderr) = wait_for_exit(&mut server.child);
 
     assert_eq!(
         status.code(),
@@ -148,10 +174,10 @@ fn invalid_port_env_exits_with_code_2_and_names_variable() {
 
 #[test]
 fn help_lists_all_env_vars() {
-    let mut child = spawn_server(|command| {
+    let mut server = spawn_server(|command, _| {
         command.arg("--help").stderr(Stdio::piped());
     });
-    let (status, stdout, stderr) = wait_for_exit(&mut child.0);
+    let (status, stdout, stderr) = wait_for_exit(&mut server.child);
 
     assert!(
         status.success(),
@@ -169,4 +195,183 @@ fn help_lists_all_env_vars() {
             "stdout should contain {expected:?}:\n{stdout}"
         );
     }
+}
+
+#[test]
+fn data_dir_creates_default_sqlite_file_and_serves_healthz() {
+    let mut server = spawn_server(|_, _| {});
+    let line = wait_for_info_listening(&mut server.child);
+    let addr = extract_bound_addr(&line);
+
+    let db_path = server.data_dir.path().join(DATABASE_FILE_NAME);
+    assert!(
+        db_path.is_file(),
+        "expected database file at {}",
+        db_path.display()
+    );
+
+    let mut stream = TcpStream::connect(addr).expect("should connect to listening server");
+    stream
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .expect("should write HTTP request");
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .expect("should read HTTP response");
+    assert!(
+        response.starts_with("HTTP/1.1 200 OK\r\n"),
+        "expected 200 OK, got: {response}"
+    );
+    let (_, body) = response
+        .split_once("\r\n\r\n")
+        .expect("response should have HTTP headers and body");
+    let json: serde_json::Value = serde_json::from_str(body).expect("body should be valid JSON");
+    assert_eq!(json, serde_json::json!({ "status": "ok" }));
+}
+
+#[test]
+fn database_path_override_creates_file_there_and_not_in_data_dir() {
+    let override_root = TempDir::new().expect("override temp dir should be created");
+    let custom_db = override_root.path().join("sub").join("x.sqlite");
+
+    let mut server = spawn_server(|command, _| {
+        command.env("T1SCOUT_DATABASE_PATH", &custom_db);
+    });
+    wait_for_info_listening(&mut server.child);
+
+    assert!(
+        custom_db.is_file(),
+        "expected overridden database at {}",
+        custom_db.display()
+    );
+    let default_db = server.data_dir.path().join(DATABASE_FILE_NAME);
+    assert!(
+        !default_db.exists(),
+        "default database path {} should not be created when overridden",
+        default_db.display()
+    );
+}
+
+#[test]
+fn database_path_under_regular_file_exits_nonzero_with_message() {
+    let blocker_root = TempDir::new().expect("temp dir should be created");
+    let blocker = blocker_root.path().join("not_a_dir");
+    fs::write(&blocker, b"file").expect("should create blocker file");
+    let bad_db = blocker.join(DATABASE_FILE_NAME);
+
+    let mut server = spawn_server(|command, _| {
+        command
+            .env("T1SCOUT_DATABASE_PATH", &bad_db)
+            .stderr(Stdio::piped());
+    });
+    let (status, stdout, stderr) = wait_for_exit(&mut server.child);
+
+    assert!(
+        !status.success(),
+        "expected non-zero exit status, got {status}"
+    );
+    assert!(
+        !stdout.contains(LISTENING_MSG),
+        "server should not listen when database cannot be opened: {stdout}"
+    );
+    let blocker_str = blocker.display().to_string();
+    assert!(
+        stderr.contains(&blocker_str),
+        "stderr should name the path {blocker_str:?}: {stderr}"
+    );
+    assert!(
+        stderr.contains("cannot create") || stderr.contains("cannot open"),
+        "stderr should say cannot create / cannot open: {stderr}"
+    );
+    assert!(
+        stderr.contains("os error"),
+        "stderr should include the underlying OS error cause: {stderr}"
+    );
+}
+
+#[test]
+fn tampered_migration_checksum_exits_nonzero_with_migration_message() {
+    let dir = TempDir::new().expect("temp dir should be created");
+    let db_path = dir.path().join(DATABASE_FILE_NAME);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime should build");
+    rt.block_on(async {
+        let store = Store::open(&db_path).await.expect("store should open");
+        store.close().await;
+
+        let options = SqliteConnectOptions::new().filename(&db_path);
+        let mut conn = SqliteConnection::connect_with(&options)
+            .await
+            .expect("raw connection should open");
+        sqlx::query("UPDATE _sqlx_migrations SET checksum = X'00' WHERE version = 1")
+            .execute(&mut conn)
+            .await
+            .expect("should tamper checksum");
+        conn.close().await.expect("connection should close");
+    });
+
+    let mut server = spawn_server(|command, _| {
+        command
+            .env("T1SCOUT_DATA_DIR", dir.path())
+            .stderr(Stdio::piped());
+    });
+    let (status, stdout, stderr) = wait_for_exit(&mut server.child);
+
+    assert!(
+        !status.success(),
+        "expected non-zero exit status, got {status}"
+    );
+    assert!(
+        !stdout.contains(LISTENING_MSG),
+        "server should not listen when migration fails: {stdout}"
+    );
+    assert!(
+        stderr.contains("database migration failed"),
+        "stderr should say 'database migration failed': {stderr}"
+    );
+    assert!(
+        stderr.contains("previously applied"),
+        "stderr should include the migration error cause ('previously applied'): {stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn graceful_shutdown_on_sigterm_exits_zero() {
+    let mut server = spawn_server(|command, _| {
+        command.stderr(Stdio::piped());
+    });
+    wait_for_info_listening(&mut server.child);
+
+    let pid = server.child.id();
+    let kill_status = Command::new("sh")
+        .args(["-c", &format!("kill -TERM {pid}")])
+        .status()
+        .expect("sh kill -TERM should run");
+    assert!(kill_status.success(), "kill -TERM should succeed");
+
+    let (status, _, stderr) = wait_for_exit(&mut server.child);
+    assert!(
+        status.success(),
+        "expected exit 0 on SIGTERM, got {status}, stderr: {stderr}"
+    );
+
+    let wal_path = server
+        .data_dir
+        .path()
+        .join(format!("{DATABASE_FILE_NAME}-wal"));
+    let wal_len = match fs::metadata(&wal_path) {
+        Ok(meta) => meta.len(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(err) => panic!("failed to stat WAL file {}: {err}", wal_path.display()),
+    };
+    assert_eq!(
+        wal_len,
+        0,
+        "expected {} to be absent or empty after graceful shutdown",
+        wal_path.display()
+    );
 }

@@ -5,7 +5,9 @@ use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 
+use t1scout::AppState;
 use t1scout::config::Config;
+use t1scout::store::Store;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -14,15 +16,31 @@ async fn main() -> ExitCode {
     let config = Config::try_parse().unwrap_or_else(|err| err.exit());
 
     if let Err(err) = t1scout::ui::check_embedded() {
-        tracing::error!(error = %err, "cannot serve the web UI");
+        let detail = report(&err);
+        tracing::error!(error = %detail, "cannot serve the web UI");
+        eprintln!("cannot serve the web UI: {detail}");
         return ExitCode::FAILURE;
     }
+
+    let database_path = config.database_path();
+    let store = match Store::open(&database_path).await {
+        Ok(store) => store,
+        Err(err) => {
+            let detail = report(&err);
+            tracing::error!(error = %detail, "failed to open database");
+            eprintln!("{detail}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     let addr = config.socket_addr();
     let listener = match TcpListener::bind(addr).await {
         Ok(listener) => listener,
         Err(err) => {
-            tracing::error!(%addr, error = %err, "failed to bind TCP listener");
+            let detail = report(&err);
+            tracing::error!(%addr, error = %detail, "failed to bind TCP listener");
+            eprintln!("failed to bind TCP listener {addr}: {detail}");
+            store.close().await;
             return ExitCode::FAILURE;
         }
     };
@@ -31,17 +49,37 @@ async fn main() -> ExitCode {
     tracing::info!(
         addr = %local_addr,
         data_dir = %config.data_dir.display(),
-        database_path = %config.database_path().display(),
+        database_path = %database_path.display(),
         "t1scout server listening"
     );
 
-    if let Err(err) = t1scout::serve(listener, t1scout::shutdown_signal()).await {
+    let result = t1scout::serve(
+        listener,
+        AppState::new(store.clone()),
+        t1scout::shutdown_signal(),
+    )
+    .await;
+
+    store.close().await;
+
+    if let Err(err) = result {
         tracing::error!(error = %err, "server exited with error");
         return ExitCode::FAILURE;
     }
 
     tracing::info!("t1scout server stopped");
     ExitCode::SUCCESS
+}
+
+fn report(err: &dyn std::error::Error) -> String {
+    let mut out = err.to_string();
+    let mut current = err.source();
+    while let Some(source) = current {
+        out.push_str(": ");
+        out.push_str(&source.to_string());
+        current = source.source();
+    }
+    out
 }
 
 fn init_tracing() {

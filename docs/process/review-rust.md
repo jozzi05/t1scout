@@ -43,6 +43,7 @@ mise run test:server
 **Errors**
 - No `unwrap`, `expect`, `panic!`, panicking indexing or truncating `as` outside tests (clippy enforces this;
   `#[allow]` needs a `reason`). Start-up code may fail with a clear message.
+- Start-up errors print the full `source()` chain.
 - Typed errors with `thiserror`. A wrapped parse error is a field named `reason`, shown in the message and not
   exposed as `source()`, so error-chain reporters don't print it twice.
 - CLI and environment variable parsing uses `clap`'s error, not a hand-written enum.
@@ -61,7 +62,10 @@ mise run test:server
 
 **Storage**
 - Bound parameters only, never `format!` SQL; allow-listed dynamic fields.
-- Transactions for multi-step writes; migrations are additive and never edited after merge.
+- Transactions for multi-step writes; write transactions on SQLite use `BEGIN IMMEDIATE`.
+- Migrations are embedded with `sqlx::migrate!` plus a `build.rs` `cargo:rerun-if-changed=migrations`;
+  migrations are additive and never edited after merge.
+- Files the server creates in the data directory are owner-only (`0700` dirs, `0600` files).
 - Indexes for the queries clients run constantly; timestamps in UTC with millisecond precision as Nightscout does.
 
 **HTTP (axum)**

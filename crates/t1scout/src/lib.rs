@@ -1,8 +1,10 @@
 pub mod config;
+pub mod store;
 pub mod ui;
 
 use std::future::Future;
 
+use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::routing::{any, get};
 use axum::{Json, Router};
@@ -10,13 +12,35 @@ use serde::Serialize;
 use tokio::net::TcpListener;
 use tower_http::set_header::SetResponseHeaderLayer;
 
+use crate::store::Store;
+
+/// Shared application state passed to HTTP handlers via axum `State`.
+#[derive(Debug, Clone)]
+pub struct AppState {
+    store: Store,
+}
+
+impl AppState {
+    pub fn new(store: Store) -> Self {
+        Self { store }
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct HealthResponse {
     status: &'static str,
 }
 
-async fn healthz() -> Json<HealthResponse> {
-    Json(HealthResponse { status: "ok" })
+async fn healthz(State(state): State<AppState>) -> (StatusCode, Json<HealthResponse>) {
+    match state.store.ping().await {
+        Ok(()) => (StatusCode::OK, Json(HealthResponse { status: "ok" })),
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(HealthResponse {
+                status: "unavailable",
+            }),
+        ),
+    }
 }
 
 /// Unknown paths under `/api`: a plain 404, so the UI fallback can never answer them with HTML. API routes
@@ -27,12 +51,12 @@ async fn api_not_found() -> StatusCode {
 
 /// Build the HTTP router. With the `embed-ui` feature, paths no route matches are served by the embedded UI;
 /// without it they are 404 (in development the UI comes from the Vite dev server).
-pub fn router() -> Router {
+pub fn router(state: AppState) -> Router {
     #[cfg(feature = "embed-ui")]
     let ui = ui::router::<ui::WebDist>();
     #[cfg(not(feature = "embed-ui"))]
     let ui = Router::new();
-    router_with_ui(ui)
+    router_with_ui(state, ui)
 }
 
 /// The HTTP router with `ui` as the fallback for every path no route matches. Routes are registered here,
@@ -40,12 +64,13 @@ pub fn router() -> Router {
 /// routes and any later layers (body limit, timeouts, rate limits from #105) must be added before it so
 /// their own 413/408/429 responses also get `nosniff`. Only `nosniff` goes router-wide: CSP and frame
 /// options stay UI-only.
-pub fn router_with_ui(ui: Router) -> Router {
+pub fn router_with_ui(state: AppState, ui: Router) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api", any(api_not_found))
         .route("/api/", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
+        .with_state(state)
         .fallback_service(ui)
         .layer(SetResponseHeaderLayer::overriding(
             header::X_CONTENT_TYPE_OPTIONS,
@@ -56,9 +81,10 @@ pub fn router_with_ui(ui: Router) -> Router {
 /// Run the HTTP server on `listener` until `shutdown` resolves.
 pub async fn serve(
     listener: TcpListener,
+    state: AppState,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    axum::serve(listener, router())
+    axum::serve(listener, router(state))
         .with_graceful_shutdown(shutdown)
         .await
 }

@@ -1,0 +1,2 @@
+# sqlx checksums migration file bytes; enforce LF so CRLF checkouts cannot cause checksum mismatches.
+*.sql text eol=lf
