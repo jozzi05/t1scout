@@ -7,15 +7,27 @@ you need is missing, build it here first, in its own issue and PR ([docs/process
 
 | Component       | What it is for                                                                 | Built on                                                                 |
 | --------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| `Badge`         | Count or short highlight next to something                                     | none (plain HTML)                                                        |
 | `Button`        | Primary, secondary, quiet and danger actions, with pending and disabled states | React Aria `Button`, `ProgressBar`                                       |
-| `Dialog`        | Modal dialog with title, optional description, body and explicit actions       | React Aria `DialogTrigger`, `ModalOverlay`, `Modal`, `Dialog`, `Heading` |
+| `Card`          | Raised container with an optional heading, landmark and actions                | none (plain HTML)                                                        |
 | `ConfirmDialog` | Synchronous confirmation alert dialog with Cancel focused by default           | `Dialog`, `Button`                                                       |
+| `Dialog`        | Modal dialog with title, optional description, body and explicit actions       | React Aria `DialogTrigger`, `ModalOverlay`, `Modal`, `Dialog`, `Heading` |
+| `GlucoseValue`  | Glucose reading with unit, distinct range shape, range word and stale state    | `web/src/glucose/`, semantic HTML                                        |
+| `Pill`          | Labelled status or value, with a tone that is never colour alone               | none (plain HTML)                                                        |
+| `TimeAgo`       | Locale-aware relative timestamp that ticks every minute unless `now` is fixed  | `Intl.RelativeTimeFormat`, `<time>`                                      |
+| `TrendArrow`    | Nightscout trend arrow with normalised direction and accessible name           | `web/src/glucose/`, semantic HTML                                        |
 
 Usage notes:
 
 - `Button`: one `primary` per view; `danger` labels name the action (e.g. "Delete reading", never colour alone); icon-only buttons need `aria-label`; pass a specific `data-testid` when a screen has several buttons. `isPending` does not block form submission: the form must ignore submits while a save is pending (a single-field form still submits on Enter).
 - `Dialog`: always provide a `title`; outside click does not dismiss by default (`isDismissable` defaults to `false`); Escape always closes, so a dialog never protects unsaved form input by itself; never use a dialog for non-blocking messages.
 - `ConfirmDialog`: synchronous `onConfirm` (the caller shows progress and errors on the page); `confirmLabel` names the action (e.g. "Delete reading"), never colour alone; initial focus goes to Cancel.
+- `Card`: headings keep the document outline (`headingLevel` 2–4; the page owns the `h1`). Set `landmark` only for main page sections, and only together with a heading. An interactive card composes `Button` or a future link; the card itself is not a control.
+- `Badge`: a count or highlight next to something. Bare numbers need a caller-translated `label` (plural keys). Without `label`, the visible text is what is read.
+- `Pill`: a labelled status or value (for example "IOB 1.2 U"). Values arrive already formatted by the caller (glucose and insulin via the shared formatter with unit; locale numbers). Tone must also be in the text: non-neutral tones add a mark and a translated tone word. `Pill` is not a live region; the screen decides `aria-live`.
+- `GlucoseValue`: `unit` is required and never defaulted; `thresholds` are passed from settings in mg/dL (defaults to Nightscout `55/80/180/260`); the caller decides `isStale`; live regions (`aria-live`) belong to the page, not the component. `web/src/glucose/` is the only place that converts, rounds or classifies glucose.
+- `TrendArrow`: normalises Nightscout aliases and maps unknown values to `NONE` ("No trend"); callers pass no direction for sensor errors. Live regions belong to the page.
+- `TimeAgo`: pass `now` in tests/snapshots to disable ticking; invalid dates render the "no reading" placeholder without throwing. Live regions belong to the page.
 
 Each component lives in `src/components/<Name>/`:
 

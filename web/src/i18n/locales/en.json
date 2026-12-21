@@ -29,7 +29,76 @@
       "confirmDangerTrigger": "Delete reading",
       "confirmDangerTitle": "Delete reading?",
       "confirmDangerMessage": "This reading will be removed permanently.",
-      "confirmDangerLabel": "Delete reading"
+      "confirmDangerLabel": "Delete reading",
+      "cardHeading": "Latest reading",
+      "cardBody": "Glucose is in range.",
+      "cardHistoryHeading": "Reading history",
+      "cardHistoryBody": "No earlier readings.",
+      "badgeLabel_one": "{{count}} unread notification",
+      "badgeLabel_other": "{{count}} unread notifications",
+      "badgeHighlight": "New",
+      "pillLabel": "IOB",
+      "pillValue": "1.2 U",
+      "pillSensorLabel": "Sensor",
+      "pillSensorValue": "3 d",
+      "pillPumpLabel": "Pump battery",
+      "pillPumpValue": "low",
+      "pillLongLabel": "Overnight basal insulin remaining on this pump reservoir"
     }
+  },
+  "pill": {
+    "tone": {
+      "success": "Success:",
+      "warning": "Warning:",
+      "danger": "Problem:"
+    }
+  },
+  "glucose": {
+    "unit": {
+      "mgdl": "mg/dL",
+      "mmol": "mmol/L"
+    },
+    "range": {
+      "urgentLow": "urgent low",
+      "low": "low",
+      "inRange": "in range",
+      "high": "high",
+      "urgentHigh": "urgent high"
+    },
+    "stale": "stale",
+    "belowRange": "LOW",
+    "belowRangeLabel": "Below sensor range (LOW)",
+    "aboveRange": "HIGH",
+    "aboveRangeLabel": "Above sensor range (HIGH)",
+    "sensorError": "Sensor error",
+    "sensorErrorCode": {
+      "1": "Sensor not active",
+      "3": "No antenna",
+      "5": "Sensor not calibrated",
+      "10": "Sensor error",
+      "12": "RF error"
+    },
+    "noReading": "—",
+    "noReadingLabel": "No reading",
+    "valueLabel": "{{value}} {{unit}}, {{range}}",
+    "valueLabelStale": "{{value}} {{unit}}, {{range}}, stale",
+    "belowRangeLabelStale": "Below sensor range (LOW), stale",
+    "aboveRangeLabelStale": "Above sensor range (HIGH), stale",
+    "sensorErrorLabelStale": "{{error}}, stale",
+    "direction": {
+      "NONE": "No trend",
+      "TripleUp": "Rising extremely fast",
+      "DoubleUp": "Rising rapidly",
+      "SingleUp": "Rising",
+      "FortyFiveUp": "Rising slowly",
+      "Flat": "Steady",
+      "FortyFiveDown": "Falling slowly",
+      "SingleDown": "Falling",
+      "DoubleDown": "Falling rapidly",
+      "TripleDown": "Falling extremely fast",
+      "NOT COMPUTABLE": "Trend not computable",
+      "RATE OUT OF RANGE": "Rate out of range"
+    },
+    "justNow": "just now"
   }
 }
