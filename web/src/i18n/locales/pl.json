@@ -34,6 +34,7 @@
     "valueWithUnit": "{{value}} {{unit}}",
     "error": {
       "required": "To pole jest wymagane.",
+      "requiredCheckbox": "Zaznacz tę opcję, aby kontynuować.",
       "typeMismatchEmail": "Wpisz adres e-mail, np. nazwa@example.com.",
       "typeMismatchUrl": "Wpisz adres strony zaczynający się od https://.",
       "tooShort_one": "Wpisz co najmniej {{count}} znak.",
@@ -160,7 +161,15 @@
       "tableSensorDays_other": "{{count}} dnia",
       "tableBatteryValue": "{{value}}%",
       "tableCarbsValue": "{{value}} g",
-      "tableInsulinValue": "{{value}} j."
+      "tableInsulinValue": "{{value}} j.",
+      "checkboxLabel": "Uwzględnij zabiegi",
+      "checkboxDescription": "Pokazuj wpisy insuliny i węglowodanów razem z odczytami glukozy.",
+      "checkboxRequiredLabel": "Zapamiętaj to urządzenie",
+      "checkboxLongLabel": "Uwzględniaj nocne zmiany podawania bazy, wpisy bolusów oraz notatki o węglowodanach z przesłanych sesji pompy",
+      "checkboxServerError": "Nie udało się potwierdzić tej opcji na serwerze.",
+      "switchLabel": "Włącz alarmy",
+      "switchDescription": "Odtwarzaj dźwięk, gdy glukoza wyjdzie poza zakres docelowy.",
+      "switchLongLabel": "Odtwarzaj dźwięki alarmów na tym urządzeniu za każdym razem, gdy nowy odczyt glukozy wyjdzie poza ustawiony zakres docelowy"
     }
   },
   "pill": {
