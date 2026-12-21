@@ -29,7 +29,10 @@ export default mergeConfig(
           browser: 'chromium',
           name,
           viewport,
-          provider: playwright({ contextOptions: { colorScheme } }),
+          // Clipboard access lets component objects paste like a user (`FieldObject.paste()`).
+          provider: playwright({
+            contextOptions: { colorScheme, permissions: ['clipboard-read', 'clipboard-write'] },
+          }),
           screenshotDirectory: `test-results/screenshots/${name}`,
         })),
       },

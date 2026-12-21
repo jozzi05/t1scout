@@ -42,18 +42,16 @@ export abstract class FieldObject extends ComponentObject {
     await userEvent.keyboard(text);
   }
 
+  /**
+   * Pastes `text` like a user, with the browser's own paste shortcut (`userEvent.paste()`, which pastes
+   * the clipboard and takes no text). The input keeps its current selection, so a pasted value replaces
+   * selected text. The browser has one clipboard shared by parallel spec files: the write sits right
+   * before the paste, and paste tests stay in one spec file per component.
+   */
   async paste(text: string): Promise<void> {
-    const el = await this.input.findElement();
-    el.focus();
-    const data = new DataTransfer();
-    data.setData('text/plain', text);
-    el.dispatchEvent(
-      new ClipboardEvent('paste', {
-        clipboardData: data,
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
+    (await this.input.findElement()).focus();
+    await navigator.clipboard.writeText(text);
+    await userEvent.paste();
   }
 
   async selectAll(): Promise<void> {
