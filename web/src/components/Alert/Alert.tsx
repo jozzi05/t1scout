@@ -1,9 +1,7 @@
 import { useLayoutEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { Button } from '../Button/Button';
-import { CloseMark } from '../Marks/CloseMark';
-import { ToneMark } from '../Marks/ToneMark';
+import { ToneMessage } from '../ToneMessage/ToneMessage';
 
 export type AlertTone = 'info' | 'warning' | 'critical';
 
@@ -33,24 +31,7 @@ const toneClasses: Record<AlertTone, string> = {
   critical: 'border border-transparent bg-danger text-on-danger forced-colors:border-border',
 };
 
-const toneMarkClasses: Record<AlertTone, string> = {
-  info: 'text-primary',
-  warning: '',
-  critical: '',
-};
-
-const toneKeys: Record<AlertTone, 'tone.info' | 'tone.warning' | 'tone.critical'> = {
-  info: 'tone.info',
-  warning: 'tone.warning',
-  critical: 'tone.critical',
-};
-
-const contentClasses = 'flex min-w-0 flex-1 items-start gap-3';
-const textColumnClasses = 'flex min-w-0 flex-1 flex-col gap-1';
-const titleClasses = 'text-base font-semibold';
 const bodyClasses = 'text-base';
-const actionClasses = 'pt-2';
-const dismissWrapClasses = 'shrink-0 rounded-md bg-surface-raised';
 
 /**
  * Persistent inline banner (`info`, `warning`, `critical`). Tone is never conveyed by colour
@@ -84,39 +65,27 @@ export function Alert({
 
   return (
     <div data-testid={testId} role={role} className={`${layoutClasses} ${toneClasses[tone]}`}>
-      <div data-testid="alert-content" aria-hidden={hidden || undefined} className={contentClasses}>
-        <ToneMark tone={tone} data-testid="alert-tone" className={toneMarkClasses[tone]} />
-        <div className={textColumnClasses}>
-          <p data-testid="alert-title" className={titleClasses}>
-            <span data-testid="alert-tone-word" className="sr-only">
-              {t(toneKeys[tone])}
-            </span>{' '}
-            {title}
+      <ToneMessage
+        testIdPrefix="alert"
+        tone={tone}
+        {...(hidden ? { contentAriaHidden: true } : {})}
+        title={(toneWord, className) => (
+          <p data-testid="alert-title" className={className}>
+            {toneWord} {title}
           </p>
-          {children !== undefined && (
+        )}
+        description={
+          children !== undefined ? (
             <div data-testid="alert-body" className={bodyClasses}>
               {children}
             </div>
-          )}
-          {action !== undefined && (
-            <div data-testid="alert-action" className={actionClasses}>
-              {action}
-            </div>
-          )}
-        </div>
-      </div>
-      {onDismiss !== undefined && (
-        <div className={tone === 'info' ? 'shrink-0' : dismissWrapClasses}>
-          <Button
-            variant="quiet"
-            onPress={onDismiss}
-            aria-label={t('alert.dismiss')}
-            data-testid="alert-dismiss"
-          >
-            <CloseMark />
-          </Button>
-        </div>
-      )}
+          ) : undefined
+        }
+        action={action}
+        {...(onDismiss !== undefined
+          ? { dismiss: { label: t('alert.dismiss'), onPress: onDismiss } }
+          : {})}
+      />
     </div>
   );
 }

@@ -8,9 +8,7 @@ import {
 } from 'react-aria-components';
 import { useTranslation } from 'react-i18next';
 
-import { Button } from '../Button/Button';
-import { CloseMark } from '../Marks/CloseMark';
-import { ToneMark } from '../Marks/ToneMark';
+import { ToneMessage } from '../ToneMessage/ToneMessage';
 import { ToastContext, type ToastApi, type ToastMessage, type ToastTone } from './useToast';
 
 export type { ToastApi, ToastMessage, ToastTone } from './useToast';
@@ -30,26 +28,7 @@ const toastToneClasses: Record<ToastTone, string> = {
   critical: 'border border-transparent bg-danger text-on-danger forced-colors:border-border',
 };
 
-const toneMarkClasses: Record<ToastTone, string> = {
-  info: 'text-primary',
-  success: '',
-  warning: '',
-  critical: '',
-};
-
-const toneKeys: Record<ToastTone, 'tone.info' | 'tone.success' | 'tone.warning' | 'tone.critical'> =
-  {
-    info: 'tone.info',
-    success: 'tone.success',
-    warning: 'tone.warning',
-    critical: 'tone.critical',
-  };
-
-const contentClasses = 'flex min-w-0 flex-1 items-start gap-3';
-const textColumnClasses = 'flex min-w-0 flex-1 flex-col gap-1';
-const titleClasses = 'text-base font-semibold';
 const descriptionClasses = 'text-sm';
-const dismissWrapClasses = 'shrink-0 rounded-md bg-surface-raised';
 
 export interface ToastProviderProps {
   children: ReactNode;
@@ -113,20 +92,21 @@ export function ToastProvider({ children }: ToastProviderProps) {
                 data-testid="toast"
                 className={`${toastBaseClasses} ${toastToneClasses[tone]}`}
               >
-                <AriaToastContent data-testid="toast-content" className={contentClasses}>
-                  <ToneMark
-                    tone={tone}
-                    data-testid="toast-tone"
-                    className={toneMarkClasses[tone]}
-                  />
-                  <div className={textColumnClasses}>
-                    <Text slot="title" data-testid="toast-title" className={titleClasses}>
-                      <span data-testid="toast-tone-word" className="sr-only">
-                        {t(toneKeys[tone])}
-                      </span>{' '}
-                      {title}
+                <ToneMessage
+                  testIdPrefix="toast"
+                  tone={tone}
+                  renderContent={(content, className) => (
+                    <AriaToastContent data-testid="toast-content" className={className}>
+                      {content}
+                    </AriaToastContent>
+                  )}
+                  title={(toneWord, className) => (
+                    <Text slot="title" data-testid="toast-title" className={className}>
+                      {toneWord} {title}
                     </Text>
-                    {description !== undefined && (
+                  )}
+                  description={
+                    description !== undefined ? (
                       <Text
                         slot="description"
                         data-testid="toast-description"
@@ -134,19 +114,10 @@ export function ToastProvider({ children }: ToastProviderProps) {
                       >
                         {description}
                       </Text>
-                    )}
-                  </div>
-                </AriaToastContent>
-                <div className={tone === 'info' ? 'shrink-0' : dismissWrapClasses}>
-                  <Button
-                    slot="close"
-                    variant="quiet"
-                    aria-label={t('toast.dismiss')}
-                    data-testid="toast-dismiss"
-                  >
-                    <CloseMark />
-                  </Button>
-                </div>
+                    ) : undefined
+                  }
+                  dismiss={{ label: t('toast.dismiss'), slot: 'close' }}
+                />
               </AriaToast>
             );
           }}
