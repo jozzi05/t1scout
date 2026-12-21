@@ -3,11 +3,26 @@ import { useTranslation } from 'react-i18next';
 
 export const fieldWrapperClasses = 'flex w-full flex-col gap-1.5';
 
-const labelClasses = 'text-sm font-medium text-on-surface';
+export const labelClasses = 'text-sm font-medium text-on-surface';
 const requiredMarkClasses = 'text-sm font-normal text-muted';
 const descriptionClasses = 'text-sm text-muted';
 const errorClasses = 'inline-flex items-start gap-1.5 text-sm text-danger';
 const errorIconClasses = 'mt-0.5 size-4 shrink-0';
+
+/**
+ * Hidden required mark shared by `FieldLabel` and `Checkbox`. Hidden from assistive technology so
+ * the accessible name stays equal to the label (native `required` is announced by the browser).
+ */
+export function RequiredMark() {
+  const { t } = useTranslation();
+
+  return (
+    <span aria-hidden="true" className={requiredMarkClasses}>
+      {' '}
+      {t('field.requiredMark')}
+    </span>
+  );
+}
 
 export interface FieldLabelProps {
   label: string;
@@ -15,22 +30,13 @@ export interface FieldLabelProps {
 }
 
 /**
- * Visible field label shared by `TextField` and `NumberField`. The required mark is hidden from
- * assistive technology so the accessible name stays equal to the label (native `required` is
- * announced by the browser/screen reader).
+ * Visible field label shared by `TextField` and `NumberField`.
  */
 export function FieldLabel({ label, isRequired }: FieldLabelProps) {
-  const { t } = useTranslation();
-
   return (
     <Label data-testid="field-label" className={labelClasses}>
       {label}
-      {isRequired && (
-        <span aria-hidden="true" className={requiredMarkClasses}>
-          {' '}
-          {t('field.requiredMark')}
-        </span>
-      )}
+      {isRequired && <RequiredMark />}
     </Label>
   );
 }
