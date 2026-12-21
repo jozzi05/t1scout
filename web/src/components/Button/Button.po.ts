@@ -89,4 +89,8 @@ export class ButtonObject extends ComponentObject {
   async expectNotFocused(): Promise<void> {
     await expect.element(this.root).not.toHaveFocus();
   }
+
+  async expectInViewport(): Promise<void> {
+    await expect.element(this.root).toBeInViewport();
+  }
 }

@@ -10,7 +10,7 @@ import { test } from 'node:test';
 
 const css = readFileSync(new URL('src/styles.css', import.meta.url), 'utf8');
 
-const OKLCH = String.raw`oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\)`;
+const OKLCH = String.raw`oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\s*\)`;
 const TOKEN = new RegExp(
   String.raw`--color-([a-z-]+):\s*light-dark\(\s*${OKLCH}\s*,\s*${OKLCH}\s*\)`,
   'g',
@@ -20,8 +20,10 @@ const TOKEN = new RegExp(
 function parseColorTokens(source) {
   const tokens = {};
   for (const m of source.matchAll(TOKEN)) {
-    const n = m.slice(2).map(Number);
-    tokens[m[1]] = { light: n.slice(0, 3), dark: n.slice(3, 6) };
+    tokens[m[1]] = {
+      light: m.slice(2, 5).map(Number),
+      dark: m.slice(6, 9).map(Number),
+    };
   }
   return tokens;
 }
@@ -169,6 +171,17 @@ test('parses light and dark values of colour tokens', () => {
     parseColorTokens('--color-x-y: light-dark(oklch(0.5 0.1 20), oklch(0.9 0 0));'),
     { 'x-y': { light: [0.5, 0.1, 20], dark: [0.9, 0, 0] } },
   );
+  assert.deepEqual(
+    parseColorTokens(
+      '--color-scrim: light-dark(oklch(0.15 0.01 260 / 0.45), oklch(0.05 0.01 260 / 0.65));',
+    ),
+    { scrim: { light: [0.15, 0.01, 260], dark: [0.05, 0.01, 260] } },
+  );
+});
+
+test('scrim token has light and dark values', () => {
+  assert.equal(defaults.scrim?.light.length, 3);
+  assert.equal(defaults.scrim?.dark.length, 3);
 });
 
 test('finds the default tokens and the override blocks', () => {

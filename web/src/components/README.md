@@ -5,13 +5,17 @@ you need is missing, build it here first, in its own issue and PR ([docs/process
 
 ## Components
 
-| Component | What it is for                                                                 | Built on                           |
-| --------- | ------------------------------------------------------------------------------ | ---------------------------------- |
-| `Button`  | Primary, secondary, quiet and danger actions, with pending and disabled states | React Aria `Button`, `ProgressBar` |
+| Component       | What it is for                                                                 | Built on                                                                 |
+| --------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| `Button`        | Primary, secondary, quiet and danger actions, with pending and disabled states | React Aria `Button`, `ProgressBar`                                       |
+| `Dialog`        | Modal dialog with title, optional description, body and explicit actions       | React Aria `DialogTrigger`, `ModalOverlay`, `Modal`, `Dialog`, `Heading` |
+| `ConfirmDialog` | Synchronous confirmation alert dialog with Cancel focused by default           | `Dialog`, `Button`                                                       |
 
 Usage notes:
 
 - `Button`: one `primary` per view; `danger` labels name the action (e.g. "Delete reading", never colour alone); icon-only buttons need `aria-label`; pass a specific `data-testid` when a screen has several buttons. `isPending` does not block form submission: the form must ignore submits while a save is pending (a single-field form still submits on Enter).
+- `Dialog`: always provide a `title`; outside click does not dismiss by default (`isDismissable` defaults to `false`); Escape always closes, so a dialog never protects unsaved form input by itself; never use a dialog for non-blocking messages.
+- `ConfirmDialog`: synchronous `onConfirm` (the caller shows progress and errors on the page); `confirmLabel` names the action (e.g. "Delete reading"), never colour alone; initial focus goes to Cancel.
 
 Each component lives in `src/components/<Name>/`:
 
@@ -53,6 +57,7 @@ only values that exist. Lint rejects anything else, including arbitrary values (
 | `muted`                                                                                        | secondary text on either surface                                                |
 | `border`                                                                                       | borders and dividers of controls (3:1 on surfaces)                              |
 | `focus-ring`                                                                                   | keyboard focus outline (the base CSS already applies it on `:focus-visible`)    |
+| `scrim`                                                                                        | modal backdrop; in forced-colors mode the panel border keeps the dialog visible |
 | `primary` / `on-primary`                                                                       | main action; links (`primary` as text)                                          |
 | `secondary` / `on-secondary`                                                                   | secondary action                                                                |
 | `accent` / `on-accent`                                                                         | highlights                                                                      |

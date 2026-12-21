@@ -6,13 +6,30 @@
   "button": {
     "pending": "Proszę czekać"
   },
+  "dialog": {
+    "cancel": "Anuluj"
+  },
   "catalog": {
     "title": "Katalog komponentów",
     "empty": "Brak komponentów w katalogu.",
     "sample": {
       "save": "Zapisz",
       "delete": "Usuń",
-      "close": "Zamknij"
+      "close": "Zamknij",
+      "dialogOpen": "Otwórz okno dialogowe",
+      "dialogWithDescription": "Otwórz okno z opisem",
+      "dialogDismissable": "Otwórz okno zamykane kliknięciem obok",
+      "dialogTitle": "Szczegóły odczytu",
+      "dialogDescription": "Sprawdź szczegóły przed kontynuacją.",
+      "dialogBody": "To okno dialogowe używa tokenów motywu i zatrzymuje fokus klawiatury, gdy jest otwarte.",
+      "confirmDefaultTrigger": "Potwierdź akcję",
+      "confirmDefaultTitle": "Zastosuj zmianę",
+      "confirmDefaultMessage": "Czy chcesz zastosować tę zmianę?",
+      "confirmDefaultLabel": "Zastosuj zmianę",
+      "confirmDangerTrigger": "Usuń odczyt",
+      "confirmDangerTitle": "Usunąć odczyt?",
+      "confirmDangerMessage": "Ten odczyt zostanie trwale usunięty.",
+      "confirmDangerLabel": "Usuń odczyt"
     }
   }
 }

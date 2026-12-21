@@ -2,6 +2,7 @@
 
 // eslint-disable-next-line i18next/no-literal-string -- fixture: JSX text
 export const Greeting = () => <p>Lint fixture marker 107</p>;
+export const Slot = () => <span slot="title" />;
 // eslint-disable-next-line i18next/no-literal-string -- fixture: accessible name
 export const Label = () => <button aria-label="Close" />;
 // eslint-disable-next-line i18next/no-literal-string -- fixture: title

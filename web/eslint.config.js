@@ -167,6 +167,7 @@ export default defineConfig([
               'href',
               'to',
               'lang',
+              'slot',
               'data-testid',
             ],
           },
