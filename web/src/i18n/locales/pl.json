@@ -9,6 +9,19 @@
   "dialog": {
     "cancel": "Anuluj"
   },
+  "tone": {
+    "info": "Informacja:",
+    "success": "Sukces:",
+    "warning": "Ostrzeżenie:",
+    "critical": "Krytyczne:"
+  },
+  "alert": {
+    "dismiss": "Zamknij komunikat"
+  },
+  "toast": {
+    "region": "Powiadomienia",
+    "dismiss": "Zamknij powiadomienie"
+  },
   "field": {
     "requiredMark": "(wymagane)",
     "valueWithUnit": "{{value}} {{unit}}",
@@ -85,7 +98,29 @@
       "pillSensorValue": "3 d",
       "pillPumpLabel": "Bateria pompy",
       "pillPumpValue": "niska",
-      "pillLongLabel": "Pozostała nocna insulina bazowa w zbiorniku tej pompy"
+      "pillLongLabel": "Pozostała nocna insulina bazowa w zbiorniku tej pompy",
+      "alertInfoTitle": "Synchronizacja wstrzymana",
+      "alertInfoBody": "Nowe odczyty pojawią się po wznowieniu synchronizacji.",
+      "alertWarningTitle": "Sensor wkrótce wygaśnie",
+      "alertWarningBody": "Wymień sensor w ciągu najbliższych 12 godzin.",
+      "alertCriticalTitle": "Wysyłanie nie powiodło się",
+      "alertCriticalBody": "Sprawdź połączenie z serwerem i sekret API.",
+      "alertActionLabel": "Sprawdź ustawienia",
+      "alertShowAgain": "Pokaż komunikat",
+      "alertLongTitle": "Automatyczna synchronizacja w tle napotkała powtarzające się przekroczenia czasu",
+      "alertLongBody": "Ostatnie odczyty glukozy pozostają zapisane lokalnie na urządzeniu do czasu przywrócenia połączenia i przyjęcia oczekującej paczki przez serwer.",
+      "toastInfoTrigger": "Pokaż powiadomienie informacyjne",
+      "toastInfoTitle": "Rozpoczęto synchronizację",
+      "toastInfoDescription": "Sprawdzanie nowych odczytów.",
+      "toastSuccessTrigger": "Pokaż powiadomienie o sukcesie",
+      "toastSuccessTitle": "Ustawienia zapisane",
+      "toastSuccessDescription": "Preferencje wyświetlania zostały zaktualizowane.",
+      "toastWarningTrigger": "Pokaż ostrzeżenie",
+      "toastWarningTitle": "Wolne połączenie",
+      "toastWarningDescription": "Odczyty mogą docierać później niż zwykle.",
+      "toastCriticalTrigger": "Pokaż powiadomienie krytyczne",
+      "toastCriticalTitle": "Import nie powiódł się",
+      "toastCriticalDescription": "Nie udało się zapisać przesłanego pliku."
     }
   },
   "pill": {

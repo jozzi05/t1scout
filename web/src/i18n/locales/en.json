@@ -9,6 +9,19 @@
   "dialog": {
     "cancel": "Cancel"
   },
+  "tone": {
+    "info": "Information:",
+    "success": "Success:",
+    "warning": "Warning:",
+    "critical": "Critical:"
+  },
+  "alert": {
+    "dismiss": "Dismiss alert"
+  },
+  "toast": {
+    "region": "Notifications",
+    "dismiss": "Dismiss notification"
+  },
   "field": {
     "requiredMark": "(required)",
     "valueWithUnit": "{{value}} {{unit}}",
@@ -79,7 +92,29 @@
       "pillSensorValue": "3 d",
       "pillPumpLabel": "Pump battery",
       "pillPumpValue": "low",
-      "pillLongLabel": "Overnight basal insulin remaining on this pump reservoir"
+      "pillLongLabel": "Overnight basal insulin remaining on this pump reservoir",
+      "alertInfoTitle": "Data sync paused",
+      "alertInfoBody": "New readings will appear when syncing resumes.",
+      "alertWarningTitle": "Sensor expires soon",
+      "alertWarningBody": "Replace your sensor within the next 12 hours.",
+      "alertCriticalTitle": "Upload failed",
+      "alertCriticalBody": "Check your server connection and API secret.",
+      "alertActionLabel": "Review settings",
+      "alertShowAgain": "Show alert",
+      "alertLongTitle": "Automatic background synchronization encountered repeated timeouts",
+      "alertLongBody": "Recent glucose readings remain stored locally on your device until connectivity is restored and the server accepts the pending batch.",
+      "toastInfoTrigger": "Show info notification",
+      "toastInfoTitle": "Sync started",
+      "toastInfoDescription": "Checking for new readings.",
+      "toastSuccessTrigger": "Show success notification",
+      "toastSuccessTitle": "Settings saved",
+      "toastSuccessDescription": "Your display preferences are updated.",
+      "toastWarningTrigger": "Show warning notification",
+      "toastWarningTitle": "Connection slow",
+      "toastWarningDescription": "Readings may arrive later than usual.",
+      "toastCriticalTrigger": "Show critical notification",
+      "toastCriticalTitle": "Import failed",
+      "toastCriticalDescription": "Could not save the uploaded file."
     }
   },
   "pill": {
