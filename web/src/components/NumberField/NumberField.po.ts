@@ -45,7 +45,7 @@ export class NumberFieldObject extends FieldObject {
     const expectedName = this.unit ? `${this.label} ${this.unit}` : this.label;
     await expect.element(this.input).toHaveAccessibleName(expectedName);
     if (this.unit !== undefined) {
-      await this.expectText(this.unitPart, this.unit);
+      await this.expectPartText(this.unitPart, this.unit);
     } else {
       await expect.element(this.unitPart).not.toBeInTheDocument();
     }

@@ -23,7 +23,7 @@ export class AppPage extends ComponentObject {
 
   /** Asserts the rendered tagline shows exactly `text`. */
   async expectTagline(text: string): Promise<void> {
-    await this.expectText(this.part('app-tagline'), text);
+    await this.expectPartText(this.part('app-tagline'), text);
   }
 
   /** Asserts the active `<html lang>` value (read from the document, not the component root). */

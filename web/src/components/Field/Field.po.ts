@@ -91,7 +91,7 @@ export abstract class FieldObject extends ComponentObject {
 
   async expectDescription(text: string): Promise<void> {
     await expect.element(this.input).toHaveAccessibleDescription(text);
-    await this.expectText(this.descriptionPart, text);
+    await this.expectPartText(this.descriptionPart, text);
   }
 
   async expectError(text: string | null): Promise<void> {
@@ -99,7 +99,7 @@ export abstract class FieldObject extends ComponentObject {
       await expect.element(this.errorPart).not.toBeInTheDocument();
       return;
     }
-    await this.expectText(this.errorPart, text);
+    await this.expectPartText(this.errorPart, text);
     await expect.element(this.input).toHaveAccessibleDescription(text);
   }
 
