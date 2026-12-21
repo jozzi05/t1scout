@@ -12,7 +12,8 @@ can work on safely in small increments. Scale is one person with a handful of co
 ## Decision
 
 - **Backend:** Rust with axum, sqlx and SQLite (WAL mode). Storage goes through a small repository layer
-  so Postgres can be added later without touching handlers.
+  so Postgres can be added later without touching handlers; the collection table layout and shared document
+  model are defined in [ADR 0006](0006-storage-schema.md).
 - **Realtime:** `socketioxide` for socket.io compatibility.
 - **Frontend:** React + Vite + TypeScript, built to static assets embedded in the binary.
 - **Testing:** Vitest browser mode for components and pages (mocked typed API client);

@@ -12,12 +12,12 @@ Citations: `path:line` at Nightscout **v15.0.9** (`c6a0d8e`) or API spec IDs. `i
 | ID | Behaviour | Why / source |
 |---|---|---|
 | mig-id-001 | `_id` is kept. An ObjectId (from MongoDB or mongoexport, or a lower-case 24-hex `_id` over the API, mig-api-034) is stored in ADR 0006's ObjectId form. Any string `_id` (an upper-case or mixed-case 24-hex string, a UUID, any other text) is stored as exactly that string. | Clients delete and update by `_id` (v1-treatments-050, v1-devicestatus-040), and Nightscout matches a 24-hex id in either form (v1-query-070, `id-forms:76-113`). |
-| mig-id-002 | When one collection holds the same id as an ObjectId **and** as a string (Nightscout's own edits leave such pairs briefly and then remove the string form, `id-forms:115-128`), the ObjectId document is imported and the string one is skipped and reported as "duplicate id". | One document per id in t1scout. |
-| mig-id-003 | An `_id` that is neither an ObjectId nor a string (a number, an object, `null`) can only come from writes outside Nightscout's API, which drops such ids (`id-forms:46-69`). The document is skipped and reported (U-mig-6). | Can't be addressed by any client. |
+| mig-id-002 | When one collection holds the same id as an ObjectId **and** as a string (Nightscout's own edits leave such pairs briefly and then remove the string form, `id-forms:115-128`), the ObjectId document is imported and the string one is skipped and reported as "duplicate id". | Nightscout removes the string twin itself (`id-forms:115-128`); importing it would resurrect a transient duplicate. |
+| mig-id-003 | An `_id` that is neither an ObjectId nor a string (a number, an object, `null`), or an empty/blank `_id` or `_id`/`identifier` exceeding 256 bytes, is skipped and reported ([ADR 0006](../adr/0006-storage-schema.md#1-one-strict-table-per-collection), [mig-rep-012](report.md#contents)). Non-string, non-ObjectId `_id`s can only come from writes outside Nightscout's API (`id-forms:46-69`). | Can't be addressed by any client; ADR 0006 256-byte cap. |
 | mig-id-004 | A document without `_id` in a v1 JSON file is skipped and reported: without an id a re-run could not recognise it. Exception: `settings` documents read over the API have no visible `_id` (v3 never returns it, v3-common-050). They are identified by `identifier`, and t1scout gives each one a new ObjectId-form `_id`. | mig-id-010 needs a stable key. |
 | mig-id-005 | `identifier` is kept exactly when stored, and **never computed** when absent. Like Nightscout, t1scout then presents the `_id` as the identifier (v3-common-050), so v3 clients keep recognising the document. Computing the UUID of v3-common-052 would make them see a new document. | v3-common-050…052 |
 | mig-id-006 | A document's identity in t1scout is (collection, `_id`); for `settings` read over the API it is (collection, `identifier`). Re-runs and sync match on this identity only, never on content fields such as `date` + `type`. | Nightscout's content dedup (v1-entries-052, v1-treatments-027, v3-doc-004) is for uploaders, not for copying a database. |
-| mig-id-007 | Two documents of one collection with the same `identifier` (MongoDB doesn't prevent it): if ADR 0006 allows that, both are imported. Otherwise the one Nightscout's v3 would serve is kept (the one that stores an `identifier`, then the larger `_id`, v3-common-051) and the others are skipped and reported (U-mig-7). | v3-common-051 |
+| mig-id-007 | Two documents of one collection with the same `identifier` (MongoDB doesn't prevent it): both are imported. [ADR 0006](../adr/0006-storage-schema.md#1-one-strict-table-per-collection) uses a plain (non-unique) index on `identifier`, and readers pick the winner in v3-common-051 order (the one that stores an `identifier`, then the larger `_id`, ObjectId before string). | v3-common-051; ADR 0006 (resolves U-mig-7) |
 
 ## Every collection
 
@@ -62,11 +62,13 @@ Fields that matter for typed columns, deduplication or clients. Every field not 
 
 ## Unknowns
 
-- U-mig-6: How ADR 0006 (#125) represents the ObjectId form of `_id` versus a 24-hex string, and whether it can
-  store non-string ids (mig-id-001, mig-id-003). Migration needs only that the two forms round-trip as Nightscout
-  shows them.
-- U-mig-7: Whether ADR 0006 makes `identifier` unique per collection (mig-id-007). Nightscout doesn't index it as
-  unique; a duplicate identifier is possible after a client re-sent a document through v1.
+- U-mig-6 (**answered by [ADR 0006](../adr/0006-storage-schema.md#1-one-strict-table-per-collection)**): `_id` is
+  stored as `(id TEXT, id_kind INTEGER)` with `UNIQUE (id, id_kind)` (`0` = ObjectId as 24 lower-case hex, `1` =
+  verbatim string), so both forms round-trip as distinct ids. Non-string, non-ObjectId `_id`s (and empty/blank
+  or > 256-byte ids) are not stored (`mig-id-003` skips and reports them).
+- U-mig-7 (**answered by [ADR 0006](../adr/0006-storage-schema.md#1-one-strict-table-per-collection)**):
+  `identifier` has a plain (non-unique) index, so duplicate `identifier` values in one collection are allowed and
+  all are imported (`mig-id-007`); readers resolve ties in `v3-common-051` order.
 - U-mig-8: Whether any client depends on `srvCreated` being absent rather than equal to `srvModified` on
   documents written before server dates existed. mig-doc-002 keeps it absent, which is what the old site showed
   in history.

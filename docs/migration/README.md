@@ -130,8 +130,8 @@ All `U-mig-*` questions, collected from the files:
 | U-mig-3 | Whether to accept `mongodump` BSON archives and compressed files | [sources.md](sources.md#unknowns) |
 | U-mig-4 | Whether a v1 JSON array of devicestatus or treatments can be told apart from a mongoexport `--jsonArray` file in relaxed mode | [sources.md](sources.md#unknowns) |
 | U-mig-5 | Minimum MongoDB server version to support, and whether Atlas shared tiers need anything special | [sources.md](sources.md#unknowns) |
-| U-mig-6 | How ADR 0006 stores the ObjectId/string distinction of `_id`, and whether it allows non-string `_id`s | [documents.md](documents.md#unknowns) |
-| U-mig-7 | Two documents with the same `identifier` in one collection: does ADR 0006 allow it? | [documents.md](documents.md#unknowns) |
+| U-mig-6 | Answered by [ADR 0006](../adr/0006-storage-schema.md#1-one-strict-table-per-collection): `(id, id_kind)` round-trips ObjectId vs string; non-string/non-ObjectId, blank, and > 256-byte ids are skipped and reported | [documents.md](documents.md#unknowns) |
+| U-mig-7 | Answered by [ADR 0006](../adr/0006-storage-schema.md#1-one-strict-table-per-collection): `identifier` is non-unique; duplicates are allowed and all imported | [documents.md](documents.md#unknowns) |
 | U-mig-8 | Whether any client keys on `srvCreated` such that a missing value must be kept missing (no back-fill on import) | [documents.md](documents.md#unknowns) |
 | U-mig-9 | Verifying an API secret given with a MongoDB or file source when the old site is not reachable | [access.md](access.md#unknowns) |
 | U-mig-10 | A subject role name that matches no role anywhere: keep it translated (`legacy-<name>`) or as given | [access.md](access.md#unknowns) |
