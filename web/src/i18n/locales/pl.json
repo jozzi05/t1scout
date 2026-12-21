@@ -6,6 +6,35 @@
   "button": {
     "pending": "Proszę czekać"
   },
+  "field": {
+    "requiredMark": "(wymagane)",
+    "valueWithUnit": "{{value}} {{unit}}",
+    "error": {
+      "required": "To pole jest wymagane.",
+      "typeMismatchEmail": "Wpisz adres e-mail, np. nazwa@example.com.",
+      "typeMismatchUrl": "Wpisz adres strony zaczynający się od https://.",
+      "tooShort_one": "Wpisz co najmniej {{count}} znak.",
+      "tooShort_few": "Wpisz co najmniej {{count}} znaki.",
+      "tooShort_many": "Wpisz co najmniej {{count}} znaków.",
+      "tooShort_other": "Wpisz co najmniej {{count}} znaku.",
+      "tooLong_one": "Wpisz co najwyżej {{count}} znak.",
+      "tooLong_few": "Wpisz co najwyżej {{count}} znaki.",
+      "tooLong_many": "Wpisz co najwyżej {{count}} znaków.",
+      "tooLong_other": "Wpisz co najwyżej {{count}} znaku.",
+      "patternMismatch": "Dopasuj wymagany format.",
+      "rangeUnderflow": "Musi wynosić co najmniej {{min}}.",
+      "rangeOverflow": "Musi wynosić co najwyżej {{max}}.",
+      "stepMismatch": "Wpisz wielokrotność {{step}}.",
+      "badInput": "Wpisz prawidłową liczbę.",
+      "invalid": "Wpisz prawidłową wartość."
+    }
+  },
+  "unit": {
+    "mgdl": "mg/dL",
+    "mmol": "mmol/L",
+    "insulin": "j.",
+    "carbs": "g"
+  },
   "catalog": {
     "title": "Katalog komponentów",
     "empty": "Brak komponentów w katalogu.",
@@ -13,6 +42,17 @@
       "save": "Zapisz",
       "delete": "Usuń",
       "close": "Zamknij",
+      "textFieldLabel": "Nazwa wyświetlana",
+      "textFieldDescription": "Wyświetlana na pulpicie.",
+      "textFieldRequiredLabel": "Adres e-mail",
+      "textFieldPasswordLabel": "Sekret API",
+      "textFieldError": "Wpisz inną wartość.",
+      "textFieldValue": "Ola",
+      "numberFieldMgdlLabel": "Dolna granica celu",
+      "numberFieldMmolLabel": "Górna granica celu",
+      "numberFieldInsulinLabel": "Dawka bolusa",
+      "numberFieldCarbsLabel": "Węglowodany",
+      "numberFieldDescription": "Używana w alertach zakresu.",
       "cardHeading": "Ostatni odczyt",
       "cardBody": "Glukoza jest w zakresie.",
       "cardHistoryHeading": "Historia odczytów",

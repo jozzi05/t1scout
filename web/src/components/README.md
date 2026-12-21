@@ -5,19 +5,25 @@ you need is missing, build it here first, in its own issue and PR ([docs/process
 
 ## Components
 
-| Component      | What it is for                                                                 | Built on                            |
-| -------------- | ------------------------------------------------------------------------------ | ----------------------------------- |
-| `Badge`        | Count or short highlight next to something                                     | none (plain HTML)                   |
-| `Button`       | Primary, secondary, quiet and danger actions, with pending and disabled states | React Aria `Button`, `ProgressBar`  |
-| `Card`         | Raised container with an optional heading, landmark and actions                | none (plain HTML)                   |
-| `GlucoseValue` | Glucose reading with unit, distinct range shape, range word and stale state    | `web/src/glucose/`, semantic HTML   |
-| `Pill`         | Labelled status or value, with a tone that is never colour alone               | none (plain HTML)                   |
-| `TimeAgo`      | Locale-aware relative timestamp that ticks every minute unless `now` is fixed  | `Intl.RelativeTimeFormat`, `<time>` |
-| `TrendArrow`   | Nightscout trend arrow with normalised direction and accessible name           | `web/src/glucose/`, semantic HTML   |
+| Component      | What it is for                                                                                                     | Built on                                                                  |
+| -------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| `Badge`        | Count or short highlight next to something                                                                         | none (plain HTML)                                                         |
+| `Button`       | Primary, secondary, quiet and danger actions, with pending and disabled states                                     | React Aria `Button`, `ProgressBar`                                        |
+| `Card`         | Raised container with an optional heading, landmark and actions                                                    | none (plain HTML)                                                         |
+| `GlucoseValue` | Glucose reading with unit, distinct range shape, range word and stale state                                        | `web/src/glucose/`, semantic HTML                                         |
+| `NumberField`  | Numeric entry without steppers or wheel changes; preserves typed values on commit and normalises decimal separator | React Aria `NumberField`, `Label`, `Group`, `Input`, `Text`, `FieldError` |
+| `Pill`         | Labelled status or value, with a tone that is never colour alone                                                   | none (plain HTML)                                                         |
+| `TextField`    | Text, email, password and URL entry with visible label, optional description and translated native validation      | React Aria `TextField`, `Label`, `Input`, `Text`, `FieldError`            |
+| `TimeAgo`      | Locale-aware relative timestamp that ticks every minute unless `now` is fixed                                      | `Intl.RelativeTimeFormat`, `<time>`                                       |
+| `TrendArrow`   | Nightscout trend arrow with normalised direction and accessible name                                               | `web/src/glucose/`, semantic HTML                                         |
+
+Internal helper folder (not a catalog entry): `Field/` holds shared label/description/error parts (`FieldParts.tsx`), the validity-to-message mapper (`fieldErrorMessage.ts`) and the abstract `FieldObject` (`Field.po.ts`) used by `TextField` and `NumberField`.
 
 Usage notes:
 
 - `Button`: one `primary` per view; `danger` labels name the action (e.g. "Delete reading", never colour alone); icon-only buttons need `aria-label`; pass a specific `data-testid` when a screen has several buttons. `isPending` does not block form submission: the form must ignore submits while a save is pending (a single-field form still submits on Enter).
+- `TextField`: always pass a visible `label` (never placeholder-as-label); pass `description` for helper text; `type` supports `text`, `email`, `password` and `url` (no `search`); pass a specific `data-testid` when a screen has several fields.
+- `NumberField`: always pass a visible `label` and put units in `unit` (never inside `label`), using translated unit labels (`t('unit.*')`). Values are always in the display unit (conversion lives in the glucose formatter, not the field). Set `minValue` (e.g. `0`) when negative values are invalid so iOS shows a numeric keypad. The field enforces `commitBehavior="validate"`, `isWheelDisabled` and `useGrouping: false` so typed values are never silently clamped, rounded or grouped.
 - `Card`: headings keep the document outline (`headingLevel` 2–4; the page owns the `h1`). Set `landmark` only for main page sections, and only together with a heading. An interactive card composes `Button` or a future link; the card itself is not a control.
 - `Badge`: a count or highlight next to something. Bare numbers need a caller-translated `label` (plural keys). Without `label`, the visible text is what is read.
 - `Pill`: a labelled status or value (for example "IOB 1.2 U"). Values arrive already formatted by the caller (glucose and insulin via the shared formatter with unit; locale numbers). Tone must also be in the text: non-neutral tones add a mark and a translated tone word. `Pill` is not a live region; the screen decides `aria-live`.
