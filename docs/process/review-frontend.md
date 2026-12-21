@@ -42,7 +42,8 @@ and screen-reader users. Accessibility is a requirement of every change, not a l
 - The theme supports alternative themes without code changes: all colour comes from role tokens, so themes for
   colour blindness (deuteranopia, protanopia, tritanopia) and high contrast are a token set. Styles respect
   `prefers-contrast`, `forced-colors`, `prefers-reduced-motion` and the user's font size (sizes in `rem`, layout
-  usable at 200% zoom and 320 px width).
+  usable at 200% zoom and 320 px width). A transparent border or a background-only indicator changes in forced
+  colours; check selected/active cues with DevTools forced-colors emulation.
 - Contrast meets WCAG 2.2 AA in every theme (4.5:1 text, 3:1 large text and UI parts, focus indicators included).
 - Tests prove it: role, accessible name and ARIA state asserted on every element a test uses, keyboard
   interaction tests, and an automated accessibility check (axe) on every component state and page. Lint includes the

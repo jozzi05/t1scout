@@ -12,9 +12,11 @@ you need is missing, build it here first, in its own issue and PR ([docs/process
 | `Card`          | Raised container with an optional heading, landmark and actions                                                    | none (plain HTML)                                                         |
 | `ConfirmDialog` | Synchronous confirmation alert dialog with Cancel focused by default                                               | `Dialog`, `Button`                                                        |
 | `Dialog`        | Modal dialog with title, optional description, body and explicit actions                                           | React Aria `DialogTrigger`, `ModalOverlay`, `Modal`, `Dialog`, `Heading`  |
+| `Disclosure`    | Expandable section with a heading trigger and collapsible content panel                                            | React Aria `Disclosure`, `Heading`, `Button`, `DisclosurePanel`           |
 | `GlucoseValue`  | Glucose reading with unit, distinct range shape, range word and stale state                                        | `web/src/glucose/`, semantic HTML                                         |
 | `NumberField`   | Numeric entry without steppers or wheel changes; preserves typed values on commit and normalises decimal separator | React Aria `NumberField`, `Label`, `Group`, `Input`, `Text`, `FieldError` |
 | `Pill`          | Labelled status or value, with a tone that is never colour alone                                                   | none (plain HTML)                                                         |
+| `Tabs`          | Horizontal tabbed views of the same subject, with automatic keyboard selection                                     | React Aria `Tabs`, `TabList`, `Tab`, `TabPanel`                           |
 | `TextField`     | Text, email, password and URL entry with visible label, optional description and translated native validation      | React Aria `TextField`, `Label`, `Input`, `Text`, `FieldError`            |
 | `TimeAgo`       | Locale-aware relative timestamp that ticks every minute unless `now` is fixed                                      | `Intl.RelativeTimeFormat`, `<time>`                                       |
 | `TrendArrow`    | Nightscout trend arrow with normalised direction and accessible name                                               | `web/src/glucose/`, semantic HTML                                         |
@@ -34,6 +36,8 @@ Usage notes:
 - `GlucoseValue`: `unit` is required and never defaulted; `thresholds` are passed from settings in mg/dL (defaults to Nightscout `55/80/180/260`); the caller decides `isStale`; live regions (`aria-live`) belong to the page, not the component. `web/src/glucose/` is the only place that converts, rounds or classifies glucose.
 - `TrendArrow`: normalises Nightscout aliases and maps unknown values to `NONE` ("No trend"); callers pass no direction for sensor errors. Live regions belong to the page.
 - `TimeAgo`: pass `now` in tests/snapshots to disable ticking; invalid dates render the "no reading" placeholder without throwing. Live regions belong to the page.
+- `Disclosure`: `title` is rendered inside a real heading; pick `headingLevel` (2–6, default `3`) to fit the page outline.
+- `Tabs`: `label` is required and names the tablist; keep tab titles short; use `Tabs` only for switching views of the same thing, not navigation between pages (use links/router for that). Inactive panels are unmounted, so state inside a panel (e.g. form input) is lost on tab switch; keep it in the parent.
 
 Each component lives in `src/components/<Name>/`:
 
