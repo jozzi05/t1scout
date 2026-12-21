@@ -6,6 +6,13 @@
   "button": {
     "pending": "Please wait"
   },
+  "skeleton": {
+    "loading": "Loading…"
+  },
+  "errorState": {
+    "title": "Couldn't load this data",
+    "retry": "Try again"
+  },
   "dialog": {
     "cancel": "Cancel"
   },
@@ -79,7 +86,14 @@
       "pillSensorValue": "3 d",
       "pillPumpLabel": "Pump battery",
       "pillPumpValue": "low",
-      "pillLongLabel": "Overnight basal insulin remaining on this pump reservoir"
+      "pillLongLabel": "Overnight basal insulin remaining on this pump reservoir",
+      "emptyStateTitle": "No readings yet",
+      "emptyStateBody": "New readings appear here after the first upload.",
+      "emptyStateAction": "Import readings",
+      "emptyStateLongTitle": "No overnight basal and bolus insulin delivery records for this pump session",
+      "emptyStateLongBody": "When the pump uploads treatments, overnight basal changes, boluses and carbohydrate entries will be listed here with the time they were recorded.",
+      "errorStateCustomTitle": "Readings did not load",
+      "errorStateBody": "The last request failed. Check the connection, then try again."
     }
   },
   "pill": {
