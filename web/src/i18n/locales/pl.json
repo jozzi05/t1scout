@@ -6,6 +6,13 @@
   "button": {
     "pending": "Proszę czekać"
   },
+  "skeleton": {
+    "loading": "Wczytywanie…"
+  },
+  "errorState": {
+    "title": "Nie udało się wczytać danych",
+    "retry": "Spróbuj ponownie"
+  },
   "dialog": {
     "cancel": "Anuluj"
   },
@@ -88,6 +95,13 @@
       "pillPumpLabel": "Bateria pompy",
       "pillPumpValue": "niska",
       "pillLongLabel": "Pozostała nocna insulina bazowa w zbiorniku tej pompy",
+      "emptyStateTitle": "Brak odczytów",
+      "emptyStateBody": "Nowe odczyty pojawią się tutaj po pierwszym przesłaniu.",
+      "emptyStateAction": "Importuj odczyty",
+      "emptyStateLongTitle": "Brak zapisów nocnego podawania insuliny bazowej i bolusów w tej sesji pompy",
+      "emptyStateLongBody": "Gdy pompa prześle zabiegi, nocne zmiany bazy, bolusy i wpisy węglowodanów pojawią się tutaj wraz z godziną zapisu.",
+      "errorStateCustomTitle": "Nie wczytano odczytów",
+      "errorStateBody": "Ostatnie żądanie nie powiodło się. Sprawdź połączenie i spróbuj ponownie.",
       "tableTitle": "Ostatnie odczyty",
       "tableTime": "Czas",
       "tableGlucose": "Glukoza",
