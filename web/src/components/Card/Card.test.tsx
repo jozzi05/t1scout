@@ -5,7 +5,6 @@ import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Button } from '../Button/Button';
 import { ButtonObject } from '../Button/Button.po';
 import { Card } from './Card';
-import cardCatalog from './Card.catalog';
 import { CardObject } from './Card.po';
 
 const headingName = en('catalog.sample.cardHeading');
@@ -13,46 +12,150 @@ const bodyText = en('catalog.sample.cardBody');
 const saveName = en('catalog.sample.save');
 
 describe('Card', () => {
-  describe('catalog states', () => {
-    for (const state of cardCatalog.states) {
-      test(`renders ${state.id} state accessibly`, async () => {
-        const { container, locator } = await renderWithProviders(state.render());
+  test('heading: renders card with default heading level 4 accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Card heading={headingName} headingLevel={4}>
+        {bodyText}
+      </Card>,
+    );
 
-        const headingLevel =
-          state.id === 'heading-level-2' ? 2 : state.id === 'heading-level-3' ? 3 : 4;
-        const hasHeading = state.id !== 'actions-without-heading' && state.id !== 'without-heading';
-        const card = CardObject.find(locator, {
-          ...(hasHeading ? { heading: headingName, headingLevel } : {}),
-          landmark: state.id === 'landmark',
-        });
-        await card.expectAccessible();
-        await card.expectBody(bodyText);
-
-        if (state.id === 'with-actions' || state.id === 'actions-without-heading') {
-          const save = ButtonObject.find(card.actions(), { name: saveName });
-          await save.expectAccessible();
-        }
-
-        await expectNoAxeViolations(container);
-        await screenshot();
-      });
-    }
+    const card = CardObject.find(locator, { heading: headingName, headingLevel: 4 });
+    await card.expectAccessible();
+    await card.expectBody(bodyText);
+    await expectNoAxeViolations(container);
+    await screenshot();
   });
 
-  test('renders heading levels 2, 3 and 4 with the given name', async () => {
-    for (const level of [2, 3, 4] as const) {
-      const { container, locator } = await renderWithProviders(
-        <Card heading={headingName} headingLevel={level}>
-          {bodyText}
-        </Card>,
-      );
+  test('heading-level-2: renders card with heading level 2 accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Card heading={headingName} headingLevel={2}>
+        {bodyText}
+      </Card>,
+    );
 
-      const card = CardObject.find(locator, { heading: headingName, headingLevel: level });
-      await card.expectAccessible();
-      await card.expectHeading(level, headingName);
-      await expectNoAxeViolations(container);
-      await screenshot();
-    }
+    const card = CardObject.find(locator, { heading: headingName, headingLevel: 2 });
+    await card.expectAccessible();
+    await card.expectBody(bodyText);
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('heading-level-3: renders card with heading level 3 accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Card heading={headingName} headingLevel={3}>
+        {bodyText}
+      </Card>,
+    );
+
+    const card = CardObject.find(locator, { heading: headingName, headingLevel: 3 });
+    await card.expectAccessible();
+    await card.expectBody(bodyText);
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('landmark: renders landmark card named by its heading accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Card heading={headingName} headingLevel={4} landmark>
+        {bodyText}
+      </Card>,
+    );
+
+    const card = CardObject.find(locator, {
+      heading: headingName,
+      headingLevel: 4,
+      landmark: true,
+    });
+    await card.expectAccessible();
+    await card.expectBody(bodyText);
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('with-actions: renders card with heading and actions accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Card heading={headingName} headingLevel={4} actions={<Button>{saveName}</Button>}>
+        {bodyText}
+      </Card>,
+    );
+
+    const card = CardObject.find(locator, { heading: headingName, headingLevel: 4 });
+    await card.expectAccessible();
+    await card.expectBody(bodyText);
+    const save = ButtonObject.find(card.actions(), { name: saveName });
+    await save.expectAccessible();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('actions-without-heading: renders card with actions and no heading accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Card headingLevel={4} actions={<Button>{saveName}</Button>}>
+        {bodyText}
+      </Card>,
+    );
+
+    const card = CardObject.find(locator);
+    await card.expectAccessible();
+    await card.expectBody(bodyText);
+    const save = ButtonObject.find(card.actions(), { name: saveName });
+    await save.expectAccessible();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('without-heading: renders card without heading accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Card headingLevel={4}>{bodyText}</Card>,
+    );
+
+    const card = CardObject.find(locator);
+    await card.expectAccessible();
+    await card.expectBody(bodyText);
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('renders heading level 2 with the given name', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Card heading={headingName} headingLevel={2}>
+        {bodyText}
+      </Card>,
+    );
+
+    const card = CardObject.find(locator, { heading: headingName, headingLevel: 2 });
+    await card.expectAccessible();
+    await card.expectHeading(2, headingName);
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('renders heading level 3 with the given name', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Card heading={headingName} headingLevel={3}>
+        {bodyText}
+      </Card>,
+    );
+
+    const card = CardObject.find(locator, { heading: headingName, headingLevel: 3 });
+    await card.expectAccessible();
+    await card.expectHeading(3, headingName);
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('renders heading level 4 with the given name', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Card heading={headingName} headingLevel={4}>
+        {bodyText}
+      </Card>,
+    );
+
+    const card = CardObject.find(locator, { heading: headingName, headingLevel: 4 });
+    await card.expectAccessible();
+    await card.expectHeading(4, headingName);
+    await expectNoAxeViolations(container);
+    await screenshot();
   });
 
   test('exposes a region named by the heading when landmark is set', async () => {

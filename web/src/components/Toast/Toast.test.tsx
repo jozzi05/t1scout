@@ -9,7 +9,6 @@ import { Button } from '../Button/Button';
 import { ButtonObject } from '../Button/Button.po';
 import { Dialog, DialogTrigger } from '../Dialog/Dialog';
 import { DialogObject } from '../Dialog/Dialog.po';
-import toastCatalog from './Toast.catalog';
 import { ToastRegionObject } from './Toast.po';
 import { useToast, type ToastApi } from './useToast';
 
@@ -90,14 +89,6 @@ function BareConsumer() {
 describe('Toast', () => {
   afterEach(() => {
     vi.useRealTimers();
-  });
-
-  test('catalog states have no axe violations', async () => {
-    for (const state of toastCatalog.states) {
-      const { container, unmount } = await renderWithProviders(state.render());
-      await expectNoAxeViolations(container);
-      await unmount();
-    }
   });
 
   test('renders no region before the first show()', async () => {

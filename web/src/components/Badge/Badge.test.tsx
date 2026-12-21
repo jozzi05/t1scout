@@ -3,7 +3,6 @@ import { describe, test } from 'vitest';
 import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Badge } from './Badge';
-import badgeCatalog from './Badge.catalog';
 import { BadgeObject } from './Badge.po';
 
 const unreadCount = 3;
@@ -11,20 +10,26 @@ const unreadLabel = en('catalog.sample.badgeLabel', { count: unreadCount });
 const highlightText = en('catalog.sample.badgeHighlight');
 
 describe('Badge', () => {
-  describe('catalog states', () => {
-    for (const state of badgeCatalog.states) {
-      test(`renders ${state.id} state accessibly`, async () => {
-        const { container, locator } = await renderWithProviders(state.render());
+  test('with-label: renders labelled badge accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Badge label={unreadLabel}>{unreadCount}</Badge>,
+    );
 
-        const labelled = state.id === 'with-label';
-        const badge = BadgeObject.find(locator, { labelled });
-        await badge.expectAccessible();
-        await badge.expectAccessibleText(labelled ? unreadLabel : highlightText);
+    const badge = BadgeObject.find(locator, { labelled: true });
+    await badge.expectAccessible();
+    await badge.expectAccessibleText(unreadLabel);
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
 
-        await expectNoAxeViolations(container);
-        await screenshot();
-      });
-    }
+  test('without-label: renders unlabelled badge accessibly', async () => {
+    const { container, locator } = await renderWithProviders(<Badge>{highlightText}</Badge>);
+
+    const badge = BadgeObject.find(locator, { labelled: false });
+    await badge.expectAccessible();
+    await badge.expectAccessibleText(highlightText);
+    await expectNoAxeViolations(container);
+    await screenshot();
   });
 
   test('reads the label and hides the count when a label is set', async () => {

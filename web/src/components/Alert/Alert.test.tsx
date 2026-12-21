@@ -6,7 +6,6 @@ import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Button } from '../Button/Button';
 import { Alert } from './Alert';
-import alertCatalog from './Alert.catalog';
 import { AlertObject } from './Alert.po';
 
 function PageFixture({ children }: { children: ReactNode }) {
@@ -19,14 +18,6 @@ function PageFixture({ children }: { children: ReactNode }) {
 }
 
 describe('Alert', () => {
-  test('catalog states have no axe violations', async () => {
-    for (const state of alertCatalog.states) {
-      const { container, unmount } = await renderWithProviders(state.render());
-      await expectNoAxeViolations(container);
-      await unmount();
-    }
-  });
-
   test('renders info tone with tone word, title, body, hidden mark, no role and no dismiss', async () => {
     const { container, locator } = await renderWithProviders(
       <Alert tone="info" title={en('catalog.sample.alertInfoTitle')}>

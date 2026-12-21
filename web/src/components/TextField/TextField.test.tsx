@@ -8,42 +8,85 @@ import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Button } from '../Button/Button';
 import { ButtonObject } from '../Button/Button.po';
 import { TextField } from './TextField';
-import textFieldCatalog from './TextField.catalog';
 import { TextFieldObject } from './TextField.po';
 
-function catalogStateOptions(stateId: string): { label: string; isPassword?: boolean } {
-  if (stateId === 'required-error') return { label: en('catalog.sample.textFieldRequiredLabel') };
-  if (stateId === 'password') {
-    return { label: en('catalog.sample.textFieldPasswordLabel'), isPassword: true };
-  }
-  return { label: en('catalog.sample.textFieldLabel') };
-}
-
 describe('TextField', () => {
-  describe('catalog states', () => {
-    for (const state of textFieldCatalog.states) {
-      test(`renders ${state.id} state accessibly`, async () => {
-        const { container, locator } = await renderWithProviders(state.render());
-        const opts = catalogStateOptions(state.id);
-        const field = TextFieldObject.find(locator, opts);
+  test('default: renders default text field accessibly', async () => {
+    const label = en('catalog.sample.textFieldLabel');
+    const { container, locator } = await renderWithProviders(<TextField label={label} />);
+    const field = TextFieldObject.find(locator, { label });
 
-        await field.expectAccessible();
-        if (state.id === 'with-description') {
-          await field.expectDescription(en('catalog.sample.textFieldDescription'));
-        } else if (state.id === 'required-error') {
-          await field.expectRequired();
-          await field.expectInvalid(true);
-          await field.expectError(en('catalog.sample.textFieldError'));
-        } else if (state.id === 'disabled') {
-          await field.expectDisabled();
-        } else if (state.id === 'read-only') {
-          await field.expectReadOnly();
-        }
+    await field.expectAccessible();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
 
-        await expectNoAxeViolations(container);
-        await screenshot();
-      });
-    }
+  test('with-description: renders text field with description accessibly', async () => {
+    const label = en('catalog.sample.textFieldLabel');
+    const description = en('catalog.sample.textFieldDescription');
+    const { container, locator } = await renderWithProviders(
+      <TextField label={label} description={description} />,
+    );
+    const field = TextFieldObject.find(locator, { label });
+
+    await field.expectAccessible();
+    await field.expectDescription(description);
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('required-error: renders required invalid text field with error accessibly', async () => {
+    const label = en('catalog.sample.textFieldRequiredLabel');
+    const errorMessage = en('catalog.sample.textFieldError');
+    const { container, locator } = await renderWithProviders(
+      <TextField label={label} isRequired isInvalid errorMessage={errorMessage} />,
+    );
+    const field = TextFieldObject.find(locator, { label });
+
+    await field.expectAccessible();
+    await field.expectRequired();
+    await field.expectInvalid(true);
+    await field.expectError(errorMessage);
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('disabled: renders disabled prefilled text field accessibly', async () => {
+    const label = en('catalog.sample.textFieldLabel');
+    const { container, locator } = await renderWithProviders(
+      <TextField label={label} defaultValue={en('catalog.sample.textFieldValue')} isDisabled />,
+    );
+    const field = TextFieldObject.find(locator, { label });
+
+    await field.expectAccessible();
+    await field.expectDisabled();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('read-only: renders read-only prefilled text field accessibly', async () => {
+    const label = en('catalog.sample.textFieldLabel');
+    const { container, locator } = await renderWithProviders(
+      <TextField label={label} defaultValue={en('catalog.sample.textFieldValue')} isReadOnly />,
+    );
+    const field = TextFieldObject.find(locator, { label });
+
+    await field.expectAccessible();
+    await field.expectReadOnly();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('password: renders password text field accessibly', async () => {
+    const label = en('catalog.sample.textFieldPasswordLabel');
+    const { container, locator } = await renderWithProviders(
+      <TextField label={label} type="password" />,
+    );
+    const field = TextFieldObject.find(locator, { label, isPassword: true });
+
+    await field.expectAccessible();
+    await expectNoAxeViolations(container);
+    await screenshot();
   });
 
   test('focus ring is visible on keyboard focus', async () => {
@@ -180,9 +223,7 @@ describe('TextField', () => {
     const label = en('catalog.sample.textFieldLabel');
     const screen = await renderWithProviders(
       <div>
-        <button type="button" data-testid="before-button">
-          {en('catalog.sample.close')}
-        </button>
+        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
         <TextField label={label} isDisabled defaultValue="Alex" />
       </div>,
     );
@@ -197,9 +238,7 @@ describe('TextField', () => {
 
     await screen.rerender(
       <div>
-        <button type="button" data-testid="before-button">
-          {en('catalog.sample.close')}
-        </button>
+        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
         <TextField label={label} isReadOnly defaultValue="Alex" />
       </div>,
     );

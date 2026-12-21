@@ -5,7 +5,6 @@ import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Button } from '../Button/Button';
 import { TextField } from '../TextField/TextField';
 import { Form, type FormProps } from './Form';
-import formCatalog from './Form.catalog';
 import { FormObject, observeFormSubmits } from './Form.po';
 
 function createDeferred<T>() {
@@ -19,31 +18,50 @@ function createDeferred<T>() {
 }
 
 describe('Form', () => {
-  describe('catalog states', () => {
-    for (const state of formCatalog.states) {
-      test(`renders ${state.id} state accessibly`, async () => {
-        const { container, locator } = await renderWithProviders(state.render());
-        const form = FormObject.find(locator, {
-          name: en(
-            state.id === 'pending' ? 'catalog.sample.formPendingLabel' : 'catalog.sample.formLabel',
-          ),
-        });
-        const field = form.field({ label: en('catalog.sample.textFieldLabel') });
-        const submit = form.submitButton({ name: en('catalog.sample.save') });
+  test('default: renders form with enabled submit accessibly', async () => {
+    const formLabel = en('catalog.sample.formLabel');
+    const fieldLabel = en('catalog.sample.textFieldLabel');
+    const saveLabel = en('catalog.sample.save');
+    const { container, locator } = await renderWithProviders(
+      <Form aria-label={formLabel} onSubmit={() => {}}>
+        <TextField label={fieldLabel} />
+        <Button type="submit">{saveLabel}</Button>
+      </Form>,
+    );
+    const form = FormObject.find(locator, { name: formLabel });
+    const field = form.field({ label: fieldLabel });
+    const submit = form.submitButton({ name: saveLabel });
 
-        await form.expectAccessible();
-        await field.expectAccessible();
-        await submit.expectAccessible();
-        if (state.id === 'pending') {
-          await submit.expectPending();
-        } else {
-          await submit.expectEnabled();
-        }
+    await form.expectAccessible();
+    await field.expectAccessible();
+    await submit.expectAccessible();
+    await submit.expectEnabled();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
 
-        await expectNoAxeViolations(container);
-        await screenshot();
-      });
-    }
+  test('pending: renders form with pending submit accessibly', async () => {
+    const formLabel = en('catalog.sample.formPendingLabel');
+    const fieldLabel = en('catalog.sample.textFieldLabel');
+    const saveLabel = en('catalog.sample.save');
+    const { container, locator } = await renderWithProviders(
+      <Form aria-label={formLabel} isPending onSubmit={() => {}}>
+        <TextField label={fieldLabel} />
+        <Button type="submit" isPending>
+          {saveLabel}
+        </Button>
+      </Form>,
+    );
+    const form = FormObject.find(locator, { name: formLabel });
+    const field = form.field({ label: fieldLabel });
+    const submit = form.submitButton({ name: saveLabel });
+
+    await form.expectAccessible();
+    await field.expectAccessible();
+    await submit.expectAccessible();
+    await submit.expectPending();
+    await expectNoAxeViolations(container);
+    await screenshot();
   });
 
   test('drops Enter submit while pending and keeps field value and focus', async () => {
