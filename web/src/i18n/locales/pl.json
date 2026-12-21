@@ -14,5 +14,53 @@
       "delete": "Usuń",
       "close": "Zamknij"
     }
+  },
+  "glucose": {
+    "unit": {
+      "mgdl": "mg/dl",
+      "mmol": "mmol/l"
+    },
+    "range": {
+      "urgentLow": "bardzo niski",
+      "low": "niski",
+      "inRange": "w normie",
+      "high": "wysoki",
+      "urgentHigh": "bardzo wysoki"
+    },
+    "stale": "nieaktualny",
+    "belowRange": "NISKI",
+    "belowRangeLabel": "Poniżej zakresu czujnika (NISKI)",
+    "aboveRange": "WYSOKI",
+    "aboveRangeLabel": "Powyżej zakresu czujnika (WYSOKI)",
+    "sensorError": "Błąd czujnika",
+    "sensorErrorCode": {
+      "1": "Czujnik nieaktywny",
+      "3": "Brak anteny",
+      "5": "Czujnik nieskalibrowany",
+      "10": "Błąd czujnika",
+      "12": "Błąd połączenia RF"
+    },
+    "noReading": "—",
+    "noReadingLabel": "Brak odczytu",
+    "valueLabel": "{{value}} {{unit}}, {{range}}",
+    "valueLabelStale": "{{value}} {{unit}}, {{range}}, nieaktualny",
+    "belowRangeLabelStale": "Poniżej zakresu czujnika (NISKI), nieaktualny",
+    "aboveRangeLabelStale": "Powyżej zakresu czujnika (WYSOKI), nieaktualny",
+    "sensorErrorLabelStale": "{{error}}, nieaktualny",
+    "direction": {
+      "NONE": "Brak trendu",
+      "TripleUp": "Bardzo gwałtowny wzrost",
+      "DoubleUp": "Gwałtowny wzrost",
+      "SingleUp": "Wzrost",
+      "FortyFiveUp": "Powolny wzrost",
+      "Flat": "Stabilnie",
+      "FortyFiveDown": "Powolny spadek",
+      "SingleDown": "Spadek",
+      "DoubleDown": "Gwałtowny spadek",
+      "TripleDown": "Bardzo gwałtowny spadek",
+      "NOT COMPUTABLE": "Nie można obliczyć trendu",
+      "RATE OUT OF RANGE": "Tempo poza zakresem"
+    },
+    "justNow": "przed chwilą"
   }
 }
