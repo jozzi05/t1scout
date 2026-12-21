@@ -23,7 +23,12 @@ export async function renderWithProviders(ui: ReactNode) {
   const i18n = createI18n('en');
   onTestFinished(syncDocumentLanguage(i18n));
   const screen = await render(<I18nextProvider i18n={i18n}>{ui}</I18nextProvider>);
-  return { ...screen, i18n };
+  return {
+    ...screen,
+    rerender: (next: ReactNode) =>
+      screen.rerender(<I18nextProvider i18n={i18n}>{next}</I18nextProvider>),
+    i18n,
+  };
 }
 
 /**

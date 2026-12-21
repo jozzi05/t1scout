@@ -1,0 +1,63 @@
+import type { ReactNode } from 'react';
+import {
+  Button as AriaButton,
+  ProgressBar,
+  type ButtonProps as AriaButtonProps,
+} from 'react-aria-components';
+import { useTranslation } from 'react-i18next';
+
+export type ButtonVariant = 'primary' | 'secondary' | 'quiet' | 'danger';
+
+export type ButtonProps = Omit<AriaButtonProps, 'className' | 'style' | 'children'> & {
+  variant?: ButtonVariant;
+  children: ReactNode;
+  'data-testid'?: string;
+};
+
+const baseClasses =
+  'inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-2 rounded-md border px-4 text-base font-medium data-disabled:cursor-not-allowed data-disabled:border-border data-disabled:bg-surface data-disabled:text-muted data-disabled:shadow-none';
+
+const variantClasses: Record<ButtonVariant, string> = {
+  primary:
+    'border-transparent bg-primary text-on-primary shadow-sm data-hovered:shadow-md data-pressed:shadow-none',
+  secondary:
+    'border-transparent bg-secondary text-on-secondary shadow-sm data-hovered:shadow-md data-pressed:shadow-none',
+  quiet: 'border-transparent bg-transparent text-primary data-hovered:border-border',
+  danger:
+    'border-transparent bg-danger text-on-danger shadow-sm data-hovered:shadow-md data-pressed:shadow-none',
+};
+
+const spinnerClasses =
+  'block size-4 animate-spin rounded-full border-2 border-current border-t-transparent';
+
+/**
+ * Interactive action button built on React Aria `Button` and themed with semantic tokens only.
+ * Pending state uses React Aria's `isPending` behaviour and an indeterminate `ProgressBar`.
+ * `isPending` does not block form submission: the form must ignore submits while a save is pending
+ * (a single-field form still submits on Enter).
+ */
+export function Button({
+  variant = 'primary',
+  isPending,
+  children,
+  'data-testid': testId = 'button',
+  ...props
+}: ButtonProps) {
+  const { t } = useTranslation();
+
+  return (
+    <AriaButton
+      {...props}
+      {...(isPending !== undefined ? { isPending } : {})}
+      data-testid={testId}
+      className={`${baseClasses} ${variantClasses[variant]}`}
+    >
+      {isPending && (
+        <ProgressBar isIndeterminate aria-label={t('button.pending')} data-testid="button-spinner">
+          <span aria-hidden="true" className={spinnerClasses} />
+        </ProgressBar>
+      )}
+      {children}
+    </AriaButton>
+  );
+}
