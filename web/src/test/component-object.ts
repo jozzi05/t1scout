@@ -28,7 +28,7 @@ export abstract class ComponentObject {
   abstract expectAccessible(): Promise<void>;
 
   /** Asserts a part's text content is exactly `text` (not a substring match). */
-  protected async expectText(part: Locator, text: string): Promise<void> {
+  protected async expectPartText(part: Locator, text: string): Promise<void> {
     await expect.poll(async () => (await part.findElement()).textContent).toBe(text);
   }
 
