@@ -4,7 +4,7 @@
 
 1. Install [mise](https://mise.jdx.dev), then in the repo run `mise run setup`.
    Run it in each worktree to install the pinned toolchain and root dependencies and enable
-   `.githooks/` (secret scan + commitlint).
+   lefthook (secret scan + commitlint).
 2. Docker is needed for integration and compatibility tests.
 3. Web UI (`web/`): `mise run dev:web`, `mise run lint:web`, `mise run test:web`, `mise run audit:web`.
    The component tests run in headless Chromium, which needs system libraries: install them once with

@@ -44,10 +44,10 @@ Rust build artifacts are shared through `sccache`, so a fresh worktree doesn't r
 
 | Layer | Catches |
 |---|---|
-| `.githooks/pre-commit` | Secrets in staged changes (gitleaks) |
-| `.githooks/commit-msg` | Commit messages that fail the same commitlint rules as PR titles in CI |
-| `.githooks/pre-push` | Secrets anywhere in the pushed commits |
-| `.claude/hooks/guard-git.mjs` | Agents skipping hooks, unsetting hooks, pushing to `main`/`staging` |
+| `lefthook.yml` (`pre-commit`) | Secrets in staged changes (gitleaks) |
+| `lefthook.yml` (`commit-msg`) | Commit messages that fail the same commitlint rules as PR titles in CI |
+| `lefthook.yml` (`pre-push`) | Secrets anywhere in the pushed commits |
+| `.claude/hooks/guard-git.mjs` | Agents changing core.hooksPath, turning lefthook off through its environment variables or a local override, skipping hooks, pushing to `main`/`staging` |
 | `.claude/settings.json` deny rules | Agents reading credentials |
 | CI (planned) | Secrets, lint, tests, audits, API compatibility, PR title format |
 | GitHub | Push protection, branch rules, Dependabot |

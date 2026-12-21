@@ -4,6 +4,7 @@ rust = { version = "1.100.1", components = "rustfmt,clippy" }
 node = "26.15.1"
 pnpm = "12.30.1"
 gitleaks = "8.30.1"
+lefthook = "2.3.3"
 "aqua:EmbarkStudios/cargo-deny" = "0.22.3"
 "aqua:mozilla/sccache" = "0.22.0"
 "aqua:rhysd/actionlint" = "1.7.12"
@@ -22,15 +23,17 @@ description = "One-time setup after clone: tools + git hooks"
 run = [
   "mise install",
   "pnpm install --frozen-lockfile",
-  "git config core.hooksPath .githooks",
-  "echo 'git hooks installed (.githooks): secret scan + commitlint'",
+  "git config unset core.hooksPath || true",
+  "lefthook install",
+  "echo 'git hooks installed (lefthook): secret scan + commitlint'",
 ]
 
 [tasks."test:tooling"]
-description = "Tests for repo tooling: git guard hook, commitlint config, and docker volume helper"
+description = "Tests for repo tooling: git guard hook, commitlint config, git hooks, and docker volume helper"
 run = [
   "node --test '.claude/hooks/*.test.mjs' scripts/commitlint-config.test.mjs",
   "scripts/test-web-docker.test.sh",
+  "scripts/hooks/pre-push-scan.test.sh",
 ]
 
 [tasks."dev:web"]
@@ -82,7 +85,7 @@ run = [
 description = "Lint repo plumbing: GitHub workflows (actionlint) and shell scripts (shellcheck)"
 run = [
   "actionlint",
-  "git ls-files -z .githooks scripts compat | xargs -0 grep -lZ -E '^#!/(usr/bin/env |bin/)(ba)?sh' | xargs -0 -r shellcheck",
+  "git ls-files -z scripts compat | xargs -0 grep -lZ -E '^#!/(usr/bin/env |bin/)(ba)?sh' | xargs -0 -r shellcheck",
 ]
 
 [tasks."audit:web"]
