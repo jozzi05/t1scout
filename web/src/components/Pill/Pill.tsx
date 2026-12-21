@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { ToneMark, type ToneMarkTone } from '../Marks/ToneMark';
+
 export type PillTone = 'neutral' | 'success' | 'warning' | 'danger';
 
 export interface PillProps {
@@ -22,76 +24,17 @@ const toneClasses: Record<PillTone, string> = {
   danger: 'border border-transparent bg-danger text-on-danger',
 };
 
-const toneMarkClasses = 'size-4 shrink-0';
-
 const toneKeys = {
   success: 'pill.tone.success',
   warning: 'pill.tone.warning',
   danger: 'pill.tone.danger',
 } as const;
 
-function SuccessMark() {
-  return (
-    <svg
-      data-testid="pill-tone"
-      className={toneMarkClasses}
-      viewBox="0 0 16 16"
-      aria-hidden="true"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
-    </svg>
-  );
-}
-
-function WarningMark() {
-  return (
-    <svg
-      data-testid="pill-tone"
-      className={toneMarkClasses}
-      viewBox="0 0 16 16"
-      aria-hidden="true"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M8 2.5 14.5 13.5 H1.5 Z" />
-      <path d="M8 6.5 V10" />
-      <path d="M8 12 H8.01" />
-    </svg>
-  );
-}
-
-function DangerMark() {
-  return (
-    <svg
-      data-testid="pill-tone"
-      className={toneMarkClasses}
-      viewBox="0 0 16 16"
-      aria-hidden="true"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M5.5 2 H10.5 L14 5.5 V10.5 L10.5 14 H5.5 L2 10.5 V5.5 Z" />
-      <path d="M6 6 L10 10 M10 6 L6 10" />
-    </svg>
-  );
-}
-
-const toneMarks = {
-  success: SuccessMark,
-  warning: WarningMark,
-  danger: DangerMark,
-} as const;
+const toneToMark: Record<Exclude<PillTone, 'neutral'>, ToneMarkTone> = {
+  success: 'success',
+  warning: 'warning',
+  danger: 'critical',
+};
 
 /**
  * Labelled status or value (for example "IOB 1.2 U"). Tone is never colour alone: non-neutral
@@ -108,16 +51,15 @@ export function Pill({
   const { t } = useTranslation();
   const hasLabel = label != null;
   const hasIcon = icon != null;
-  const ToneMark = tone === 'neutral' ? undefined : toneMarks[tone];
 
   return (
     <span data-testid={testId} className={`${layoutClasses} ${toneClasses[tone]}`}>
       {tone !== 'neutral' && (
         <>
           <span className="sr-only">{t(toneKeys[tone])}</span>{' '}
+          <ToneMark tone={toneToMark[tone]} data-testid="pill-tone" />
         </>
       )}
-      {ToneMark !== undefined && <ToneMark />}
       {hasIcon && (
         <span data-testid="pill-icon" aria-hidden="true">
           {icon}

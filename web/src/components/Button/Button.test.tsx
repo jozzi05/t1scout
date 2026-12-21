@@ -1,4 +1,4 @@
-import type { SubmitEvent } from 'react';
+import { createRef, type SubmitEvent } from 'react';
 import { describe, expect, test, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 
@@ -45,6 +45,20 @@ describe('Button', () => {
     await button.press();
 
     expect(onPress).toHaveBeenCalledTimes(1);
+  });
+
+  test('forwards ref to the button element so callers can move focus to it', async () => {
+    const ref = createRef<HTMLButtonElement>();
+    const { container, locator } = await renderWithProviders(
+      <Button ref={ref}>{en('catalog.sample.save')}</Button>,
+    );
+
+    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    await button.expectNotFocused();
+    expect(ref.current).toBeInstanceOf(HTMLButtonElement);
+    (ref.current as HTMLButtonElement).focus();
+    await button.expectFocused();
+    await expectNoAxeViolations(container);
   });
 
   test('focuses with Tab and activates with Enter and Space', async () => {

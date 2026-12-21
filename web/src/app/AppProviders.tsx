@@ -3,6 +3,8 @@ import type { ReactNode } from 'react';
 import { I18nProvider } from 'react-aria-components';
 import { I18nextProvider, useTranslation } from 'react-i18next';
 
+import { ToastProvider } from '../components/Toast/Toast';
+
 export interface AppProvidersProps {
   i18n: I18nInstance;
   children: ReactNode;
@@ -21,7 +23,9 @@ function LocaleBridge({ children }: { children: ReactNode }) {
 export function AppProviders({ i18n, children }: AppProvidersProps) {
   return (
     <I18nextProvider i18n={i18n}>
-      <LocaleBridge>{children}</LocaleBridge>
+      <LocaleBridge>
+        <ToastProvider>{children}</ToastProvider>
+      </LocaleBridge>
     </I18nextProvider>
   );
 }
