@@ -3,14 +3,25 @@ import { page, type Locator } from 'vitest/browser';
 
 import { ComponentObject, type Container } from '../../test/component-object';
 import { ButtonObject } from '../Button/Button.po';
+import { CardObject } from '../Card/Card.po';
 
 export interface EmptyStateFindOptions {
   testId?: string;
 }
 
 export class EmptyStateObject extends ComponentObject {
+  constructor(
+    root: Locator,
+    private readonly card: CardObject = new CardObject(root, undefined, 2, false),
+  ) {
+    super(root);
+  }
+
   static find(container: Container = page, { testId = 'empty-state' }: EmptyStateFindOptions = {}) {
-    return new EmptyStateObject(container.getByTestId(testId));
+    return new EmptyStateObject(
+      container.getByTestId(testId),
+      CardObject.find(container, { testId }),
+    );
   }
 
   private title(): Locator {
@@ -31,6 +42,7 @@ export class EmptyStateObject extends ComponentObject {
 
   async expectAccessible(): Promise<void> {
     await expect.element(this.root).toBeInTheDocument();
+    await this.card.expectAccessible();
     await this.expectPart(this.title(), 'paragraph');
     await this.expectNoHeading();
   }
@@ -53,6 +65,7 @@ export class EmptyStateObject extends ComponentObject {
   }
 
   async expectNoHeading(): Promise<void> {
+    await expect.element(this.root).not.toHaveRole('heading');
     await expect.element(this.title()).not.toHaveRole('heading');
     await expect.element(this.title()).toHaveRole('paragraph');
   }

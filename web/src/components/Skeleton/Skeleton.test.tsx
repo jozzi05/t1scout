@@ -7,72 +7,68 @@ import skeletonCatalog from './Skeleton.catalog';
 import { SkeletonObject } from './Skeleton.po';
 
 describe('Skeleton', () => {
-  describe('catalog states', () => {
+  test('catalog entries have no axe violations', async () => {
     for (const state of skeletonCatalog.states) {
-      test(`renders ${state.id} state accessibly`, async () => {
-        const { container, locator } = await renderWithProviders(state.render());
-
-        const skeleton = SkeletonObject.find(locator);
-        await skeleton.expectAccessible();
-        await skeleton.expectSingleStatus();
-        if (state.id === 'block') {
-          await skeleton.expectBlock();
-        } else if (state.id === 'text-one-line') {
-          await skeleton.expectLineCount(1);
-        } else {
-          await skeleton.expectLineCount(3);
-        }
-
-        await expectNoAxeViolations(container);
-        await screenshot();
-      });
+      const { container, unmount } = await renderWithProviders(state.render());
+      await expectNoAxeViolations(container);
+      await unmount();
     }
   });
 
-  test('S1: exposes a status containing the loading text and hides the bars', async () => {
+  test('defaults to three lines with a single status and hidden bars', async () => {
     const { container, locator } = await renderWithProviders(<Skeleton />);
 
     const skeleton = SkeletonObject.find(locator);
     await skeleton.expectAccessible();
+    await skeleton.expectSingleStatus();
     await skeleton.expectBarsHidden();
+    await skeleton.expectLineCount(3);
     await expectNoAxeViolations(container);
     await screenshot();
   });
 
-  test('S2: defaults to three lines and keeps one status per shape', async () => {
-    const text = await renderWithProviders(<Skeleton />);
-    const textSkeleton = SkeletonObject.find(text.locator);
-    await textSkeleton.expectSingleStatus();
-    await textSkeleton.expectLineCount(3);
-    await expectNoAxeViolations(text.container);
-    await screenshot();
+  test('renders a single text line', async () => {
+    const { container, locator } = await renderWithProviders(<Skeleton lines={1} />);
 
-    const one = await renderWithProviders(<Skeleton lines={1} />);
-    const oneSkeleton = SkeletonObject.find(one.locator);
-    await oneSkeleton.expectSingleStatus();
-    await oneSkeleton.expectLineCount(1);
-    await expectNoAxeViolations(one.container);
+    const skeleton = SkeletonObject.find(locator);
+    await skeleton.expectAccessible();
+    await skeleton.expectSingleStatus();
+    await skeleton.expectLineCount(1);
+    await expectNoAxeViolations(container);
     await screenshot();
+  });
 
-    const zero = await renderWithProviders(<Skeleton lines={0} />);
-    const zeroSkeleton = SkeletonObject.find(zero.locator);
-    await zeroSkeleton.expectSingleStatus();
-    await zeroSkeleton.expectLineCount(1);
-    await expectNoAxeViolations(zero.container);
+  test('clamps zero lines to one line', async () => {
+    const { container, locator } = await renderWithProviders(<Skeleton lines={0} />);
+
+    const skeleton = SkeletonObject.find(locator);
+    await skeleton.expectAccessible();
+    await skeleton.expectSingleStatus();
+    await skeleton.expectLineCount(1);
+    await expectNoAxeViolations(container);
     await screenshot();
+  });
 
-    const nan = await renderWithProviders(<Skeleton lines={Number.NaN} />);
-    const nanSkeleton = SkeletonObject.find(nan.locator);
-    await nanSkeleton.expectSingleStatus();
-    await nanSkeleton.expectLineCount(1);
-    await expectNoAxeViolations(nan.container);
+  test('clamps NaN lines to one line', async () => {
+    const { container, locator } = await renderWithProviders(<Skeleton lines={Number.NaN} />);
+
+    const skeleton = SkeletonObject.find(locator);
+    await skeleton.expectAccessible();
+    await skeleton.expectSingleStatus();
+    await skeleton.expectLineCount(1);
+    await expectNoAxeViolations(container);
     await screenshot();
+  });
 
-    const block = await renderWithProviders(<Skeleton shape="block" />);
-    const blockSkeleton = SkeletonObject.find(block.locator);
-    await blockSkeleton.expectSingleStatus();
-    await blockSkeleton.expectBlock();
-    await expectNoAxeViolations(block.container);
+  test('renders block shape with a single status and hidden bar', async () => {
+    const { container, locator } = await renderWithProviders(<Skeleton shape="block" />);
+
+    const skeleton = SkeletonObject.find(locator);
+    await skeleton.expectAccessible();
+    await skeleton.expectSingleStatus();
+    await skeleton.expectBarsHidden();
+    await skeleton.expectBlock();
+    await expectNoAxeViolations(container);
     await screenshot();
   });
 });

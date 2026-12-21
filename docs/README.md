@@ -14,5 +14,6 @@
 | [process/ui.md](process/ui.md) | Component catalog, UI testing, i18n |
 | [process/review-rust.md](process/review-rust.md) | Review standard for Rust changes: plan and code |
 | [process/review-frontend.md](process/review-frontend.md) | Review standard for frontend changes: design system, tokens, plan and code |
+| [process/openapi.md](process/openapi.md) | Generated OpenAPI document for the t1scout-native API |
 
 New decisions get an ADR: copy the format of an existing one and use the next number.

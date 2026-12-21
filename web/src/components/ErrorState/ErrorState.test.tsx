@@ -12,51 +12,41 @@ const customTitle = en('catalog.sample.errorStateCustomTitle');
 const body = en('catalog.sample.errorStateBody');
 
 describe('ErrorState', () => {
-  describe('catalog states', () => {
+  test('catalog entries have no axe violations', async () => {
     for (const state of errorStateCatalog.states) {
-      test(`renders ${state.id} state accessibly`, async () => {
-        const { container, locator } = await renderWithProviders(state.render());
-
-        const title = state.id === 'custom-title' ? customTitle : defaultTitle;
-        const error = ErrorStateObject.find(locator);
-        await error.expectAccessible();
-        await error.expectTitle(title);
-        await error.expectBody(body);
-        if (state.id === 'with-retry') {
-          await error.expectRetrying(false);
-        } else if (state.id === 'retrying') {
-          await error.expectRetrying(true);
-        } else {
-          await error.expectNoRetry();
-        }
-
-        await expectNoAxeViolations(container);
-        await screenshot();
-      });
+      const { container, unmount } = await renderWithProviders(state.render());
+      await expectNoAxeViolations(container);
+      await unmount();
     }
   });
 
-  test('R1: uses the default title, accepts a custom title, and omits retry without onRetry', async () => {
-    const defaults = await renderWithProviders(<ErrorState>{body}</ErrorState>);
-    const error = ErrorStateObject.find(defaults.locator);
+  test('uses the default title and omits retry without onRetry', async () => {
+    const { container, locator } = await renderWithProviders(<ErrorState>{body}</ErrorState>);
+
+    const error = ErrorStateObject.find(locator);
     await error.expectAccessible();
     await error.expectTitle(defaultTitle);
     await error.expectBody(body);
     await error.expectNoRetry();
-    await expectNoAxeViolations(defaults.container);
-    await screenshot();
-
-    const custom = await renderWithProviders(<ErrorState title={customTitle}>{body}</ErrorState>);
-    const customError = ErrorStateObject.find(custom.locator);
-    await customError.expectAccessible();
-    await customError.expectTitle(customTitle);
-    await customError.expectBody(body);
-    await customError.expectNoRetry();
-    await expectNoAxeViolations(custom.container);
+    await expectNoAxeViolations(container);
     await screenshot();
   });
 
-  test('R2: retry Button is named from the catalog and fires once for click, Enter and Space', async () => {
+  test('accepts a custom title and omits retry without onRetry', async () => {
+    const { container, locator } = await renderWithProviders(
+      <ErrorState title={customTitle}>{body}</ErrorState>,
+    );
+
+    const error = ErrorStateObject.find(locator);
+    await error.expectAccessible();
+    await error.expectTitle(customTitle);
+    await error.expectBody(body);
+    await error.expectNoRetry();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('retry Button is named from the catalog and fires once for click, Enter and Space', async () => {
     const onRetry = vi.fn();
     const { container, locator } = await renderWithProviders(
       <ErrorState onRetry={onRetry}>{body}</ErrorState>,
@@ -64,7 +54,9 @@ describe('ErrorState', () => {
 
     const error = ErrorStateObject.find(locator);
     await error.expectAccessible();
-    await error.expectRetry();
+    await error.expectTitle(defaultTitle);
+    await error.expectBody(body);
+    await error.expectRetrying(false);
 
     await userEvent.tab();
     await error.retryButton.expectFocused();
@@ -81,12 +73,14 @@ describe('ErrorState', () => {
     await screenshot();
   });
 
-  test('R3: pending retry ignores presses and keeps focus after a keyboard press', async () => {
+  test('pending retry ignores presses and keeps focus after a keyboard press', async () => {
     const onRetry = vi.fn();
     const screen = await renderWithProviders(<ErrorState onRetry={onRetry}>{body}</ErrorState>);
 
     const error = ErrorStateObject.find(screen.locator);
     await error.expectAccessible();
+    await error.expectTitle(defaultTitle);
+    await error.expectBody(body);
     await error.expectRetrying(false);
 
     await userEvent.tab();

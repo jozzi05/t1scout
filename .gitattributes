@@ -1,2 +1,5 @@
 # sqlx checksums migration file bytes; enforce LF so CRLF checkouts cannot cause checksum mismatches.
 *.sql text eol=lf
+# Generated OpenAPI document and the vendored 3.1 schema are compared byte-for-byte.
+docs/api/openapi.json text eol=lf
+crates/t1scout/tests/fixtures/openapi-3.1-schema.json text eol=lf

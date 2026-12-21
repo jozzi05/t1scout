@@ -15,35 +15,28 @@ const longTitle = en('catalog.sample.emptyStateLongTitle');
 const longBody = en('catalog.sample.emptyStateLongBody');
 
 describe('EmptyState', () => {
-  describe('catalog states', () => {
+  test('catalog entries have no axe violations', async () => {
     for (const state of emptyStateCatalog.states) {
-      test(`renders ${state.id} state accessibly`, async () => {
-        const { container, locator } = await renderWithProviders(state.render());
-
-        const empty = EmptyStateObject.find(locator);
-        await empty.expectAccessible();
-        if (state.id === 'long-text') {
-          await empty.expectTitle(longTitle);
-          await empty.expectBody(longBody);
-          await empty.expectNoAction();
-        } else {
-          await empty.expectTitle(title);
-          await empty.expectBody(body);
-          if (state.id === 'with-action') {
-            const action = empty.actionButton(actionName);
-            await action.expectAccessible();
-          } else {
-            await empty.expectNoAction();
-          }
-        }
-
-        await expectNoAxeViolations(container);
-        await screenshot();
-      });
+      const { container, unmount } = await renderWithProviders(state.render());
+      await expectNoAxeViolations(container);
+      await unmount();
     }
   });
 
-  test('E1: shows title and body, without a heading or action part', async () => {
+  test('renders title only, with no body, action, heading or landmark', async () => {
+    const { container, locator } = await renderWithProviders(<EmptyState title={title} />);
+
+    const empty = EmptyStateObject.find(locator);
+    await empty.expectAccessible();
+    await empty.expectTitle(title);
+    await empty.expectNoBody();
+    await empty.expectNoAction();
+    await empty.expectNoHeading();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('shows title and body, without a heading, landmark or action part', async () => {
     const { container, locator } = await renderWithProviders(
       <EmptyState title={title}>{body}</EmptyState>,
     );
@@ -58,7 +51,7 @@ describe('EmptyState', () => {
     await screenshot();
   });
 
-  test('E2: action Button is reachable by Tab and fires once for Enter, Space and click', async () => {
+  test('action Button is reachable by Tab and fires once for Enter, Space and click', async () => {
     const onPress = vi.fn();
     const { container, locator } = await renderWithProviders(
       <EmptyState title={title} action={<Button onPress={onPress}>{actionName}</Button>}>
@@ -68,6 +61,8 @@ describe('EmptyState', () => {
 
     const empty = EmptyStateObject.find(locator);
     await empty.expectAccessible();
+    await empty.expectTitle(title);
+    await empty.expectBody(body);
     const action = empty.actionButton(actionName);
     await action.expectAccessible();
 
@@ -87,7 +82,7 @@ describe('EmptyState', () => {
     await screenshot();
   });
 
-  test('E3: long text does not cause horizontal scroll', async () => {
+  test('renders long title and body text', async () => {
     const { container, locator } = await renderWithProviders(
       <EmptyState title={longTitle}>{longBody}</EmptyState>,
     );
@@ -96,6 +91,7 @@ describe('EmptyState', () => {
     await empty.expectAccessible();
     await empty.expectTitle(longTitle);
     await empty.expectBody(longBody);
+    await empty.expectNoAction();
     await expectNoAxeViolations(container);
     await screenshot();
   });

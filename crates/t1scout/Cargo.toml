@@ -29,9 +29,15 @@ tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "
 tower-http = { version = "0.7.1", features = ["set-header"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# OpenAPI 3.1 document generated from the native handlers (`docs/api/openapi.json`).
+utoipa = { version = "6", features = ["axum_extras"] }
+# Registers a native route and its path documentation in one `routes!()` call.
+utoipa-axum = "0.3"
 
 [dev-dependencies]
 http-body-util = "0.1"
+# Validates the generated document against the vendored OpenAPI 3.1 schema; no remote resolving.
+jsonschema = { version = "0.67", default-features = false }
 serde_json = "1"
 tempfile = "3.27"
 tokio = { version = "1", features = ["io-util"] }

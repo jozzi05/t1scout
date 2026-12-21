@@ -73,6 +73,10 @@ run = "cargo run --locked -p t1scout"
 description = "Run Rust unit and integration tests"
 run = "cargo test --locked --workspace"
 
+[tasks.openapi]
+description = "Regenerate docs/api/openapi.json from the native handlers. Never set T1SCOUT_UPDATE_OPENAPI in CI."
+run = "T1SCOUT_UPDATE_OPENAPI=1 cargo test --locked -p t1scout --test openapi"
+
 [tasks."lint:server"]
 description = "Check Rust formatting, clippy lints, and cargo-deny policies"
 run = [

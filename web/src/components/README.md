@@ -12,8 +12,9 @@ you need is missing, build it here first, in its own issue and PR ([docs/process
 | `Card`          | Raised container with an optional heading, landmark and actions                                                    | none (plain HTML)                                                         |
 | `ConfirmDialog` | Synchronous confirmation alert dialog with Cancel focused by default                                               | `Dialog`, `Button`                                                        |
 | `Dialog`        | Modal dialog with title, optional description, body and explicit actions                                           | React Aria `DialogTrigger`, `ModalOverlay`, `Modal`, `Dialog`, `Heading`  |
-| `EmptyState`    | Steady empty region with a title, optional explanation and optional action                                         | none (plain HTML)                                                         |
+| `EmptyState`    | Steady empty region with a title, optional explanation and optional action                                         | `Card`                                                                    |
 | `ErrorState`    | Failed-load region composed from `EmptyState`, with an optional retry action                                       | `EmptyState`, `Button`                                                    |
+| `Form`          | Form wrapper that prevents default navigation and drops submits while a save is pending                            | React Aria `Form`                                                         |
 | `GlucoseValue`  | Glucose reading with unit, distinct range shape, range word and stale state                                        | `web/src/glucose/`, semantic HTML                                         |
 | `NumberField`   | Numeric entry without steppers or wheel changes; preserves typed values on commit and normalises decimal separator | React Aria `NumberField`, `Label`, `Group`, `Input`, `Text`, `FieldError` |
 | `Pill`          | Labelled status or value, with a tone that is never colour alone                                                   | none (plain HTML)                                                         |
@@ -26,8 +27,9 @@ Internal helper folder (not a catalog entry): `Field/` holds shared label/descri
 
 Usage notes:
 
-- `Button`: one `primary` per view; `danger` labels name the action (e.g. "Delete reading", never colour alone); icon-only buttons need `aria-label`; pass a specific `data-testid` when a screen has several buttons. `isPending` does not block form submission: the form must ignore submits while a save is pending (a single-field form still submits on Enter).
-- `Dialog`: always provide a `title`; outside click does not dismiss by default (`isDismissable` defaults to `false`); Escape always closes, so a dialog never protects unsaved form input by itself; never use a dialog for non-blocking messages.
+- `Button`: one `primary` per view; `danger` labels name the action (e.g. "Delete reading", never colour alone); icon-only buttons need `aria-label`; pass a specific `data-testid` when a screen has several buttons. `isPending` does not block form submission: wrap the form in `Form` to drop submits while saving (a single-field form still submits on Enter).
+- `Dialog`: always provide a `title`; outside click does not dismiss by default (`isDismissable` defaults to `false`); Escape always closes, so a dialog never protects unsaved form input by itself; never use a dialog for non-blocking messages. A form inside a dialog uses `Form`.
+- `Form`: every form that writes data uses `Form`. Return the save promise (e.g. `mutation.mutateAsync(...)`) or pass `isPending`; returning the promise also closes the gap before the re-render. A failed save is not shown by `Form`: the caller shows the error (mutation state or `validationErrors`). `action` is omitted so writes go through the typed API client. Fields stay enabled while pending so focus and values are kept.
 - `ConfirmDialog`: synchronous `onConfirm` (the caller shows progress and errors on the page); `confirmLabel` names the action (e.g. "Delete reading"), never colour alone; initial focus goes to Cancel.
 - `TextField`: always pass a visible `label` (never placeholder-as-label); pass `description` for helper text; `type` supports `text`, `email`, `password` and `url` (no `search`); pass a specific `data-testid` when a screen has several fields.
 - `NumberField`: always pass a visible `label` and put units in `unit` (never inside `label`), using translated unit labels (`t('unit.*')`). Values are always in the display unit (conversion lives in the glucose formatter, not the field). Set `minValue` (e.g. `0`) when negative values are invalid so iOS shows a numeric keypad. The field enforces `commitBehavior="validate"`, `isWheelDisabled` and `useGrouping: false` so typed values are never silently clamped, rounded or grouped.
@@ -39,7 +41,7 @@ Usage notes:
 - `TimeAgo`: pass `now` in tests/snapshots to disable ticking; invalid dates render the "no reading" placeholder without throwing. Live regions belong to the page.
 - State order for a region: loading → error → empty → content. Never show `EmptyState` while loading or after an error: "No readings" on a failed fetch is a safety problem.
 - `Skeleton`: placeholder for one loading region. Only `Skeleton` is a live region among these states; it announces loading once, not per bar. Error replacing loading is announced at page level later.
-- `EmptyState`: title is a paragraph, not a heading. Use it only when the load succeeded and there is nothing to show.
+- `EmptyState`: title is a paragraph, not a heading. Use it only when the load succeeded and there is nothing to show. EmptyState/ErrorState is the region's surface; don't wrap it in a Card; in Table it stands alone in the empty body.
 - `ErrorState`: replaces a region whose data failed to load. `Alert` sits next to content still shown. Never pass `Error.message`, server text or health values as title or body. While retrying keep ErrorState with `isRetrying={query.isFetching}` (focus stays on the pending button, presses ignored). When content arrives, the page moves focus to the region's heading.
 
 Each component lives in `src/components/<Name>/`:
