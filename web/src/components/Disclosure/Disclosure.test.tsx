@@ -1,109 +1,96 @@
-import type { ReactNode } from 'react';
 import { useState } from 'react';
-import { useTranslation } from 'react-i18next';
 import { describe, expect, test, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 
 import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
-import { Disclosure, type DisclosureHeadingLevel } from './Disclosure';
-import disclosureCatalog from './Disclosure.catalog';
+import { Button } from '../Button/Button';
+import { ButtonObject } from '../Button/Button.po';
+import { Disclosure } from './Disclosure';
 import { DisclosureObject } from './Disclosure.po';
-
-function PageFixture({
-  children,
-  withSubheading = true,
-}: {
-  children: ReactNode;
-  withSubheading?: boolean;
-}) {
-  const { t } = useTranslation();
-  return (
-    <main>
-      <h1>{t('catalog.title')}</h1>
-      {withSubheading && <h2>{t('app.name')}</h2>}
-      {children}
-    </main>
-  );
-}
-
-function SampleDisclosure({
-  headingLevel,
-  defaultExpanded,
-  onExpandedChange,
-}: {
-  headingLevel?: DisclosureHeadingLevel;
-  defaultExpanded?: boolean;
-  onExpandedChange?: (isExpanded: boolean) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <PageFixture withSubheading={headingLevel !== 2}>
-      <Disclosure
-        title={t('catalog.sample.disclosureTitle')}
-        {...(headingLevel !== undefined ? { headingLevel } : {})}
-        {...(defaultExpanded !== undefined ? { defaultExpanded } : {})}
-        {...(onExpandedChange !== undefined ? { onExpandedChange } : {})}
-      >
-        <p>{t('catalog.sample.disclosureBody')}</p>
-      </Disclosure>
-    </PageFixture>
-  );
-}
 
 function ControlledDisclosure({
   onExpandedChange,
 }: {
   onExpandedChange: (isExpanded: boolean) => void;
 }) {
-  const { t } = useTranslation();
   const [isExpanded, setIsExpanded] = useState(false);
 
   return (
-    <PageFixture>
+    <main>
+      <h1>{en('catalog.title')}</h1>
+      <h2>{en('app.name')}</h2>
       <Disclosure
-        title={t('catalog.sample.disclosureTitle')}
+        title={en('catalog.sample.disclosureTitle')}
         isExpanded={isExpanded}
         onExpandedChange={onExpandedChange}
       >
-        <p>{t('catalog.sample.disclosureBody')}</p>
+        <p>{en('catalog.sample.disclosureBody')}</p>
       </Disclosure>
-      <button
-        type="button"
+      <Button
         data-testid="parent-expand"
-        onClick={() => {
-          setIsExpanded((prev) => !prev);
+        onPress={() => {
+          setIsExpanded(!isExpanded);
         }}
       >
-        {t('catalog.sample.save')}
-      </button>
-    </PageFixture>
+        {en('catalog.sample.save')}
+      </Button>
+    </main>
   );
 }
 
 describe('Disclosure', () => {
-  describe('catalog states', () => {
-    for (const state of disclosureCatalog.states) {
-      test(`renders ${state.id} state accessibly`, async () => {
-        const { locator } = await renderWithProviders(<PageFixture>{state.render()}</PageFixture>);
+  test('renders collapsed state accessibly', async () => {
+    const { locator } = await renderWithProviders(
+      <main>
+        <h1>{en('catalog.title')}</h1>
+        <h2>{en('app.name')}</h2>
+        <Disclosure title={en('catalog.sample.disclosureTitle')}>
+          <p>{en('catalog.sample.disclosureBody')}</p>
+        </Disclosure>
+      </main>,
+    );
 
-        const disclosure = DisclosureObject.find(locator, {
-          title: en('catalog.sample.disclosureTitle'),
-        });
-        await disclosure.expectAccessible();
-        if (state.id === 'expanded') {
-          await disclosure.expectExpanded();
-        } else {
-          await disclosure.expectCollapsed();
-        }
-        await expectNoAxeViolations();
-        await screenshot();
-      });
-    }
+    const disclosure = DisclosureObject.find(locator, {
+      title: en('catalog.sample.disclosureTitle'),
+    });
+    await disclosure.expectAccessible();
+    await disclosure.expectCollapsed();
+    await expectNoAxeViolations();
+    await screenshot();
+  });
+
+  test('renders expanded state accessibly', async () => {
+    const { locator } = await renderWithProviders(
+      <main>
+        <h1>{en('catalog.title')}</h1>
+        <h2>{en('app.name')}</h2>
+        <Disclosure title={en('catalog.sample.disclosureTitle')} defaultExpanded>
+          <p>{en('catalog.sample.disclosureBody')}</p>
+        </Disclosure>
+      </main>,
+    );
+
+    const disclosure = DisclosureObject.find(locator, {
+      title: en('catalog.sample.disclosureTitle'),
+    });
+    await disclosure.expectAccessible();
+    await disclosure.expectExpanded();
+    await disclosure.expectPanelText(en('catalog.sample.disclosureBody'));
+    await expectNoAxeViolations();
+    await screenshot();
   });
 
   test('DS1: is collapsed by default with a level-3 heading trigger and hidden panel', async () => {
-    const { locator } = await renderWithProviders(<SampleDisclosure />);
+    const { locator } = await renderWithProviders(
+      <main>
+        <h1>{en('catalog.title')}</h1>
+        <h2>{en('app.name')}</h2>
+        <Disclosure title={en('catalog.sample.disclosureTitle')}>
+          <p>{en('catalog.sample.disclosureBody')}</p>
+        </Disclosure>
+      </main>,
+    );
 
     const disclosure = DisclosureObject.find(locator, {
       title: en('catalog.sample.disclosureTitle'),
@@ -116,7 +103,16 @@ describe('Disclosure', () => {
   test('DS2: toggles with click, Enter and Space and calls onExpandedChange', async () => {
     const onExpandedChange = vi.fn();
     const { locator } = await renderWithProviders(
-      <SampleDisclosure onExpandedChange={onExpandedChange} />,
+      <main>
+        <h1>{en('catalog.title')}</h1>
+        <h2>{en('app.name')}</h2>
+        <Disclosure
+          title={en('catalog.sample.disclosureTitle')}
+          onExpandedChange={onExpandedChange}
+        >
+          <p>{en('catalog.sample.disclosureBody')}</p>
+        </Disclosure>
+      </main>,
     );
 
     const disclosure = DisclosureObject.find(locator, {
@@ -129,6 +125,7 @@ describe('Disclosure', () => {
     await disclosure.expectPanelText(en('catalog.sample.disclosureBody'));
     expect(onExpandedChange).toHaveBeenLastCalledWith(true);
 
+    await disclosure.expectTriggerFocused();
     await userEvent.keyboard('{Enter}');
     await disclosure.expectCollapsed();
     expect(onExpandedChange).toHaveBeenLastCalledWith(false);
@@ -143,7 +140,13 @@ describe('Disclosure', () => {
 
   test('DS3: supports defaultExpanded and controlled isExpanded', async () => {
     const { locator: uncontrolledLocator } = await renderWithProviders(
-      <SampleDisclosure defaultExpanded />,
+      <main>
+        <h1>{en('catalog.title')}</h1>
+        <h2>{en('app.name')}</h2>
+        <Disclosure title={en('catalog.sample.disclosureTitle')} defaultExpanded>
+          <p>{en('catalog.sample.disclosureBody')}</p>
+        </Disclosure>
+      </main>,
     );
     const uncontrolled = DisclosureObject.find(uncontrolledLocator, {
       title: en('catalog.sample.disclosureTitle'),
@@ -164,12 +167,24 @@ describe('Disclosure', () => {
     expect(onExpandedChange).toHaveBeenCalledWith(true);
     await controlled.expectCollapsed();
 
-    await controlledLocator.getByTestId('parent-expand').click();
+    const parentExpand = ButtonObject.find(controlledLocator, {
+      testId: 'parent-expand',
+      name: en('catalog.sample.save'),
+    });
+    await parentExpand.expectAccessible();
+    await parentExpand.press();
     await controlled.expectExpanded();
   });
 
   test('DS4: renders a level-2 heading when headingLevel={2}', async () => {
-    const { locator } = await renderWithProviders(<SampleDisclosure headingLevel={2} />);
+    const { locator } = await renderWithProviders(
+      <main>
+        <h1>{en('catalog.title')}</h1>
+        <Disclosure title={en('catalog.sample.disclosureTitle')} headingLevel={2}>
+          <p>{en('catalog.sample.disclosureBody')}</p>
+        </Disclosure>
+      </main>,
+    );
 
     const disclosure = DisclosureObject.find(locator, {
       title: en('catalog.sample.disclosureTitle'),

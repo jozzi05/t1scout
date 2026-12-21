@@ -1,24 +1,13 @@
-import type { ReactNode } from 'react';
 import { useState } from 'react';
-import { useTranslation } from 'react-i18next';
 import { describe, expect, test, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 
 import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
+import { Button } from '../Button/Button';
+import { ButtonObject } from '../Button/Button.po';
 import { Tabs, type TabItem } from './Tabs';
-import tabsCatalog from './Tabs.catalog';
 import { TabsObject, type TabDefinition } from './Tabs.po';
-
-function PageFixture({ children }: { children: ReactNode }) {
-  const { t } = useTranslation();
-  return (
-    <main>
-      <h1>{t('catalog.title')}</h1>
-      {children}
-    </main>
-  );
-}
 
 const defaultTabDefs: readonly TabDefinition[] = [
   { id: 'day', title: en('catalog.sample.tabDay') },
@@ -37,106 +26,139 @@ const manyTabDefs: readonly TabDefinition[] = [
   { id: 'statistics', title: en('catalog.sample.tabStatistics') },
 ];
 
-function SampleTabs({
-  onSelectionChange,
-  defaultSelectedKey,
-}: {
-  onSelectionChange?: (id: string) => void;
-  defaultSelectedKey?: string;
-}) {
-  const { t } = useTranslation();
-  const items: TabItem[] = [
+function defaultTabItems(): TabItem[] {
+  return [
     {
       id: 'day',
-      title: t('catalog.sample.tabDay'),
-      content: <p>{t('catalog.sample.tabDayBody')}</p>,
+      title: en('catalog.sample.tabDay'),
+      content: <p>{en('catalog.sample.tabDayBody')}</p>,
     },
     {
       id: 'week',
-      title: t('catalog.sample.tabWeek'),
-      content: <p>{t('catalog.sample.tabWeekBody')}</p>,
+      title: en('catalog.sample.tabWeek'),
+      content: <p>{en('catalog.sample.tabWeekBody')}</p>,
     },
     {
       id: 'month',
-      title: t('catalog.sample.tabMonth'),
-      content: <p>{t('catalog.sample.tabMonthBody')}</p>,
+      title: en('catalog.sample.tabMonth'),
+      content: <p>{en('catalog.sample.tabMonthBody')}</p>,
     },
   ];
+}
 
-  return (
-    <PageFixture>
-      <Tabs
-        label={t('catalog.sample.tabsLabel')}
-        items={items}
-        {...(defaultSelectedKey !== undefined ? { defaultSelectedKey } : {})}
-        {...(onSelectionChange !== undefined ? { onSelectionChange } : {})}
-      />
-    </PageFixture>
-  );
+function manyTabItems(): TabItem[] {
+  return [
+    {
+      id: 'day',
+      title: en('catalog.sample.tabDay'),
+      content: <p>{en('catalog.sample.tabDayBody')}</p>,
+    },
+    {
+      id: 'week',
+      title: en('catalog.sample.tabWeek'),
+      content: <p>{en('catalog.sample.tabWeekBody')}</p>,
+    },
+    {
+      id: 'month',
+      title: en('catalog.sample.tabMonth'),
+      content: <p>{en('catalog.sample.tabMonthBody')}</p>,
+    },
+    {
+      id: 'quarter',
+      title: en('catalog.sample.tabQuarter'),
+      content: <p>{en('catalog.sample.tabQuarterBody')}</p>,
+    },
+    {
+      id: 'half-year',
+      title: en('catalog.sample.tabHalfYear'),
+      content: <p>{en('catalog.sample.tabHalfYearBody')}</p>,
+    },
+    {
+      id: 'year',
+      title: en('catalog.sample.tabYear'),
+      content: <p>{en('catalog.sample.tabYearBody')}</p>,
+    },
+    {
+      id: 'patterns',
+      title: en('catalog.sample.tabPatterns'),
+      content: <p>{en('catalog.sample.tabPatternsBody')}</p>,
+    },
+    {
+      id: 'statistics',
+      title: en('catalog.sample.tabStatistics'),
+      content: <p>{en('catalog.sample.tabStatisticsBody')}</p>,
+    },
+  ];
 }
 
 function ControlledTabs({ onSelectionChange }: { onSelectionChange: (id: string) => void }) {
-  const { t } = useTranslation();
   const [selectedKey, setSelectedKey] = useState('day');
-  const items: TabItem[] = [
-    {
-      id: 'day',
-      title: t('catalog.sample.tabDay'),
-      content: <p>{t('catalog.sample.tabDayBody')}</p>,
-    },
-    {
-      id: 'week',
-      title: t('catalog.sample.tabWeek'),
-      content: <p>{t('catalog.sample.tabWeekBody')}</p>,
-    },
-    {
-      id: 'month',
-      title: t('catalog.sample.tabMonth'),
-      content: <p>{t('catalog.sample.tabMonthBody')}</p>,
-    },
-  ];
 
   return (
-    <PageFixture>
+    <main>
+      <h1>{en('catalog.title')}</h1>
       <Tabs
-        label={t('catalog.sample.tabsLabel')}
-        items={items}
+        label={en('catalog.sample.tabsLabel')}
+        items={defaultTabItems()}
         selectedKey={selectedKey}
         onSelectionChange={onSelectionChange}
       />
-      <button
-        type="button"
+      <Button
         data-testid="parent-select-month"
-        onClick={() => {
+        onPress={() => {
           setSelectedKey('month');
         }}
       >
-        {t('catalog.sample.tabMonth')}
-      </button>
-    </PageFixture>
+        {en('catalog.sample.tabMonth')}
+      </Button>
+    </main>
   );
 }
 
 describe('Tabs', () => {
-  describe('catalog states', () => {
-    for (const state of tabsCatalog.states) {
-      test(`renders ${state.id} state accessibly`, async () => {
-        const { locator } = await renderWithProviders(<PageFixture>{state.render()}</PageFixture>);
+  test('renders default state accessibly', async () => {
+    const { locator } = await renderWithProviders(
+      <main>
+        <h1>{en('catalog.title')}</h1>
+        <Tabs label={en('catalog.sample.tabsLabel')} items={defaultTabItems()} />
+      </main>,
+    );
 
-        const tabs = TabsObject.find(locator, {
-          label: en('catalog.sample.tabsLabel'),
-          tabs: state.id === 'many' ? manyTabDefs : defaultTabDefs,
-        });
-        await tabs.expectAccessible();
-        await tabs.expectSelected('day');
-        await expectNoAxeViolations();
-        await screenshot();
-      });
-    }
+    const tabs = TabsObject.find(locator, {
+      label: en('catalog.sample.tabsLabel'),
+      tabs: defaultTabDefs,
+    });
+    await tabs.expectAccessible();
+    await tabs.expectSelected('day');
+    await expectNoAxeViolations();
+    await screenshot();
+  });
+
+  test('renders many tabs state accessibly', async () => {
+    const { locator } = await renderWithProviders(
+      <main>
+        <h1>{en('catalog.title')}</h1>
+        <Tabs label={en('catalog.sample.tabsLabel')} items={manyTabItems()} />
+      </main>,
+    );
+
+    const tabs = TabsObject.find(locator, {
+      label: en('catalog.sample.tabsLabel'),
+      tabs: manyTabDefs,
+    });
+    await tabs.expectAccessible();
+    await tabs.expectSelected('day');
+    await expectNoAxeViolations();
+    await screenshot();
   });
 
   test('TB1: exposes tablist, tabs and selected panel with proper names and ARIA wiring', async () => {
-    const { locator } = await renderWithProviders(<SampleTabs />);
+    const { locator } = await renderWithProviders(
+      <main>
+        <h1>{en('catalog.title')}</h1>
+        <Tabs label={en('catalog.sample.tabsLabel')} items={defaultTabItems()} />
+      </main>,
+    );
 
     const tabs = TabsObject.find(locator, {
       label: en('catalog.sample.tabsLabel'),
@@ -151,7 +173,15 @@ describe('Tabs', () => {
   test('TB2: clicking another tab moves selection, swaps panel and calls onSelectionChange', async () => {
     const onSelectionChange = vi.fn();
     const { locator } = await renderWithProviders(
-      <SampleTabs defaultSelectedKey="day" onSelectionChange={onSelectionChange} />,
+      <main>
+        <h1>{en('catalog.title')}</h1>
+        <Tabs
+          label={en('catalog.sample.tabsLabel')}
+          items={defaultTabItems()}
+          defaultSelectedKey="day"
+          onSelectionChange={onSelectionChange}
+        />
+      </main>,
     );
 
     const tabs = TabsObject.find(locator, {
@@ -167,7 +197,12 @@ describe('Tabs', () => {
   });
 
   test('TB3: supports keyboard navigation, wrapping, Home/End and Tab to panel', async () => {
-    const { locator } = await renderWithProviders(<SampleTabs />);
+    const { locator } = await renderWithProviders(
+      <main>
+        <h1>{en('catalog.title')}</h1>
+        <Tabs label={en('catalog.sample.tabsLabel')} items={defaultTabItems()} />
+      </main>,
+    );
 
     const tabs = TabsObject.find(locator, {
       label: en('catalog.sample.tabsLabel'),
@@ -228,17 +263,22 @@ describe('Tabs', () => {
     expect(onSelectionChange).toHaveBeenCalledWith('week');
     await tabs.expectSelected('day');
 
-    await locator.getByTestId('parent-select-month').click();
+    const parentSelectMonth = ButtonObject.find(locator, {
+      testId: 'parent-select-month',
+      name: en('catalog.sample.tabMonth'),
+    });
+    await parentSelectMonth.expectAccessible();
+    await parentSelectMonth.press();
     await tabs.expectSelected('month');
   });
 
   test('TB7: many tabs scroll horizontally inside the tablist and keep the focused tab in view', async () => {
-    const manyState = tabsCatalog.states.find((s) => s.id === 'many');
-    if (!manyState) {
-      throw new Error('Missing many state in Tabs.catalog.tsx');
-    }
-
-    const { locator } = await renderWithProviders(<PageFixture>{manyState.render()}</PageFixture>);
+    const { locator } = await renderWithProviders(
+      <main>
+        <h1>{en('catalog.title')}</h1>
+        <Tabs label={en('catalog.sample.tabsLabel')} items={manyTabItems()} />
+      </main>,
+    );
 
     const tabs = TabsObject.find(locator, {
       label: en('catalog.sample.tabsLabel'),

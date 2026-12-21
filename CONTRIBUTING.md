@@ -85,3 +85,6 @@ repository with "Security alerts" selected.
   See [docs/process/ui.md](docs/process/ui.md).
 - **Every user-visible string is translated** (English and Polish).
 - **API behaviour matches Nightscout** as documented in [docs/api/](docs/api/README.md).
+- **Native routes are documented from the handlers.** Register them with `OpenApiRouter` and
+  `routes!()`, then regenerate [`docs/api/openapi.json`](docs/api/openapi.json) with
+  `mise run openapi`. See [docs/process/openapi.md](docs/process/openapi.md).
