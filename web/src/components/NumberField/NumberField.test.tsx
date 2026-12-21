@@ -8,46 +8,107 @@ import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Button } from '../Button/Button';
 import { ButtonObject } from '../Button/Button.po';
 import { NumberField } from './NumberField';
-import numberFieldCatalog from './NumberField.catalog';
 import { NumberFieldObject } from './NumberField.po';
 
-function catalogStateOptions(stateId: string): { label: string; unit: string } {
-  if (stateId === 'mmol') {
-    return { label: en('catalog.sample.numberFieldMmolLabel'), unit: en('unit.mmol') };
-  }
-  if (stateId === 'insulin') {
-    return { label: en('catalog.sample.numberFieldInsulinLabel'), unit: en('unit.insulin') };
-  }
-  if (stateId === 'carbs') {
-    return { label: en('catalog.sample.numberFieldCarbsLabel'), unit: en('unit.carbs') };
-  }
-  return { label: en('catalog.sample.numberFieldMgdlLabel'), unit: en('unit.mgdl') };
-}
-
 describe('NumberField', () => {
-  describe('catalog states', () => {
-    for (const state of numberFieldCatalog.states) {
-      test(`renders ${state.id} state accessibly`, async () => {
-        const { container, locator } = await renderWithProviders(state.render());
-        const opts = catalogStateOptions(state.id);
-        const field = NumberFieldObject.find(locator, opts);
+  test('mgdl: renders mg/dL number field accessibly', async () => {
+    const label = en('catalog.sample.numberFieldMgdlLabel');
+    const unit = en('unit.mgdl');
+    const { container, locator } = await renderWithProviders(
+      <NumberField label={label} unit={unit} minValue={0} step={1} defaultValue={70} />,
+    );
+    const field = NumberFieldObject.find(locator, { label, unit });
 
-        await field.expectAccessible();
-        if (state.id === 'out-of-range') {
-          await field.expectInvalid(true);
-          await field.expectError(
-            en('field.error.rangeUnderflow', {
-              min: en('field.valueWithUnit', { value: '40', unit: en('unit.mgdl') }),
-            }),
-          );
-        } else if (state.id === 'disabled') {
-          await field.expectDisabled();
-        }
+    await field.expectAccessible();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
 
-        await expectNoAxeViolations(container);
-        await screenshot();
-      });
-    }
+  test('mmol: renders mmol/L number field accessibly', async () => {
+    const label = en('catalog.sample.numberFieldMmolLabel');
+    const unit = en('unit.mmol');
+    const { container, locator } = await renderWithProviders(
+      <NumberField label={label} unit={unit} minValue={0} step={0.1} defaultValue={5.5} />,
+    );
+    const field = NumberFieldObject.find(locator, { label, unit });
+
+    await field.expectAccessible();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('insulin: renders insulin number field accessibly', async () => {
+    const label = en('catalog.sample.numberFieldInsulinLabel');
+    const unit = en('unit.insulin');
+    const { container, locator } = await renderWithProviders(
+      <NumberField
+        label={label}
+        unit={unit}
+        minValue={0}
+        maxValue={25}
+        step={0.05}
+        defaultValue={1.5}
+      />,
+    );
+    const field = NumberFieldObject.find(locator, { label, unit });
+
+    await field.expectAccessible();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('carbs: renders carbs number field accessibly', async () => {
+    const label = en('catalog.sample.numberFieldCarbsLabel');
+    const unit = en('unit.carbs');
+    const { container, locator } = await renderWithProviders(
+      <NumberField label={label} unit={unit} minValue={0} step={1} defaultValue={45} />,
+    );
+    const field = NumberFieldObject.find(locator, { label, unit });
+
+    await field.expectAccessible();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('out-of-range: renders invalid number field with translated error accessibly', async () => {
+    const label = en('catalog.sample.numberFieldMgdlLabel');
+    const unit = en('unit.mgdl');
+    const errorMessage = en('field.error.rangeUnderflow', {
+      min: en('field.valueWithUnit', { value: '40', unit }),
+    });
+    const { container, locator } = await renderWithProviders(
+      <NumberField
+        label={label}
+        unit={unit}
+        minValue={40}
+        maxValue={400}
+        step={1}
+        defaultValue={30}
+        isInvalid
+        errorMessage={errorMessage}
+      />,
+    );
+    const field = NumberFieldObject.find(locator, { label, unit });
+
+    await field.expectAccessible();
+    await field.expectInvalid(true);
+    await field.expectError(errorMessage);
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('disabled: renders disabled number field accessibly', async () => {
+    const label = en('catalog.sample.numberFieldMgdlLabel');
+    const unit = en('unit.mgdl');
+    const { container, locator } = await renderWithProviders(
+      <NumberField label={label} unit={unit} minValue={0} step={1} defaultValue={100} isDisabled />,
+    );
+    const field = NumberFieldObject.find(locator, { label, unit });
+
+    await field.expectAccessible();
+    await field.expectDisabled();
+    await expectNoAxeViolations(container);
+    await screenshot();
   });
 
   test('focus ring is visible on keyboard focus', async () => {
@@ -358,9 +419,7 @@ describe('NumberField', () => {
     const secondUnit = en('unit.mmol');
     const screen = await renderWithProviders(
       <div>
-        <button type="button" data-testid="before-button">
-          {en('catalog.sample.close')}
-        </button>
+        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
         <NumberField
           data-testid="low-field"
           label={firstLabel}

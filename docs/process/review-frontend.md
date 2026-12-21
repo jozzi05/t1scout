@@ -11,8 +11,10 @@ colour that can't be read is a safety problem, not a cosmetic one.
 
 **Design system first.** Screens are assembled from the component catalog (`web/src/components/`, indexed in its
 `README.md`). Check the catalog before writing UI. A missing component is built as a catalog component, with its
-states, tests and screenshots, in its own pull request before the feature that needs it. Styling elements inside a
-page, or adding a near-duplicate of an existing component, is not accepted.
+states, tests and screenshots, in its own pull request before the feature that needs it. Components compose
+catalog components (`Card`, `Button`, …) rather than redefining their look, so a change in one place applies
+everywhere. Styling elements inside a page, or adding a near-duplicate of an existing component, is not
+accepted.
 
 **Restyle by editing the theme only.** Tailwind's default palette and scales are cleared; components use only the
 tokens our theme defines:
@@ -150,7 +152,13 @@ its latest stable version (packages, Node, pnpm and tools in `mise.toml`; an old
 next to it, so updates are never blocked silently).
 
 Lint rules the UI conventions rely on have a fixture violation in `web/src/lint-fixtures/`; a new or changed
-rule adds or updates its fixture line.
+rule adds or updates its fixture line. A new `no-restricted-syntax` block re-spreads the existing selector
+arrays; flat config replaces rule options rather than merging them.
+
+Component specs render the component directly, one test per catalog state, with no `.states` access, no
+`if`/`switch`/ternary branching (except inside JSX attributes/spreads), no branching on state ids, no loops
+inside tests, and no loops generating tests (`test.each` only with an inline literal table). Test-only controls
+use catalog `Button`, never raw `<button>`. Lint enforces these rules under `src/components/**/*.test.tsx`.
 
 ## Verdict
 

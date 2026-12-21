@@ -47,7 +47,8 @@ and the ADRs in [docs/adr/](docs/adr/).
 - **Accessibility:** WCAG 2.2 AA for people with low vision, colour-vision deficiencies and screen readers.
   Interactive components build on React Aria Components; nothing is signalled by colour alone.
 - **UI specs:** test behaviour, never styling; find elements by `data-testid`, assert role, accessible name and
-  state on them, run `expectNoAxeViolations()`; render in English and take expected text from `en('key')`.
+  state on them, run `expectNoAxeViolations()`; render in English and take expected text from `en('key')`; one
+  test per state rendering the component directly, no loops or branches (lint enforces it).
 - **i18n:** every user-visible string goes through translations, with both `en` and `pl`. No hard-coded text.
 - **Units:** never assume mg/dL; support mmol/L everywhere.
 - **API compatibility:** behaviour must match the spec in [docs/api/](docs/api/README.md), which is backed by

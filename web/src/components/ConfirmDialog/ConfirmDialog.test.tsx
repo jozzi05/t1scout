@@ -8,7 +8,6 @@ import { Button } from '../Button/Button';
 import { ButtonObject } from '../Button/Button.po';
 import { DialogTrigger } from '../Dialog/Dialog';
 import { ConfirmDialog } from './ConfirmDialog';
-import confirmDialogCatalog from './ConfirmDialog.catalog';
 import { ConfirmDialogObject } from './ConfirmDialog.po';
 
 function PageFixture({ children }: { children: ReactNode }) {
@@ -20,59 +19,77 @@ function PageFixture({ children }: { children: ReactNode }) {
   );
 }
 
-const catalogStateMeta: Record<
-  string,
-  {
-    triggerTestId: string;
-    triggerKey: 'catalog.sample.confirmDefaultTrigger' | 'catalog.sample.confirmDangerTrigger';
-    titleKey: 'catalog.sample.confirmDefaultTitle' | 'catalog.sample.confirmDangerTitle';
-    messageKey: 'catalog.sample.confirmDefaultMessage' | 'catalog.sample.confirmDangerMessage';
-    confirmKey: 'catalog.sample.confirmDefaultLabel' | 'catalog.sample.confirmDangerLabel';
-  }
-> = {
-  default: {
-    triggerTestId: 'confirm-default-trigger',
-    triggerKey: 'catalog.sample.confirmDefaultTrigger',
-    titleKey: 'catalog.sample.confirmDefaultTitle',
-    messageKey: 'catalog.sample.confirmDefaultMessage',
-    confirmKey: 'catalog.sample.confirmDefaultLabel',
-  },
-  danger: {
-    triggerTestId: 'confirm-danger-trigger',
-    triggerKey: 'catalog.sample.confirmDangerTrigger',
-    titleKey: 'catalog.sample.confirmDangerTitle',
-    messageKey: 'catalog.sample.confirmDangerMessage',
-    confirmKey: 'catalog.sample.confirmDangerLabel',
-  },
-};
-
 describe('ConfirmDialog', () => {
-  describe('catalog states', () => {
-    for (const state of confirmDialogCatalog.states) {
-      test(`D1: ${state.id} starts closed with accessible trigger, opens accessibly`, async () => {
-        const meta = catalogStateMeta[state.id];
-        if (!meta) throw new Error(`Missing metadata for state "${state.id}"`);
+  test('default: starts closed with accessible trigger, opens accessibly', async () => {
+    const title = en('catalog.sample.confirmDefaultTitle');
+    const message = en('catalog.sample.confirmDefaultMessage');
+    const confirmLabel = en('catalog.sample.confirmDefaultLabel');
+    const triggerLabel = en('catalog.sample.confirmDefaultTrigger');
+    const { locator } = await renderWithProviders(
+      <PageFixture>
+        <DialogTrigger>
+          <Button variant="primary" data-testid="confirm-default-trigger">
+            {triggerLabel}
+          </Button>
+          <ConfirmDialog
+            title={title}
+            message={message}
+            confirmLabel={confirmLabel}
+            tone="default"
+            onConfirm={vi.fn()}
+          />
+        </DialogTrigger>
+      </PageFixture>,
+    );
+    const trigger = ButtonObject.find(locator, {
+      testId: 'confirm-default-trigger',
+      name: triggerLabel,
+    });
+    const dialog = ConfirmDialogObject.find(page, { title, message, confirmLabel });
 
-        const { locator } = await renderWithProviders(<PageFixture>{state.render()}</PageFixture>);
-        const trigger = ButtonObject.find(locator, {
-          testId: meta.triggerTestId,
-          name: en(meta.triggerKey),
-        });
-        const dialog = ConfirmDialogObject.find(page, {
-          title: en(meta.titleKey),
-          message: en(meta.messageKey),
-          confirmLabel: en(meta.confirmKey),
-        });
+    await trigger.expectAccessible();
+    await dialog.expectClosed();
 
-        await trigger.expectAccessible();
-        await dialog.expectClosed();
+    await trigger.press();
+    await dialog.expectOpen();
+    await expectNoAxeViolations();
+    await screenshot();
+  });
 
-        await trigger.press();
-        await dialog.expectOpen();
-        await expectNoAxeViolations();
-        await screenshot();
-      });
-    }
+  test('danger: starts closed with accessible trigger, opens accessibly', async () => {
+    const title = en('catalog.sample.confirmDangerTitle');
+    const message = en('catalog.sample.confirmDangerMessage');
+    const confirmLabel = en('catalog.sample.confirmDangerLabel');
+    const triggerLabel = en('catalog.sample.confirmDangerTrigger');
+    const { locator } = await renderWithProviders(
+      <PageFixture>
+        <DialogTrigger>
+          <Button variant="danger" data-testid="confirm-danger-trigger">
+            {triggerLabel}
+          </Button>
+          <ConfirmDialog
+            title={title}
+            message={message}
+            confirmLabel={confirmLabel}
+            tone="danger"
+            onConfirm={vi.fn()}
+          />
+        </DialogTrigger>
+      </PageFixture>,
+    );
+    const trigger = ButtonObject.find(locator, {
+      testId: 'confirm-danger-trigger',
+      name: triggerLabel,
+    });
+    const dialog = ConfirmDialogObject.find(page, { title, message, confirmLabel });
+
+    await trigger.expectAccessible();
+    await dialog.expectClosed();
+
+    await trigger.press();
+    await dialog.expectOpen();
+    await expectNoAxeViolations();
+    await screenshot();
   });
 
   test('C1: renders alertdialog role, title, message, confirmLabel and default/custom cancelLabel', async () => {

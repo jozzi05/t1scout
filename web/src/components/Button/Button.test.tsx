@@ -1,37 +1,83 @@
-import type { SubmitEvent } from 'react';
+import { createRef, type SubmitEvent } from 'react';
 import { describe, expect, test, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 
 import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Button } from './Button';
-import buttonCatalog from './Button.catalog';
 import { ButtonObject } from './Button.po';
 
-function expectedStateName(stateId: string): string {
-  return stateId === 'danger' ? en('catalog.sample.delete') : en('catalog.sample.save');
-}
-
 describe('Button', () => {
-  describe('catalog states', () => {
-    for (const state of buttonCatalog.states) {
-      test(`renders ${state.id} state accessibly`, async () => {
-        const { container, locator } = await renderWithProviders(state.render());
+  test('primary: renders enabled primary button accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Button variant="primary">{en('catalog.sample.save')}</Button>,
+    );
 
-        const button = ButtonObject.find(locator, { name: expectedStateName(state.id) });
-        await button.expectAccessible();
-        if (state.id === 'disabled') {
-          await button.expectDisabled();
-        } else if (state.id === 'pending') {
-          await button.expectPending();
-        } else {
-          await button.expectEnabled();
-        }
+    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    await button.expectAccessible();
+    await button.expectEnabled();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
 
-        await expectNoAxeViolations(container);
-        await screenshot();
-      });
-    }
+  test('secondary: renders enabled secondary button accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Button variant="secondary">{en('catalog.sample.save')}</Button>,
+    );
+
+    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    await button.expectAccessible();
+    await button.expectEnabled();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('quiet: renders enabled quiet button accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Button variant="quiet">{en('catalog.sample.save')}</Button>,
+    );
+
+    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    await button.expectAccessible();
+    await button.expectEnabled();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('danger: renders enabled danger button accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Button variant="danger">{en('catalog.sample.delete')}</Button>,
+    );
+
+    const button = ButtonObject.find(locator, { name: en('catalog.sample.delete') });
+    await button.expectAccessible();
+    await button.expectEnabled();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('disabled: renders disabled button accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Button isDisabled>{en('catalog.sample.save')}</Button>,
+    );
+
+    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    await button.expectAccessible();
+    await button.expectDisabled();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('pending: renders pending button accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Button isPending>{en('catalog.sample.save')}</Button>,
+    );
+
+    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    await button.expectAccessible();
+    await button.expectPending();
+    await expectNoAxeViolations(container);
+    await screenshot();
   });
 
   test('calls onPress once when clicked', async () => {
@@ -45,6 +91,20 @@ describe('Button', () => {
     await button.press();
 
     expect(onPress).toHaveBeenCalledTimes(1);
+  });
+
+  test('forwards ref to the button element so callers can move focus to it', async () => {
+    const ref = createRef<HTMLButtonElement>();
+    const { container, locator } = await renderWithProviders(
+      <Button ref={ref}>{en('catalog.sample.save')}</Button>,
+    );
+
+    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    await button.expectNotFocused();
+    expect(ref.current).toBeInstanceOf(HTMLButtonElement);
+    (ref.current as HTMLButtonElement).focus();
+    await button.expectFocused();
+    await expectNoAxeViolations(container);
   });
 
   test('focuses with Tab and activates with Enter and Space', async () => {
@@ -68,9 +128,7 @@ describe('Button', () => {
     const onPress = vi.fn();
     const { locator } = await renderWithProviders(
       <div>
-        <button type="button" data-testid="before-button">
-          {en('catalog.sample.close')}
-        </button>
+        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
         <Button isDisabled onPress={onPress}>
           {en('catalog.sample.save')}
         </Button>
@@ -95,9 +153,7 @@ describe('Button', () => {
     const label = en('catalog.sample.save');
     const { locator } = await renderWithProviders(
       <div>
-        <button type="button" data-testid="before-button">
-          {en('catalog.sample.close')}
-        </button>
+        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
         <Button isPending onPress={onPress}>
           {label}
         </Button>
@@ -125,9 +181,7 @@ describe('Button', () => {
     const label = en('catalog.sample.save');
     const screen = await renderWithProviders(
       <div>
-        <button type="button" data-testid="before-button">
-          {en('catalog.sample.close')}
-        </button>
+        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
         <Button onPress={onPress}>{label}</Button>
       </div>,
     );
@@ -140,9 +194,7 @@ describe('Button', () => {
 
     await screen.rerender(
       <div>
-        <button type="button" data-testid="before-button">
-          {en('catalog.sample.close')}
-        </button>
+        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
         <Button isPending onPress={onPress}>
           {label}
         </Button>
@@ -153,9 +205,7 @@ describe('Button', () => {
 
     await screen.rerender(
       <div>
-        <button type="button" data-testid="before-button">
-          {en('catalog.sample.close')}
-        </button>
+        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
         <Button onPress={onPress}>{label}</Button>
       </div>,
     );

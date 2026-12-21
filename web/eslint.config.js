@@ -70,6 +70,47 @@ const noStyleAssertions = [
   },
 ];
 
+const testCall =
+  ':matches(CallExpression[callee.name=/^(test|it)$/], CallExpression[callee.object.name=/^(test|it)$/], CallExpression[callee.callee.object.name=/^(test|it)$/])';
+
+/**
+ * Component specs render the component directly, one test per state, with no loops over catalog
+ * states and no branching (docs/process/ui.md).
+ */
+const specStructure = [
+  {
+    selector: "MemberExpression[property.name='states']",
+    message:
+      'Specs render the component directly; *.catalog.tsx states are for the catalog page only (docs/process/ui.md).',
+  },
+  {
+    selector: 'IfStatement, SwitchStatement',
+    message: 'No branching in specs or their fixtures: one test per state (docs/process/ui.md).',
+  },
+  {
+    selector:
+      'ConditionalExpression:not(JSXAttribute ConditionalExpression, JSXSpreadAttribute ConditionalExpression)',
+    message: 'No branching in specs or their fixtures: one test per state (docs/process/ui.md).',
+  },
+  {
+    selector: `${testCall} :matches(ForOfStatement, ForStatement, ForInStatement, WhileStatement, DoWhileStatement)`,
+    message: 'No loops in a test: one test per state/case.',
+  },
+  {
+    selector: `:matches(ForOfStatement, ForStatement, ForInStatement, WhileStatement) ${testCall}, CallExpression[callee.property.name=/^(forEach|map|flatMap)$/] ${testCall}`,
+    message: 'Do not generate tests in a loop.',
+  },
+  {
+    selector:
+      "CallExpression[callee.object.name=/^(test|it|describe)$/][callee.property.name=/^(each|for)$/][arguments.0.type!='ArrayExpression']",
+    message: 'test.each only with an inline literal table.',
+  },
+  {
+    selector: "JSXOpeningElement[name.name='button']",
+    message: 'Test-only controls use the catalog Button (docs/process/ui.md).',
+  },
+];
+
 export default defineConfig([
   globalIgnores(['dist', 'coverage', 'test-results']),
   // ESLint 10 only warns by default; an unused fixture directive must fail lint.
@@ -143,6 +184,19 @@ export default defineConfig([
         ...noStyleBypass,
         ...testIdLocatorsOnly,
         ...noStyleAssertions,
+      ],
+    },
+  },
+  {
+    // Flat config replaces rule options rather than merging them, so re-spread the earlier arrays.
+    files: ['src/components/**/*.test.tsx', 'src/lint-fixtures/**/*.test.tsx'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...noStyleBypass,
+        ...testIdLocatorsOnly,
+        ...noStyleAssertions,
+        ...specStructure,
       ],
     },
   },
