@@ -6,6 +6,7 @@
 | [glossary.md](glossary.md) | Diabetes, Nightscout, API and project terms |
 | [adr/](adr/) | Architecture decision records: why things are the way they are |
 | [api/](api/README.md) | Nightscout API compatibility specification (the benchmark) |
+| [migration/](migration/README.md) | Migration specification: moving an existing Nightscout site to t1scout |
 | [deploy/docker.md](deploy/docker.md) | Building and running t1scout with Docker and Docker Compose |
 | [../AGENTS.md](../AGENTS.md) | Instructions for AI agents (any tool; `CLAUDE.md` imports it) |
 | [process/agent-workflow.md](process/agent-workflow.md) | How changes flow from issue to release; worktrees; safety nets |
