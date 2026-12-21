@@ -1,4 +1,5 @@
 pub mod config;
+pub mod openapi;
 pub mod store;
 pub mod ui;
 
@@ -6,11 +7,12 @@ use std::future::Future;
 
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::routing::{any, get};
+use axum::routing::any;
 use axum::{Json, Router};
 use serde::Serialize;
 use tokio::net::TcpListener;
 use tower_http::set_header::SetResponseHeaderLayer;
+use utoipa::ToSchema;
 
 use crate::store::Store;
 
@@ -26,18 +28,41 @@ impl AppState {
     }
 }
 
-#[derive(Debug, Serialize)]
-struct HealthResponse {
-    status: &'static str,
+/// Availability of the server process and its database.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+enum HealthStatus {
+    Ok,
+    Unavailable,
 }
 
+#[derive(Debug, Serialize, ToSchema)]
+struct HealthResponse {
+    status: HealthStatus,
+}
+
+/// Reports whether the server and its database are available.
+#[utoipa::path(
+    get,
+    path = "/healthz",
+    tag = "health",
+    responses(
+        (status = 200, description = "Server and database are available", body = HealthResponse),
+        (status = 503, description = "Database is unavailable", body = HealthResponse)
+    )
+)]
 async fn healthz(State(state): State<AppState>) -> (StatusCode, Json<HealthResponse>) {
     match state.store.ping().await {
-        Ok(()) => (StatusCode::OK, Json(HealthResponse { status: "ok" })),
+        Ok(()) => (
+            StatusCode::OK,
+            Json(HealthResponse {
+                status: HealthStatus::Ok,
+            }),
+        ),
         Err(_) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(HealthResponse {
-                status: "unavailable",
+                status: HealthStatus::Unavailable,
             }),
         ),
     }
@@ -65,8 +90,9 @@ pub fn router(state: AppState) -> Router {
 /// their own 413/408/429 responses also get `nosniff`. Only `nosniff` goes router-wide: CSP and frame
 /// options stay UI-only.
 pub fn router_with_ui(state: AppState, ui: Router) -> Router {
-    Router::new()
-        .route("/healthz", get(healthz))
+    openapi::native_routes()
+        .split_for_parts()
+        .0
         .route("/api", any(api_not_found))
         .route("/api/", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))

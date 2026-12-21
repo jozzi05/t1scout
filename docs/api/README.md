@@ -3,6 +3,10 @@
 This folder holds the analysis of the Nightscout API that t1scout must reproduce.
 It is the benchmark for "drop-in replacement".
 
+The t1scout-native HTTP API is described by the generated OpenAPI document
+[`openapi.json`](openapi.json). How it is produced and kept in sync is in
+[docs/process/openapi.md](../process/openapi.md).
+
 ## Pinned reference
 
 | | |
