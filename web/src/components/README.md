@@ -16,6 +16,7 @@ you need is missing, build it here first, in its own issue and PR ([docs/process
 | `GlucoseValue`  | Glucose reading with unit, distinct range shape, range word and stale state                                        | `web/src/glucose/`, semantic HTML                                         |
 | `NumberField`   | Numeric entry without steppers or wheel changes; preserves typed values on commit and normalises decimal separator | React Aria `NumberField`, `Label`, `Group`, `Input`, `Text`, `FieldError` |
 | `Pill`          | Labelled status or value, with a tone that is never colour alone                                                   | none (plain HTML)                                                         |
+| `Table`         | Sortable data table that scrolls inside itself on phones                                                           | React Aria `Table`, `Column`, `Row`, `Cell`                               |
 | `TextField`     | Text, email, password and URL entry with visible label, optional description and translated native validation      | React Aria `TextField`, `Label`, `Input`, `Text`, `FieldError`            |
 | `TimeAgo`       | Locale-aware relative timestamp that ticks every minute unless `now` is fixed                                      | `Intl.RelativeTimeFormat`, `<time>`                                       |
 | `TrendArrow`    | Nightscout trend arrow with normalised direction and accessible name                                               | `web/src/glucose/`, semantic HTML                                         |
@@ -36,6 +37,7 @@ Usage notes:
 - `GlucoseValue`: `unit` is required and never defaulted; `thresholds` are passed from settings in mg/dL (defaults to Nightscout `55/80/180/260`); the caller decides `isStale`; live regions (`aria-live`) belong to the page, not the component. `web/src/glucose/` is the only place that converts, rounds or classifies glucose.
 - `TrendArrow`: normalises Nightscout aliases and maps unknown values to `NONE` ("No trend"); callers pass no direction for sensor errors. Live regions belong to the page.
 - `TimeAgo`: pass `now` in tests/snapshots to disable ticking; invalid dates render the "no reading" placeholder without throwing. Live regions belong to the page.
+- `Table`: always name the table (`aria-label` or `aria-labelledby`). Put the identifying column first: it is the row header. The caller sorts `items` and formats every cell (glucose via the shared formatter with unit, never raw numbers). Pass an `EmptyState` as `emptyState`; if the empty message would need horizontal scrolling to read, show `EmptyState` instead of the Table. Never show a Table while loading (`Skeleton`) or after an error (`ErrorState`). No selection or row actions yet.
 
 Each component lives in `src/components/<Name>/`:
 
