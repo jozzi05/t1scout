@@ -5,7 +5,6 @@ import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Button } from '../Button/Button';
 import { EmptyState } from './EmptyState';
-import emptyStateCatalog from './EmptyState.catalog';
 import { EmptyStateObject } from './EmptyState.po';
 
 const title = en('catalog.sample.emptyStateTitle');
@@ -15,14 +14,6 @@ const longTitle = en('catalog.sample.emptyStateLongTitle');
 const longBody = en('catalog.sample.emptyStateLongBody');
 
 describe('EmptyState', () => {
-  test('catalog entries have no axe violations', async () => {
-    for (const state of emptyStateCatalog.states) {
-      const { container, unmount } = await renderWithProviders(state.render());
-      await expectNoAxeViolations(container);
-      await unmount();
-    }
-  });
-
   test('renders title only, with no body, action, heading or landmark', async () => {
     const { container, locator } = await renderWithProviders(<EmptyState title={title} />);
 

@@ -3,7 +3,6 @@ import { describe, test } from 'vitest';
 import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Pill } from './Pill';
-import pillCatalog from './Pill.catalog';
 import { PillObject } from './Pill.po';
 
 function SampleIcon() {
@@ -15,68 +14,185 @@ function SampleIcon() {
 }
 
 describe('Pill', () => {
-  describe('catalog states', () => {
-    for (const state of pillCatalog.states) {
-      test(`renders ${state.id} state accessibly`, async () => {
-        const { container, locator } = await renderWithProviders(state.render());
+  test('neutral: renders neutral pill accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Pill label={en('catalog.sample.pillLabel')}>{en('catalog.sample.pillValue')}</Pill>,
+    );
 
-        const pill = PillObject.find(locator);
-        await pill.expectAccessible();
-
-        if (state.id === 'success') {
-          await pill.expectTone('success');
-          await pill.expectText(
-            en('catalog.sample.pillSensorLabel'),
-            en('catalog.sample.pillSensorValue'),
-          );
-        } else if (state.id === 'warning' || state.id === 'with-icon-and-tone') {
-          await pill.expectTone('warning');
-          await pill.expectText(
-            en('catalog.sample.pillPumpLabel'),
-            en('catalog.sample.pillPumpValue'),
-          );
-        } else if (state.id === 'danger') {
-          await pill.expectTone('danger');
-          await pill.expectText(
-            en('catalog.sample.pillPumpLabel'),
-            en('catalog.sample.pillPumpValue'),
-          );
-        } else if (state.id === 'value-only') {
-          await pill.expectTone('neutral');
-          await pill.expectText(undefined, en('catalog.sample.pillValue'));
-        } else if (state.id === 'long-label') {
-          await pill.expectTone('warning');
-          await pill.expectText(en('catalog.sample.pillLongLabel'), en('catalog.sample.pillValue'));
-        } else {
-          await pill.expectTone('neutral');
-          await pill.expectText(en('catalog.sample.pillLabel'), en('catalog.sample.pillValue'));
-        }
-
-        if (state.id === 'with-icon' || state.id === 'with-icon-and-tone') {
-          await pill.expectIcon();
-        }
-
-        await expectNoAxeViolations(container);
-        await screenshot();
-      });
-    }
+    const pill = PillObject.find(locator);
+    await pill.expectAccessible();
+    await pill.expectTone('neutral');
+    await pill.expectText(en('catalog.sample.pillLabel'), en('catalog.sample.pillValue'));
+    await expectNoAxeViolations(container);
+    await screenshot();
   });
 
-  test('announces each tone with a word and a hidden mark, and none for neutral', async () => {
-    for (const tone of ['neutral', 'success', 'warning', 'danger'] as const) {
-      const { container, locator } = await renderWithProviders(
-        <Pill tone={tone} label={en('catalog.sample.pillLabel')}>
-          {en('catalog.sample.pillValue')}
-        </Pill>,
-      );
+  test('success: renders success pill accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Pill tone="success" label={en('catalog.sample.pillSensorLabel')}>
+        {en('catalog.sample.pillSensorValue')}
+      </Pill>,
+    );
 
-      const pill = PillObject.find(locator);
-      await pill.expectAccessible();
-      await pill.expectTone(tone);
-      await pill.expectText(en('catalog.sample.pillLabel'), en('catalog.sample.pillValue'));
-      await expectNoAxeViolations(container);
-      await screenshot();
-    }
+    const pill = PillObject.find(locator);
+    await pill.expectAccessible();
+    await pill.expectTone('success');
+    await pill.expectText(
+      en('catalog.sample.pillSensorLabel'),
+      en('catalog.sample.pillSensorValue'),
+    );
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('warning: renders warning pill accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Pill tone="warning" label={en('catalog.sample.pillPumpLabel')}>
+        {en('catalog.sample.pillPumpValue')}
+      </Pill>,
+    );
+
+    const pill = PillObject.find(locator);
+    await pill.expectAccessible();
+    await pill.expectTone('warning');
+    await pill.expectText(en('catalog.sample.pillPumpLabel'), en('catalog.sample.pillPumpValue'));
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('danger: renders danger pill accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Pill tone="danger" label={en('catalog.sample.pillPumpLabel')}>
+        {en('catalog.sample.pillPumpValue')}
+      </Pill>,
+    );
+
+    const pill = PillObject.find(locator);
+    await pill.expectAccessible();
+    await pill.expectTone('danger');
+    await pill.expectText(en('catalog.sample.pillPumpLabel'), en('catalog.sample.pillPumpValue'));
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('value-only: renders value-only pill accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Pill>{en('catalog.sample.pillValue')}</Pill>,
+    );
+
+    const pill = PillObject.find(locator);
+    await pill.expectAccessible();
+    await pill.expectTone('neutral');
+    await pill.expectText(undefined, en('catalog.sample.pillValue'));
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('with-icon: renders neutral pill with icon accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Pill label={en('catalog.sample.pillLabel')} icon={<SampleIcon />}>
+        {en('catalog.sample.pillValue')}
+      </Pill>,
+    );
+
+    const pill = PillObject.find(locator);
+    await pill.expectAccessible();
+    await pill.expectTone('neutral');
+    await pill.expectText(en('catalog.sample.pillLabel'), en('catalog.sample.pillValue'));
+    await pill.expectIcon();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('with-icon-and-tone: renders warning pill with icon accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Pill tone="warning" label={en('catalog.sample.pillPumpLabel')} icon={<SampleIcon />}>
+        {en('catalog.sample.pillPumpValue')}
+      </Pill>,
+    );
+
+    const pill = PillObject.find(locator);
+    await pill.expectAccessible();
+    await pill.expectTone('warning');
+    await pill.expectText(en('catalog.sample.pillPumpLabel'), en('catalog.sample.pillPumpValue'));
+    await pill.expectIcon();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('long-label: renders warning pill with long label accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Pill tone="warning" label={en('catalog.sample.pillLongLabel')}>
+        {en('catalog.sample.pillValue')}
+      </Pill>,
+    );
+
+    const pill = PillObject.find(locator);
+    await pill.expectAccessible();
+    await pill.expectTone('warning');
+    await pill.expectText(en('catalog.sample.pillLongLabel'), en('catalog.sample.pillValue'));
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('announces neutral tone with no tone word or mark', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Pill tone="neutral" label={en('catalog.sample.pillLabel')}>
+        {en('catalog.sample.pillValue')}
+      </Pill>,
+    );
+
+    const pill = PillObject.find(locator);
+    await pill.expectAccessible();
+    await pill.expectTone('neutral');
+    await pill.expectText(en('catalog.sample.pillLabel'), en('catalog.sample.pillValue'));
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('announces success tone with a word and a hidden mark', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Pill tone="success" label={en('catalog.sample.pillLabel')}>
+        {en('catalog.sample.pillValue')}
+      </Pill>,
+    );
+
+    const pill = PillObject.find(locator);
+    await pill.expectAccessible();
+    await pill.expectTone('success');
+    await pill.expectText(en('catalog.sample.pillLabel'), en('catalog.sample.pillValue'));
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('announces warning tone with a word and a hidden mark', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Pill tone="warning" label={en('catalog.sample.pillLabel')}>
+        {en('catalog.sample.pillValue')}
+      </Pill>,
+    );
+
+    const pill = PillObject.find(locator);
+    await pill.expectAccessible();
+    await pill.expectTone('warning');
+    await pill.expectText(en('catalog.sample.pillLabel'), en('catalog.sample.pillValue'));
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('announces danger tone with a word and a hidden mark', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Pill tone="danger" label={en('catalog.sample.pillLabel')}>
+        {en('catalog.sample.pillValue')}
+      </Pill>,
+    );
+
+    const pill = PillObject.find(locator);
+    await pill.expectAccessible();
+    await pill.expectTone('danger');
+    await pill.expectText(en('catalog.sample.pillLabel'), en('catalog.sample.pillValue'));
+    await expectNoAxeViolations(container);
+    await screenshot();
   });
 
   test('renders a custom icon on neutral and alongside a tone mark', async () => {

@@ -64,9 +64,16 @@ them, not `/apiary`) to `mise run dev:server`. Vitest never gets this proxy: spe
 
 ## Testing
 
-- **Component tests:** Vitest browser mode, one spec per component, covering each state shown in the catalog.
+- **Component tests:** Vitest browser mode, one spec per component, with one test per catalog state rendering
+  the component directly (`renderWithProviders(<EmptyState … />)`). No imports of `*.catalog.tsx` or access to
+  `.states`, no `if`/`switch`/ternary branching (ternaries inside JSX attributes or spreads are allowed), no
+  loops inside tests, and no loops generating tests. `test.each` is allowed only with an inline literal table
+  of inputs, never catalog states. `CatalogPage.test.tsx` ("renders default discovered entries accessibly") is
+  the single catalog-wide axe smoke test. Test-only controls (focus targets, triggers) use the catalog `Button`,
+  never a raw `<button>`.
 - **Page tests:** pages render against a **mocked typed API client** that returns fixture data in the exact
-  API format, so every page can be rendered quickly without a server.
+  API format, so every page can be rendered quickly without a server. Page specs follow the same rules as
+  component specs.
 - **End-to-end (few):** Playwright against the real binary with a seeded temporary SQLite database,
   only for flows mocks can't prove (import, login, uploader → chart update).
 

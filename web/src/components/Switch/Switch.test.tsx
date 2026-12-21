@@ -3,6 +3,7 @@ import { userEvent } from 'vitest/browser';
 
 import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
+import { Button } from '../Button/Button';
 import { Switch } from './Switch';
 import { SwitchObject } from './Switch.po';
 
@@ -38,9 +39,7 @@ describe('Switch', () => {
     const label = en('catalog.sample.switchLabel');
     const { container, locator } = await renderWithProviders(
       <div>
-        <button type="button" data-testid="before-button">
-          {en('catalog.sample.close')}
-        </button>
+        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
         <Switch label={label} isDisabled onChange={onChange} />
       </div>,
     );
@@ -68,9 +67,7 @@ describe('Switch', () => {
     const label = en('catalog.sample.switchLabel');
     const { container, locator } = await renderWithProviders(
       <div>
-        <button type="button" data-testid="before-button">
-          {en('catalog.sample.close')}
-        </button>
+        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
         <Switch label={label} isDisabled defaultSelected onChange={onChange} />
       </div>,
     );

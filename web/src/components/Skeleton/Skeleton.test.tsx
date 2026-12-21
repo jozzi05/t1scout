@@ -3,18 +3,9 @@ import { describe, test } from 'vitest';
 import { expectNoAxeViolations } from '../../test/axe';
 import { renderWithProviders, screenshot } from '../../test/render';
 import { Skeleton } from './Skeleton';
-import skeletonCatalog from './Skeleton.catalog';
 import { SkeletonObject } from './Skeleton.po';
 
 describe('Skeleton', () => {
-  test('catalog entries have no axe violations', async () => {
-    for (const state of skeletonCatalog.states) {
-      const { container, unmount } = await renderWithProviders(state.render());
-      await expectNoAxeViolations(container);
-      await unmount();
-    }
-  });
-
   test('defaults to three lines with a single status and hidden bars', async () => {
     const { container, locator } = await renderWithProviders(<Skeleton />);
 

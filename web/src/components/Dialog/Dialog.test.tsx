@@ -7,7 +7,6 @@ import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Button } from '../Button/Button';
 import { ButtonObject } from '../Button/Button.po';
 import { Dialog, DialogTrigger } from './Dialog';
-import dialogCatalog from './Dialog.catalog';
 import { DialogObject } from './Dialog.po';
 
 function PageFixture({ children }: { children: ReactNode }) {
@@ -19,60 +18,113 @@ function PageFixture({ children }: { children: ReactNode }) {
   );
 }
 
-const catalogStateMeta: Record<
-  string,
-  {
-    triggerTestId: string;
-    triggerKey:
-      | 'catalog.sample.dialogOpen'
-      | 'catalog.sample.dialogWithDescription'
-      | 'catalog.sample.dialogDismissable';
-    hasDescription: boolean;
-  }
-> = {
-  default: {
-    triggerTestId: 'dialog-default-trigger',
-    triggerKey: 'catalog.sample.dialogOpen',
-    hasDescription: false,
-  },
-  description: {
-    triggerTestId: 'dialog-description-trigger',
-    triggerKey: 'catalog.sample.dialogWithDescription',
-    hasDescription: true,
-  },
-  dismissable: {
-    triggerTestId: 'dialog-dismissable-trigger',
-    triggerKey: 'catalog.sample.dialogDismissable',
-    hasDescription: false,
-  },
-};
-
 describe('Dialog', () => {
-  describe('catalog states', () => {
-    for (const state of dialogCatalog.states) {
-      test(`D1: ${state.id} starts closed with accessible trigger, opens accessibly`, async () => {
-        const meta = catalogStateMeta[state.id];
-        if (!meta) throw new Error(`Missing metadata for state "${state.id}"`);
+  test('default: starts closed with accessible trigger, opens accessibly', async () => {
+    const title = en('catalog.sample.dialogTitle');
+    const triggerLabel = en('catalog.sample.dialogOpen');
+    const { locator } = await renderWithProviders(
+      <PageFixture>
+        <DialogTrigger>
+          <Button data-testid="dialog-default-trigger">{triggerLabel}</Button>
+          <Dialog
+            title={title}
+            actions={({ close }) => (
+              <Button variant="secondary" data-testid="dialog-close" onPress={close}>
+                {en('catalog.sample.close')}
+              </Button>
+            )}
+          >
+            <p>{en('catalog.sample.dialogBody')}</p>
+          </Dialog>
+        </DialogTrigger>
+      </PageFixture>,
+    );
+    const trigger = ButtonObject.find(locator, {
+      testId: 'dialog-default-trigger',
+      name: triggerLabel,
+    });
+    const dialog = DialogObject.find(page, { title });
 
-        const { locator } = await renderWithProviders(<PageFixture>{state.render()}</PageFixture>);
-        const trigger = ButtonObject.find(locator, {
-          testId: meta.triggerTestId,
-          name: en(meta.triggerKey),
-        });
-        const dialog = DialogObject.find(page, {
-          title: en('catalog.sample.dialogTitle'),
-          ...(meta.hasDescription ? { description: en('catalog.sample.dialogDescription') } : {}),
-        });
+    await trigger.expectAccessible();
+    await dialog.expectClosed();
 
-        await trigger.expectAccessible();
-        await dialog.expectClosed();
+    await trigger.press();
+    await dialog.expectOpen();
+    await expectNoAxeViolations();
+    await screenshot();
+  });
 
-        await trigger.press();
-        await dialog.expectOpen();
-        await expectNoAxeViolations();
-        await screenshot();
-      });
-    }
+  test('description: starts closed with accessible trigger, opens accessibly', async () => {
+    const title = en('catalog.sample.dialogTitle');
+    const description = en('catalog.sample.dialogDescription');
+    const triggerLabel = en('catalog.sample.dialogWithDescription');
+    const { locator } = await renderWithProviders(
+      <PageFixture>
+        <DialogTrigger>
+          <Button data-testid="dialog-description-trigger">{triggerLabel}</Button>
+          <Dialog
+            title={title}
+            description={description}
+            actions={({ close }) => (
+              <Button variant="secondary" data-testid="dialog-close" onPress={close}>
+                {en('catalog.sample.close')}
+              </Button>
+            )}
+          >
+            <p>{en('catalog.sample.dialogBody')}</p>
+          </Dialog>
+        </DialogTrigger>
+      </PageFixture>,
+    );
+    const trigger = ButtonObject.find(locator, {
+      testId: 'dialog-description-trigger',
+      name: triggerLabel,
+    });
+    const dialog = DialogObject.find(page, { title, description });
+
+    await trigger.expectAccessible();
+    await dialog.expectClosed();
+
+    await trigger.press();
+    await dialog.expectOpen();
+    await expectNoAxeViolations();
+    await screenshot();
+  });
+
+  test('dismissable: starts closed with accessible trigger, opens accessibly', async () => {
+    const title = en('catalog.sample.dialogTitle');
+    const triggerLabel = en('catalog.sample.dialogDismissable');
+    const { locator } = await renderWithProviders(
+      <PageFixture>
+        <DialogTrigger>
+          <Button data-testid="dialog-dismissable-trigger">{triggerLabel}</Button>
+          <Dialog
+            title={title}
+            isDismissable
+            actions={({ close }) => (
+              <Button variant="secondary" data-testid="dialog-close" onPress={close}>
+                {en('catalog.sample.close')}
+              </Button>
+            )}
+          >
+            <p>{en('catalog.sample.dialogBody')}</p>
+          </Dialog>
+        </DialogTrigger>
+      </PageFixture>,
+    );
+    const trigger = ButtonObject.find(locator, {
+      testId: 'dialog-dismissable-trigger',
+      name: triggerLabel,
+    });
+    const dialog = DialogObject.find(page, { title });
+
+    await trigger.expectAccessible();
+    await dialog.expectClosed();
+
+    await trigger.press();
+    await dialog.expectOpen();
+    await expectNoAxeViolations();
+    await screenshot();
   });
 
   test('D2: opens by press and by Enter with title as h2 and optional description', async () => {

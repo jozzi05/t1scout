@@ -4,7 +4,6 @@ import { userEvent } from 'vitest/browser';
 import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
 import { ErrorState } from './ErrorState';
-import errorStateCatalog from './ErrorState.catalog';
 import { ErrorStateObject } from './ErrorState.po';
 
 const defaultTitle = en('errorState.title');
@@ -12,14 +11,6 @@ const customTitle = en('catalog.sample.errorStateCustomTitle');
 const body = en('catalog.sample.errorStateBody');
 
 describe('ErrorState', () => {
-  test('catalog entries have no axe violations', async () => {
-    for (const state of errorStateCatalog.states) {
-      const { container, unmount } = await renderWithProviders(state.render());
-      await expectNoAxeViolations(container);
-      await unmount();
-    }
-  });
-
   test('uses the default title and omits retry without onRetry', async () => {
     const { container, locator } = await renderWithProviders(<ErrorState>{body}</ErrorState>);
 

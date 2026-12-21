@@ -44,9 +44,7 @@ describe('Checkbox', () => {
     const label = en('catalog.sample.checkboxLabel');
     const { container, locator } = await renderWithProviders(
       <div>
-        <button type="button" data-testid="before-button">
-          {en('catalog.sample.close')}
-        </button>
+        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
         <Checkbox label={label} isDisabled onChange={onChange} />
       </div>,
     );
@@ -74,9 +72,7 @@ describe('Checkbox', () => {
     const label = en('catalog.sample.checkboxLabel');
     const { container, locator } = await renderWithProviders(
       <div>
-        <button type="button" data-testid="before-button">
-          {en('catalog.sample.close')}
-        </button>
+        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
         <Checkbox label={label} isDisabled defaultSelected onChange={onChange} />
       </div>,
     );
