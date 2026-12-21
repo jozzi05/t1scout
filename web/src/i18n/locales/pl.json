@@ -6,6 +6,13 @@
   "button": {
     "pending": "Proszę czekać"
   },
+  "skeleton": {
+    "loading": "Wczytywanie…"
+  },
+  "errorState": {
+    "title": "Nie udało się wczytać danych",
+    "retry": "Spróbuj ponownie"
+  },
   "dialog": {
     "cancel": "Anuluj"
   },
@@ -122,7 +129,38 @@
       "toastWarningDescription": "Odczyty mogą docierać później niż zwykle.",
       "toastCriticalTrigger": "Pokaż powiadomienie krytyczne",
       "toastCriticalTitle": "Import nie powiódł się",
-      "toastCriticalDescription": "Nie udało się zapisać przesłanego pliku."
+      "toastCriticalDescription": "Nie udało się zapisać przesłanego pliku.",
+      "emptyStateTitle": "Brak odczytów",
+      "emptyStateBody": "Nowe odczyty pojawią się tutaj po pierwszym przesłaniu.",
+      "emptyStateAction": "Importuj odczyty",
+      "emptyStateLongTitle": "Brak zapisów nocnego podawania insuliny bazowej i bolusów w tej sesji pompy",
+      "emptyStateLongBody": "Gdy pompa prześle zabiegi, nocne zmiany bazy, bolusy i wpisy węglowodanów pojawią się tutaj wraz z godziną zapisu.",
+      "errorStateCustomTitle": "Nie wczytano odczytów",
+      "errorStateBody": "Ostatnie żądanie nie powiodło się. Sprawdź połączenie i spróbuj ponownie.",
+      "tableTitle": "Ostatnie odczyty",
+      "tableTime": "Czas",
+      "tableGlucose": "Glukoza",
+      "tableTrend": "Trend",
+      "tableNote": "Notatka",
+      "tableDevice": "Urządzenie",
+      "tableSensor": "Wiek sensora",
+      "tableBattery": "Bateria",
+      "tableCarbs": "Węglowodany",
+      "tableInsulin": "Insulina",
+      "tableEmpty": "Brak odczytów w tym okresie",
+      "tableNoteWalk": "Po spacerze",
+      "tableNoteMeal": "Po posiłku",
+      "tableNoteNone": "—",
+      "tableNoteLong": "Dłuższa notatka o posiłku i aktywności, która powinna zawijać się w komórce tabeli bez ucinania tekstu.",
+      "tableDevicePump": "Pompa A",
+      "tableDeviceSensor": "Sensor B",
+      "tableSensorDays_one": "{{count}} dzień",
+      "tableSensorDays_few": "{{count}} dni",
+      "tableSensorDays_many": "{{count}} dni",
+      "tableSensorDays_other": "{{count}} dnia",
+      "tableBatteryValue": "{{value}}%",
+      "tableCarbsValue": "{{value}} g",
+      "tableInsulinValue": "{{value}} j."
     }
   },
   "pill": {

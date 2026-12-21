@@ -6,6 +6,13 @@
   "button": {
     "pending": "Please wait"
   },
+  "skeleton": {
+    "loading": "Loading…"
+  },
+  "errorState": {
+    "title": "Couldn't load this data",
+    "retry": "Try again"
+  },
   "dialog": {
     "cancel": "Cancel"
   },
@@ -116,7 +123,36 @@
       "toastWarningDescription": "Readings may arrive later than usual.",
       "toastCriticalTrigger": "Show critical notification",
       "toastCriticalTitle": "Import failed",
-      "toastCriticalDescription": "Could not save the uploaded file."
+      "toastCriticalDescription": "Could not save the uploaded file.",
+      "emptyStateTitle": "No readings yet",
+      "emptyStateBody": "New readings appear here after the first upload.",
+      "emptyStateAction": "Import readings",
+      "emptyStateLongTitle": "No overnight basal and bolus insulin delivery records for this pump session",
+      "emptyStateLongBody": "When the pump uploads treatments, overnight basal changes, boluses and carbohydrate entries will be listed here with the time they were recorded.",
+      "errorStateCustomTitle": "Readings did not load",
+      "errorStateBody": "The last request failed. Check the connection, then try again.",
+      "tableTitle": "Recent readings",
+      "tableTime": "Time",
+      "tableGlucose": "Glucose",
+      "tableTrend": "Trend",
+      "tableNote": "Note",
+      "tableDevice": "Device",
+      "tableSensor": "Sensor age",
+      "tableBattery": "Battery",
+      "tableCarbs": "Carbs",
+      "tableInsulin": "Insulin",
+      "tableEmpty": "No readings in this period",
+      "tableNoteWalk": "After a walk",
+      "tableNoteMeal": "After a meal",
+      "tableNoteNone": "—",
+      "tableNoteLong": "Longer note about a meal and activity that should wrap inside the table cell without clipping the text.",
+      "tableDevicePump": "Pump A",
+      "tableDeviceSensor": "Sensor B",
+      "tableSensorDays_one": "{{count}} day",
+      "tableSensorDays_other": "{{count}} days",
+      "tableBatteryValue": "{{value}}%",
+      "tableCarbsValue": "{{value}} g",
+      "tableInsulinValue": "{{value}} U"
     }
   },
   "pill": {
