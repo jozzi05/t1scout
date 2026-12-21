@@ -61,6 +61,9 @@ A no-horizontal-scroll check
 
 UI tests render in English only and never hard-code user-visible text: expected text comes from the English
 translations by key (the test helper next to `renderWithProviders`), so updating a translation never breaks a test.
+The exception is **locale-plumbing tests** (e.g. verifying that `AppProviders` passes the active locale to React
+Aria so decimal separators format and switch at runtime), which build expected output with `Intl` and read labels
+from the active i18n instance.
 The translation files themselves are checked by unit tests (every `en` key exists in `pl` with the right plural
 forms, no empty values).
 
@@ -114,8 +117,10 @@ dependencies and tests. Check:
 4. **Accessibility and medical display** (see "Accessible from day one"): React Aria for interactive behaviour;
    keyboard use and visible focus;
    labels and accessible names; WCAG AA contrast in both themes; low and high never signalled by colour alone;
-   units always shown and converted by the shared formatter; stale data visibly marked; locale-aware dates and
-   numbers.
+   units always shown and converted by the shared formatter; numeric entry never silently changes a typed value
+   (no clamping, rounding or grouping on commit); error messages say how to fix the input (WCAG 3.3.3: expected
+   format, range or step with unit), and server-side validation messages reach the field; stale data visibly marked;
+   locale-aware dates and numbers.
 5. **i18n:** every user-visible string (including `aria-label`, `title`, `alt`, placeholders, errors) exists in `en`
    and real Polish `pl`, with proper plural forms.
 6. **Tests:** behaviour only (see above): component states, page states (loading, empty, error) against the mocked

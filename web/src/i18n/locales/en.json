@@ -9,6 +9,31 @@
   "dialog": {
     "cancel": "Cancel"
   },
+  "field": {
+    "requiredMark": "(required)",
+    "valueWithUnit": "{{value}} {{unit}}",
+    "error": {
+      "required": "This field is required.",
+      "typeMismatchEmail": "Enter an email address, like name@example.com.",
+      "typeMismatchUrl": "Enter a web address starting with https://.",
+      "tooShort_one": "Enter at least {{count}} character.",
+      "tooShort_other": "Enter at least {{count}} characters.",
+      "tooLong_one": "Enter at most {{count}} character.",
+      "tooLong_other": "Enter at most {{count}} characters.",
+      "patternMismatch": "Match the requested format.",
+      "rangeUnderflow": "Must be at least {{min}}.",
+      "rangeOverflow": "Must be at most {{max}}.",
+      "stepMismatch": "Use steps of {{step}}.",
+      "badInput": "Enter a valid number.",
+      "invalid": "Enter a valid value."
+    }
+  },
+  "unit": {
+    "mgdl": "mg/dL",
+    "mmol": "mmol/L",
+    "insulin": "U",
+    "carbs": "g"
+  },
   "catalog": {
     "title": "Component catalog",
     "empty": "No components in the catalog yet.",
@@ -30,6 +55,17 @@
       "confirmDangerTitle": "Delete reading?",
       "confirmDangerMessage": "This reading will be removed permanently.",
       "confirmDangerLabel": "Delete reading",
+      "textFieldLabel": "Display name",
+      "textFieldDescription": "Shown on your dashboard.",
+      "textFieldRequiredLabel": "Email address",
+      "textFieldPasswordLabel": "API secret",
+      "textFieldError": "Enter a different value.",
+      "textFieldValue": "Alex",
+      "numberFieldMgdlLabel": "Target low",
+      "numberFieldMmolLabel": "Target high",
+      "numberFieldInsulinLabel": "Bolus dose",
+      "numberFieldCarbsLabel": "Carbohydrates",
+      "numberFieldDescription": "Used for range alerts.",
       "cardHeading": "Latest reading",
       "cardBody": "Glucose is in range.",
       "cardHistoryHeading": "Reading history",
