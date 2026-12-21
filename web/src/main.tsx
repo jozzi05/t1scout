@@ -2,9 +2,9 @@ import './styles.css';
 
 import { lazy, StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
-import { I18nextProvider } from 'react-i18next';
 
 import { App } from './App';
+import { AppProviders } from './app/AppProviders';
 import { createI18n, syncDocumentLanguage } from './i18n';
 
 const CatalogPage = import.meta.env.DEV ? lazy(() => import('./catalog/CatalogPage')) : null;
@@ -19,7 +19,7 @@ syncDocumentLanguage(i18n);
 
 createRoot(root).render(
   <StrictMode>
-    <I18nextProvider i18n={i18n}>
+    <AppProviders i18n={i18n}>
       {CatalogPage && isCatalogPath ? (
         <Suspense fallback={null}>
           <CatalogPage />
@@ -27,6 +27,6 @@ createRoot(root).render(
       ) : (
         <App />
       )}
-    </I18nextProvider>
+    </AppProviders>
   </StrictMode>,
 );
