@@ -60,6 +60,8 @@
       "confirmDangerMessage": "Ten odczyt zostanie trwale usunięty.",
       "confirmDangerLabel": "Usuń odczyt",
       "textFieldLabel": "Nazwa wyświetlana",
+      "formLabel": "Szczegóły profilu",
+      "formPendingLabel": "Szczegóły profilu (zapisywanie)",
       "textFieldDescription": "Wyświetlana na pulpicie.",
       "textFieldRequiredLabel": "Adres e-mail",
       "textFieldPasswordLabel": "Sekret API",

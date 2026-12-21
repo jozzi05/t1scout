@@ -33,7 +33,7 @@ const spinnerClasses =
 /**
  * Interactive action button built on React Aria `Button` and themed with semantic tokens only.
  * Pending state uses React Aria's `isPending` behaviour and an indeterminate `ProgressBar`.
- * `isPending` does not block form submission: the form must ignore submits while a save is pending
+ * `isPending` does not block form submission: wrap the form in `Form` to drop submits while saving
  * (a single-field form still submits on Enter).
  */
 export function Button({
