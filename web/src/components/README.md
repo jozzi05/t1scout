@@ -5,13 +5,19 @@ you need is missing, build it here first, in its own issue and PR ([docs/process
 
 ## Components
 
-| Component | What it is for                                                                 | Built on                           |
-| --------- | ------------------------------------------------------------------------------ | ---------------------------------- |
-| `Button`  | Primary, secondary, quiet and danger actions, with pending and disabled states | React Aria `Button`, `ProgressBar` |
+| Component      | What it is for                                                                 | Built on                            |
+| -------------- | ------------------------------------------------------------------------------ | ----------------------------------- |
+| `Button`       | Primary, secondary, quiet and danger actions, with pending and disabled states | React Aria `Button`, `ProgressBar`  |
+| `GlucoseValue` | Glucose reading with unit, distinct range shape, range word and stale state    | `web/src/glucose/`, semantic HTML   |
+| `TrendArrow`   | Nightscout trend arrow with normalised direction and accessible name           | `web/src/glucose/`, semantic HTML   |
+| `TimeAgo`      | Locale-aware relative timestamp that ticks every minute unless `now` is fixed  | `Intl.RelativeTimeFormat`, `<time>` |
 
 Usage notes:
 
 - `Button`: one `primary` per view; `danger` labels name the action (e.g. "Delete reading", never colour alone); icon-only buttons need `aria-label`; pass a specific `data-testid` when a screen has several buttons. `isPending` does not block form submission: the form must ignore submits while a save is pending (a single-field form still submits on Enter).
+- `GlucoseValue`: `unit` is required and never defaulted; `thresholds` are passed from settings in mg/dL (defaults to Nightscout `55/80/180/260`); the caller decides `isStale`; live regions (`aria-live`) belong to the page, not the component. `web/src/glucose/` is the only place that converts, rounds or classifies glucose.
+- `TrendArrow`: normalises Nightscout aliases and maps unknown values to `NONE` ("No trend"); callers pass no direction for sensor errors. Live regions belong to the page.
+- `TimeAgo`: pass `now` in tests/snapshots to disable ticking; invalid dates render the "no reading" placeholder without throwing. Live regions belong to the page.
 
 Each component lives in `src/components/<Name>/`:
 
