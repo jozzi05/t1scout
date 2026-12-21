@@ -19,6 +19,7 @@ you need is missing, build it here first, in its own issue and PR ([docs/process
 | `NumberField`   | Numeric entry without steppers or wheel changes; preserves typed values on commit and normalises decimal separator | React Aria `NumberField`, `Label`, `Group`, `Input`, `Text`, `FieldError` |
 | `Pill`          | Labelled status or value, with a tone that is never colour alone                                                   | none (plain HTML)                                                         |
 | `Skeleton`      | Placeholder for one loading region; the root is a status live region                                               | none (plain HTML)                                                         |
+| `Table`         | Sortable data table that scrolls inside itself on phones                                                           | React Aria `Table`, `Column`, `Row`, `Cell`                               |
 | `TextField`     | Text, email, password and URL entry with visible label, optional description and translated native validation      | React Aria `TextField`, `Label`, `Input`, `Text`, `FieldError`            |
 | `TimeAgo`       | Locale-aware relative timestamp that ticks every minute unless `now` is fixed                                      | `Intl.RelativeTimeFormat`, `<time>`                                       |
 | `TrendArrow`    | Nightscout trend arrow with normalised direction and accessible name                                               | `web/src/glucose/`, semantic HTML                                         |
@@ -43,6 +44,7 @@ Usage notes:
 - `Skeleton`: placeholder for one loading region. Only `Skeleton` is a live region among these states; it announces loading once, not per bar. Error replacing loading is announced at page level later.
 - `EmptyState`: title is a paragraph, not a heading. Use it only when the load succeeded and there is nothing to show. EmptyState/ErrorState is the region's surface; don't wrap it in a Card; in Table it stands alone in the empty body.
 - `ErrorState`: replaces a region whose data failed to load. `Alert` sits next to content still shown. Never pass `Error.message`, server text or health values as title or body. While retrying keep ErrorState with `isRetrying={query.isFetching}` (focus stays on the pending button, presses ignored). When content arrives, the page moves focus to the region's heading.
+- `Table`: always name the table (`aria-label` or `aria-labelledby`). Put the identifying column first: it is the row header. The caller sorts `items` and formats every cell (glucose via the shared formatter with unit, never raw numbers). Pass an `EmptyState` as `emptyState`; if the empty message would need horizontal scrolling to read, show `EmptyState` instead of the Table. Never show a Table while loading (`Skeleton`) or after an error (`ErrorState`). No selection or row actions yet.
 
 Each component lives in `src/components/<Name>/`:
 
