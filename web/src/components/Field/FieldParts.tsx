@@ -41,7 +41,6 @@ export interface FieldDescriptionProps {
 
 export function FieldDescription({ description }: FieldDescriptionProps) {
   return (
-    // eslint-disable-next-line i18next/no-literal-string -- React Aria slot identifier, not user-visible text.
     <Text slot="description" data-testid="field-description" className={descriptionClasses}>
       {description}
     </Text>

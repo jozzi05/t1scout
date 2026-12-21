@@ -6,6 +6,9 @@
   "button": {
     "pending": "Please wait"
   },
+  "dialog": {
+    "cancel": "Cancel"
+  },
   "field": {
     "requiredMark": "(required)",
     "valueWithUnit": "{{value}} {{unit}}",
@@ -38,6 +41,20 @@
       "save": "Save",
       "delete": "Delete",
       "close": "Close",
+      "dialogOpen": "Open dialog",
+      "dialogWithDescription": "Open dialog with description",
+      "dialogDismissable": "Open dismissable dialog",
+      "dialogTitle": "Reading details",
+      "dialogDescription": "Review the details before continuing.",
+      "dialogBody": "This dialog uses theme tokens and traps keyboard focus while open.",
+      "confirmDefaultTrigger": "Confirm action",
+      "confirmDefaultTitle": "Apply change",
+      "confirmDefaultMessage": "Do you want to apply this change?",
+      "confirmDefaultLabel": "Apply change",
+      "confirmDangerTrigger": "Delete reading",
+      "confirmDangerTitle": "Delete reading?",
+      "confirmDangerMessage": "This reading will be removed permanently.",
+      "confirmDangerLabel": "Delete reading",
       "textFieldLabel": "Display name",
       "textFieldDescription": "Shown on your dashboard.",
       "textFieldRequiredLabel": "Email address",
