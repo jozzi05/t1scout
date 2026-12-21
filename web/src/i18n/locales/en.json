@@ -34,6 +34,7 @@
     "valueWithUnit": "{{value}} {{unit}}",
     "error": {
       "required": "This field is required.",
+      "requiredCheckbox": "Select this option to continue.",
       "typeMismatchEmail": "Enter an email address, like name@example.com.",
       "typeMismatchUrl": "Enter a web address starting with https://.",
       "tooShort_one": "Enter at least {{count}} character.",
@@ -152,7 +153,15 @@
       "tableSensorDays_other": "{{count}} days",
       "tableBatteryValue": "{{value}}%",
       "tableCarbsValue": "{{value}} g",
-      "tableInsulinValue": "{{value}} U"
+      "tableInsulinValue": "{{value}} U",
+      "checkboxLabel": "Include treatments",
+      "checkboxDescription": "Show insulin and carb entries alongside glucose readings.",
+      "checkboxRequiredLabel": "Remember this device",
+      "checkboxLongLabel": "Include overnight basal delivery changes, bolus entries, and carbohydrate notes from uploaded pump sessions",
+      "checkboxServerError": "Could not confirm this option on the server.",
+      "switchLabel": "Enable alarms",
+      "switchDescription": "Play a sound when glucose goes outside your target range.",
+      "switchLongLabel": "Play alarm sounds on this device whenever a new glucose reading falls outside your configured target range"
     }
   },
   "pill": {
