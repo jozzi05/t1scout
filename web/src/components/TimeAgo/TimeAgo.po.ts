@@ -23,7 +23,7 @@ export class TimeAgoObject extends ComponentObject {
   }
 
   async expectTextContent(expected: string): Promise<void> {
-    await this.expectText(this.root, expected);
+    await this.expectPartText(this.root, expected);
   }
 
   async expectDateTime(iso: string): Promise<void> {

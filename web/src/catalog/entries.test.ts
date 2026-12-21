@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 
-import { collectEntries } from './entries';
+import { collectEntries, entries } from './entries';
 import { toKebabCase, type CatalogEntry } from './entry';
 
 function stubEntry(name: string, stateIds: string[] = ['default']): CatalogEntry {
@@ -65,4 +65,17 @@ describe('collectEntries', () => {
       expect(() => collectEntries({ [path]: stubEntry('Button', [invalidId]) })).toThrow(path);
     },
   );
+});
+
+describe('discovered catalog entries', () => {
+  test('includes Badge, Button, Card and Pill with kebab-case state ids', () => {
+    expect(entries.map((entry) => entry.name)).toEqual(
+      expect.arrayContaining(['Badge', 'Button', 'Card', 'Pill']),
+    );
+    for (const entry of entries) {
+      for (const state of entry.states) {
+        expect(state.id).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+      }
+    }
+  });
 });

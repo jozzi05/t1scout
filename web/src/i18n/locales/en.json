@@ -12,7 +12,28 @@
     "sample": {
       "save": "Save",
       "delete": "Delete",
-      "close": "Close"
+      "close": "Close",
+      "cardHeading": "Latest reading",
+      "cardBody": "Glucose is in range.",
+      "cardHistoryHeading": "Reading history",
+      "cardHistoryBody": "No earlier readings.",
+      "badgeLabel_one": "{{count}} unread notification",
+      "badgeLabel_other": "{{count}} unread notifications",
+      "badgeHighlight": "New",
+      "pillLabel": "IOB",
+      "pillValue": "1.2 U",
+      "pillSensorLabel": "Sensor",
+      "pillSensorValue": "3 d",
+      "pillPumpLabel": "Pump battery",
+      "pillPumpValue": "low",
+      "pillLongLabel": "Overnight basal insulin remaining on this pump reservoir"
+    }
+  },
+  "pill": {
+    "tone": {
+      "success": "Success:",
+      "warning": "Warning:",
+      "danger": "Problem:"
     }
   },
   "glucose": {

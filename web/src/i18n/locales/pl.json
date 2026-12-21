@@ -12,7 +12,30 @@
     "sample": {
       "save": "Zapisz",
       "delete": "Usuń",
-      "close": "Zamknij"
+      "close": "Zamknij",
+      "cardHeading": "Ostatni odczyt",
+      "cardBody": "Glukoza jest w zakresie.",
+      "cardHistoryHeading": "Historia odczytów",
+      "cardHistoryBody": "Brak wcześniejszych odczytów.",
+      "badgeLabel_one": "{{count}} nieprzeczytane powiadomienie",
+      "badgeLabel_few": "{{count}} nieprzeczytane powiadomienia",
+      "badgeLabel_many": "{{count}} nieprzeczytanych powiadomień",
+      "badgeLabel_other": "{{count}} nieprzeczytanego powiadomienia",
+      "badgeHighlight": "Nowe",
+      "pillLabel": "IOB",
+      "pillValue": "1,2 U",
+      "pillSensorLabel": "Sensor",
+      "pillSensorValue": "3 d",
+      "pillPumpLabel": "Bateria pompy",
+      "pillPumpValue": "niska",
+      "pillLongLabel": "Pozostała nocna insulina bazowa w zbiorniku tej pompy"
+    }
+  },
+  "pill": {
+    "tone": {
+      "success": "Sukces:",
+      "warning": "Ostrzeżenie:",
+      "danger": "Błąd:"
     }
   },
   "glucose": {
