@@ -162,6 +162,7 @@
       "tableCarbs": "Carbs",
       "tableInsulin": "Insulin",
       "tableEmpty": "No readings in this period",
+      "tableEmptyBody": "Choose a longer period or check that your uploader is sending readings.",
       "tableNoteWalk": "After a walk",
       "tableNoteMeal": "After a meal",
       "tableNoteNone": "—",
