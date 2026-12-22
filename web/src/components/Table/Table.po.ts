@@ -2,6 +2,7 @@ import { expect } from 'vitest';
 import { page, userEvent, type Locator } from 'vitest/browser';
 
 import { ComponentObject, type Container } from '../../test/component-object';
+import { EmptyStateObject } from '../EmptyState/EmptyState.po';
 
 export interface TableFindOptions {
   testId?: string;
@@ -121,11 +122,16 @@ export class TableObject extends ComponentObject {
     await this.expectPart(this.cell(rowId, columnId), role);
   }
 
-  async expectEmpty(text: string): Promise<void> {
-    const empty = this.part('table-empty');
-    await this.expectPartText(empty, text);
-    const cell = empty.element().parentElement;
-    expect(cell?.getAttribute('role')).toBe('rowheader');
+  emptyState(): EmptyStateObject {
+    return EmptyStateObject.find(this.root);
+  }
+
+  async expectEmptyRow(): Promise<void> {
+    const cell = (await this.part('table-empty').findElement()).parentElement;
+    if (cell === null) {
+      throw new Error('table-empty should be rendered inside a table cell');
+    }
+    await expect.element(cell).toHaveRole('rowheader');
   }
 
   async expectHeaderFocused(id: string): Promise<void> {

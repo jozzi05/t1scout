@@ -6,6 +6,7 @@
 !Cargo.toml
 !Cargo.lock
 !crates/
+!migrations/
 !web/
 
 # Re-exclude VCS metadata, build outputs, dependencies, test artifacts, secrets,

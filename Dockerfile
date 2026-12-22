@@ -43,6 +43,7 @@ RUN apt-get update && \
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
+COPY migrations/ migrations/
 COPY --from=web /src/web/dist web/dist
 
 RUN --mount=type=cache,id=t1scout-cargo-registry,target=/usr/local/cargo/registry \

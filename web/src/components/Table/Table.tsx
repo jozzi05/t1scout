@@ -34,12 +34,15 @@ export type TableProps<T extends { id: string | number }> = TableNameProps & {
   items: readonly T[];
   sortDescriptor?: SortDescriptor;
   onSortChange?: (descriptor: SortDescriptor) => void;
-  /** Rendered in a single full-width cell when `items` is empty. */
+  /** Pass an `EmptyState`; rendered in a single full-width row-header cell, pinned to the visible width when the table scrolls. An empty Table needs a definite width from its parent (block, or a stretching flex/grid item; in a flex row give it `flex-1 min-w-0`). */
   emptyState: ReactNode;
   'data-testid'?: string;
 };
 
 const wrapperClasses = 'w-full overflow-x-auto scroll-p-2 p-2';
+
+/** Size containment only while empty: the pinned empty body needs it, a Table with rows must keep its intrinsic width. */
+const emptyWrapperClasses = '@container w-full overflow-x-auto scroll-p-2 p-2';
 
 const tableClasses =
   'min-w-full border-separate border-spacing-0 bg-surface-raised text-on-surface data-focus-visible:outline-2 data-focus-visible:-outline-offset-2 data-focus-visible:outline-focus-ring';
@@ -62,7 +65,7 @@ const cellClasses =
 const cellEndClasses =
   'border-b border-border px-2 py-2 text-end align-middle text-base tabular-nums whitespace-normal break-normal data-focus-visible:outline-2 data-focus-visible:-outline-offset-2 data-focus-visible:outline-focus-ring';
 
-const emptyClasses = 'px-2 py-3 text-start text-base text-muted';
+const emptyClasses = 'sticky start-0 w-scrollport';
 
 const sortMarkClasses = 'size-4 shrink-0 fill-current';
 
@@ -127,7 +130,7 @@ export function Table<T extends { id: string | number }>({
   const rowHeaderId = columns[0]?.id;
 
   return (
-    <div className={wrapperClasses}>
+    <div className={items.length === 0 ? emptyWrapperClasses : wrapperClasses}>
       <AriaTable
         {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
         {...(ariaLabelledBy !== undefined ? { 'aria-labelledby': ariaLabelledBy } : {})}
