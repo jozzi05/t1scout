@@ -120,7 +120,7 @@ const specStructure = [
 ];
 
 export default defineConfig([
-  globalIgnores(['dist', 'coverage', 'test-results', 'src/api/schema.d.ts']),
+  globalIgnores(['dist', 'spike/dist', 'coverage', 'test-results', 'src/api/schema.d.ts']),
   // ESLint 10 only warns by default; an unused fixture directive must fail lint.
   { linterOptions: { reportUnusedDisableDirectives: 'error' } },
   {
@@ -278,6 +278,12 @@ export default defineConfig([
     files: ['*.js', 'e2e/**/*.js'],
     extends: [js.configs.recommended],
     languageOptions: { globals: globals.node },
+  },
+  {
+    // The #302 chart spike's Playwright script: Node, plus browser globals in page.evaluate callbacks.
+    files: ['spike/*.mjs'],
+    extends: [js.configs.recommended],
+    languageOptions: { globals: { ...globals.node, ...globals.browser } },
   },
   prettier,
 ]);

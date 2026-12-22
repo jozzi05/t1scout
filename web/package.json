@@ -5,7 +5,11 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "spike:interaction": "vite --config spike/vite.config.ts",
+    "spike:interaction:build": "tsc --noEmit -p spike && vite build --config spike/vite.config.ts",
+    "spike:interaction:preview": "vite preview --config spike/vite.config.ts",
+    "spike:interaction:measure": "node spike/measure.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",
@@ -27,6 +31,7 @@
     "@vitejs/plugin-react": "^6.3.1",
     "@vitest/browser-playwright": "^5.1.2",
     "axe-core": "^4.14.1",
+    "echarts": "^6.1.0",
     "eslint": "^10.17.0",
     "eslint-config-prettier": "^10.2.0",
     "eslint-plugin-better-tailwindcss": "^4.12.0",
@@ -38,9 +43,11 @@
     "openapi-typescript": "^7.13.0",
     "playwright": "^1.66.1",
     "prettier": "^3.10.3",
+    "recharts": "^3.11.3",
     "tailwindcss": "^4.3.5",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "typescript-eslint": "^8.76.0",
+    "uplot": "^1.6.32",
     "vite": "^8.4.4",
     "vitest": "^5.1.2",
     "vitest-browser-react": "^2.3.0"

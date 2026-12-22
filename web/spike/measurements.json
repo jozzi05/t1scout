@@ -1,0 +1,1828 @@
+{
+  "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  "sizes": {
+    "echarts": {
+      "files": ["assets/echarts-Dz1LOcms.js", "assets/types-cyHlXXfP.js"],
+      "raw": 561316,
+      "gzip": 186730
+    },
+    "uplot": {
+      "files": [
+        "assets/uplot-CPLmyY1H.js",
+        "assets/uplot-CnsZ1jie.css",
+        "assets/gestures-C8lbQUem.js",
+        "assets/types-cyHlXXfP.js"
+      ],
+      "raw": 57713,
+      "gzip": 25007
+    },
+    "recharts": {
+      "files": ["assets/recharts-CBk_TNH6.js", "assets/gestures-C8lbQUem.js"],
+      "raw": 438120,
+      "gzip": 122388
+    }
+  },
+  "runs": 5,
+  "data": {
+    "desktop/echarts": {
+      "pan": {
+        "median": {
+          "p50": 16.699999999999818,
+          "p95": 16.799999999999727,
+          "max": 16.800000000000182,
+          "dropped": 0,
+          "loafCount": 0,
+          "loafMs": 0,
+          "windowUpdatesPerSec": 51.30880946169231,
+          "spanAfterH": 24,
+          "panShiftH": 15.213056826782227,
+          "frames": 69
+        },
+        "allChanged": true,
+        "pageMoved": false,
+        "maxInputLagMs": 16.28943266666704,
+        "input": [
+          {
+            "events": 60,
+            "ms": 999.0758139999998,
+            "lagMs": 15.742480666666438
+          },
+          {
+            "events": 60,
+            "ms": 999.3567590000002,
+            "lagMs": 16.023425666666867
+          },
+          {
+            "events": 60,
+            "ms": 999.1703120000002,
+            "lagMs": 15.836978666666823
+          },
+          {
+            "events": 60,
+            "ms": 999.1529520000004,
+            "lagMs": 15.819618666666997
+          },
+          {
+            "events": 60,
+            "ms": 999.6227660000004,
+            "lagMs": 16.28943266666704
+          }
+        ],
+        "runs": [
+          {
+            "input": {
+              "events": 60,
+              "ms": 999.0758139999998,
+              "lagMs": 15.742480666666438
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 16.799999999999727,
+            "max": 16.799999999999955,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 51.30880946169231,
+            "changed": true,
+            "panShiftH": 15.213056826782227,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 999.3567590000002,
+              "lagMs": 16.023425666666867
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 51.30434782608697,
+            "changed": true,
+            "panShiftH": 15.213056826782227,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 999.1703120000002,
+              "lagMs": 15.836978666666823
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 16.800000000000182,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 51.30880946169231,
+            "changed": true,
+            "panShiftH": 15.213056826782227,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 999.1529520000004,
+              "lagMs": 15.819618666666997
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 16.799999999999727,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 51.30434782608697,
+            "changed": true,
+            "panShiftH": 15.213056826782227,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 999.6227660000004,
+              "lagMs": 16.28943266666704
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.799999999999727,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 51.30880946169231,
+            "changed": true,
+            "panShiftH": 15.213056826782227,
+            "pageMoved": false,
+            "spanAfterH": 24
+          }
+        ]
+      },
+      "zoom": {
+        "median": {
+          "p50": 16.699999999999818,
+          "p95": 16.799999999999272,
+          "max": 16.800000000000182,
+          "dropped": 0,
+          "loafCount": 0,
+          "loafMs": 0,
+          "windowUpdatesPerSec": 18.182644665666626,
+          "spanAfterH": 49.93187204711914,
+          "panShiftH": 0,
+          "frames": 132
+        },
+        "allChanged": true,
+        "pageMoved": false,
+        "maxInputLagMs": 52.47046599999885,
+        "input": [
+          {
+            "events": 40,
+            "ms": 2000.3882809999996,
+            "lagMs": 51.80645000000004,
+            "zoomedInH": 49.93187204711914
+          },
+          {
+            "events": 40,
+            "ms": 2000.1599540000025,
+            "lagMs": 52.25428400000237,
+            "zoomedInH": 49.93187204711914
+          },
+          {
+            "events": 40,
+            "ms": 2000.143710999997,
+            "lagMs": 52.47046599999885,
+            "zoomedInH": 49.93187204711914
+          },
+          {
+            "events": 40,
+            "ms": 2000.2680709999913,
+            "lagMs": 52.46450499999628,
+            "zoomedInH": 49.93187204711914
+          },
+          {
+            "events": 40,
+            "ms": 2000.2580789999993,
+            "lagMs": 52.29023600000073,
+            "zoomedInH": 49.93187204711914
+          }
+        ],
+        "runs": [
+          {
+            "input": {
+              "events": 40,
+              "ms": 2000.3882809999996,
+              "lagMs": 51.80645000000004,
+              "zoomedInH": 49.93187204711914
+            },
+            "frames": 132,
+            "p50": 16.699999999999818,
+            "p95": 16.800000000000182,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 18.182644665666626,
+            "changed": true,
+            "panShiftH": 0,
+            "pageMoved": false,
+            "spanAfterH": 49.93187204711914
+          },
+          {
+            "input": {
+              "events": 40,
+              "ms": 2000.1599540000025,
+              "lagMs": 52.25428400000237,
+              "zoomedInH": 49.93187204711914
+            },
+            "frames": 132,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000728,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 18.18264466566662,
+            "changed": true,
+            "panShiftH": 0,
+            "pageMoved": false,
+            "spanAfterH": 49.93187204711914
+          },
+          {
+            "input": {
+              "events": 40,
+              "ms": 2000.143710999997,
+              "lagMs": 52.47046599999885,
+              "zoomedInH": 49.93187204711914
+            },
+            "frames": 132,
+            "p50": 16.699999999999818,
+            "p95": 16.799999999999727,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 18.182644665666626,
+            "changed": true,
+            "panShiftH": 0,
+            "pageMoved": false,
+            "spanAfterH": 49.93187204711914
+          },
+          {
+            "input": {
+              "events": 40,
+              "ms": 2000.2680709999913,
+              "lagMs": 52.46450499999628,
+              "zoomedInH": 49.93187204711914
+            },
+            "frames": 132,
+            "p50": 16.699999999999818,
+            "p95": 16.799999999999272,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 18.182644665666622,
+            "changed": true,
+            "panShiftH": 0,
+            "pageMoved": false,
+            "spanAfterH": 49.93187204711914
+          },
+          {
+            "input": {
+              "events": 40,
+              "ms": 2000.2580789999993,
+              "lagMs": 52.29023600000073,
+              "zoomedInH": 49.93187204711914
+            },
+            "frames": 132,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 18.182644665666626,
+            "changed": true,
+            "panShiftH": 0,
+            "pageMoved": false,
+            "spanAfterH": 49.93187204711914
+          }
+        ]
+      },
+      "tooltip": {
+        "samples": 40,
+        "shown": 40,
+        "stillVisible": 0,
+        "median": 14.800000071525574,
+        "p95": 15.899999976158142,
+        "tapInteractions": 0,
+        "tapInpMedian": null,
+        "tapInpMax": null
+      }
+    },
+    "desktop/uplot": {
+      "pan": {
+        "median": {
+          "p50": 16.699999999999818,
+          "p95": 16.799999999999727,
+          "max": 16.800000000000182,
+          "dropped": 0,
+          "loafCount": 0,
+          "loafMs": 0,
+          "windowUpdatesPerSec": 51.30434782608697,
+          "spanAfterH": 24,
+          "panShiftH": 15.314882125311957,
+          "frames": 69
+        },
+        "allChanged": true,
+        "pageMoved": false,
+        "maxInputLagMs": 15.296852666676045,
+        "input": [
+          {
+            "events": 60,
+            "ms": 998.6026459999994,
+            "lagMs": 15.269312666665996
+          },
+          {
+            "events": 60,
+            "ms": 998.3731069999922,
+            "lagMs": 15.039773666658789
+          },
+          {
+            "events": 60,
+            "ms": 998.6301860000094,
+            "lagMs": 15.296852666676045
+          },
+          {
+            "events": 60,
+            "ms": 998.3037199999962,
+            "lagMs": 14.970386666662876
+          },
+          {
+            "events": 60,
+            "ms": 998.3834599999973,
+            "lagMs": 15.050126666663914
+          }
+        ],
+        "runs": [
+          {
+            "input": {
+              "events": 60,
+              "ms": 998.6026459999994,
+              "lagMs": 15.269312666665996
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 51.30880946169231,
+            "changed": true,
+            "panShiftH": 15.314882125311957,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 998.3731069999922,
+              "lagMs": 15.039773666658789
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 16.799999999999727,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 51.30880946169231,
+            "changed": true,
+            "panShiftH": 15.314882125311957,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 998.6301860000094,
+              "lagMs": 15.296852666676045
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 16.800000000000182,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 51.30434782608697,
+            "changed": true,
+            "panShiftH": 15.314882125311957,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 998.3037199999962,
+              "lagMs": 14.970386666662876
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.799999999999955,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 51.30434782608697,
+            "changed": true,
+            "panShiftH": 15.314882125311957,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 998.3834599999973,
+              "lagMs": 15.050126666663914
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 16.800000000000182,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 51.30434782608696,
+            "changed": true,
+            "panShiftH": 15.314882125311957,
+            "pageMoved": false,
+            "spanAfterH": 24
+          }
+        ]
+      },
+      "zoom": {
+        "median": {
+          "p50": 16.699999999999818,
+          "p95": 16.700000000000273,
+          "max": 16.800000000000182,
+          "dropped": 0,
+          "loafCount": 0,
+          "loafMs": 0,
+          "windowUpdatesPerSec": 18.46210652635466,
+          "spanAfterH": 49.93187204711914,
+          "panShiftH": 0,
+          "frames": 130
+        },
+        "allChanged": true,
+        "pageMoved": false,
+        "maxInputLagMs": 32.8198790000024,
+        "input": [
+          {
+            "events": 40,
+            "ms": 1964.2655699999887,
+            "lagMs": 32.684049999996205,
+            "zoomedInH": 49.93187204711914
+          },
+          {
+            "events": 40,
+            "ms": 1964.3276719999994,
+            "lagMs": 32.8198790000024,
+            "zoomedInH": 49.93187204711914
+          },
+          {
+            "events": 40,
+            "ms": 1964.329746000003,
+            "lagMs": 32.72415599999658,
+            "zoomedInH": 49.93187204711914
+          },
+          {
+            "events": 40,
+            "ms": 1964.5479599999962,
+            "lagMs": 32.80891900000279,
+            "zoomedInH": 49.93187204711914
+          },
+          {
+            "events": 40,
+            "ms": 1964.0217910000065,
+            "lagMs": 32.77863800000341,
+            "zoomedInH": 49.93187204711914
+          }
+        ],
+        "runs": [
+          {
+            "input": {
+              "events": 40,
+              "ms": 1964.2655699999887,
+              "lagMs": 32.684049999996205,
+              "zoomedInH": 49.93187204711914
+            },
+            "frames": 130,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 18.46210652635466,
+            "changed": true,
+            "panShiftH": 0,
+            "pageMoved": false,
+            "spanAfterH": 49.93187204711914
+          },
+          {
+            "input": {
+              "events": 40,
+              "ms": 1964.3276719999994,
+              "lagMs": 32.8198790000024,
+              "zoomedInH": 49.93187204711914
+            },
+            "frames": 130,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 18.462958689129934,
+            "changed": true,
+            "panShiftH": 0,
+            "pageMoved": false,
+            "spanAfterH": 49.93187204711914
+          },
+          {
+            "input": {
+              "events": 40,
+              "ms": 1964.329746000003,
+              "lagMs": 32.72415599999658,
+              "zoomedInH": 49.93187204711914
+            },
+            "frames": 130,
+            "p50": 16.699999999999818,
+            "p95": 16.799999999999727,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 18.462958689129934,
+            "changed": true,
+            "panShiftH": 0,
+            "pageMoved": false,
+            "spanAfterH": 49.93187204711914
+          },
+          {
+            "input": {
+              "events": 40,
+              "ms": 1964.5479599999962,
+              "lagMs": 32.80891900000279,
+              "zoomedInH": 49.93187204711914
+            },
+            "frames": 130,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 18.46210652635466,
+            "changed": true,
+            "panShiftH": 0,
+            "pageMoved": false,
+            "spanAfterH": 49.93187204711914
+          },
+          {
+            "input": {
+              "events": 40,
+              "ms": 1964.0217910000065,
+              "lagMs": 32.77863800000341,
+              "zoomedInH": 49.93187204711914
+            },
+            "frames": 130,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 18.462106526354656,
+            "changed": true,
+            "panShiftH": 0,
+            "pageMoved": false,
+            "spanAfterH": 49.93187204711914
+          }
+        ]
+      },
+      "tooltip": {
+        "samples": 40,
+        "shown": 40,
+        "stillVisible": 0,
+        "median": 14,
+        "p95": 14.5,
+        "tapInteractions": 0,
+        "tapInpMedian": null,
+        "tapInpMax": null
+      }
+    },
+    "desktop/recharts": {
+      "pan": {
+        "median": {
+          "p50": 16.699999999999818,
+          "p95": 16.799999999999727,
+          "max": 16.800000000000182,
+          "dropped": 0,
+          "loafCount": 0,
+          "loafMs": 0,
+          "windowUpdatesPerSec": 51.30434782608696,
+          "spanAfterH": 24,
+          "panShiftH": 15.195854541693793,
+          "frames": 69
+        },
+        "allChanged": true,
+        "pageMoved": false,
+        "maxInputLagMs": 12.695984666667414,
+        "input": [
+          {
+            "events": 60,
+            "ms": 996.0293180000008,
+            "lagMs": 12.695984666667414
+          },
+          {
+            "events": 60,
+            "ms": 995.6391479999875,
+            "lagMs": 12.3058146666541
+          },
+          {
+            "events": 60,
+            "ms": 995.8877899999788,
+            "lagMs": 12.554456666645478
+          },
+          {
+            "events": 60,
+            "ms": 995.8179970000056,
+            "lagMs": 12.48466366667219
+          },
+          {
+            "events": 60,
+            "ms": 995.8645239999751,
+            "lagMs": 12.531190666641692
+          }
+        ],
+        "runs": [
+          {
+            "input": {
+              "events": 60,
+              "ms": 996.0293180000008,
+              "lagMs": 12.695984666667414
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 16.799999999999727,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 51.30434782608696,
+            "changed": true,
+            "panShiftH": 15.195854541693793,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 995.6391479999875,
+              "lagMs": 12.3058146666541
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 16.800000000000182,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 51.30434782608696,
+            "changed": true,
+            "panShiftH": 15.195854541693793,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 995.8877899999788,
+              "lagMs": 12.554456666645478
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 51.30880946169233,
+            "changed": true,
+            "panShiftH": 15.195854541693793,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 995.8179970000056,
+              "lagMs": 12.48466366667219
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 16.799999999999727,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 51.30434782608697,
+            "changed": true,
+            "panShiftH": 15.195854541693793,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 995.8645239999751,
+              "lagMs": 12.531190666641692
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 51.30434782608695,
+            "changed": true,
+            "panShiftH": 15.195854541693793,
+            "pageMoved": false,
+            "spanAfterH": 24
+          }
+        ]
+      },
+      "zoom": {
+        "median": {
+          "p50": 16.699999999999818,
+          "p95": 16.799999999999727,
+          "max": 16.800000000000182,
+          "dropped": 0,
+          "loafCount": 0,
+          "loafMs": 0,
+          "windowUpdatesPerSec": 18.46210652635466,
+          "spanAfterH": 49.93187204711914,
+          "panShiftH": 0,
+          "frames": 130
+        },
+        "allChanged": true,
+        "pageMoved": false,
+        "maxInputLagMs": 32.58822700000019,
+        "input": [
+          {
+            "events": 40,
+            "ms": 1964.0378710000077,
+            "lagMs": 32.37043700000504,
+            "zoomedInH": 49.93187204711914
+          },
+          {
+            "events": 40,
+            "ms": 1963.8803220000118,
+            "lagMs": 32.58822700000019,
+            "zoomedInH": 49.93187204711914
+          },
+          {
+            "events": 40,
+            "ms": 1963.8057130000088,
+            "lagMs": 32.32555800001137,
+            "zoomedInH": 49.93187204711914
+          },
+          {
+            "events": 40,
+            "ms": 1964.1034870000149,
+            "lagMs": 32.42774300000747,
+            "zoomedInH": 49.93187204711914
+          },
+          {
+            "events": 40,
+            "ms": 1963.816714000015,
+            "lagMs": 32.483227999997325,
+            "zoomedInH": 49.93187204711914
+          }
+        ],
+        "runs": [
+          {
+            "input": {
+              "events": 40,
+              "ms": 1964.0378710000077,
+              "lagMs": 32.37043700000504,
+              "zoomedInH": 49.93187204711914
+            },
+            "frames": 130,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 18.46210652635466,
+            "changed": true,
+            "panShiftH": 0,
+            "pageMoved": false,
+            "spanAfterH": 49.93187204711914
+          },
+          {
+            "input": {
+              "events": 40,
+              "ms": 1963.8803220000118,
+              "lagMs": 32.58822700000019,
+              "zoomedInH": 49.93187204711914
+            },
+            "frames": 130,
+            "p50": 16.699999999999818,
+            "p95": 16.800000000000182,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 18.462958689129927,
+            "changed": true,
+            "panShiftH": 0,
+            "pageMoved": false,
+            "spanAfterH": 49.93187204711914
+          },
+          {
+            "input": {
+              "events": 40,
+              "ms": 1963.8057130000088,
+              "lagMs": 32.32555800001137,
+              "zoomedInH": 49.93187204711914
+            },
+            "frames": 130,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 18.46210652635466,
+            "changed": true,
+            "panShiftH": 0,
+            "pageMoved": false,
+            "spanAfterH": 49.93187204711914
+          },
+          {
+            "input": {
+              "events": 40,
+              "ms": 1964.1034870000149,
+              "lagMs": 32.42774300000747,
+              "zoomedInH": 49.93187204711914
+            },
+            "frames": 130,
+            "p50": 16.699999999999818,
+            "p95": 16.799999999999727,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 18.462106526354656,
+            "changed": true,
+            "panShiftH": 0,
+            "pageMoved": false,
+            "spanAfterH": 49.93187204711914
+          },
+          {
+            "input": {
+              "events": 40,
+              "ms": 1963.816714000015,
+              "lagMs": 32.483227999997325,
+              "zoomedInH": 49.93187204711914
+            },
+            "frames": 130,
+            "p50": 16.699999999999818,
+            "p95": 16.799999999999727,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 18.462106526354663,
+            "changed": true,
+            "panShiftH": 0,
+            "pageMoved": false,
+            "spanAfterH": 49.93187204711914
+          }
+        ]
+      },
+      "tooltip": {
+        "samples": 40,
+        "shown": 40,
+        "stillVisible": 0,
+        "median": 28.299999952316284,
+        "p95": 29.699999928474426,
+        "tapInteractions": 0,
+        "tapInpMedian": null,
+        "tapInpMax": null
+      }
+    },
+    "phone/echarts": {
+      "pan": {
+        "median": {
+          "p50": 33.19999999999982,
+          "p95": 50,
+          "max": 50.100000000000364,
+          "dropped": 29,
+          "loafCount": 0,
+          "loafMs": 0,
+          "windowUpdatesPerSec": 19.739439399921043,
+          "spanAfterH": 24,
+          "panShiftH": 17.60307634148492,
+          "frames": 48
+        },
+        "allChanged": true,
+        "pageMoved": false,
+        "maxInputLagMs": 97.28011266664055,
+        "input": [
+          {
+            "events": 60,
+            "ms": 1054.6119859999744,
+            "lagMs": 71.27865266664105
+          },
+          {
+            "events": 60,
+            "ms": 1067.4080579999718,
+            "lagMs": 84.07472466663842
+          },
+          {
+            "events": 60,
+            "ms": 1070.6200220000173,
+            "lagMs": 87.28668866668397
+          },
+          {
+            "events": 60,
+            "ms": 1061.1444579999952,
+            "lagMs": 77.81112466666184
+          },
+          {
+            "events": 60,
+            "ms": 1080.613445999974,
+            "lagMs": 97.28011266664055
+          }
+        ],
+        "runs": [
+          {
+            "input": {
+              "events": 60,
+              "ms": 1054.6119859999744,
+              "lagMs": 71.27865266664105
+            },
+            "frames": 53,
+            "p50": 16.700000000000273,
+            "p95": 50,
+            "max": 50,
+            "dropped": 23,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 19.739439399921043,
+            "changed": true,
+            "panShiftH": 17.613964395955403,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1067.4080579999718,
+              "lagMs": 84.07472466663842
+            },
+            "frames": 48,
+            "p50": 16.700000000000273,
+            "p95": 50,
+            "max": 66.59999999999991,
+            "dropped": 28,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 19.739439399921043,
+            "changed": true,
+            "panShiftH": 17.60307634148492,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1070.6200220000173,
+              "lagMs": 87.28668866668397
+            },
+            "frames": 47,
+            "p50": 33.29999999999973,
+            "p95": 50,
+            "max": 50.09999999999991,
+            "dropped": 30,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 20.26184538653367,
+            "changed": true,
+            "panShiftH": 17.59850941555447,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1061.1444579999952,
+              "lagMs": 77.81112466666184
+            },
+            "frames": 48,
+            "p50": 33.19999999999982,
+            "p95": 50,
+            "max": 66.5,
+            "dropped": 29,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 19.481025481181327,
+            "changed": true,
+            "panShiftH": 17.604969326985678,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1080.613445999974,
+              "lagMs": 97.28011266664055
+            },
+            "frames": 48,
+            "p50": 33.29999999999973,
+            "p95": 50,
+            "max": 50.100000000000364,
+            "dropped": 30,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 19.23076923076923,
+            "changed": true,
+            "panShiftH": 17.602198062201605,
+            "pageMoved": false,
+            "spanAfterH": 24
+          }
+        ]
+      },
+      "zoom": {
+        "median": {
+          "p50": 33.29999999999973,
+          "p95": 66.60000000000036,
+          "max": 66.69999999999982,
+          "dropped": 36,
+          "loafCount": 1,
+          "loafMs": 58.300000071525574,
+          "windowUpdatesPerSec": 17.027487229384572,
+          "spanAfterH": 31.003764054294162,
+          "panShiftH": -135.82861293518067,
+          "frames": 39
+        },
+        "allChanged": true,
+        "pageMoved": false,
+        "maxInputLagMs": 87.49925766665058,
+        "input": [
+          {
+            "events": 60,
+            "ms": 1031.109078999987,
+            "lagMs": 47.775745666653734
+          },
+          {
+            "events": 60,
+            "ms": 1054.4867640000011,
+            "lagMs": 71.15343066666776
+          },
+          {
+            "events": 60,
+            "ms": 1063.7158340000024,
+            "lagMs": 80.38250066666899
+          },
+          {
+            "events": 60,
+            "ms": 1046.2295269999886,
+            "lagMs": 62.89619366665522
+          },
+          {
+            "events": 60,
+            "ms": 1070.832590999984,
+            "lagMs": 87.49925766665058
+          }
+        ],
+        "runs": [
+          {
+            "input": {
+              "events": 60,
+              "ms": 1031.109078999987,
+              "lagMs": 47.775745666653734
+            },
+            "frames": 38,
+            "p50": 33.29999999999973,
+            "p95": 66.69999999999982,
+            "max": 66.69999999999982,
+            "dropped": 36,
+            "loafCount": 1,
+            "loafMs": 58.300000071525574,
+            "windowUpdatesPerSec": 17.027487229384572,
+            "changed": true,
+            "panShiftH": -135.82861293518067,
+            "pageMoved": false,
+            "spanAfterH": 31.003764054294162
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1054.4867640000011,
+              "lagMs": 71.15343066666776
+            },
+            "frames": 39,
+            "p50": 33.29999999999973,
+            "p95": 66.60000000000036,
+            "max": 66.69999999999982,
+            "dropped": 37,
+            "loafCount": 2,
+            "loafMs": 108.19999992847443,
+            "windowUpdatesPerSec": 17.3693352281699,
+            "changed": true,
+            "panShiftH": -135.8578999935574,
+            "pageMoved": false,
+            "spanAfterH": 31.003764054294162
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1063.7158340000024,
+              "lagMs": 80.38250066666899
+            },
+            "frames": 40,
+            "p50": 33.30000000000018,
+            "p95": 50.09999999999991,
+            "max": 50.09999999999991,
+            "dropped": 36,
+            "loafCount": 1,
+            "loafMs": 53.60000002384186,
+            "windowUpdatesPerSec": 17.3693352281699,
+            "changed": true,
+            "panShiftH": -132.96172188768176,
+            "pageMoved": false,
+            "spanAfterH": 37.514554505750866
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1046.2295269999886,
+              "lagMs": 62.89619366665522
+            },
+            "frames": 39,
+            "p50": 33.29999999999973,
+            "p95": 66.70000000000027,
+            "max": 66.70000000000027,
+            "dropped": 36,
+            "loafCount": 1,
+            "loafMs": 53.799999952316284,
+            "windowUpdatesPerSec": 16.00128010240819,
+            "changed": true,
+            "panShiftH": -134.47876825080024,
+            "pageMoved": false,
+            "spanAfterH": 34.10414045973036
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1070.832590999984,
+              "lagMs": 87.49925766665058
+            },
+            "frames": 41,
+            "p50": 33.29999999999973,
+            "p95": 66.59999999999991,
+            "max": 66.70000000000027,
+            "dropped": 36,
+            "loafCount": 3,
+            "loafMs": 161.80000007152557,
+            "windowUpdatesPerSec": 16.36406140419232,
+            "changed": true,
+            "panShiftH": -137.04945056715223,
+            "pageMoved": false,
+            "spanAfterH": 28.18524004937066
+          }
+        ]
+      },
+      "tooltip": {
+        "samples": 20,
+        "shown": 20,
+        "stillVisible": 20,
+        "median": 43.39999997615814,
+        "p95": 55.5,
+        "tapInteractions": 20,
+        "tapInpMedian": 56,
+        "tapInpMax": 72
+      }
+    },
+    "phone/uplot": {
+      "pan": {
+        "median": {
+          "p50": 16.699999999999818,
+          "p95": 16.700000000000273,
+          "max": 16.799999999999955,
+          "dropped": 0,
+          "loafCount": 0,
+          "loafMs": 0,
+          "windowUpdatesPerSec": 49.71712669295388,
+          "spanAfterH": 24,
+          "panShiftH": 17.833452869533964,
+          "frames": 70
+        },
+        "allChanged": true,
+        "pageMoved": false,
+        "maxInputLagMs": 22.7246506666512,
+        "input": [
+          {
+            "events": 60,
+            "ms": 1006.0579839999846,
+            "lagMs": 22.7246506666512
+          },
+          {
+            "events": 60,
+            "ms": 1005.6085880000028,
+            "lagMs": 22.27525466666941
+          },
+          {
+            "events": 60,
+            "ms": 1005.0299449999875,
+            "lagMs": 21.69661166665412
+          },
+          {
+            "events": 60,
+            "ms": 1004.84431700001,
+            "lagMs": 21.51098366667668
+          },
+          {
+            "events": 60,
+            "ms": 1004.1629189999658,
+            "lagMs": 20.829585666632397
+          }
+        ],
+        "runs": [
+          {
+            "input": {
+              "events": 60,
+              "ms": 1006.0579839999846,
+              "lagMs": 22.7246506666512
+            },
+            "frames": 70,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.800000000000182,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 49.71712669295388,
+            "changed": true,
+            "panShiftH": 17.833452869533964,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1005.6085880000028,
+              "lagMs": 22.27525466666941
+            },
+            "frames": 70,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.700000000000273,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 49.71712669295388,
+            "changed": true,
+            "panShiftH": 17.833452869533964,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1005.0299449999875,
+              "lagMs": 21.69661166665412
+            },
+            "frames": 70,
+            "p50": 16.699999999999818,
+            "p95": 16.799999999999727,
+            "max": 16.799999999999955,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 49.71712669295388,
+            "changed": true,
+            "panShiftH": 17.833452869533964,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1004.84431700001,
+              "lagMs": 21.51098366667668
+            },
+            "frames": 70,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 16.700000000000273,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 49.71712669295388,
+            "changed": true,
+            "panShiftH": 17.833452869533964,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1004.1629189999658,
+              "lagMs": 20.829585666632397
+            },
+            "frames": 71,
+            "p50": 16.699999999999818,
+            "p95": 16.799999999999727,
+            "max": 16.799999999999955,
+            "dropped": 0,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 49.01546522437252,
+            "changed": true,
+            "panShiftH": 17.833452869533964,
+            "pageMoved": false,
+            "spanAfterH": 24
+          }
+        ]
+      },
+      "zoom": {
+        "median": {
+          "p50": 16.699999999999818,
+          "p95": 16.800000000000182,
+          "max": 33.40000000000009,
+          "dropped": 2,
+          "loafCount": 0,
+          "loafMs": 0,
+          "windowUpdatesPerSec": 37.81029097484794,
+          "spanAfterH": 44.78888888888889,
+          "panShiftH": -133.6494068802219,
+          "frames": 71
+        },
+        "allChanged": true,
+        "pageMoved": false,
+        "maxInputLagMs": 31.776548666627264,
+        "input": [
+          {
+            "events": 60,
+            "ms": 1015.1098819999606,
+            "lagMs": 31.776548666627264
+          },
+          {
+            "events": 60,
+            "ms": 1013.4341999999597,
+            "lagMs": 30.100866666626303
+          },
+          {
+            "events": 60,
+            "ms": 1014.3959390000091,
+            "lagMs": 31.062605666675722
+          },
+          {
+            "events": 60,
+            "ms": 1013.8990299999714,
+            "lagMs": 30.56569666663802
+          },
+          {
+            "events": 60,
+            "ms": 1013.1285079999943,
+            "lagMs": 29.795174666660955
+          }
+        ],
+        "runs": [
+          {
+            "input": {
+              "events": 60,
+              "ms": 1015.1098819999606,
+              "lagMs": 31.776548666627264
+            },
+            "frames": 70,
+            "p50": 16.699999999999818,
+            "p95": 16.800000000000182,
+            "max": 33.40000000000009,
+            "dropped": 3,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 40.27617951668585,
+            "changed": true,
+            "panShiftH": -133.6494068802219,
+            "pageMoved": false,
+            "spanAfterH": 44.78888888888889
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1013.4341999999597,
+              "lagMs": 30.100866666626303
+            },
+            "frames": 72,
+            "p50": 16.699999999999818,
+            "p95": 16.800000000000182,
+            "max": 33.40000000000009,
+            "dropped": 1,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 36.169338265515826,
+            "changed": true,
+            "panShiftH": -133.6494068802219,
+            "pageMoved": false,
+            "spanAfterH": 44.78888888888889
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1014.3959390000091,
+              "lagMs": 31.062605666675722
+            },
+            "frames": 69,
+            "p50": 16.699999999999818,
+            "p95": 33.20000000000027,
+            "max": 33.40000000000009,
+            "dropped": 4,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 36.988328127568636,
+            "changed": true,
+            "panShiftH": -133.6494068802219,
+            "pageMoved": false,
+            "spanAfterH": 44.78888888888889
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1013.8990299999714,
+              "lagMs": 30.56569666663802
+            },
+            "frames": 71,
+            "p50": 16.699999999999818,
+            "p95": 16.800000000000182,
+            "max": 33.40000000000009,
+            "dropped": 2,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 37.81339909576655,
+            "changed": true,
+            "panShiftH": -133.6494068802219,
+            "pageMoved": false,
+            "spanAfterH": 44.78888888888889
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1013.1285079999943,
+              "lagMs": 29.795174666660955
+            },
+            "frames": 71,
+            "p50": 16.699999999999818,
+            "p95": 16.700000000000273,
+            "max": 33.40000000000009,
+            "dropped": 2,
+            "loafCount": 0,
+            "loafMs": 0,
+            "windowUpdatesPerSec": 37.81029097484794,
+            "changed": true,
+            "panShiftH": -133.6494068802219,
+            "pageMoved": false,
+            "spanAfterH": 44.78888888888889
+          }
+        ]
+      },
+      "tooltip": {
+        "samples": 20,
+        "shown": 20,
+        "stillVisible": 0,
+        "median": 24.300000071525574,
+        "p95": 25.799999952316284,
+        "tapInteractions": 20,
+        "tapInpMedian": 32,
+        "tapInpMax": 32
+      }
+    },
+    "phone/recharts": {
+      "pan": {
+        "median": {
+          "p50": 16.700000000000045,
+          "p95": 50,
+          "max": 66.70000000000005,
+          "dropped": 26,
+          "loafCount": 12,
+          "loafMs": 745.6000001430511,
+          "windowUpdatesPerSec": 14.795331251027454,
+          "spanAfterH": 24,
+          "panShiftH": 17.28000088385688,
+          "frames": 46
+        },
+        "allChanged": true,
+        "pageMoved": false,
+        "maxInputLagMs": 40.85592366665753,
+        "input": [
+          {
+            "events": 60,
+            "ms": 1024.189256999991,
+            "lagMs": 40.85592366665753
+          },
+          {
+            "events": 60,
+            "ms": 1023.1077069999883,
+            "lagMs": 39.774373666654924
+          },
+          {
+            "events": 60,
+            "ms": 1006.7609810000286,
+            "lagMs": 23.42764766669518
+          },
+          {
+            "events": 60,
+            "ms": 1019.5177549999789,
+            "lagMs": 36.18442166664556
+          },
+          {
+            "events": 60,
+            "ms": 1020.073722000001,
+            "lagMs": 36.74038866666763
+          }
+        ],
+        "runs": [
+          {
+            "input": {
+              "events": 60,
+              "ms": 1024.189256999991,
+              "lagMs": 40.85592366665753
+            },
+            "frames": 47,
+            "p50": 16.700000000000045,
+            "p95": 50.00000000000023,
+            "max": 83.29999999999995,
+            "dropped": 26,
+            "loafCount": 12,
+            "loafMs": 745.6000001430511,
+            "windowUpdatesPerSec": 14.796547472256478,
+            "changed": true,
+            "panShiftH": 17.28000088385688,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1023.1077069999883,
+              "lagMs": 39.774373666654924
+            },
+            "frames": 46,
+            "p50": 16.700000000000273,
+            "p95": 50,
+            "max": 66.70000000000005,
+            "dropped": 27,
+            "loafCount": 13,
+            "loafMs": 787.0999997854233,
+            "windowUpdatesPerSec": 14.795331251027452,
+            "changed": true,
+            "panShiftH": 17.28000088378906,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1006.7609810000286,
+              "lagMs": 23.42764766669518
+            },
+            "frames": 46,
+            "p50": 16.700000000000045,
+            "p95": 50,
+            "max": 66.60000000000014,
+            "dropped": 26,
+            "loafCount": 11,
+            "loafMs": 674.5,
+            "windowUpdatesPerSec": 15.001250104175348,
+            "changed": true,
+            "panShiftH": 17.28000088385688,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1019.5177549999789,
+              "lagMs": 36.18442166664556
+            },
+            "frames": 47,
+            "p50": 16.700000000000045,
+            "p95": 50.09999999999991,
+            "max": 66.70000000000005,
+            "dropped": 26,
+            "loafCount": 13,
+            "loafMs": 784.5000003576279,
+            "windowUpdatesPerSec": 14.795331251027454,
+            "changed": true,
+            "panShiftH": 17.28000088406033,
+            "pageMoved": false,
+            "spanAfterH": 24
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1020.073722000001,
+              "lagMs": 36.74038866666763
+            },
+            "frames": 45,
+            "p50": 16.700000000000045,
+            "p95": 50,
+            "max": 66.70000000000027,
+            "dropped": 29,
+            "loafCount": 12,
+            "loafMs": 743.3000000715256,
+            "windowUpdatesPerSec": 14.594989053758209,
+            "changed": true,
+            "panShiftH": 17.28000088378906,
+            "pageMoved": false,
+            "spanAfterH": 24
+          }
+        ]
+      },
+      "zoom": {
+        "median": {
+          "p50": 16.699999999999818,
+          "p95": 83.40000000000009,
+          "max": 133.20000000000027,
+          "dropped": 33,
+          "loafCount": 11,
+          "loafMs": 835.8999999761581,
+          "windowUpdatesPerSec": 12.329442709189546,
+          "spanAfterH": 44.78888888888889,
+          "panShiftH": -129.50166666666667,
+          "frames": 40
+        },
+        "allChanged": true,
+        "pageMoved": false,
+        "maxInputLagMs": 57.99028966667049,
+        "input": [
+          {
+            "events": 60,
+            "ms": 990.7784189999802,
+            "lagMs": 7.445085666646833
+          },
+          {
+            "events": 60,
+            "ms": 1016.6252029999741,
+            "lagMs": 33.291869666640764
+          },
+          {
+            "events": 60,
+            "ms": 987.7841040000203,
+            "lagMs": 4.450770666686935
+          },
+          {
+            "events": 60,
+            "ms": 1010.2161990000168,
+            "lagMs": 26.882865666683415
+          },
+          {
+            "events": 60,
+            "ms": 1041.3236230000039,
+            "lagMs": 57.99028966667049
+          }
+        ],
+        "runs": [
+          {
+            "input": {
+              "events": 60,
+              "ms": 990.7784189999802,
+              "lagMs": 7.445085666646833
+            },
+            "frames": 37,
+            "p50": 16.699999999999818,
+            "p95": 100,
+            "max": 133.20000000000027,
+            "dropped": 34,
+            "loafCount": 10,
+            "loafMs": 827.3000004291534,
+            "windowUpdatesPerSec": 12.676413420096338,
+            "changed": true,
+            "panShiftH": -129.50166666666667,
+            "pageMoved": false,
+            "spanAfterH": 44.78888888888889
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1016.6252029999741,
+              "lagMs": 33.291869666640764
+            },
+            "frames": 41,
+            "p50": 16.699999999999818,
+            "p95": 83.30000000000018,
+            "max": 116.69999999999982,
+            "dropped": 32,
+            "loafCount": 12,
+            "loafMs": 898.7000000476837,
+            "windowUpdatesPerSec": 12.329442709189546,
+            "changed": true,
+            "panShiftH": -129.50166666666667,
+            "pageMoved": false,
+            "spanAfterH": 44.78888888888889
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 987.7841040000203,
+              "lagMs": 4.450770666686935
+            },
+            "frames": 40,
+            "p50": 16.699999999999818,
+            "p95": 83.30000000000018,
+            "max": 133.29999999999973,
+            "dropped": 29,
+            "loafCount": 10,
+            "loafMs": 818.6000000238419,
+            "windowUpdatesPerSec": 11.305330898338985,
+            "changed": true,
+            "panShiftH": -129.50166666666667,
+            "pageMoved": false,
+            "spanAfterH": 44.78888888888889
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1010.2161990000168,
+              "lagMs": 26.882865666683415
+            },
+            "frames": 39,
+            "p50": 16.700000000000273,
+            "p95": 100,
+            "max": 116.69999999999982,
+            "dropped": 33,
+            "loafCount": 11,
+            "loafMs": 835.8999999761581,
+            "windowUpdatesPerSec": 12.5,
+            "changed": true,
+            "panShiftH": -129.50166666666667,
+            "pageMoved": false,
+            "spanAfterH": 44.78888888888889
+          },
+          {
+            "input": {
+              "events": 60,
+              "ms": 1041.3236230000039,
+              "lagMs": 57.99028966667049
+            },
+            "frames": 40,
+            "p50": 16.699999999999818,
+            "p95": 83.40000000000009,
+            "max": 133.4000000000001,
+            "dropped": 35,
+            "loafCount": 12,
+            "loafMs": 916.3000000715256,
+            "windowUpdatesPerSec": 12.000960076806145,
+            "changed": true,
+            "panShiftH": -129.50166666666667,
+            "pageMoved": false,
+            "spanAfterH": 44.78888888888889
+          }
+        ]
+      },
+      "tooltip": {
+        "samples": 20,
+        "shown": 20,
+        "stillVisible": 2,
+        "median": 49.10000002384186,
+        "p95": 50.5,
+        "tapInteractions": 20,
+        "tapInpMedian": 40,
+        "tapInpMax": 48
+      }
+    }
+  },
+  "cspCheck": {
+    "violations": [],
+    "refused": [],
+    "failed": [],
+    "errors": ["Failed to load resource: the server responded with a status of 404 (Not Found)"]
+  }
+}

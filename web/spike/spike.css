@@ -1,0 +1,10 @@
+@import '../src/styles.css';
+
+/* The app's Tailwind setup scans only web/src: scan the spike page too. */
+@source '.';
+
+/* Gestures are handled by the charts (pinch, one-finger pan): no browser scroll or zoom on the plot. */
+.spike-plot,
+.spike-plot .u-over {
+  touch-action: none;
+}
