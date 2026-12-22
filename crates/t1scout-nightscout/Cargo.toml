@@ -12,9 +12,22 @@ workspace = true
 [dependencies]
 # `http::Method` on catalogue routes.
 axum = "0.8"
+# Nightscout ObjectIds (ADR 0006 §6). Only this crate may depend on bson (deny.toml).
+bson = { version = "3.1.0", default-features = false, features = ["compat-3-0-0"] }
+# Cast adapters deserialise Nightscout JSON (ADR 0006 §5).
+serde = "1"
 # Same SQLite driver as the core, without REGEXP: this crate runs SQL only on `ns_*` tables.
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
 t1scout-core = { path = "../t1scout-core" }
 thiserror = "2"
 tokio = { version = "1", features = ["sync"] }
 tracing = "0.1"
+# v3 identifiers are UUID v5 in Nightscout's namespace (v3-common-052).
+uuid = { version = "1.29.3", default-features = false, features = ["std", "v5"] }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+# `float_roundtrip` makes serde_json parse doubles correctly rounded, matching JS JSON.parse
+# (without it, ~4% of 17-digit doubles are 1 ULP off). Production body parsing (#126) must
+# enable it on a normal serde_json dependency; workspace tests unify it from dev-dependencies.
+serde_json = { version = "1", features = ["float_roundtrip"] }

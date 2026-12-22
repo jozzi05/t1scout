@@ -310,6 +310,8 @@ touches.
 - Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500.
 - The pages of a large v1 read are not one snapshot: a write between pages may show up.
 - The §7 caps: body size, v1 `count` clamp, JSON depth 32 instead of 1024, `extra` size.
+- **KD-9** fields stored as INTEGER (e.g. `utcOffset`) reject fractions and values outside i64; Nightscout stores
+  any number. Applies to v1 and v3 (v3 `utcOffset: 90.5` passes Nightscout's v3-common-063 and answers 400 here).
 
 ## Alternatives considered
 
