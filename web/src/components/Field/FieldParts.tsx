@@ -1,13 +1,15 @@
 import { FieldError, Label, Text, type ValidationResult } from 'react-aria-components';
 import { useTranslation } from 'react-i18next';
 
+import { Icon } from '../Icon/Icon';
+
 export const fieldWrapperClasses = 'flex w-full flex-col gap-1.5';
 
 export const labelClasses = 'text-sm font-medium text-on-surface';
 const requiredMarkClasses = 'text-sm font-normal text-muted';
 const descriptionClasses = 'text-sm text-muted';
 const errorClasses = 'inline-flex items-start gap-1.5 text-sm text-danger';
-const errorIconClasses = 'mt-0.5 size-4 shrink-0';
+const errorIconClasses = 'mt-0.5 inline-flex shrink-0';
 
 /**
  * Hidden required mark shared by `FieldLabel` and `Checkbox`. Hidden from assistive technology so
@@ -62,14 +64,9 @@ export function FieldErrorText({ resolveMessage }: FieldErrorTextProps) {
     <FieldError data-testid="field-error" className={errorClasses}>
       {(validation) => (
         <>
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 16 16"
-            fill="currentColor"
-            className={errorIconClasses}
-          >
-            <path d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM7.25 4.75a.75.75 0 0 1 1.5 0v3.5a.75.75 0 0 1-1.5 0v-3.5ZM8 11.25a.9.9 0 1 1 0-1.8.9.9 0 0 1 0 1.8Z" />
-          </svg>
+          <span className={errorIconClasses}>
+            <Icon name="circle-alert" />
+          </span>
           <span>{resolveMessage(validation)}</span>
         </>
       )}

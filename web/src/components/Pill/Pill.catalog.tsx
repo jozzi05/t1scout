@@ -3,15 +3,8 @@
 import { useTranslation } from 'react-i18next';
 
 import type { CatalogEntry } from '../../catalog/entry';
+import { Icon } from '../Icon/Icon';
 import { Pill, type PillProps } from './Pill';
-
-function SampleIcon() {
-  return (
-    <svg className="size-4" viewBox="0 0 16 16" aria-hidden="true" fill="currentColor">
-      <circle cx="8" cy="8" r="3" />
-    </svg>
-  );
-}
 
 function IobPill(props: Omit<PillProps, 'children' | 'label'>) {
   const { t } = useTranslation();
@@ -62,8 +55,11 @@ export default {
     { id: 'warning', render: () => <PumpPill tone="warning" /> },
     { id: 'danger', render: () => <PumpPill tone="danger" /> },
     { id: 'value-only', render: () => <ValueOnlyPill /> },
-    { id: 'with-icon', render: () => <IobPill icon={<SampleIcon />} /> },
-    { id: 'with-icon-and-tone', render: () => <PumpPill tone="warning" icon={<SampleIcon />} /> },
+    { id: 'with-icon', render: () => <IobPill icon={<Icon name="circle" />} /> },
+    {
+      id: 'with-icon-and-tone',
+      render: () => <PumpPill tone="warning" icon={<Icon name="circle" />} />,
+    },
     { id: 'long-label', render: () => <LongLabelPill /> },
   ],
 } satisfies CatalogEntry;

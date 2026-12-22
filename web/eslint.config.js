@@ -230,6 +230,26 @@ export default defineConfig([
     },
   },
   {
+    // Decorative UI icons go through the catalog `Icon` component so sizing, stroke and aria-hidden
+    // stay uniform and `lucide-react` is imported in one place.
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/components/Icon/Icon.tsx'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['lucide-react', 'lucide-react/*'],
+              message:
+                'Import icons through the catalog Icon component (src/components/Icon/Icon.tsx).',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ['*.js', 'e2e/**/*.js'],
     extends: [js.configs.recommended],
     languageOptions: { globals: globals.node },

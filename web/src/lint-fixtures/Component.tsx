@@ -1,5 +1,10 @@
 // ESLint fixtures only. Never imported.
 
+// eslint-disable-next-line no-restricted-imports -- fixture: lucide-react outside Icon
+import { Check } from 'lucide-react';
+
+export const IconFixture = () => <Check />;
+
 // eslint-disable-next-line i18next/no-literal-string -- fixture: JSX text
 export const Greeting = () => <p>Lint fixture marker 107</p>;
 export const Slot = () => <span slot="title" />;

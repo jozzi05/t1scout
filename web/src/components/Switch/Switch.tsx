@@ -5,7 +5,7 @@ import {
 } from 'react-aria-components';
 
 import { FieldDescription, fieldWrapperClasses, labelClasses } from '../Field/FieldParts';
-import { CheckMark } from '../Marks/CheckMark';
+import { Icon } from '../Icon/Icon';
 
 export type SwitchProps = Omit<
   AriaSwitchFieldProps,
@@ -36,7 +36,7 @@ const trackClasses =
 const thumbClasses =
   'flex size-5 items-center justify-center rounded-full border border-border bg-surface-raised text-on-surface transition-transform group-data-selected/switch:translate-x-4.5 group-data-selected/switch:border-transparent group-data-selected/switch:text-primary group-data-disabled/switch:border-border group-data-disabled/switch:bg-surface group-data-disabled/switch:text-muted group-data-disabled/switch:group-data-selected/switch:border-border group-data-disabled/switch:group-data-selected/switch:bg-surface group-data-disabled/switch:group-data-selected/switch:text-muted';
 
-const checkMarkClasses = 'hidden size-3 group-data-selected/switch:block';
+const checkMarkClasses = 'hidden group-data-selected/switch:block';
 const textClasses = `${labelClasses} pt-0.5 group-data-disabled/switch:text-muted`;
 const metaIndentClasses = 'pl-14';
 
@@ -67,7 +67,9 @@ export function Switch({
       <SwitchButton data-testid="switch-control" className={controlClasses}>
         <span aria-hidden="true" className={trackClasses}>
           <span className={thumbClasses}>
-            <CheckMark className={checkMarkClasses} />
+            <span className={checkMarkClasses}>
+              <Icon name="check" size="xs" />
+            </span>
           </span>
         </span>
         <span className={textClasses}>{label}</span>
