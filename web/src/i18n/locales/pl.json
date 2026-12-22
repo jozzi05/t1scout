@@ -188,7 +188,12 @@
       "checkboxServerError": "Nie udało się potwierdzić tej opcji na serwerze.",
       "switchLabel": "Włącz alarmy",
       "switchDescription": "Odtwarzaj dźwięk, gdy glukoza wyjdzie poza zakres docelowy.",
-      "switchLongLabel": "Odtwarzaj dźwięki alarmów na tym urządzeniu za każdym razem, gdy nowy odczyt glukozy wyjdzie poza ustawiony zakres docelowy"
+      "switchLongLabel": "Odtwarzaj dźwięki alarmów na tym urządzeniu za każdym razem, gdy nowy odczyt glukozy wyjdzie poza ustawiony zakres docelowy",
+      "linkInline": "Zobacz pełny raport",
+      "linkNavLabel": "Nawigacja główna",
+      "linkNavDashboard": "Pulpit",
+      "linkNavReports": "Raporty",
+      "linkNavSettings": "Ustawienia"
     }
   },
   "pill": {

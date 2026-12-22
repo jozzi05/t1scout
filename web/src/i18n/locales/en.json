@@ -180,7 +180,12 @@
       "checkboxServerError": "Could not confirm this option on the server.",
       "switchLabel": "Enable alarms",
       "switchDescription": "Play a sound when glucose goes outside your target range.",
-      "switchLongLabel": "Play alarm sounds on this device whenever a new glucose reading falls outside your configured target range"
+      "switchLongLabel": "Play alarm sounds on this device whenever a new glucose reading falls outside your configured target range",
+      "linkInline": "View full report",
+      "linkNavLabel": "Main navigation",
+      "linkNavDashboard": "Dashboard",
+      "linkNavReports": "Reports",
+      "linkNavSettings": "Settings"
     }
   },
   "pill": {
