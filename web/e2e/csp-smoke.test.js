@@ -148,8 +148,14 @@ test('the saved theme is applied at startup under the release CSP', async () => 
   }
 });
 
-for (const path of ['/', '/settings/x', '/dev/components']) {
-  test(`${path} renders without CSP violations or failed requests`, async () => {
+for (const { path, heading } of [
+  { path: '/', heading: 'dashboard-heading' },
+  { path: '/settings', heading: 'settings-heading' },
+  { path: '/settings/', heading: 'settings-heading' },
+  { path: '/settings/x', heading: 'not-found-heading' },
+  { path: '/dev/components', heading: 'not-found-heading' },
+]) {
+  test(`${path} renders ${heading} without CSP violations or failed requests`, async () => {
     const page = await browser.newPage();
     try {
       const cspErrors = [];
@@ -181,7 +187,7 @@ for (const path of ['/', '/settings/x', '/dev/components']) {
       try {
         const response = await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle' });
         assert.equal(response?.status(), 200);
-        await page.getByTestId('app-heading').waitFor({ state: 'visible' });
+        await page.getByTestId(heading).waitFor({ state: 'visible' });
         assert.equal(await page.getByTestId('catalog-page').count(), 0);
 
         const violations = await page.evaluate(() => globalThis.__cspViolations);
@@ -205,3 +211,72 @@ for (const path of ['/', '/settings/x', '/dev/components']) {
     }
   });
 }
+
+test('client-side navigation loads a lazy route chunk without CSP violations or failed requests', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    const cspErrors = [];
+    const pageErrors = [];
+    const failedResponses = [];
+    const failedRequests = [];
+    const loadedChunks = [];
+    let trackingNavigation = false;
+
+    page.on('console', (message) => {
+      if (message.type() === 'error' && /Content Security Policy/i.test(message.text())) {
+        cspErrors.push(message.text());
+      }
+    });
+    page.on('pageerror', (error) => pageErrors.push(String(error)));
+    page.on('response', (response) => {
+      const url = new URL(response.url());
+      if (url.origin === baseUrl && response.status() >= 400) {
+        failedResponses.push(`${response.status()} ${response.url()}`);
+      }
+      if (
+        trackingNavigation &&
+        url.origin === baseUrl &&
+        url.pathname.startsWith('/assets/') &&
+        url.pathname.endsWith('.js')
+      ) {
+        loadedChunks.push(url.pathname);
+      }
+    });
+    page.on('requestfailed', (request) =>
+      failedRequests.push(`${request.url()}: ${request.failure()?.errorText ?? 'failed'}`),
+    );
+    await page.addInitScript(() => {
+      globalThis.__cspViolations = [];
+      globalThis.addEventListener('securitypolicyviolation', (event) => {
+        globalThis.__cspViolations.push(`${event.violatedDirective}: ${event.blockedURI}`);
+      });
+    });
+
+    try {
+      const response = await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+      assert.equal(response?.status(), 200);
+      await page.getByTestId('dashboard-heading').waitFor({ state: 'visible' });
+
+      trackingNavigation = true;
+      await page.getByTestId('app-shell-nav-link-settings').click();
+      await page.getByTestId('settings-heading').waitFor({ state: 'visible' });
+
+      assert.ok(loadedChunks.length > 0, 'expected client-side navigation to load a lazy JS chunk');
+      const violations = await page.evaluate(() => globalThis.__cspViolations);
+      assert.deepEqual(violations, []);
+      assert.deepEqual(cspErrors, []);
+      assert.deepEqual(pageErrors, []);
+      assert.deepEqual(failedResponses, []);
+      assert.deepEqual(failedRequests, []);
+    } catch (error) {
+      await mkdir(ARTIFACTS_DIR, { recursive: true });
+      await page
+        .screenshot({ path: join(ARTIFACTS_DIR, 'client-nav.png'), fullPage: true })
+        .catch(() => {});
+      await writeFile(join(ARTIFACTS_DIR, 'server.log'), serverLog);
+      throw error;
+    }
+  } finally {
+    await page.close();
+  }
+});

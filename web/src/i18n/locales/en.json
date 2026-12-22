@@ -16,7 +16,40 @@
     }
   },
   "nav": {
-    "home": "Home"
+    "dashboard": "Dashboard",
+    "treatments": "Treatments",
+    "reports": "Reports",
+    "settings": "Settings"
+  },
+  "pages": {
+    "documentTitle": "{{title}} — {{app}}",
+    "dashboard": {
+      "title": "Dashboard",
+      "placeholder": "Live glucose readings and trends will appear here."
+    },
+    "treatments": {
+      "title": "Treatments",
+      "placeholder": "Insulin boluses, carbohydrate entries and notes will appear here."
+    },
+    "reports": {
+      "title": "Reports",
+      "placeholder": "Glucose summaries, patterns and statistics will appear here."
+    },
+    "settings": {
+      "title": "Settings",
+      "placeholder": "Units, target range and server preferences will appear here."
+    }
+  },
+  "notFound": {
+    "title": "Page not found",
+    "stateTitle": "We couldn't find this page",
+    "body": "The address may be mistyped or the page may have moved.",
+    "backHome": "Back to dashboard"
+  },
+  "routeError": {
+    "title": "Couldn't load this page",
+    "stateTitle": "This page didn't open",
+    "body": "Something went wrong while opening this page. Try again."
   },
   "api": {
     "error": {

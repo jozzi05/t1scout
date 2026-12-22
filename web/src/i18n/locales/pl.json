@@ -16,7 +16,40 @@
     }
   },
   "nav": {
-    "home": "Strona główna"
+    "dashboard": "Pulpit",
+    "treatments": "Leczenie",
+    "reports": "Raporty",
+    "settings": "Ustawienia"
+  },
+  "pages": {
+    "documentTitle": "{{title}} — {{app}}",
+    "dashboard": {
+      "title": "Pulpit",
+      "placeholder": "Tutaj pojawią się bieżące odczyty glukozy i trendy."
+    },
+    "treatments": {
+      "title": "Leczenie",
+      "placeholder": "Tutaj pojawią się bolusy insuliny, wpisy węglowodanów i notatki."
+    },
+    "reports": {
+      "title": "Raporty",
+      "placeholder": "Tutaj pojawią się podsumowania glukozy, wzorce i statystyki."
+    },
+    "settings": {
+      "title": "Ustawienia",
+      "placeholder": "Tutaj pojawią się ustawienia jednostek, zakresu docelowego i serwera."
+    }
+  },
+  "notFound": {
+    "title": "Nie znaleziono strony",
+    "stateTitle": "Nie udało się znaleźć tej strony",
+    "body": "Adres może zawierać literówkę albo strona została przeniesiona.",
+    "backHome": "Wróć na pulpit"
+  },
+  "routeError": {
+    "title": "Nie udało się wczytać tej strony",
+    "stateTitle": "Nie można otworzyć tej strony",
+    "body": "Coś poszło nie tak podczas otwierania tej strony. Spróbuj ponownie."
   },
   "api": {
     "error": {
