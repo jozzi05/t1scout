@@ -2,16 +2,9 @@ import { describe, test } from 'vitest';
 
 import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
+import { Icon } from '../Icon/Icon';
 import { Pill } from './Pill';
 import { PillObject } from './Pill.po';
-
-function SampleIcon() {
-  return (
-    <svg className="size-4" viewBox="0 0 16 16" aria-hidden="true" fill="currentColor">
-      <circle cx="8" cy="8" r="3" />
-    </svg>
-  );
-}
 
 describe('Pill', () => {
   test('neutral: renders neutral pill accessibly', async () => {
@@ -90,7 +83,7 @@ describe('Pill', () => {
 
   test('with-icon: renders neutral pill with icon accessibly', async () => {
     const { container, locator } = await renderWithProviders(
-      <Pill label={en('catalog.sample.pillLabel')} icon={<SampleIcon />}>
+      <Pill label={en('catalog.sample.pillLabel')} icon={<Icon name="circle" />}>
         {en('catalog.sample.pillValue')}
       </Pill>,
     );
@@ -106,7 +99,7 @@ describe('Pill', () => {
 
   test('with-icon-and-tone: renders warning pill with icon accessibly', async () => {
     const { container, locator } = await renderWithProviders(
-      <Pill tone="warning" label={en('catalog.sample.pillPumpLabel')} icon={<SampleIcon />}>
+      <Pill tone="warning" label={en('catalog.sample.pillPumpLabel')} icon={<Icon name="circle" />}>
         {en('catalog.sample.pillPumpValue')}
       </Pill>,
     );
@@ -197,7 +190,7 @@ describe('Pill', () => {
 
   test('renders a custom icon on neutral and alongside a tone mark', async () => {
     const neutral = await renderWithProviders(
-      <Pill label={en('catalog.sample.pillLabel')} icon={<SampleIcon />}>
+      <Pill label={en('catalog.sample.pillLabel')} icon={<Icon name="circle" />}>
         {en('catalog.sample.pillValue')}
       </Pill>,
     );
@@ -208,7 +201,11 @@ describe('Pill', () => {
     await expectNoAxeViolations(neutral.container);
 
     const toned = await renderWithProviders(
-      <Pill tone="success" label={en('catalog.sample.pillSensorLabel')} icon={<SampleIcon />}>
+      <Pill
+        tone="success"
+        label={en('catalog.sample.pillSensorLabel')}
+        icon={<Icon name="circle" />}
+      >
         {en('catalog.sample.pillSensorValue')}
       </Pill>,
     );

@@ -27,6 +27,7 @@ stable version; an older one needs a written reason here.
 | i18n | **i18next + react-i18next** | yes | Plurals, interpolation and locale-aware formatting built in; typed keys (`t('app.tagline')` is checked against `en.json`). One i18n instance per render via `createI18n(lng)`, passed through `<I18nextProvider>` only (no global instance), and `<html lang>` follows the active language. |
 | Styling | **Tailwind CSS v4**, theme tokens only (`web/src/styles.css`) | yes | See "Theme and design tokens". No CSS-in-JS runtime. |
 | Font | **Inter** (variable, self-hosted via `@fontsource-variable/inter`, SIL OFL 1.1) | yes | Legible at small sizes, Latin Extended for Polish; served from our binary, so no third-party requests. |
+| Icons | **Lucide** via `lucide-react`, wrapped by catalog `Icon` | yes | ISC; inline SVG (no webfont, no third-party request, fits the CSP); `aria-hidden` by default; `currentColor`; named ESM imports tree-shake; one outline family sized with spacing tokens. Catalog components use `Icon` and do not style Lucide directly. Domain glyphs with no match (`TrendArrow`, `GlucoseValue` range marks) stay custom. |
 | Lint | **ESLint** (typescript-eslint `strictTypeChecked`, react-hooks, react-refresh, **eslint-plugin-i18next**, **eslint-plugin-better-tailwindcss**, **eslint-plugin-jsx-a11y-x**) | yes | See below. |
 | Format | **Prettier** | yes | Standard. ESLint runs with `eslint-config-prettier` so they don't argue. |
 | Tests | **Vitest browser mode**, Playwright provider, headless Chromium; `vitest-browser-react`; **axe-core** | yes | Real browser layout, focus and accessibility tree. See "Testing". |
@@ -89,6 +90,12 @@ Enforced, not just agreed:
   meets **WCAG AA** contrast (4.5:1 text, 3:1 borders and focus ring), and the five glucose colours stay
   apart (OKLab distance ≥ 0.05) under simulated protan, deutan and tritan vision. Glucose ranges and status
   are still never shown by colour alone: always with text or a symbol.
+
+### Icons
+
+`Icon` owns size (`xs`/`sm` → `size-3`/`size-4`), sets `aria-hidden="true"` itself, uses `currentColor`, and
+keeps a 2 px stroke at every size (stroke width set per size in `Icon.tsx`). Features pass `Icon` (or a catalog
+component that uses it). Lint bans `lucide-react` imports outside `Icon.tsx`.
 
 ### Accessibility
 
@@ -192,6 +199,12 @@ values of props, and template literals in attributes (`` aria-label={`Close`} ``
 - **Google Fonts / system fonts only:** a font CDN sends every visitor's IP to a third party; system fonts
   differ per platform and some lack good Polish glyphs. Self-hosting costs little: browsers download only
   the subsets a page uses (Latin 48 kB, Latin Extended 85 kB).
+- **Heroicons (`@heroicons/react`):** MIT, inline SVG, `aria-hidden`, tree-shakeable from style paths.
+  Rejected: outline set is 24 px only; last stable 2.2.0 (2024-11-18).
+- **Keep hand-written SVGs:** no dependency, but every new mark is custom path data. Rejected for decorative
+  UI icons; kept for CGM domain glyphs.
+- **Icon webfont / SVG sprite sheet:** extra request or CSS, weaker CSP fit, unused glyphs harder to drop.
+  Rejected.
 
 ## Consequences
 
@@ -200,3 +213,4 @@ values of props, and template literals in attributes (`` aria-label={`Close`} ``
   needs root). `mise run test:web:docker` needs only Docker.
 - A restyle or a new theme is a change to `web/src/styles.css` alone, and the theme test checks its contrast.
 - Router, Query and React Aria are added by the issues that first use them, not up front.
+- `lucide-react` adds one runtime dependency, kept at latest stable; Dependabot updates it.

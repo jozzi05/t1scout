@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '../Button/Button';
-import { CloseMark } from '../Marks/CloseMark';
+import { Icon } from '../Icon/Icon';
 import { ToneMark, type ToneMarkTone } from '../Marks/ToneMark';
 
 export type ToneMessageTone = ToneMarkTone;
@@ -124,7 +124,7 @@ export function ToneMessage({
             aria-label={dismiss.label}
             data-testid={`${testIdPrefix}-dismiss`}
           >
-            <CloseMark />
+            <Icon name="x" />
           </Button>
         </div>
       )}

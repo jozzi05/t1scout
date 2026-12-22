@@ -21,8 +21,7 @@ import {
   fieldWrapperClasses,
   inputSurfaceClasses,
 } from '../Field/FieldParts';
-import { CheckMark } from '../Marks/CheckMark';
-import { ChevronMark } from '../Marks/ChevronMark';
+import { Icon } from '../Icon/Icon';
 
 export interface SelectItem {
   /** Kebab-case identifier used for selection values and derived option test ids. */
@@ -57,7 +56,7 @@ export type SelectProps = Omit<
 const selectRootClasses = `group/select ${fieldWrapperClasses}`;
 const triggerClasses = `${inputSurfaceClasses} flex items-start justify-between gap-2 py-2.5 text-left group-data-disabled/select:cursor-not-allowed group-data-disabled/select:bg-surface group-data-disabled/select:text-muted group-data-invalid/select:border-2 group-data-invalid/select:border-danger data-focus-visible:outline-2 data-focus-visible:outline-offset-2 data-focus-visible:outline-focus-ring`;
 const valueClasses = 'min-w-0 flex-1 whitespace-normal break-words data-placeholder:text-muted';
-const chevronClasses = 'mt-0.5 size-5 shrink-0 text-muted';
+const chevronClasses = 'mt-0.5 shrink-0 text-muted';
 const popoverClasses =
   'min-w-trigger flex flex-col overflow-hidden rounded-md border border-border bg-surface-raised shadow-lg';
 const listBoxClasses = 'min-h-0 flex-1 overflow-y-auto p-1 outline-none';
@@ -65,7 +64,7 @@ const optionClasses =
   'group flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-sm px-3 py-2 text-base text-on-surface outline-none select-none data-focused:bg-surface data-focused:outline-2 data-focused:-outline-offset-2 data-focused:outline-focus-ring data-selected:font-medium data-disabled:cursor-not-allowed data-disabled:text-muted';
 const optionLabelClasses = 'min-w-0 flex-1 whitespace-normal break-words';
 const checkMarkClasses =
-  'hidden size-4 shrink-0 text-primary group-data-selected:block group-data-disabled:text-muted';
+  'hidden shrink-0 text-primary group-data-selected:block group-data-disabled:text-muted';
 
 function toStringId(key: Key | null): string | null {
   return typeof key === 'string' ? key : null;
@@ -126,7 +125,9 @@ export function Select({
       />
       <Button data-testid={`${testId}-trigger`} className={triggerClasses}>
         <SelectValue className={valueClasses} />
-        <ChevronMark className={chevronClasses} />
+        <span aria-hidden="true" className={chevronClasses}>
+          <Icon name="chevron-down" />
+        </span>
       </Button>
       {description !== undefined && <FieldDescription description={description} />}
       <FieldErrorText resolveMessage={resolveError} />
@@ -141,7 +142,9 @@ export function Select({
               className={optionClasses}
             >
               <span className={optionLabelClasses}>{item.label}</span>
-              <CheckMark className={checkMarkClasses} />
+              <span aria-hidden="true" className={checkMarkClasses}>
+                <Icon name="check" />
+              </span>
             </ListBoxItem>
           )}
         </ListBox>

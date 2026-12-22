@@ -10,6 +10,8 @@ import {
   type SortDirection,
 } from 'react-aria-components';
 
+import { Icon } from '../Icon/Icon';
+
 export type { SortDescriptor, SortDirection };
 
 export interface TableColumn<T> {
@@ -67,49 +69,16 @@ const cellEndClasses =
 
 const emptyClasses = 'sticky start-0 w-scrollport';
 
-const sortMarkClasses = 'size-4 shrink-0 fill-current';
-
 function SortMark({ sortDirection }: { sortDirection: SortDirection | undefined }) {
   if (sortDirection === 'ascending') {
-    return (
-      <svg
-        data-testid="table-sort-mark"
-        className={sortMarkClasses}
-        viewBox="0 0 16 16"
-        aria-hidden="true"
-        focusable="false"
-      >
-        <path d="M8 3.5 13 12.5 H3 Z" />
-      </svg>
-    );
+    return <Icon name="chevron-up" data-testid="table-sort-mark" />;
   }
 
   if (sortDirection === 'descending') {
-    return (
-      <svg
-        data-testid="table-sort-mark"
-        className={sortMarkClasses}
-        viewBox="0 0 16 16"
-        aria-hidden="true"
-        focusable="false"
-      >
-        <path d="M8 12.5 3 3.5 H13 Z" />
-      </svg>
-    );
+    return <Icon name="chevron-down" data-testid="table-sort-mark" />;
   }
 
-  return (
-    <svg
-      data-testid="table-sort-mark"
-      className={sortMarkClasses}
-      viewBox="0 0 16 16"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <path d="M8 2.5 11.5 7 H4.5 Z" />
-      <path d="M8 13.5 4.5 9 H11.5 Z" />
-    </svg>
-  );
+  return <Icon name="chevrons-up-down" data-testid="table-sort-mark" />;
 }
 
 /**
