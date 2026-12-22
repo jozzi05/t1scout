@@ -1,0 +1,5 @@
+# Peer override: openapi-typescript 7 declares typescript ^5.x,
+# while this repo aliases typescript to @typescript/typescript6 for typescript-eslint.
+# Remove once openapi-typescript supports TypeScript 6/7 directly.
+overrides:
+  'openapi-typescript>typescript:peer': '^5.x || ^6.0.0'

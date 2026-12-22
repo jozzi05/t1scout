@@ -34,9 +34,10 @@ After changing a native handler, its types, or the crate version, regenerate the
 mise run openapi
 ```
 
-That task sets `T1SCOUT_UPDATE_OPENAPI=1` and rewrites `docs/api/openapi.json`. Do not set that
-variable in CI.
+That task sets `T1SCOUT_UPDATE_OPENAPI=1`, rewrites `docs/api/openapi.json`, and chains `mise run api:types`
+to regenerate `web/src/api/schema.d.ts`. Do not set `T1SCOUT_UPDATE_OPENAPI` in CI.
 
-`mise run test:server` fails when the committed file does not match the handlers. The failure
-message is `run: mise run openapi`. A workspace version bump changes `info.version` in the
-document, so it also requires `mise run openapi`.
+`mise run test:server` fails when the committed OpenAPI document does not match the handlers. The failure
+message is `run: mise run openapi`. `mise run lint:web` fails when `web/src/api/schema.d.ts` drifts from
+`docs/api/openapi.json`. A workspace version bump changes `info.version` in the document, so it also requires
+`mise run openapi`.
