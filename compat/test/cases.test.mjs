@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CASE_ID, loadCases, validateCase } from '../lib/cases.mjs';
@@ -35,6 +36,81 @@ test('setupDocs combines generated and inline documents per collection', () => {
   assert.deepEqual(docs.treatments, [{ x: 1 }]);
   assert.deepEqual(docs.devicestatus, []);
   assert.deepEqual(setupDocs(), { entries: [], treatments: [], devicestatus: [] });
+});
+
+const valid = {
+  id: 'v1-entries-001', title: 't', request: { method: 'GET', path: '/api/v1/entries.json' }, expect: { status: 200 },
+};
+
+test('t1scout.pending must be true', () => {
+  assert.deepEqual(validateCase({ ...valid, t1scout: { pending: true } }, 'v1-entries-001.json'), []);
+  assert.deepEqual(validateCase({ ...valid, t1scout: { pending: false } }, 'v1-entries-001.json'), [
+    't1scout.pending must be true',
+  ]);
+});
+
+test('t1scout.differs needs a non-empty reason and a repo-relative docs/ decision path', () => {
+  assert.deepEqual(validateCase({
+    ...valid,
+    t1scout: { differs: { reason: 'Anonymous reads are refused.', decision: 'docs/adr/0003-auth-and-audit.md' } },
+  }, 'v1-entries-001.json'), []);
+  assert.deepEqual(validateCase({
+    ...valid, t1scout: { differs: { reason: '', decision: 'docs/adr/0003-auth-and-audit.md' } },
+  }, 'v1-entries-001.json'), ['t1scout.differs.reason must be a non-empty string']);
+  assert.deepEqual(validateCase({
+    ...valid, t1scout: { differs: { reason: 'why', decision: '' } },
+  }, 'v1-entries-001.json'), ['t1scout.differs.decision must be a non-empty string']);
+  assert.deepEqual(validateCase({
+    ...valid, t1scout: { differs: { reason: 'why', decision: '/etc/passwd' } },
+  }, 'v1-entries-001.json'), ['t1scout.differs.decision must be a repo-relative docs/ path']);
+  assert.deepEqual(validateCase({
+    ...valid, t1scout: { differs: { reason: 'why', decision: 'docs/../secret.md' } },
+  }, 'v1-entries-001.json'), ['t1scout.differs.decision must be a repo-relative docs/ path']);
+  assert.deepEqual(validateCase({
+    ...valid, t1scout: { differs: { reason: 'why', decision: 'README.md' } },
+  }, 'v1-entries-001.json'), ['t1scout.differs.decision must be a repo-relative docs/ path']);
+});
+
+test('loadCases accepts a differs case when the decision file is not on disk', () => {
+  const root = mkdtempSync(join(tmpdir(), 'compat-differs-'));
+  const casesDir = join(root, 'cases');
+  mkdirSync(casesDir);
+  writeFileSync(join(casesDir, 'v1-entries-001.json'), `${JSON.stringify({
+    ...valid,
+    t1scout: { differs: { reason: 'Anonymous reads are refused.', decision: 'docs/adr/does-not-exist.md' } },
+  }, null, 2)}\n`);
+  try {
+    const loaded = loadCases(casesDir);
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].t1scout.differs.decision, 'docs/adr/does-not-exist.md');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('t1scout.pending and t1scout.differs together are rejected', () => {
+  assert.deepEqual(validateCase({
+    ...valid,
+    t1scout: {
+      pending: true,
+      differs: { reason: 'why', decision: 'docs/adr/0003-auth-and-audit.md' },
+    },
+  }, 'v1-entries-001.json'), ['t1scout.pending and t1scout.differs cannot both be set']);
+});
+
+test('unknown keys under t1scout are rejected', () => {
+  assert.deepEqual(validateCase({ ...valid, t1scout: { pending: true, skip: true } }, 'v1-entries-001.json'), [
+    'unknown t1scout key skip',
+  ]);
+});
+
+test('every loaded case is valid and every t1scout.decision path exists', () => {
+  for (const c of cases) {
+    assert.deepEqual(validateCase(c, `${c.id}.json`), [], c.id);
+    if (c.t1scout?.differs?.decision) {
+      assert.ok(existsSync(join(compat, '..', c.t1scout.differs.decision)), c.t1scout.differs.decision);
+    }
+  }
 });
 
 test('the runner refuses targets that could be a real site, since cases delete all data', () => {

@@ -25,5 +25,8 @@
   },
   "unknowns": [
     "U-query-3"
-  ]
+  ],
+  "t1scout": {
+    "pending": true
+  }
 }

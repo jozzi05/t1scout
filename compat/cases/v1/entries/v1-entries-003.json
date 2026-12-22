@@ -17,5 +17,8 @@
   },
   "expect": {
     "status": 200
+  },
+  "t1scout": {
+    "pending": true
   }
 }
