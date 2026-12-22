@@ -16,6 +16,7 @@ import {
   FieldErrorText,
   FieldLabel,
   fieldWrapperClasses,
+  inputSurfaceClasses,
 } from '../Field/FieldParts';
 
 export type NumberFieldProps = Omit<
@@ -31,8 +32,7 @@ export type NumberFieldProps = Omit<
 
 const INTERNAL_FORMAT_OPTIONS: Intl.NumberFormatOptions = { useGrouping: false };
 
-const groupClasses =
-  'flex min-h-11 w-full items-center gap-2 rounded-md border border-border bg-surface-raised px-3 text-base text-on-surface data-disabled:cursor-not-allowed data-disabled:bg-surface data-disabled:text-muted data-focus-visible:outline-2 data-focus-visible:outline-offset-2 data-focus-visible:outline-focus-ring data-invalid:border-2 data-invalid:border-danger data-readonly:bg-surface';
+const groupClasses = `${inputSurfaceClasses} flex items-center gap-2 data-focus-visible:outline-2 data-focus-visible:outline-offset-2 data-focus-visible:outline-focus-ring`;
 
 const inputClasses =
   'min-w-0 flex-1 bg-transparent py-2 text-base text-on-surface outline-none data-disabled:cursor-not-allowed data-disabled:text-muted';

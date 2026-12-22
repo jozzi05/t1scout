@@ -29,12 +29,17 @@
     "region": "Notifications",
     "dismiss": "Dismiss notification"
   },
+  "select": {
+    "placeholder": "Choose an option"
+  },
   "field": {
     "requiredMark": "(required)",
     "valueWithUnit": "{{value}} {{unit}}",
     "error": {
       "required": "This field is required.",
       "requiredCheckbox": "Select this option to continue.",
+      "requiredSelect": "Choose an option from the list.",
+      "requiredRadio": "Choose one option.",
       "typeMismatchEmail": "Enter an email address, like name@example.com.",
       "typeMismatchUrl": "Enter a web address starting with https://.",
       "tooShort_one": "Enter at least {{count}} character.",
@@ -181,7 +186,23 @@
       "checkboxServerError": "Could not confirm this option on the server.",
       "switchLabel": "Enable alarms",
       "switchDescription": "Play a sound when glucose goes outside your target range.",
-      "switchLongLabel": "Play alarm sounds on this device whenever a new glucose reading falls outside your configured target range"
+      "switchLongLabel": "Play alarm sounds on this device whenever a new glucose reading falls outside your configured target range",
+      "selectLabel": "Chart range",
+      "selectDescription": "Time window shown on the glucose chart.",
+      "selectLongOption": "Last 24 hours including overnight basal and bolus delivery summary",
+      "selectServerError": "Could not save this chart range on the server.",
+      "selectRangeHours_one": "{{count}} hour",
+      "selectRangeHours_other": "{{count}} hours",
+      "radioGroupUnitLabel": "Glucose unit",
+      "radioGroupLabel": "Alarm sound",
+      "radioGroupDescription": "Choose how alerts are announced on this device.",
+      "radioGroupOptionDefault": "Default",
+      "radioGroupOptionDefaultDescription": "Standard alert tone at your device volume.",
+      "radioGroupOptionSoft": "Soft",
+      "radioGroupOptionSoftDescription": "Lower-volume tone for quiet environments.",
+      "radioGroupOptionOff": "Off",
+      "radioGroupOptionOffDescription": "Visual alerts only; no sound is played.",
+      "radioGroupServerError": "Could not save this alarm setting on the server."
     }
   },
   "pill": {

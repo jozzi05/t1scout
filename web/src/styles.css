@@ -103,6 +103,11 @@
   --text-3xl--line-height: 2.5rem;
 }
 
+/* Keeps a portalled overlay at least as wide as its trigger. */
+@utility min-w-trigger {
+  min-width: var(--trigger-width);
+}
+
 /* Width of the enclosing inline-size container (e.g. a scrolling table's visible viewport). */
 @utility w-scrollport {
   width: 100cqi;
