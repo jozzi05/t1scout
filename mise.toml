@@ -135,6 +135,11 @@ run = [
   "pnpm build",
 ]
 
+[tasks."report:bundle-size"]
+description = "Report initial and lazy web bundle sizes from web/dist (appends to GITHUB_STEP_SUMMARY when set)"
+dir = "web"
+run = "node bundle-size.js"
+
 [tasks.build]
 description = "Build the release binary with the web UI embedded (target/release/t1scout)"
 depends = ["build:web"]
