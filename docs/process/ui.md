@@ -25,10 +25,16 @@ Rules:
    tests, with no feature code. Layout:
    `web/src/components/<Name>/{<Name>.tsx,<Name>.po.ts,<Name>.test.tsx,<Name>.catalog.tsx}`; add a row to the
    README index.
-   Each `<Name>.catalog.tsx` default-exports a `CatalogEntry` (`{ name, states: [{ id, render }] }`, typed in
+   Each `<Name>.catalog.tsx` default-exports a `CatalogEntry` (`{ name, states: [{ id, render, fullPage?: true }] }`, typed in
    `web/src/catalog/entry.ts`), where `name` matches the `<Name>` folder and each state `id` is kebab-case.
    `web/src/catalog/entries.ts` discovers them automatically via `import.meta.glob`. Identifiers on the dev-only
-   catalog page (component names, state ids) are not translated; any prose on it (title, empty state) is.
+   catalog page (component names, state ids) are not translated; any prose on it (title, empty state, preview
+   link, not-found page) is.
+   Components that render page landmarks (`main`, banner, main navigation) use `fullPage: true`. The catalog
+   listing shows the translated preview link instead of calling `render()`, and the state renders alone at
+   `/dev/components/<entry>/<state>` (kebab-case segments, no dots, no empty segments). The preview URL
+   resolves only full-page states; any other URL renders the not-found page. Both the preview route and the
+   pathname matcher sit behind the same `import.meta.env.DEV` + lazy gate as `/dev/components`.
    `web/src/catalog/` is dev tooling, the one place with styled elements outside catalog components (tokens only,
    minimal layout).
 3. Feature work only assembles catalog components. No styled elements inside features or pages.
@@ -91,6 +97,8 @@ How specs are written (details in ADR 0004):
   user-visible text into a spec.
 - Call `screenshot()` after rendering each state. The pictures (`web/test-results/screenshots/`) are for the
   author and reviewers to look at; they are not committed or compared. A failed CI run uploads them.
+- A viewport size set in one test carries over to later tests in the same file, so each test that cares about
+  viewport sets its own.
 
 ## i18n and units
 

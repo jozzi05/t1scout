@@ -71,6 +71,10 @@
   "catalog": {
     "title": "Component catalog",
     "empty": "No components in the catalog yet.",
+    "openFullPagePreview": "Open full-page preview",
+    "previewNotFoundTitle": "Catalog state not found",
+    "previewNotFound": "No catalog component state matches this address.",
+    "backToCatalog": "Back to the component catalog",
     "sample": {
       "save": "Save",
       "delete": "Delete",
