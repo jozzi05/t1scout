@@ -400,6 +400,7 @@ fn unknown_id_is_logged_at_startup() {
         .env("T1SCOUT_BIND_ADDRESS", "127.0.0.1")
         .env("T1SCOUT_DATA_DIR", dir.path())
         .env_remove("T1SCOUT_DATABASE_PATH")
+        .envs(test_keys())
         .env("NO_COLOR", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
