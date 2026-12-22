@@ -29,12 +29,17 @@
     "region": "Powiadomienia",
     "dismiss": "Zamknij powiadomienie"
   },
+  "select": {
+    "placeholder": "Wybierz opcję"
+  },
   "field": {
     "requiredMark": "(wymagane)",
     "valueWithUnit": "{{value}} {{unit}}",
     "error": {
       "required": "To pole jest wymagane.",
       "requiredCheckbox": "Zaznacz tę opcję, aby kontynuować.",
+      "requiredSelect": "Wybierz opcję z listy.",
+      "requiredRadio": "Wybierz jedną opcję.",
       "typeMismatchEmail": "Wpisz adres e-mail, np. nazwa@example.com.",
       "typeMismatchUrl": "Wpisz adres strony zaczynający się od https://.",
       "tooShort_one": "Wpisz co najmniej {{count}} znak.",
@@ -188,7 +193,25 @@
       "checkboxServerError": "Nie udało się potwierdzić tej opcji na serwerze.",
       "switchLabel": "Włącz alarmy",
       "switchDescription": "Odtwarzaj dźwięk, gdy glukoza wyjdzie poza zakres docelowy.",
-      "switchLongLabel": "Odtwarzaj dźwięki alarmów na tym urządzeniu za każdym razem, gdy nowy odczyt glukozy wyjdzie poza ustawiony zakres docelowy"
+      "switchLongLabel": "Odtwarzaj dźwięki alarmów na tym urządzeniu za każdym razem, gdy nowy odczyt glukozy wyjdzie poza ustawiony zakres docelowy",
+      "selectLabel": "Zakres wykresu",
+      "selectDescription": "Okres pokazywany na wykresie glukozy.",
+      "selectLongOption": "Ostatnie 24 godziny wraz z podsumowaniem nocnej bazy i bolusów",
+      "selectServerError": "Nie udało się zapisać tego zakresu wykresu na serwerze.",
+      "selectRangeHours_one": "{{count}} godzina",
+      "selectRangeHours_few": "{{count}} godziny",
+      "selectRangeHours_many": "{{count}} godzin",
+      "selectRangeHours_other": "{{count}} godziny",
+      "radioGroupUnitLabel": "Jednostka glukozy",
+      "radioGroupLabel": "Dźwięk alarmu",
+      "radioGroupDescription": "Wybierz sposób informowania o alertach na tym urządzeniu.",
+      "radioGroupOptionDefault": "Domyślny",
+      "radioGroupOptionDefaultDescription": "Standardowy dźwięk alertu o głośności urządzenia.",
+      "radioGroupOptionSoft": "Cichy",
+      "radioGroupOptionSoftDescription": "Ciszej odtwarzany dźwięk do spokojnych miejsc.",
+      "radioGroupOptionOff": "Wyłączony",
+      "radioGroupOptionOffDescription": "Tylko alerty wizualne, bez dźwięku.",
+      "radioGroupServerError": "Nie udało się zapisać tego ustawienia alarmu na serwerze."
     }
   },
   "pill": {

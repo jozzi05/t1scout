@@ -39,6 +39,9 @@ and screen-reader users. Accessibility is a requirement of every change, not a l
 - Every screen works with a screen reader and with the keyboard alone: semantic HTML first, correct roles and
   accessible names, headings in order, landmarks, visible focus, live regions for values that update (new readings,
   alarms), no keyboard traps.
+- Required and invalid states must reach assistive technology for non-input triggers (button-based fields:
+  required as a word in the accessible name, invalid as the error text in the accessible description; never
+  aria-required/aria-invalid on role button).
 - Nothing is conveyed by colour alone. Glucose ranges, alarms and states always carry text or an icon with an
   accessible name as well.
 - The theme supports alternative themes without code changes: all colour comes from role tokens, so themes for
@@ -89,6 +92,8 @@ spec, it goes through the object:
   `container.getByTestId(...)`; pass the container (e.g. the render result's `locator` or a parent locator)
   when more than one instance may be rendered. Components used several times per screen accept options,
   `static find(container: Container = page, { testId = '...', ... })`, so callers can target a specific instance.
+- Content rendered in a portal (popover, listbox, menu) is looked up at `page` level by a test id derived from
+  the component's root id, never by a fixed id.
 - To prove a disabled or pending control fires no action on click, Playwright's actionability check would time
   out on a normal click; expose a dedicated forced-press helper (e.g. `pressIgnoringState()` calling
   `click({ force: true })`) on the component object instead of calling `{ force: true }` inline in specs.

@@ -103,6 +103,11 @@
   --text-3xl--line-height: 2.5rem;
 }
 
+/* Keeps a portalled overlay at least as wide as its trigger. */
+@utility min-w-trigger {
+  min-width: var(--trigger-width);
+}
+
 /* The user asked for more contrast: muted text and borders become as strong as body text. */
 @media (prefers-contrast: more) {
   :root {

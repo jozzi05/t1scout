@@ -21,6 +21,8 @@ you need is missing, build it here first, in its own issue and PR ([docs/process
 | `GlucoseValue`  | Glucose reading with unit, distinct range shape, range word and stale state                                        | `web/src/glucose/`, semantic HTML                                                                        |
 | `NumberField`   | Numeric entry without steppers or wheel changes; preserves typed values on commit and normalises decimal separator | React Aria `NumberField`, `Label`, `Group`, `Input`, `Text`, `FieldError`                                |
 | `Pill`          | Labelled status or value, with a tone that is never colour alone                                                   | none (plain HTML)                                                                                        |
+| `RadioGroup`    | Single choice among 2–4 visible mutually exclusive options with optional group and per-option descriptions         | React Aria `RadioGroup`, `RadioField`, `RadioButton`, `Field/`, `Marks/`                                 |
+| `Select`        | Single-selection dropdown for 5 or more options, with keyboard typeahead and accessible required/error state       | React Aria `Select`, `Button`, `SelectValue`, `Popover`, `ListBox`, `ListBoxItem`, `Field/`, `Marks/`    |
 | `Skeleton`      | Placeholder for one loading region; the root is a status live region                                               | none (plain HTML)                                                                                        |
 | `Switch`        | Immediate on/off setting toggle controlled from server state, with visible label and optional description          | React Aria `SwitchField`, `SwitchButton`, `Field/`, `Marks/`                                             |
 | `Table`         | Sortable data table that scrolls inside itself on phones                                                           | React Aria `Table`, `Column`, `Row`, `Cell`                                                              |
@@ -30,7 +32,7 @@ you need is missing, build it here first, in its own issue and PR ([docs/process
 | `Toast`         | Transient notification in a named region; `warning` and `critical` never auto-close                                | React Aria `ToastRegion`/`Toast`/`ToastQueue` (`UNSTABLE_` in 1.23, wrapped in one file), `ToneMessage/` |
 | `TrendArrow`    | Nightscout trend arrow with normalised direction and accessible name                                               | `web/src/glucose/`, semantic HTML                                                                        |
 
-Internal helper folders (not catalog entries): `Field/` holds shared label/description/error parts (`FieldParts.tsx`), the validity-to-message mapper (`fieldErrorMessage.ts`), the abstract `FieldObject` (`Field.po.ts`) used by `TextField` and `NumberField`, and the abstract `ToggleObject` (`Toggle.po.ts`) used by `Checkbox` and `Switch`. `Marks/` holds decorative `aria-hidden` SVG marks (`ToneMark.tsx`, `CloseMark.tsx` and `CheckMark.tsx`) shared by `Pill`, `Alert`, `Toast`, `Checkbox` and `Switch`. `ToneMessage/` holds the shared inner layout (`ToneMessage.tsx`) used by `Alert` and `Toast`.
+Internal helper folders (not catalog entries): `Field/` holds shared label/description/error parts, `inputSurfaceClasses` and choice-row layout constants (`FieldParts.tsx`), the validity-to-message mapper (`fieldErrorMessage.ts`), the parts-only `FieldPartsObject` and text-input `FieldObject` (`Field.po.ts`) used by `TextField`, `NumberField`, `Select` and `RadioGroup`, and the abstract `ToggleObject` (`Toggle.po.ts`) used by `Checkbox` and `Switch`. `Marks/` holds decorative `aria-hidden` SVG marks (`ToneMark.tsx`, `CloseMark.tsx`, `CheckMark.tsx`, `ChevronMark.tsx` and `RadioMark.tsx`) shared by `Pill`, `Alert`, `Toast`, `Checkbox`, `Switch`, `Select` and `RadioGroup`. `ToneMessage/` holds the shared inner layout (`ToneMessage.tsx`) used by `Alert` and `Toast`.
 
 Usage notes:
 
@@ -44,6 +46,7 @@ Usage notes:
 - `TextField`: always pass a visible `label` (never placeholder-as-label); pass `description` for helper text; `type` supports `text`, `email`, `password` and `url` (no `search`); pass a specific `data-testid` when a screen has several fields.
 - `NumberField`: always pass a visible `label` and put units in `unit` (never inside `label`), using translated unit labels (`t('unit.*')`). Values are always in the display unit (conversion lives in the glucose formatter, not the field). Set `minValue` (e.g. `0`) when negative values are invalid so iOS shows a numeric keypad. The field enforces `commitBehavior="validate"`, `isWheelDisabled` and `useGrouping: false` so typed values are never silently clamped, rounded or grouped.
 - `Checkbox` vs `Switch`: use `Checkbox` inside forms that save on submit (supports `name`, `value`, `isRequired`, `validate` and `Form validationErrors`). Use `Switch` for settings that apply immediately: control it from server state (`isSelected={setting}`); on a failed save the parent keeps the old value and shows an `Alert` or `Toast`; never disable the switch while saving (a disabled input drops keyboard focus). `Switch` has no `name`, `value` or validation props.
+- `Select` vs `RadioGroup`: use `Select` for 5 or more options or long lists (single selection only; multi-select and combobox are out of scope). Use `RadioGroup` for 2–4 mutually exclusive options that should stay visible at once. Never use `Select` for numeric glucose entry (use `NumberField`). Option `id`s are kebab-case because `Select` and `RadioGroup` derive test ids from the root id (`<root>-trigger`, `<root>-listbox`, `<root>-option-<id>`). On a closed `Select` trigger, ArrowLeft/ArrowRight and typeahead change the selected value, like a native select.
 - `Card`: headings keep the document outline (`headingLevel` 2–4; the page owns the `h1`). Set `landmark` only for main page sections, and only together with a heading. An interactive card composes `Button` or a future link; the card itself is not a control.
 - `Badge`: a count or highlight next to something. Bare numbers need a caller-translated `label` (plural keys). Without `label`, the visible text is what is read.
 - `Pill`: a labelled status or value (for example "IOB 1.2 U"). Values arrive already formatted by the caller (glucose and insulin via the shared formatter with unit; locale numbers). Tone must also be in the text: non-neutral tones add a mark and a translated tone word. `Pill` is not a live region; the screen decides `aria-live`.
@@ -110,14 +113,15 @@ only values that exist. Lint rejects anything else, including arbitrary values (
 
 **Shape and type** (neutral scales; pick a step, never add a component-specific token):
 
-| Kind                         | Utilities                                                            |
-| ---------------------------- | -------------------------------------------------------------------- |
-| Radius                       | `rounded-sm`, `rounded-md`, `rounded-lg`, `rounded-full`             |
-| Shadow                       | `shadow-sm`, `shadow-md`, `shadow-lg`                                |
-| Text size (with line height) | `text-sm`, `text-base`, `text-lg`, `text-xl`, `text-2xl`, `text-3xl` |
-| Weight                       | `font-normal`, `font-medium`, `font-semibold`                        |
-| Font                         | `font-body`, `font-heading`, `font-mono`                             |
-| Spacing, breakpoints         | Tailwind's scale (`p-4`, `gap-2`, `md:`)                             |
+| Kind                         | Utilities                                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------------------- |
+| Radius                       | `rounded-sm`, `rounded-md`, `rounded-lg`, `rounded-full`                                          |
+| Shadow                       | `shadow-sm`, `shadow-md`, `shadow-lg`                                                             |
+| Text size (with line height) | `text-sm`, `text-base`, `text-lg`, `text-xl`, `text-2xl`, `text-3xl`                              |
+| Weight                       | `font-normal`, `font-medium`, `font-semibold`                                                     |
+| Font                         | `font-body`, `font-heading`, `font-mono`                                                          |
+| Spacing, breakpoints         | Tailwind's scale (`p-4`, `gap-2`, `md:`)                                                          |
+| Overlay width                | `min-w-trigger` (keeps a portalled overlay at least as wide as its trigger via `--trigger-width`) |
 
 ## Themes
 
