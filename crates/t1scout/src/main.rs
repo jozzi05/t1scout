@@ -9,6 +9,10 @@ use t1scout::AppState;
 use t1scout::config::Config;
 use t1scout::store::Store;
 
+// Keep the ADR 0006 §1 layering until the binary uses both libraries directly.
+use t1scout_core as _;
+use t1scout_nightscout as _;
+
 #[tokio::main]
 async fn main() -> ExitCode {
     init_tracing();
