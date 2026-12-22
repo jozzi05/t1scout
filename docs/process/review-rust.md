@@ -31,6 +31,10 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - Storage integrity: `STRICT` tables, real column types with `CHECK`s, foreign keys with `ON DELETE CASCADE`
      for child and `ns_*` rows, and one `BEGIN IMMEDIATE` transaction for the core row, its `ns_*` rows, the clock
      tick and the audit entry.
+   - Per-request database work is O(1) statements for bookkeeping (clock, audit); per-document statements only for
+     the documents themselves, batched where the driver allows.
+   - Values that become HTTP headers (dates, ETags) are range-checked before formatting; header formatting never
+     panics.
    - Unknown fields go only into `extra`, with the size, depth and key caps of ADR 0006 §7; nothing filters, sorts
      or indexes on `extra`.
    - Expected results of every cast and normalisation rule come from the Nightscout spec and compatibility cases,
@@ -78,6 +82,8 @@ Clippy's `-D warnings` does not cover them.
 **Storage**
 - Bound parameters only, never `format!` SQL; allow-listed dynamic fields.
 - Transactions for multi-step writes; write transactions on SQLite use `BEGIN IMMEDIATE`.
+- Bookkeeping per write request (clock reservation, audit entry) is a constant number of statements, not one per
+  document.
 - The binary embeds the workspace-root `migrations/` once with `sqlx::migrate!("../../migrations")`.
   Every crate that embeds it sets `cargo:rerun-if-changed=../../migrations` in `build.rs`.
   Migrations are additive and never edited after merge.
@@ -95,6 +101,8 @@ Clippy's `-D warnings` does not cover them.
 
 **HTTP (axum)**
 - Extractors parse into explicitly typed structs; router-level body limit; caps on `count` and similar.
+- Header values (HTTP dates, ETags) are range-checked before formatting; formatting never panics (an out-of-range
+  value gives no header).
 - Permission check per route. Unknown Nightscout fields preserved only where Nightscout preserves them, with a cap.
 - Request spans record method, matched path and request id, never query strings (clients send `?token=` and
   `?secret=`) or headers.
