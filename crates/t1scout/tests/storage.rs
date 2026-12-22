@@ -299,7 +299,9 @@ async fn healthz_returns_200_when_healthy_and_503_after_close() {
     let dir = TempDir::new().expect("temp dir should be created");
     let path = dir.path().join(DATABASE_FILE_NAME);
     let store = Store::open(&path).await.expect("store should open");
-    let state = AppState::new(store.clone());
+    let state = AppState::load(store.clone())
+        .await
+        .expect("legacy flags should load");
 
     let ok_response = t1scout::router(state.clone())
         .oneshot(

@@ -10,4 +10,11 @@ publish = false
 workspace = true
 
 [dependencies]
+# `http::Method` on catalogue routes.
+axum = "0.8"
+# Same SQLite driver as the core, without REGEXP: this crate runs SQL only on `ns_*` tables.
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
 t1scout-core = { path = "../t1scout-core" }
+thiserror = "2"
+tokio = { version = "1", features = ["sync"] }
+tracing = "0.1"

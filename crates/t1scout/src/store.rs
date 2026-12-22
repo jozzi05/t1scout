@@ -104,6 +104,10 @@ impl Store {
     pub async fn close(&self) {
         self.pool.close().await;
     }
+
+    pub(crate) fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
 }
 
 async fn ensure_owner_only_paths(path: &Path) -> Result<(), StoreError> {
