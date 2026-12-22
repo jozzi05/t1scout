@@ -428,6 +428,7 @@ describe('Table', () => {
 
     const table = findTable(locator);
     await table.expectAccessible();
+    await table.expectRowCount(5);
     await expectNoAxeViolations(container);
     await screenshot();
   });

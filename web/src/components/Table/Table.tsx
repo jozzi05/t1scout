@@ -161,6 +161,7 @@ export function Table<T extends { id: string | number }>({
         </TableHeader>
         <TableBody
           items={items}
+          dependencies={[columns]}
           renderEmptyState={() => (
             <div data-testid="table-empty" className={emptyClasses}>
               {emptyState}

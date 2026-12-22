@@ -87,6 +87,10 @@ export class TableObject extends ComponentObject {
     await expect.element(this.root).toHaveAccessibleDescription(description);
   }
 
+  async expectRowCount(count: number): Promise<void> {
+    await expect.poll(() => this.root.getByTestId(/^table-row-/).elements().length).toBe(count);
+  }
+
   async expectRowOrder(ids: readonly (string | number)[]): Promise<void> {
     const [first, ...rest] = ids;
     if (first === undefined) {

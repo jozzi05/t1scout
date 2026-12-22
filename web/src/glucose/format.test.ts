@@ -6,6 +6,7 @@ import {
   formatDelta,
   MMOL_TO_MGDL,
   readGlucose,
+  readMeterGlucose,
   toDisplay,
 } from './format';
 
@@ -126,6 +127,61 @@ describe('readGlucose', () => {
     -5,
   ])('classifies invalid input %s as none without throwing', (value) => {
     expect(readGlucose(value, 'mg/dL', 'en')).toEqual({ kind: 'none' });
+  });
+});
+
+describe('readMeterGlucose', () => {
+  test.each([
+    [1, '1', 1],
+    [12, '12', 12],
+    [30, '30', 30],
+    [39, '39', 39],
+    [120, '120', 120],
+    [401, '401', 401],
+    [450, '450', 450],
+  ])(
+    'returns measured mg/dL value %s without CGM error codes or range caps',
+    (mgdl, text, display) => {
+      expect(readMeterGlucose(mgdl, 'mg/dL', 'en')).toEqual({ kind: 'value', mgdl, display, text });
+    },
+  );
+
+  test('formats meter values in mmol/L using locale decimal separator', () => {
+    expect(readMeterGlucose(30, 'mmol/L', 'en')).toEqual({
+      kind: 'value',
+      mgdl: 30,
+      display: 1.7,
+      text: '1.7',
+    });
+    expect(readMeterGlucose(30, 'mmol/L', 'pl')).toEqual({
+      kind: 'value',
+      mgdl: 30,
+      display: 1.7,
+      text: '1,7',
+    });
+    expect(readMeterGlucose(450, 'mmol/L', 'en')).toEqual({
+      kind: 'value',
+      mgdl: 450,
+      display: 25,
+      text: '25.0',
+    });
+  });
+
+  test('classifies out-of-range meter values as urgent-low and urgent-high', () => {
+    expect(classifyGlucose(30, 'mg/dL', DEFAULT_THRESHOLDS)).toBe('urgent-low');
+    expect(classifyGlucose(450, 'mg/dL', DEFAULT_THRESHOLDS)).toBe('urgent-high');
+  });
+
+  test.each([
+    null,
+    undefined,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    0,
+    -5,
+  ])('returns none for invalid meter input %s without throwing', (value) => {
+    expect(readMeterGlucose(value, 'mg/dL', 'en')).toEqual({ kind: 'none' });
   });
 });
 

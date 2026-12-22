@@ -28,6 +28,12 @@ export const DEFAULT_THRESHOLDS: Thresholds = {
   bgHigh: 260,
 };
 
+/** Canonical mg/dL sentinel passed to `readGlucose` for values below 40 mg/dL (`LOW`). */
+export const BELOW_RANGE_MGDL = 39;
+
+/** Canonical mg/dL sentinel passed to `readGlucose` for values above 400 mg/dL (`HIGH`). */
+export const ABOVE_RANGE_MGDL = 401;
+
 export type GlucoseReading =
   | { kind: 'value'; mgdl: number; display: number; text: string }
   | { kind: 'below-range' }
@@ -74,6 +80,33 @@ export function readGlucose(
   }
   if (mgdl > 400) {
     return { kind: 'above-range' };
+  }
+
+  const display = toDisplay(mgdl, unit);
+  const fractionDigits = unit === 'mmol/L' ? 1 : 0;
+  const text = new Intl.NumberFormat(locale, {
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits,
+  }).format(display);
+
+  return { kind: 'value', mgdl, display, text };
+}
+
+/**
+ * Interprets a raw mg/dL meter (MBG) value without applying CGM sensor-error codes or
+ * sensor range caps (40–400 mg/dL).
+ * - null, undefined, NaN, non-finite, <= 0: `none`
+ * - > 0: formatted `value`
+ *
+ * `Intl.NumberFormat` only formats the pre-rounded value; it never rounds.
+ */
+export function readMeterGlucose(
+  mgdl: number | null | undefined,
+  unit: GlucoseUnit,
+  locale?: string,
+): GlucoseReading {
+  if (mgdl == null || !Number.isFinite(mgdl) || mgdl <= 0) {
+    return { kind: 'none' };
   }
 
   const display = toDisplay(mgdl, unit);

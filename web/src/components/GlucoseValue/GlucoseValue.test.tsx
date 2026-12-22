@@ -230,6 +230,52 @@ describe('GlucoseValue', () => {
     await screenshot();
   });
 
+  test('meter-low: renders meter reading below 40 mg/dL as value and urgent low without sensor error text', async () => {
+    const { container, locator } = await renderWithProviders(
+      <GlucoseValue mgdl={30} unit="mg/dL" source="meter" />,
+    );
+    const glucoseValue = GlucoseValueObject.find(locator, {
+      name: en('glucose.valueLabel', {
+        value: '30',
+        unit: en('glucose.unit.mgdl'),
+        range: en('glucose.range.urgentLow'),
+      }),
+    });
+    await glucoseValue.expectAccessible();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('meter-high: renders meter reading above 400 mg/dL as value and urgent high', async () => {
+    const { container, locator } = await renderWithProviders(
+      <GlucoseValue mgdl={450} unit="mg/dL" source="meter" />,
+    );
+    const glucoseValue = GlucoseValueObject.find(locator, {
+      name: en('glucose.valueLabel', {
+        value: '450',
+        unit: en('glucose.unit.mgdl'),
+        range: en('glucose.range.urgentHigh'),
+      }),
+    });
+    await glucoseValue.expectAccessible();
+    await expectNoAxeViolations(container);
+  });
+
+  test('meter-low-mmol: renders meter reading below 40 mg/dL in mmol/L', async () => {
+    const { container, locator } = await renderWithProviders(
+      <GlucoseValue mgdl={30} unit="mmol/L" source="meter" />,
+    );
+    const glucoseValue = GlucoseValueObject.find(locator, {
+      name: en('glucose.valueLabel', {
+        value: '1.7',
+        unit: en('glucose.unit.mmol'),
+        range: en('glucose.range.urgentLow'),
+      }),
+    });
+    await glucoseValue.expectAccessible();
+    await expectNoAxeViolations(container);
+  });
+
   test('size-lg: renders large mmol/L reading accessibly', async () => {
     const { container, locator } = await renderWithProviders(
       <GlucoseValue mgdl={112} unit="mmol/L" size="lg" />,

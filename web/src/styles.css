@@ -165,3 +165,20 @@
     }
   }
 }
+
+/* Unlayered so forced-colour overrides beat Tailwind `@layer utilities` classes inside the plot and legend. */
+@media (forced-colors: active) {
+  [data-glucose-plot] {
+    color: CanvasText;
+  }
+  [data-glucose-plot] line {
+    stroke: CanvasText;
+  }
+  [data-glucose-plot] text {
+    fill: CanvasText;
+  }
+  [data-glucose-plot] svg,
+  [data-glucose-legend] svg {
+    color: CanvasText;
+  }
+}

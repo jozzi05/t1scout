@@ -25,6 +25,16 @@ export default mergeConfig(
       browser: {
         enabled: true,
         headless: true,
+        commands: {
+          async setForcedColors(ctx, forcedColors: 'active' | 'none') {
+            if (ctx.provider.name !== 'playwright') {
+              throw new Error(
+                `setForcedColors requires the Playwright browser provider (got "${ctx.provider.name}")`,
+              );
+            }
+            await ctx.page.emulateMedia({ forcedColors });
+          },
+        },
         instances: instances.map(({ name, viewport, colorScheme }) => ({
           browser: 'chromium',
           name,

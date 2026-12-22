@@ -19,6 +19,7 @@ export default {
     { id: 'below-range', render: () => <GlucoseValue mgdl={39} unit="mg/dL" /> },
     { id: 'above-range', render: () => <GlucoseValue mgdl={401} unit="mg/dL" /> },
     { id: 'sensor-error', render: () => <GlucoseValue mgdl={12} unit="mg/dL" /> },
+    { id: 'meter-low', render: () => <GlucoseValue mgdl={30} unit="mg/dL" source="meter" /> },
     { id: 'size-lg', render: () => <GlucoseValue mgdl={112} unit="mmol/L" size="lg" /> },
   ],
 } satisfies CatalogEntry;

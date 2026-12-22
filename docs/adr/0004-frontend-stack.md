@@ -185,6 +185,12 @@ values of props, and template literals in attributes (`` aria-label={`Close`} ``
   messages are heavier than we need. i18next has the widest tooling, including the lint rule above.
 - **jsdom / happy-dom tests:** faster to start, but no real layout or accessibility tree, so weaker focus and
   axe checks.
+- **Hand-written SVG for `GlucoseChart` (no chart library):** the UI is served with `style-src 'self'`, inline
+  styles are banned by lint, and colours must come from theme tokens. Recharts 3.x injects inline styles and
+  hex defaults; uPlot renders to `<canvas>` with no roles, names or keyboard support and JS colour strings;
+  visx expects colour strings and tooltip `style` objects. At a day of 1-minute CGM data (1 440 points),
+  hand-written SVG in CSS pixels with token classes is small, fast, CSP-safe and leaves summary, tables and
+  accessibility completely in our hands.
 - **Google Fonts / system fonts only:** a font CDN sends every visitor's IP to a third party; system fonts
   differ per platform and some lack good Polish glyphs. Self-hosting costs little: browsers download only
   the subsets a page uses (Latin 48 kB, Latin Extended 85 kB).

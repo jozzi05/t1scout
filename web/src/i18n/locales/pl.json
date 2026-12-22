@@ -245,5 +245,49 @@
       "RATE OUT OF RANGE": "Tempo poza zakresem"
     },
     "justNow": "przed chwilą"
+  },
+  "glucoseChart": {
+    "range": "Zakres czasu",
+    "readings": "Odczyty czujnika",
+    "readingCount_one": "{{count}} odczyt",
+    "readingCount_few": "{{count}} odczyty",
+    "readingCount_many": "{{count}} odczytów",
+    "readingCount_other": "{{count}} odczytu",
+    "lastReading": "Ostatni odczyt",
+    "first": "Pierwszy",
+    "lowest": "Najniższy",
+    "highest": "Najwyższy",
+    "sensorErrors": "Błędy czujnika",
+    "sensorErrorCount_one": "{{count}} błąd czujnika",
+    "sensorErrorCount_few": "{{count}} błędy czujnika",
+    "sensorErrorCount_many": "{{count}} błędów czujnika",
+    "sensorErrorCount_other": "{{count}} błędu czujnika",
+    "meterReadings": "Pomiary glukometrem",
+    "meterReadingCount_one": "{{count}} pomiar glukometrem",
+    "meterReadingCount_few": "{{count}} pomiary glukometrem",
+    "meterReadingCount_many": "{{count}} pomiarów glukometrem",
+    "meterReadingCount_other": "{{count}} pomiaru glukometrem",
+    "noSensorReadings": "Brak odczytów czujnika w tym zakresie",
+    "legend": "Legenda wykresu",
+    "readingsTable": "Tabela odczytów",
+    "treatmentsTable": "Tabela zdarzeń",
+    "marker": {
+      "meter": "Glukometr",
+      "carbs": "Węglowodany",
+      "insulin": "Insulina",
+      "note": "Notatka"
+    },
+    "column": {
+      "time": "Czas",
+      "source": "Źródło",
+      "glucose": "Glukoza",
+      "trend": "Trend",
+      "amount": "Ilość",
+      "notes": "Notatki"
+    },
+    "source": {
+      "sensor": "Czujnik",
+      "meter": "Glukometr"
+    }
   }
 }

@@ -1,5 +1,5 @@
 import { expect } from 'vitest';
-import { page, type Locator } from 'vitest/browser';
+import { page, userEvent, type Locator } from 'vitest/browser';
 
 import { ComponentObject, type Container } from '../../test/component-object';
 import type { DisclosureHeadingLevel } from './Disclosure';
@@ -39,6 +39,10 @@ export class DisclosureObject extends ComponentObject {
 
   async toggle(): Promise<void> {
     await this.trigger.click();
+  }
+
+  async pressKey(key: 'Enter' | ' '): Promise<void> {
+    await userEvent.keyboard(key === 'Enter' ? '{Enter}' : ' ');
   }
 
   async expectAccessible(level: DisclosureHeadingLevel = 3): Promise<void> {

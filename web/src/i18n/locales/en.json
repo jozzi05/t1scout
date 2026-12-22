@@ -237,5 +237,43 @@
       "RATE OUT OF RANGE": "Rate out of range"
     },
     "justNow": "just now"
+  },
+  "glucoseChart": {
+    "range": "Time range",
+    "readings": "Sensor readings",
+    "readingCount_one": "{{count}} reading",
+    "readingCount_other": "{{count}} readings",
+    "lastReading": "Last reading",
+    "first": "First",
+    "lowest": "Lowest",
+    "highest": "Highest",
+    "sensorErrors": "Sensor errors",
+    "sensorErrorCount_one": "{{count}} sensor error",
+    "sensorErrorCount_other": "{{count}} sensor errors",
+    "meterReadings": "Meter readings",
+    "meterReadingCount_one": "{{count}} meter reading",
+    "meterReadingCount_other": "{{count}} meter readings",
+    "noSensorReadings": "No sensor readings in this range",
+    "legend": "Chart legend",
+    "readingsTable": "Readings table",
+    "treatmentsTable": "Treatments table",
+    "marker": {
+      "meter": "Meter",
+      "carbs": "Carbs",
+      "insulin": "Insulin",
+      "note": "Note"
+    },
+    "column": {
+      "time": "Time",
+      "source": "Source",
+      "glucose": "Glucose",
+      "trend": "Trend",
+      "amount": "Amount",
+      "notes": "Notes"
+    },
+    "source": {
+      "sensor": "Sensor",
+      "meter": "Meter"
+    }
   }
 }
