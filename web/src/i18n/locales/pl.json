@@ -3,6 +3,14 @@
     "name": "t1scout",
     "tagline": "Twoje dane o glukozie, na Twoim własnym serwerze."
   },
+  "api": {
+    "error": {
+      "network": "Nie udało się połączyć z serwerem. Sprawdź połączenie i spróbuj ponownie.",
+      "unauthorized": "Nie zalogowano lub brak uprawnień do tej operacji. Zaloguj się ponownie lub sprawdź swoje uprawnienia.",
+      "server": "Serwer nie mógł wykonać tego żądania. Spróbuj ponownie później.",
+      "unknown": "Wystąpił problem podczas komunikacji z serwerem."
+    }
+  },
   "button": {
     "pending": "Proszę czekać"
   },

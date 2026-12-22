@@ -56,13 +56,22 @@ description = "Run the web tests in the pinned Playwright image CI uses (needs D
 run = "scripts/test-web-docker.sh"
 
 [tasks."lint:web"]
-description = "Lint the web UI: ESLint (incl. no hard-coded strings), Prettier check, TypeScript type check"
+description = "Lint the web UI: ESLint (incl. no hard-coded strings), Prettier check, TypeScript type check, OpenAPI types check"
 dir = "web"
 run = [
   "pnpm install --frozen-lockfile",
   "pnpm exec eslint --max-warnings 0 .",
   "pnpm exec prettier --check .",
   "pnpm exec tsc --noEmit",
+  "pnpm exec openapi-typescript ../docs/api/openapi.json | diff -u src/api/schema.d.ts -",
+]
+
+[tasks."api:types"]
+description = "Regenerate web/src/api/schema.d.ts from docs/api/openapi.json"
+dir = "web"
+run = [
+  "pnpm install --frozen-lockfile",
+  "pnpm exec openapi-typescript ../docs/api/openapi.json -o src/api/schema.d.ts",
 ]
 
 [tasks."dev:server"]
@@ -74,8 +83,11 @@ description = "Run Rust unit and integration tests"
 run = "cargo test --locked --workspace"
 
 [tasks.openapi]
-description = "Regenerate docs/api/openapi.json from the native handlers. Never set T1SCOUT_UPDATE_OPENAPI in CI."
-run = "T1SCOUT_UPDATE_OPENAPI=1 cargo test --locked -p t1scout --test openapi"
+description = "Regenerate docs/api/openapi.json and web/src/api/schema.d.ts from the native handlers. Never set T1SCOUT_UPDATE_OPENAPI in CI."
+run = [
+  "T1SCOUT_UPDATE_OPENAPI=1 cargo test --locked -p t1scout --test openapi",
+  "mise run api:types",
+]
 
 [tasks."lint:server"]
 description = "Check Rust formatting, clippy lints, and cargo-deny policies"

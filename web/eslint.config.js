@@ -120,7 +120,7 @@ const specStructure = [
 ];
 
 export default defineConfig([
-  globalIgnores(['dist', 'coverage', 'test-results']),
+  globalIgnores(['dist', 'coverage', 'test-results', 'src/api/schema.d.ts']),
   // ESLint 10 only warns by default; an unused fixture directive must fail lint.
   { linterOptions: { reportUnusedDisableDirectives: 'error' } },
   {
