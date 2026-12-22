@@ -72,3 +72,28 @@ test('report shows each case, its differences and a summary', () => {
     '1 passed, 2 failed, 3 cases',
   ].join('\n'));
 });
+
+test('report prints pend, xdiff and STALE and does not count pending or intended as failed', () => {
+  const text = report([
+    { id: 'v1-entries-001', differences: [], outcome: 'pass' },
+    { id: 'v1-entries-002', differences: ['status: 200 ≠ 404'], outcome: 'pending' },
+    { id: 'v1-entries-003', differences: [], error: 'reset answered 404', outcome: 'pending' },
+    { id: 'v1-entries-006', differences: ['status: 200 ≠ 401'], outcome: 'intended' },
+    { id: 'v1-entries-008', differences: [], outcome: 'stale' },
+    { id: 'v1-entries-014', differences: ['body: [] ≠ {}'], outcome: 'fail' },
+  ], 'recorded', 'http://t1scout:1337');
+  assert.equal(text, [
+    'Comparing recorded (left) with http://t1scout:1337 (right)',
+    'ok    v1-entries-001',
+    'pend  v1-entries-002',
+    '        status: 200 ≠ 404',
+    'pend  v1-entries-003',
+    '        reset answered 404',
+    'xdiff v1-entries-006',
+    '        status: 200 ≠ 401',
+    'STALE v1-entries-008',
+    'DIFF  v1-entries-014',
+    '        body: [] ≠ {}',
+    '1 passed, 2 pending, 1 intended, 2 failed, 6 cases',
+  ].join('\n'));
+});

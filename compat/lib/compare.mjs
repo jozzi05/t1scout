@@ -63,17 +63,45 @@ export function diff(left, right) {
   return out;
 }
 
-/** Render a comparison of many cases. `results`: [{id, differences: string[], error?: string}]. */
+function appendDiffs(lines, differences, maxPerCase) {
+  for (const d of differences.slice(0, maxPerCase)) lines.push(`        ${d}`);
+  if (differences.length > maxPerCase) lines.push(`        … ${differences.length - maxPerCase} more`);
+}
+
+function failedResult(r) {
+  if (r.outcome) return r.outcome === 'fail' || r.outcome === 'stale';
+  return Boolean(r.error || r.differences.length);
+}
+
+/** Render a comparison of many cases. `results`: [{id, differences: string[], error?: string, outcome?: string}]. */
 export function report(results, leftName, rightName, maxPerCase = 20) {
   const lines = [`Comparing ${leftName} (left) with ${rightName} (right)`];
-  for (const { id, differences, error } of results) {
+  for (const { id, differences, error, outcome } of results) {
+    if (outcome === 'pending') {
+      lines.push(`pend  ${id}`);
+      if (error) lines.push(`        ${error}`);
+      else appendDiffs(lines, differences, maxPerCase);
+      continue;
+    }
+    if (outcome === 'intended') {
+      lines.push(`xdiff ${id}`);
+      appendDiffs(lines, differences, maxPerCase);
+      continue;
+    }
+    if (outcome === 'stale') { lines.push(`STALE ${id}`); continue; }
     if (error) { lines.push(`ERROR ${id}: ${error}`); continue; }
     if (differences.length === 0) { lines.push(`ok    ${id}`); continue; }
     lines.push(`DIFF  ${id}`);
-    for (const d of differences.slice(0, maxPerCase)) lines.push(`        ${d}`);
-    if (differences.length > maxPerCase) lines.push(`        … ${differences.length - maxPerCase} more`);
+    appendDiffs(lines, differences, maxPerCase);
   }
-  const failed = results.filter((r) => r.error || r.differences.length).length;
-  lines.push(`${results.length - failed} passed, ${failed} failed, ${results.length} cases`);
+  const failed = results.filter(failedResult).length;
+  if (results.some((r) => r.outcome)) {
+    const passed = results.filter((r) => r.outcome === 'pass').length;
+    const pending = results.filter((r) => r.outcome === 'pending').length;
+    const intended = results.filter((r) => r.outcome === 'intended').length;
+    lines.push(`${passed} passed, ${pending} pending, ${intended} intended, ${failed} failed, ${results.length} cases`);
+  } else {
+    lines.push(`${results.length - failed} passed, ${failed} failed, ${results.length} cases`);
+  }
   return lines.join('\n');
 }

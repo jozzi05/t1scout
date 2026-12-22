@@ -35,6 +35,23 @@ services:
       interval: 2s
       retries: 60
 
+  t1scout:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: t1scout:compat
+    pull_policy: build
+    networks: [compat]
+    user: "65532:65532"
+    read_only: true
+    tmpfs:
+      - /data:uid=65532,gid=65532,mode=0700
+      - /tmp:size=64m,mode=1777,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
   runner:
     image: node:26.15.0-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e
     profiles: [runner]

@@ -4,24 +4,34 @@ Runs the same HTTP requests against the pinned real Nightscout and against t1sco
 Every case implements one behaviour ID from the [API spec](../docs/api/README.md) (`v1-entries-001`, …).
 
 ```bash
-mise run test:compat        # unit tests, then all cases against Nightscout in Docker vs. the recordings, then the generated dataset load (CI job `compat`)
+mise run test:compat        # unit tests, then Nightscout vs. the recordings, then t1scout built from this tree, then the generated dataset load (CI job `compat`)
 mise run test:compat:unit   # unit tests only (no Docker)
 mise run compat:record      # re-record recorded/nightscout-15.0.9/ (review the git diff before committing)
 mise run compat:dataset     # print the generated migration dataset (seed 202)
 node compat/compat.mjs generate --seed 1 --readings 288   # print one day of synthetic data
 node compat/compat.mjs dataset --seed 202                 # print the migration dataset
 node compat/compat.mjs compare <left> <right>             # each side: base URL or a recordings directory
+# compare --target t1scout <recordings-dir> <t1scout-url>  # left is the recordings directory, right the t1scout URL
+compat/docker.sh check      # Nightscout vs. recordings, then t1scout vs. the same recordings
 ```
 
 ## Setup
 
 `compose.yaml` runs MongoDB and Nightscout **v15.0.9** (image pinned by digest; its source was checked
-file by file against commit `c6a0d8e`, the commit the spec cites). All containers sit on an `internal` network
-with no route outside and no published ports, so the harness CLI runs in a pinned `node` container on that network
-(`docker.sh`). A t1scout container will join the same network to be compared live.
+file by file against commit `c6a0d8e`, the commit the spec cites). `check` also builds the `t1scout` service
+from the repository `Dockerfile` (tag `t1scout:compat`, `pull_policy: build`). All containers sit on an
+`internal` network with no route outside and no published ports, so the harness CLI runs in a pinned `node`
+container on that network (`docker.sh`). `record` and a Nightscout-only `compare` start MongoDB and Nightscout
+only; they do not build or start t1scout.
+
+The t1scout image is distroless, so it has no Compose healthcheck. `docker.sh check` polls
+`GET http://t1scout:1337/healthz` from the runner (60 attempts, 1 s apart). On a timeout or any failed
+`check`, it prints `compose logs t1scout` before tearing the stack down.
 
 The API secret in `compose.yaml` is a placeholder for this throwaway local container only.
 Requests authenticate with it as `api-secret: <sha1>` unless a case sets `"auth": false`.
+
+SQLite for the t1scout container lives on tmpfs and is discarded with the stack.
 
 ## Case format
 
@@ -37,6 +47,7 @@ One JSON file per case under `cases/<api>/<resource>/`, named after its `id`.
 | `compareHeaders` | Response headers compared (default `["content-type"]`). |
 | `normalise.ignoreKeys` | Body keys replaced by `<ignored>` wherever they appear (e.g. opaque error descriptions). |
 | `unknowns` | `U-*` open questions from the spec this case settles or touches. |
+| `t1scout` | Optional. Ignored when comparing Nightscout with the recordings. See below. |
 
 The full expectation is the recorded response in `recorded/nightscout-15.0.9/<id>.json`: status, compared
 headers and body. Before recording or comparing, responses are normalised:
@@ -46,9 +57,41 @@ headers and body. Before recording or comparing, responses are normalised:
 - JSON bodies are compared structurally (key order does not matter), text bodies line by line.
 
 Each case empties the target first, so the runner only accepts loopback or Docker service names (no dots).
+Reset and setup use the public v1 `DELETE` and `POST` routes, the same as Nightscout. A case stays
+`pending` until those writes succeed.
 
 Generated data starts at `2026-01-15T00:00:00Z`, so cases set explicit date bounds: Nightscout only looks at the
 last 4 days otherwise (`v1-query-060`). Only generated data may be recorded; never point the recorder at a real site.
+
+### t1scout markers
+
+Nightscout-vs-recordings ignores `t1scout`. `compare --target t1scout` applies it. With that flag the left
+argument is the recordings directory and the right argument is the t1scout base URL. Pending cases still run
+(reset, setup, request). Do not infer pending from a 404.
+
+```json
+"t1scout": { "pending": true }
+```
+
+```json
+"t1scout": {
+  "differs": {
+    "reason": "Anonymous reads are refused; public read is opt-in.",
+    "decision": "docs/adr/0003-auth-and-audit.md"
+  }
+}
+```
+
+| Marker | Meaning |
+|---|---|
+| `pending: true` | Endpoint or setup is not ready. An error or a difference reports `pend` and does not fail. A full match reports `STALE` and fails: remove the marker. A 5xx while pending is also `pend`. |
+| `differs.reason` | Non-empty explanation of an intended whole-response difference. |
+| `differs.decision` | Non-empty repo-relative `docs/` path (`docs/adr/…` or a spec under `docs/api/`). Host unit tests check that the file exists. |
+
+`pending` and `differs` cannot both be set. Unknown keys under `t1scout` are rejected.
+
+With `--target t1scout`, a `differs` case may differ in status or body and reports `xdiff`. An error or a 5xx
+still fails. A full match is `STALE` and fails. Unmarked cases fail on any difference or error.
 
 ## Generated migration dataset
 
@@ -72,4 +115,14 @@ DIFF  v1-entries-001
 3 passed, 1 failed, 4 cases
 ```
 
-Left is the first argument (the recordings in `test:compat`), right the second.
+Left is the first argument (the recordings in `test:compat`), right the second. With `--target t1scout`, left is the recordings directory and right is the t1scout URL.
+
+Against t1scout the same run also prints:
+
+```text
+pend  v1-entries-001
+xdiff v1-entries-040
+STALE v1-entries-051
+```
+
+`pend` and `xdiff` do not count as failed. `STALE` and unexpected diffs do.

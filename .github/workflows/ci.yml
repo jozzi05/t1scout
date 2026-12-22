@@ -61,7 +61,9 @@ jobs:
         with:
           install_args: node
       # Harness unit tests, then every case against the pinned Nightscout in Docker (images pinned by digest,
-      # internal network with no egress), compared with compat/recorded/. Fails on any difference.
+      # internal network with no egress), compared with compat/recorded/. Then t1scout built from this tree
+      # against the same recordings. Fails on any difference unless the case is marked pending or as an
+      # intended difference.
       - run: mise run test:compat
 
   pr-title:
