@@ -7,6 +7,11 @@ services:
       - "127.0.0.1:1337:1337"
     volumes:
       - t1scout-data:/data
+    environment:
+      # Required; set in the gitignored .env next to this file (docs/deploy/docker.md). Never commit values.
+      T1SCOUT_PEPPER: ${T1SCOUT_PEPPER:?generate with openssl rand -hex 32}
+      T1SCOUT_ENCRYPTION_KEY: ${T1SCOUT_ENCRYPTION_KEY:?generate with openssl rand -hex 32}
+      T1SCOUT_JWT_KEY: ${T1SCOUT_JWT_KEY:?generate with openssl rand -hex 32}
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777,noexec,nosuid

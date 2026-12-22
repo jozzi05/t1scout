@@ -35,6 +35,16 @@ impl Drop for ServerGuard {
     }
 }
 
+/// Three valid, distinct test keys; they replace any key variables inherited from the developer's shell.
+fn test_keys() -> [(&'static str, String); 3] {
+    let key = |fill: u8| format!("{fill:02x}").repeat(32);
+    [
+        ("T1SCOUT_PEPPER", key(0x11)),
+        ("T1SCOUT_ENCRYPTION_KEY", key(0x22)),
+        ("T1SCOUT_JWT_KEY", key(0x33)),
+    ]
+}
+
 fn spawn_server(configure: impl FnOnce(&mut Command, &TempDir)) -> ServerGuard {
     let data_dir = TempDir::new().expect("temp dir should be created");
     let mut command = Command::new(env!("CARGO_BIN_EXE_t1scout"));
@@ -43,6 +53,7 @@ fn spawn_server(configure: impl FnOnce(&mut Command, &TempDir)) -> ServerGuard {
         .env("T1SCOUT_BIND_ADDRESS", "127.0.0.1")
         .env("T1SCOUT_DATA_DIR", data_dir.path())
         .env_remove("T1SCOUT_DATABASE_PATH")
+        .envs(test_keys())
         .env("NO_COLOR", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -188,12 +199,31 @@ fn help_lists_all_env_vars() {
         "T1SCOUT_PORT",
         "T1SCOUT_DATA_DIR",
         "T1SCOUT_DATABASE_PATH",
+        "T1SCOUT_PEPPER",
+        "T1SCOUT_ENCRYPTION_KEY",
+        "T1SCOUT_JWT_KEY",
     ] {
         let expected = format!("[env: {var}");
         assert!(
             stdout.contains(&expected),
             "stdout should contain {expected:?}:\n{stdout}"
         );
+    }
+}
+
+#[test]
+fn help_does_not_show_key_values() {
+    let mut server = spawn_server(|command, _| {
+        command.arg("--help").stderr(Stdio::piped());
+    });
+    let (status, stdout, stderr) = wait_for_exit(&mut server.child);
+
+    assert!(status.success(), "expected --help to exit 0, got {status}");
+    let output = format!("{stdout}{stderr}");
+    for (var, value) in test_keys() {
+        assert!(output.contains(var), "help should list {var}");
+        assert!(!output.contains(&value), "help shows the value of {var}");
+        assert!(!output.contains(&value[..8]), "help shows part of {var}");
     }
 }
 
@@ -336,6 +366,105 @@ fn tampered_migration_checksum_exits_nonzero_with_migration_message() {
         stderr.contains("previously applied"),
         "stderr should include the migration error cause ('previously applied'): {stderr}"
     );
+}
+
+#[test]
+fn unknown_id_is_logged_at_startup() {
+    let dir = TempDir::new().expect("temp dir should be created");
+    let db_path = dir.path().join(DATABASE_FILE_NAME);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime should build");
+    rt.block_on(async {
+        let store = Store::open(&db_path).await.expect("store should open");
+        store.close().await;
+
+        let options = SqliteConnectOptions::new().filename(&db_path);
+        let mut conn = SqliteConnection::connect_with(&options)
+            .await
+            .expect("raw connection should open");
+        sqlx::query(
+            "INSERT INTO ns_legacy_flags (id, enabled, changed_at, changed_by) VALUES ('v9.future', 1, 0, 'seed')",
+        )
+        .execute(&mut conn)
+        .await
+        .expect("unknown flag row should insert");
+        conn.close().await.expect("connection should close");
+    });
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_t1scout"));
+    command
+        .env("T1SCOUT_PORT", "0")
+        .env("T1SCOUT_BIND_ADDRESS", "127.0.0.1")
+        .env("T1SCOUT_DATA_DIR", dir.path())
+        .env_remove("T1SCOUT_DATABASE_PATH")
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().expect("t1scout binary should start");
+
+    let stdout = child.stdout.take().expect("stdout should be piped");
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines() {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    let deadline = Instant::now() + LISTEN_TIMEOUT;
+    let mut saw_unknown = false;
+    let listening_line = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            panic!("timed out waiting for an INFO line containing {LISTENING_MSG:?}");
+        }
+        match rx.recv_timeout(remaining) {
+            Ok(Ok(line)) => {
+                if line.contains("WARN")
+                    && line.contains("ignoring unknown legacy flag")
+                    && line.contains("v9.future")
+                {
+                    saw_unknown = true;
+                }
+                if line.contains("INFO") && line.contains(LISTENING_MSG) {
+                    break line;
+                }
+            }
+            Ok(Err(err)) => panic!("failed to read server stdout: {err}"),
+            Err(RecvTimeoutError::Timeout) => {
+                panic!("timed out waiting for an INFO line containing {LISTENING_MSG:?}");
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("server stdout closed before an INFO line containing {LISTENING_MSG:?}");
+            }
+        }
+    };
+    assert!(
+        saw_unknown,
+        "startup log should name v9.future before the listening line"
+    );
+
+    let addr = extract_bound_addr(&listening_line);
+    let mut stream = TcpStream::connect(addr).expect("should connect to listening server");
+    stream
+        .write_all(b"GET /api/x HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .expect("should write HTTP request");
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .expect("should read HTTP response");
+    assert!(
+        response.starts_with("HTTP/1.1 404"),
+        "expected 404 for /api/x, got: {response}"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[cfg(unix)]

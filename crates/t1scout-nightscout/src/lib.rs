@@ -11,5 +11,5 @@ pub(crate) mod cast;
 )]
 pub(crate) mod ids;
 
+pub mod legacy;
 pub mod v3 {}
-pub mod legacy {}

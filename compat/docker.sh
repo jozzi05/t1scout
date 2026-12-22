@@ -5,6 +5,18 @@
 #        compat/docker.sh <compat.mjs arguments>   e.g. compat/docker.sh compare recorded/nightscout-15.0.9 http://nightscout:1337
 set -eu
 cd "$(dirname "$0")"
+
+# Throwaway t1scout keys for this run, exported for Compose interpolation. Before the trap and for every
+# subcommand: Compose interpolates the whole file for any command, `down` included. Never echoed (no `set -x`).
+key() { od -An -tx1 -N32 /dev/urandom | tr -d ' \n'; }
+T1SCOUT_PEPPER=$(key)
+T1SCOUT_ENCRYPTION_KEY=$(key)
+T1SCOUT_JWT_KEY=$(key)
+for value in "$T1SCOUT_PEPPER" "$T1SCOUT_ENCRYPTION_KEY" "$T1SCOUT_JWT_KEY"; do
+  [ "${#value}" -eq 64 ] || { echo "error: cannot generate the t1scout keys" >&2; exit 1; }
+done
+export T1SCOUT_PEPPER T1SCOUT_ENCRYPTION_KEY T1SCOUT_JWT_KEY
+
 compose() { docker compose -f compose.yaml "$@"; }
 trap 'compose --profile runner down --volumes --remove-orphans >/dev/null 2>&1' EXIT INT TERM
 
@@ -29,6 +41,19 @@ process.stdout.write(buildMongoVerifyScript(generateDataset({ seed: 202 })));
 }
 
 log_t1scout() { compose logs t1scout >&2 || true; }
+
+# Fails without printing the logs, which would print the key with them.
+assert_no_keys_in_logs() {
+  logs=$(compose logs --no-color t1scout | tr '[:upper:]' '[:lower:]')
+  for value in "$T1SCOUT_PEPPER" "$T1SCOUT_ENCRYPTION_KEY" "$T1SCOUT_JWT_KEY"; do
+    case $logs in
+      *"$value"*)
+        echo "error: a t1scout key appears in compose logs" >&2
+        exit 1
+        ;;
+    esac
+  done
+}
 
 wait_t1scout() {
   compose run --rm --no-deps --entrypoint node runner -e '
@@ -72,6 +97,7 @@ if [ "${1:-}" = check ]; then
     exit 1
   fi
   load_generated_dataset
+  assert_no_keys_in_logs
   exit 0
 fi
 

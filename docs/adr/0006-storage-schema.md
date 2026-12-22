@@ -337,3 +337,9 @@ touches.
 - Every new client filter needs a column and tests first: a deliberate cost.
 - Follow-up work: the workspace split, the shared pieces (clock, id sources, cast adapters, glucose type, write
   pipeline helpers, caps), then the query builder (#134) and the collections (#126–#132).
+
+## Amendment (2026-12-22): Nightscout-layer state that is not a collection
+
+Nightscout-layer state that isn't a collection (e.g. legacy flags) also uses `ns_<name>` and
+`NNNN_ns_<name>.sql`, and is dropped with the layer. This refines §2, where `ns_*` tables are
+described as 1:1 with a core table.

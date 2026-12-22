@@ -266,7 +266,7 @@ the [decisions](#decisions) below.
 | v1: 401 `Invalid/Missing` for both "bad credential" and "not permitted" | auth-v1-005 | **Keep** (clients key on 401). | None. |
 | v1: `Bearer` (case-sensitive) must be a JWT; `?token=` may be token or JWT; empty Bearer = anonymous | auth-v1-002…004 | **Keep**. | None. |
 | v3: Bearer JWT only; empty → 401 `Missing or bad…`; unresolved → 401 `Bad access token…`; missing permission → 403 | auth-v3-002…005 | **Keep** exactly; AAPS depends on the 401 on empty Bearer. | None. |
-| JWT: HS256, `{accessToken}`, 8 h, exchange endpoint unthrottled, JWT re-exchangeable | auth-jwt-001…007 | **Keep** response shape, `exp`/`iat` in seconds and 8 h lifetime. **Change:** signing key generated per installation and kept with the other keys outside the database (D2; not shared per image); exchange endpoint rate-limited; JWTs carry the token's id so revoking a token invalidates its JWTs. | None, as long as a refused exchange answers 401. |
+| JWT: HS256, `{accessToken}`, 8 h, exchange endpoint unthrottled, JWT re-exchangeable | auth-jwt-001…007 | **Keep** response shape, `exp`/`iat` in seconds and 8 h lifetime. **Change:** signing key set per installation by the operator (`T1SCOUT_JWT_KEY`), outside the database (D2; not shared per image); exchange endpoint rate-limited; JWTs carry the token's id so revoking a token invalidates its JWTs. | None, as long as a refused exchange answers 401. |
 | `API3_SECURITY_ENABLE=false` | auth-v3-009 | **Change:** not supported. | None surveyed. |
 | `verifyauth` reports `*:*:` checks, always 200 | auth-v1-010…013 | **Keep** shape and semantics. | None. |
 | `/debug/check/{permission}` registers arbitrary strings in `seenPermissions` | auth-v1-006, auth-v2-002 | **Keep** the answer; **Change:** do not grow a list from caller input. | None. |
@@ -304,8 +304,10 @@ legacy credentials are always visible in the UI and easy to replace.
   migrated tokens and tokens created through the v2 API are stored as a keyed hash (for verification) **plus** an
   AES-256-GCM encrypted copy (key outside the database), and `GET /subjects` returns them to callers with
   `admin:api:subjects:read`; every such read is audited. Tokens created in the t1scout UI are stored as keyed
-  hashes only, shown once, and returned without `accessToken`. The keys are generated on first start into the data
-  directory (mode 0600) or supplied as Docker secrets; backups must keep them separate from database backups.
+  hashes only, shown once, and returned without `accessToken`. The keys are set by the operator as environment
+  variables (`T1SCOUT_PEPPER`, `T1SCOUT_ENCRYPTION_KEY`, `T1SCOUT_JWT_KEY`; see
+  [docker.md](../deploy/docker.md#keys)) and never stored in the data directory; backups must keep them (`.env`)
+  separate from database backups.
 - **D4. Default roles.** Nightscout adds its default roles to every token (`lib/authorization/index.js:261`;
   shipped default `readable` = `*:*:read`). t1scout has no default roles. Migration adds the source site's
   default roles (read from `settings.authDefaultRoles` in `status.json`, or asked for when importing a dump)

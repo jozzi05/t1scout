@@ -1,4 +1,5 @@
 pub mod config;
+pub mod keys;
 pub mod openapi;
 pub mod store;
 pub mod ui;
@@ -10,21 +11,34 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::routing::any;
 use axum::{Json, Router};
 use serde::Serialize;
+use t1scout_nightscout::legacy::{LegacyFlags, LegacyFlagsError};
 use tokio::net::TcpListener;
 use tower_http::set_header::SetResponseHeaderLayer;
 use utoipa::ToSchema;
 
 use crate::store::Store;
 
+pub use t1scout_nightscout::legacy;
+
 /// Shared application state passed to HTTP handlers via axum `State`.
 #[derive(Debug, Clone)]
 pub struct AppState {
     store: Store,
+    legacy_flags: LegacyFlags,
 }
 
 impl AppState {
-    pub fn new(store: Store) -> Self {
-        Self { store }
+    /// Load Nightscout-layer state that the HTTP stack needs, including the legacy flags.
+    pub async fn load(store: Store) -> Result<Self, LegacyFlagsError> {
+        let legacy_flags = LegacyFlags::load(store.pool().clone()).await?;
+        Ok(Self {
+            store,
+            legacy_flags,
+        })
+    }
+
+    pub fn legacy_flags(&self) -> &LegacyFlags {
+        &self.legacy_flags
     }
 }
 

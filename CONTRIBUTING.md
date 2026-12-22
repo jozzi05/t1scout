@@ -22,6 +22,11 @@
    (CSP smoke test in headless Chromium). In development run `mise run dev:server` and `mise run dev:web`
    together: the Vite dev server forwards `/api`, `/healthz`, `/pebble` and `/socket.io` to the Rust server
    (`T1SCOUT_DEV_API` overrides its address).
+6. The server needs three keys (`T1SCOUT_PEPPER`, `T1SCOUT_ENCRYPTION_KEY`, `T1SCOUT_JWT_KEY`). For
+   `mise run dev:server`, create a gitignored `.env` in the repo root with the snippet from
+   [docs/deploy/docker.md](docs/deploy/docker.md#quick-start-with-docker-compose); that task loads it, nothing
+   else does. Don't export the keys in your shell: the tests set their own throwaway keys and ignore any you
+   export.
 
 ## Branches
 
