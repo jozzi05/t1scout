@@ -6,6 +6,8 @@ import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Button } from '../Button/Button';
 import { ButtonObject } from '../Button/Button.po';
+import { Heading } from '../Heading/Heading';
+import { Text } from '../Text/Text';
 import { Tabs, type TabItem } from './Tabs';
 import { TabsObject, type TabDefinition } from './Tabs.po';
 
@@ -31,17 +33,17 @@ function defaultTabItems(): TabItem[] {
     {
       id: 'day',
       title: en('catalog.sample.tabDay'),
-      content: <p>{en('catalog.sample.tabDayBody')}</p>,
+      content: <Text>{en('catalog.sample.tabDayBody')}</Text>,
     },
     {
       id: 'week',
       title: en('catalog.sample.tabWeek'),
-      content: <p>{en('catalog.sample.tabWeekBody')}</p>,
+      content: <Text>{en('catalog.sample.tabWeekBody')}</Text>,
     },
     {
       id: 'month',
       title: en('catalog.sample.tabMonth'),
-      content: <p>{en('catalog.sample.tabMonthBody')}</p>,
+      content: <Text>{en('catalog.sample.tabMonthBody')}</Text>,
     },
   ];
 }
@@ -51,42 +53,42 @@ function manyTabItems(): TabItem[] {
     {
       id: 'day',
       title: en('catalog.sample.tabDay'),
-      content: <p>{en('catalog.sample.tabDayBody')}</p>,
+      content: <Text>{en('catalog.sample.tabDayBody')}</Text>,
     },
     {
       id: 'week',
       title: en('catalog.sample.tabWeek'),
-      content: <p>{en('catalog.sample.tabWeekBody')}</p>,
+      content: <Text>{en('catalog.sample.tabWeekBody')}</Text>,
     },
     {
       id: 'month',
       title: en('catalog.sample.tabMonth'),
-      content: <p>{en('catalog.sample.tabMonthBody')}</p>,
+      content: <Text>{en('catalog.sample.tabMonthBody')}</Text>,
     },
     {
       id: 'quarter',
       title: en('catalog.sample.tabQuarter'),
-      content: <p>{en('catalog.sample.tabQuarterBody')}</p>,
+      content: <Text>{en('catalog.sample.tabQuarterBody')}</Text>,
     },
     {
       id: 'half-year',
       title: en('catalog.sample.tabHalfYear'),
-      content: <p>{en('catalog.sample.tabHalfYearBody')}</p>,
+      content: <Text>{en('catalog.sample.tabHalfYearBody')}</Text>,
     },
     {
       id: 'year',
       title: en('catalog.sample.tabYear'),
-      content: <p>{en('catalog.sample.tabYearBody')}</p>,
+      content: <Text>{en('catalog.sample.tabYearBody')}</Text>,
     },
     {
       id: 'patterns',
       title: en('catalog.sample.tabPatterns'),
-      content: <p>{en('catalog.sample.tabPatternsBody')}</p>,
+      content: <Text>{en('catalog.sample.tabPatternsBody')}</Text>,
     },
     {
       id: 'statistics',
       title: en('catalog.sample.tabStatistics'),
-      content: <p>{en('catalog.sample.tabStatisticsBody')}</p>,
+      content: <Text>{en('catalog.sample.tabStatisticsBody')}</Text>,
     },
   ];
 }
@@ -96,7 +98,7 @@ function ControlledTabs({ onSelectionChange }: { onSelectionChange: (id: string)
 
   return (
     <main>
-      <h1>{en('catalog.title')}</h1>
+      <Heading level={1}>{en('catalog.title')}</Heading>
       <Tabs
         label={en('catalog.sample.tabsLabel')}
         items={defaultTabItems()}
@@ -119,7 +121,7 @@ describe('Tabs', () => {
   test('renders default state accessibly', async () => {
     const { locator } = await renderWithProviders(
       <main>
-        <h1>{en('catalog.title')}</h1>
+        <Heading level={1}>{en('catalog.title')}</Heading>
         <Tabs label={en('catalog.sample.tabsLabel')} items={defaultTabItems()} />
       </main>,
     );
@@ -137,7 +139,7 @@ describe('Tabs', () => {
   test('renders many tabs state accessibly', async () => {
     const { locator } = await renderWithProviders(
       <main>
-        <h1>{en('catalog.title')}</h1>
+        <Heading level={1}>{en('catalog.title')}</Heading>
         <Tabs label={en('catalog.sample.tabsLabel')} items={manyTabItems()} />
       </main>,
     );
@@ -155,7 +157,7 @@ describe('Tabs', () => {
   test('TB1: exposes tablist, tabs and selected panel with proper names and ARIA wiring', async () => {
     const { locator } = await renderWithProviders(
       <main>
-        <h1>{en('catalog.title')}</h1>
+        <Heading level={1}>{en('catalog.title')}</Heading>
         <Tabs label={en('catalog.sample.tabsLabel')} items={defaultTabItems()} />
       </main>,
     );
@@ -174,7 +176,7 @@ describe('Tabs', () => {
     const onSelectionChange = vi.fn();
     const { locator } = await renderWithProviders(
       <main>
-        <h1>{en('catalog.title')}</h1>
+        <Heading level={1}>{en('catalog.title')}</Heading>
         <Tabs
           label={en('catalog.sample.tabsLabel')}
           items={defaultTabItems()}
@@ -199,7 +201,7 @@ describe('Tabs', () => {
   test('TB3: supports keyboard navigation, wrapping, Home/End and Tab to panel', async () => {
     const { locator } = await renderWithProviders(
       <main>
-        <h1>{en('catalog.title')}</h1>
+        <Heading level={1}>{en('catalog.title')}</Heading>
         <Tabs label={en('catalog.sample.tabsLabel')} items={defaultTabItems()} />
       </main>,
     );
@@ -275,7 +277,7 @@ describe('Tabs', () => {
   test('TB7: many tabs scroll horizontally inside the tablist and keep the focused tab in view', async () => {
     const { locator } = await renderWithProviders(
       <main>
-        <h1>{en('catalog.title')}</h1>
+        <Heading level={1}>{en('catalog.title')}</Heading>
         <Tabs label={en('catalog.sample.tabsLabel')} items={manyTabItems()} />
       </main>,
     );

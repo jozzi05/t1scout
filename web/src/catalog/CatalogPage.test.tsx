@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { describe, test } from 'vitest';
 
+import { Text } from '../components/Text/Text';
 import { expectNoAxeViolations } from '../test/axe';
 import { en, renderWithProviders, screenshot } from '../test/render';
 import { CatalogPage } from './CatalogPage';
@@ -9,7 +10,7 @@ import type { CatalogEntry } from './entry';
 
 function FixtureTagline() {
   const { t } = useTranslation();
-  return <p>{t('app.tagline')}</p>;
+  return <Text>{t('app.tagline')}</Text>;
 }
 
 const unsortedFixtures: CatalogEntry[] = [

@@ -42,10 +42,7 @@ export class DisclosureObject extends ComponentObject {
   }
 
   async expectAccessible(level: DisclosureHeadingLevel = 3): Promise<void> {
-    // eslint-disable-next-line no-restricted-syntax -- toHaveRole cannot assert heading level; getByRole verifies the level via the accessibility tree.
-    const heading = this.root.getByRole('heading', { level, name: this.title });
-    await expect.element(heading).toBeVisible();
-    await expect.element(heading).toHaveAttribute('data-testid', `${this.testId}-heading`);
+    await this.expectPartHeading(this.root, level, this.title, `${this.testId}-heading`);
     await expect.element(this.heading.getByTestId(`${this.testId}-trigger`)).toHaveRole('button');
     await expect.element(this.trigger).toHaveAccessibleName(this.title);
     await expect.element(this.trigger).toHaveAttribute('aria-controls');

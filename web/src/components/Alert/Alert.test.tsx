@@ -5,13 +5,14 @@ import { userEvent } from 'vitest/browser';
 import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Button } from '../Button/Button';
+import { Heading } from '../Heading/Heading';
 import { Alert } from './Alert';
 import { AlertObject } from './Alert.po';
 
 function PageFixture({ children }: { children: ReactNode }) {
   return (
     <main>
-      <h1>{en('catalog.title')}</h1>
+      <Heading level={1}>{en('catalog.title')}</Heading>
       {children}
     </main>
   );

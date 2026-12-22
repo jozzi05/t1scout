@@ -1,7 +1,7 @@
 // ESLint fixtures only. Never imported.
 
 // eslint-disable-next-line i18next/no-literal-string -- fixture: JSX text
-export const Greeting = () => <p>Lint fixture marker 107</p>;
+export const Greeting = () => <span>Lint fixture marker 107</span>;
 export const Slot = () => <span slot="title" />;
 // eslint-disable-next-line i18next/no-literal-string -- fixture: accessible name
 export const Label = () => <button aria-label="Close" />;
@@ -54,4 +54,6 @@ export const Link = ({ label }: { label: string }) => <a href="#">{label}</a>;
 // eslint-disable-next-line no-restricted-syntax -- fixture: inline style
 export const Inline = () => <div style={{ color: 'red' }} />;
 // eslint-disable-next-line no-restricted-syntax -- fixture: raw HTML
-export const Raw = () => <p dangerouslySetInnerHTML={{ __html: '<b>x</b>' }} />;
+export const Raw = () => <div dangerouslySetInnerHTML={{ __html: '<b>x</b>' }} />;
+// eslint-disable-next-line no-restricted-syntax -- fixture: raw typography
+export const RawTypography = ({ label }: { label: string }) => <p>{label}</p>;

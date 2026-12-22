@@ -21,6 +21,14 @@ const noStyleBypass = [
   },
 ];
 
+/** Headings and body text use the catalog Heading and Text components. */
+const noRawTypography = [
+  {
+    selector: 'JSXOpeningElement[name.name=/^(h[1-6]|p)$/]',
+    message: 'Use the catalog Heading or Text component instead of raw h1–h6 or p.',
+  },
+];
+
 /**
  * Specs find elements by `data-testid` only, then assert role, accessible name and state on them; CSS
  * selectors, text and role queries make tests break on markup or copy changes (docs/adr/0004-frontend-stack.md).
@@ -177,6 +185,21 @@ export default defineConfig([
     },
   },
   {
+    // Raw headings and paragraphs outside component sources use catalog Heading/Text.
+    // Flat config replaces rule options rather than merging them, so re-spread noStyleBypass.
+    files: ['src/**/*.tsx'],
+    ignores: ['src/components/**/*.tsx', 'src/**/*.test.tsx'],
+    rules: {
+      'no-restricted-syntax': ['error', ...noStyleBypass, ...noRawTypography],
+    },
+  },
+  {
+    files: ['src/components/**/*.catalog.tsx'],
+    rules: {
+      'no-restricted-syntax': ['error', ...noStyleBypass, ...noRawTypography],
+    },
+  },
+  {
     files: ['src/**/*.test.{ts,tsx}', 'src/**/*.po.ts', 'src/test/**'],
     rules: {
       'no-restricted-syntax': [
@@ -184,6 +207,7 @@ export default defineConfig([
         ...noStyleBypass,
         ...testIdLocatorsOnly,
         ...noStyleAssertions,
+        ...noRawTypography,
       ],
     },
   },
@@ -197,6 +221,7 @@ export default defineConfig([
         ...testIdLocatorsOnly,
         ...noStyleAssertions,
         ...specStructure,
+        ...noRawTypography,
       ],
     },
   },
