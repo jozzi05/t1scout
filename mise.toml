@@ -102,9 +102,13 @@ description = "Fast unit tests for the API compatibility harness (no Docker)"
 run = "node --test 'compat/test/*.test.mjs'"
 
 [tasks."test:compat"]
-description = "API compatibility cases against the pinned Nightscout in Docker, compared with the recordings"
+description = "API compatibility cases against the pinned Nightscout in Docker, compared with the recordings, then load and verify the generated dataset"
 depends = ["test:compat:unit"]
 run = "compat/docker.sh compare recorded/nightscout-15.0.9 http://nightscout:1337"
+
+[tasks."compat:dataset"]
+description = "Print the generated Nightscout migration dataset (seed 202)"
+run = "node compat/compat.mjs dataset --seed 202"
 
 [tasks."compat:record"]
 description = "Re-record expected responses from the pinned Nightscout (review the diff before committing)"

@@ -8,12 +8,16 @@ import { loadCases } from './lib/cases.mjs';
 import { createClient, runCase } from './lib/runner.mjs';
 import { diff, report } from './lib/compare.mjs';
 import { generate } from './lib/generate.mjs';
+import { DATASET_SEED, generateDataset } from './lib/dataset.mjs';
+import { COMPOSE_NIGHTSCOUT_URL, loadAndVerifyHttp } from './lib/load-dataset.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const USAGE = `usage:
   compat.mjs record <base-url> [--out <dir>] [--filter <id-prefix>]
   compat.mjs compare <left> <right> [--filter <id-prefix>]   (each side: base URL or recordings dir)
   compat.mjs generate [--seed <n>] [--readings <n>]
+  compat.mjs dataset [--seed <n>]
+  compat.mjs dataset-load [--seed <n>]   (HTTP verify; needs the compose network)
 env: COMPAT_API_SECRET  API secret of the targets (sent as SHA-1 in the api-secret header)`;
 
 const { values: opts, positionals: [command, ...args] } = parseArgs({
@@ -21,7 +25,7 @@ const { values: opts, positionals: [command, ...args] } = parseArgs({
   options: {
     out: { type: 'string', default: join(here, 'recorded', 'nightscout-15.0.9') },
     filter: { type: 'string', default: '' },
-    seed: { type: 'string', default: '1' },
+    seed: { type: 'string' },
     readings: { type: 'string', default: '288' },
   },
 });
@@ -44,8 +48,17 @@ function source(target) {
 
 async function main() {
   const cases = () => loadCases(join(here, 'cases'), opts.filter);
+  const seed = opts.seed !== undefined ? Number(opts.seed) : undefined;
   if (command === 'generate') {
-    console.log(JSON.stringify(generate({ seed: Number(opts.seed), readings: Number(opts.readings) }), null, 2));
+    console.log(JSON.stringify(generate({ seed: seed ?? 1, readings: Number(opts.readings) }), null, 2));
+  } else if (command === 'dataset') {
+    console.log(JSON.stringify(generateDataset({ seed: seed ?? DATASET_SEED }), null, 2));
+  } else if (command === 'dataset-load') {
+    await loadAndVerifyHttp({
+      baseUrl: args[0] ?? COMPOSE_NIGHTSCOUT_URL,
+      secret: process.env.COMPAT_API_SECRET,
+      seed: seed ?? DATASET_SEED,
+    });
   } else if (command === 'record' && args.length === 1) {
     const run = source(args[0]);
     mkdirSync(opts.out, { recursive: true });
