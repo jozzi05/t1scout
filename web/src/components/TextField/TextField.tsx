@@ -14,6 +14,7 @@ import {
   FieldErrorText,
   FieldLabel,
   fieldWrapperClasses,
+  inputSurfaceClasses,
 } from '../Field/FieldParts';
 
 export type TextFieldType = 'text' | 'email' | 'password' | 'url';
@@ -28,9 +29,6 @@ export type TextFieldProps = Omit<
   errorMessage?: string | ((validation: ValidationResult) => string);
   'data-testid'?: string;
 };
-
-const inputClasses =
-  'min-h-11 w-full rounded-md border border-border bg-surface-raised px-3 text-base text-on-surface data-disabled:cursor-not-allowed data-disabled:bg-surface data-disabled:text-muted data-invalid:border-2 data-invalid:border-danger data-readonly:bg-surface';
 
 /**
  * Text input field built on React Aria `TextField` with a visible label, optional description,
@@ -80,7 +78,7 @@ export function TextField({
       className={fieldWrapperClasses}
     >
       <FieldLabel label={label} {...(isRequired !== undefined ? { isRequired } : {})} />
-      <Input data-testid="text-field-input" className={inputClasses} />
+      <Input data-testid="text-field-input" className={inputSurfaceClasses} />
       {description !== undefined && <FieldDescription description={description} />}
       <FieldErrorText resolveMessage={resolveError} />
     </AriaTextField>

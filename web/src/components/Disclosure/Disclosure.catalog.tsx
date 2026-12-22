@@ -3,13 +3,14 @@
 import { useTranslation } from 'react-i18next';
 
 import type { CatalogEntry } from '../../catalog/entry';
+import { Text } from '../Text/Text';
 import { Disclosure, type DisclosureProps } from './Disclosure';
 
 function DisclosureSample(props: Omit<DisclosureProps, 'title' | 'children'>) {
   const { t } = useTranslation();
   return (
     <Disclosure title={t('catalog.sample.disclosureTitle')} {...props}>
-      <p>{t('catalog.sample.disclosureBody')}</p>
+      <Text>{t('catalog.sample.disclosureBody')}</Text>
     </Disclosure>
   );
 }

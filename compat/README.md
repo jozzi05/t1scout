@@ -4,10 +4,12 @@ Runs the same HTTP requests against the pinned real Nightscout and against t1sco
 Every case implements one behaviour ID from the [API spec](../docs/api/README.md) (`v1-entries-001`, …).
 
 ```bash
-mise run test:compat        # unit tests, then Nightscout vs. the recordings, then t1scout built from this tree (CI job `compat`)
+mise run test:compat        # unit tests, then Nightscout vs. the recordings, then t1scout built from this tree, then the generated dataset load (CI job `compat`)
 mise run test:compat:unit   # unit tests only (no Docker)
 mise run compat:record      # re-record recorded/nightscout-15.0.9/ (review the git diff before committing)
+mise run compat:dataset     # print the generated migration dataset (seed 202)
 node compat/compat.mjs generate --seed 1 --readings 288   # print one day of synthetic data
+node compat/compat.mjs dataset --seed 202                 # print the migration dataset
 node compat/compat.mjs compare <left> <right>             # each side: base URL or a recordings directory
 # compare --target t1scout <recordings-dir> <t1scout-url>  # left is the recordings directory, right the t1scout URL
 compat/docker.sh check      # Nightscout vs. recordings, then t1scout vs. the same recordings
@@ -90,6 +92,18 @@ argument is the recordings directory and the right argument is the t1scout base 
 
 With `--target t1scout`, a `differs` case may differ in status or body and reports `xdiff`. An error or a 5xx
 still fails. A full match is `STALE` and fails. Unmarked cases fail on any difference or error.
+
+## Generated migration dataset
+
+`compat/lib/dataset.mjs` builds a seeded Nightscout storage dataset (`generateDataset({ seed: 202 })`) covering
+every collection and the edge cases in [the migration spec](../docs/migration/README.md#edge-cases-the-generated-dataset-must-contain).
+Nothing is committed: later import tests generate the same documents on the fly.
+
+`mise run test:compat` loads that dataset after the API compare: Mongo is filled with `mongosh` (the script is
+fed on stdin, never on the command line), Nightscout is restarted so it caches the stored roles and subjects,
+then Mongo counts/`_id` types and HTTP reads are checked. `node compat/compat.mjs dataset-load` runs the HTTP
+check on the compose network after that insert. Logs print collection names, counts and `_id`s only.
+The loader refuses any Mongo target other than the compose service `mongo` and database `nightscout`.
 
 ## Reading a diff
 

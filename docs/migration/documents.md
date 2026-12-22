@@ -2,7 +2,8 @@
 
 How documents from the data collections (entries, treatments, devicestatus, profile, food, activity, settings)
 are written into t1scout. Roles and subjects are in [access.md](access.md). The storage schema itself (typed
-columns plus the whole document as JSON) is ADR 0006 (#125). This file says what migration hands to it.
+columns; unknown fields in the Nightscout layer's `extra`) is [ADR 0006](../adr/0006-storage-schema.md). This file
+says what migration hands to it.
 
 Citations: `path:line` at Nightscout **v15.0.9** (`c6a0d8e`) or API spec IDs. `id-forms` =
 `lib/server/object-id-forms.js`, `srv-dates` = `lib/server/srv-dates.js`.
@@ -11,42 +12,42 @@ Citations: `path:line` at Nightscout **v15.0.9** (`c6a0d8e`) or API spec IDs. `i
 
 | ID | Behaviour | Why / source |
 |---|---|---|
-| mig-id-001 | `_id` is kept. An ObjectId (from MongoDB or mongoexport, or a lower-case 24-hex `_id` over the API, mig-api-034) is stored in ADR 0006's ObjectId form. Any string `_id` (an upper-case or mixed-case 24-hex string, a UUID, any other text) is stored as exactly that string. | Clients delete and update by `_id` (v1-treatments-050, v1-devicestatus-040), and Nightscout matches a 24-hex id in either form (v1-query-070, `id-forms:76-113`). |
-| mig-id-002 | When one collection holds the same id as an ObjectId **and** as a string (Nightscout's own edits leave such pairs briefly and then remove the string form, `id-forms:115-128`), the ObjectId document is imported and the string one is skipped and reported as "duplicate id". | One document per id in t1scout. |
+| mig-id-001 | `_id` is kept. An ObjectId (from MongoDB or mongoexport, or a lower-case 24-hex `_id` over the API, mig-api-034) is stored in ADR 0006's ObjectId form (lower-case hex, marked as an ObjectId). Any string `_id` (an upper-case or mixed-case 24-hex string, a UUID, any other text) is stored as exactly that string. | Clients delete and update by `_id` (v1-treatments-050, v1-devicestatus-040), and Nightscout matches a 24-hex id in either form (v1-query-070, `id-forms:76-113`). |
+| mig-id-002 | Ids with the **same hex in any case** are one id: an ObjectId and a string, or two strings that differ only in hex case (Nightscout's own edits leave ObjectId/string pairs briefly and then remove the string form, `id-forms:115-128`). The ObjectId document is imported (else the first one read) and the others are skipped and reported as "duplicate id". | One document per id in t1scout; ADR 0006 makes the case-folded id unique, as Nightscout matches 24-hex ids (v1-query-070). |
 | mig-id-003 | An `_id` that is neither an ObjectId nor a string (a number, an object, `null`) can only come from writes outside Nightscout's API, which drops such ids (`id-forms:46-69`). The document is skipped and reported (U-mig-6). | Can't be addressed by any client. |
 | mig-id-004 | A document without `_id` in a v1 JSON file is skipped and reported: without an id a re-run could not recognise it. Exception: `settings` documents read over the API have no visible `_id` (v3 never returns it, v3-common-050). They are identified by `identifier`, and t1scout gives each one a new ObjectId-form `_id`. | mig-id-010 needs a stable key. |
 | mig-id-005 | `identifier` is kept exactly when stored, and **never computed** when absent. Like Nightscout, t1scout then presents the `_id` as the identifier (v3-common-050), so v3 clients keep recognising the document. Computing the UUID of v3-common-052 would make them see a new document. | v3-common-050…052 |
 | mig-id-006 | A document's identity in t1scout is (collection, `_id`); for `settings` read over the API it is (collection, `identifier`). Re-runs and sync match on this identity only, never on content fields such as `date` + `type`. | Nightscout's content dedup (v1-entries-052, v1-treatments-027, v3-doc-004) is for uploaders, not for copying a database. |
-| mig-id-007 | Two documents of one collection with the same `identifier` (MongoDB doesn't prevent it): if ADR 0006 allows that, both are imported. Otherwise the one Nightscout's v3 would serve is kept (the one that stores an `identifier`, then the larger `_id`, v3-common-051) and the others are skipped and reported (U-mig-7). | v3-common-051 |
+| mig-id-007 | Two documents of one collection with the same `identifier` (MongoDB doesn't prevent it) are both imported: ADR 0006 doesn't make `identifier` unique. Addressing by identifier picks the one Nightscout's v3 would serve (the one that stores an `identifier`, then ObjectId before string, then the larger `_id`, v3-common-051). | v3-common-051 |
 
 ## Every collection
 
 | ID | Behaviour | Why / source |
 |---|---|---|
-| mig-doc-001 | The document is stored with **every field as received** (after [BSON values](sources.md#bson-values) for MongoDB and mongoexport sources), including fields t1scout doesn't know, nested objects, arrays and `null`s. Documents are compared as JSON values, so key order is not significant. | Round-trip (#211); ADR 0006 keeps the whole document. |
-| mig-doc-002 | `srvModified` and `srvCreated` are kept verbatim when stored (first run, mig-id-011), and **stay absent when absent**. The fallback values v3 search and read show for such documents are computed on output (v3-common-054), which t1scout reproduces there, not by storing them. A non-numeric stored value is kept as it is. | v3-common-053…054, v3-history-004 (documents without `srvModified` are invisible to history, upstream as in t1scout) |
-| mig-doc-003 | Soft-deleted documents (`isValid: false`) are imported as soft-deleted: listed by v3 history, hidden from search and v1 reads, 410 on v3 read. | v3-common-056, v1-query-090 |
+| mig-doc-001 | Modelled fields (after [BSON values](sources.md#bson-values) for MongoDB and mongoexport sources) are **cast to their column type**, with their spelling normalised (`"120"` → `120`, dates to UTC ISO with milliseconds). Unknown fields at every level, nested objects and arrays t1scout doesn't model are kept in the Nightscout layer's `extra`. An explicit `null` on a modelled field is stored as absent. Documents are compared as JSON values, so key order is not significant. | Round-trip (#211); ADR 0006 §2 and §5. |
+| mig-doc-002 | `srvModified` and `srvCreated` are kept when numeric (first run, mig-id-011), cast to whole milliseconds, and **stay absent when absent**. The fallback values v3 search and read show for such documents are computed on output (v3-common-054), which t1scout reproduces there, not by storing them. A non-numeric stored value is imported **as absent** and reported: a metadata field never costs a health document. | v3-common-053…054, v3-history-004 (documents without `srvModified` are invisible to history, upstream as in t1scout) |
+| mig-doc-003 | Soft-deleted documents (`isValid: false`) are imported as soft-deleted: listed by v3 history, hidden from search and v1 reads, 410 on v3 read. The deletion time is the source `srvModified`, else the import time. | v3-common-056, v1-query-090 |
 | mig-doc-004 | `subject` and `modifiedBy` (names of Nightscout subjects) are kept verbatim. Migrated tokens keep their subject names ([mig-token-001](access.md#subjects-and-tokens)), so the names still point to the same device. | v3-common-055 |
-| mig-doc-005 | Nothing is normalised or computed: no date normalisation (an entry's string `date` or a `created_at` without milliseconds stays as stored), no `utcOffset` added, no treatment duration recomputed (v3-doc-023), no unit conversion. | v3-common-060 and v3-doc-073 apply to client writes, not to copying. |
+| mig-doc-005 | Only the spelling of dates and numbers is normalised (mig-doc-001). Nothing is computed: no `utcOffset` added where absent, no treatment duration recomputed (v3-doc-023), no unit conversion (mig-doc-030). | v3-common-060 and v3-doc-073 apply to client writes, not to copying. |
 | mig-doc-006 | Read-only documents (`isReadOnly`, `readOnly`, `readonly` = `true`) are imported, updated by re-runs and sync like any other. The read-only rule (v3-doc-070) applies to client writes. | v3-doc-070 |
 | mig-doc-007 | After every run, t1scout's server clock continues **above the largest numeric `srvModified` imported**, like Nightscout's clock restore at boot. Later writes therefore always sort after imported documents in v3 history, even when the old server's clock ran ahead. | `srv-dates:35-58`, v3-common-053 |
 | mig-doc-008 | Migration writes go through the same storage path as API writes, so the change feed (#133) and realtime clients see them (backlog decision 7, #122). | rt-storage-020 (upstream only v3 writes emit) |
 
 ## Per-collection notes
 
-Fields that matter for typed columns, deduplication or clients. Every field not mentioned is kept as received
-(mig-doc-001).
+Fields that matter for typed columns, deduplication or clients. Every field not mentioned is cast if modelled and
+kept in `extra` otherwise (mig-doc-001).
 
 | ID | Collection | Notes | Source |
 |---|---|---|---|
-| mig-doc-010 | entries | `date` is usually epoch ms but is stored unnormalised by v1 and may be a string. `dateString`, `sysTime`, `utcOffset`, `type` (`sgv`, `mbg`, `cal`, …), `sgv`/`mbg` in mg/dL, `direction`, `noise`, `device` are kept as stored. ADR 0006 derives the typed columns; a value it can't parse doesn't stop the import (it is counted in the report, [mig-rep-013](report.md#contents)). | v1 entries "Stored document", v1-entries-052, v1-entries-054 |
+| mig-doc-010 | entries | `date` is usually epoch ms but is stored unnormalised by v1 and may be a string. `date`, `dateString`, `sysTime`, `utcOffset`, `type` (`sgv`, `mbg`, `cal`, …), `sgv`/`mbg` in mg/dL, `direction`, `noise`, `device` are cast to ADR 0006's columns (an unknown `type` or `direction` is kept as text). A document with a modelled field that can't be cast is **skipped**; the run goes on, and the report gives collection, `_id`, field and reason, never the value ([mig-rep-013](report.md#contents)). This applies to every collection. | v1 entries "Stored document", v1-entries-052, v1-entries-054 |
 | mig-doc-011 | treatments | `created_at`, `eventType`, `carbs`, `insulin` (possibly strings), `glucose` with `glucoseType` and `units`, `duration`/`durationInMilliseconds`, `enteredBy`, `notes`, the client ids used for dedup (`syncIdentifier`, `id`, `uuid`, `NSCLIENT_ID`) and pump ids (`pumpId`, `pumpSerial`, `pumpType`) are kept. Losing a client id would make the uploader's next upsert create a duplicate. | v1-treatments-006, v1-treatments-027 |
-| mig-doc-012 | devicestatus | Kept as stored, nested `openaps`, `loop`, `pump`, `uploader`, `xdripjs` objects included; `created_at` and `device` are the v3 dedup fields. | v1-devicestatus-024, v3-doc-004 |
-| mig-doc-013 | profile | `defaultProfile`, `startDate`, `created_at`, `mills`, and `store` with one entry per named profile, each with its own `units` and its targets, sensitivities and ratios **in those units**. Kept verbatim (mig-doc-030). | v1-profile-001…008 |
-| mig-doc-014 | food | `hidden`, `hideafteruse`, `position` may be strings or booleans/numbers and are kept as stored. | v1-food-005 |
-| mig-doc-015 | activity | No server dates: the pinned server never stamps `srvModified`/`srvCreated` on activity (`lib/server/activity.js:21-55`, `srv-dates:3-5`). Ordered by `created_at`. Only API v1 serves it, behind a legacy flag in t1scout (ADR 0002 amendment). | `lib/server/activity.js:21-55,160-163` |
-| mig-doc-016 | settings | Documents apps keep through API v3 (AAPS `aaps`, `aaps-state`, …), stored **unsanitised** upstream and kept so. No fallback date: `srvModified` is the only date (v3-history-022). Target: t1scout's app-settings (ADR 0005 §1), not site settings. | v3-common-013, `lib/api3/generic/setup.js:82-88` |
-| mig-doc-030 | treatments, profile | Glucose values entered in mmol/L (treatment `glucose` with `units: "mmol"`, a profile `store` entry with `units: "mmol"`) are **not converted**. Backlog decision 2 (#122, glucose stored in mg/dL only) is read as applying to entries and t1scout's own fields; these documents are converted where t1scout reads them, using their own `units`. **Needs confirmation** ([README, decision 3](README.md#decisions-for-the-maintainer)). | v1-status-032 (units spellings vary) |
+| mig-doc-012 | devicestatus | Nested `openaps`, `loop`, `pump`, `uploader` objects go to ADR 0006's child rows, with what they don't model in their own `extra`; other objects (`xdripjs`, …) are kept in `extra`; `created_at` and `device` are the v3 dedup fields. | v1-devicestatus-024, v3-doc-004 |
+| mig-doc-013 | profile | `defaultProfile`, `startDate`, `created_at`, `mills`, and `store` with one entry per named profile, each with its own `units` and its targets, sensitivities and ratios **in those units**. Not converted (mig-doc-030). | v1-profile-001…008 |
+| mig-doc-014 | food | `hidden`, `hideafteruse`, `position` may be strings or booleans/numbers; they are cast to boolean and integer. A value that can't be cast skips the document (mig-doc-010). | v1-food-005 |
+| mig-doc-015 | activity | No server dates: the pinned server never stamps `srvModified`/`srvCreated` on activity (`lib/server/activity.js:21-55`, `srv-dates:3-5`). The first run keeps them absent; later t1scout writes stamp its own change cursor, but the API never shows `srvModified`/`srvCreated` for activity. Ordered by `created_at`. Only API v1 serves it, behind a legacy flag in t1scout (ADR 0002 amendment). | `lib/server/activity.js:21-55,160-163` |
+| mig-doc-016 | settings | Documents apps keep through API v3 (AAPS `aaps`, `aaps-state`, …), stored **unsanitised** upstream and kept so. No fallback date: `srvModified` is the only date (v3-history-022). Target: t1scout's app-settings (ADR 0005 §1), not site settings. The content lives in `extra`, so ADR 0006's `extra` caps for `settings` apply; a document over them is skipped and reported. | v3-common-013, `lib/api3/generic/setup.js:82-88` |
+| mig-doc-030 | treatments, profile | Glucose values entered in mmol/L (treatment `glucose` with `units: "mmol"`, a profile `store` entry with `units: "mmol"`) are **not converted**: they are stored in their own unit and converted where t1scout reads them (ADR 0006 §5). Backlog decision 2 (#122, glucose stored in mg/dL only) applies to entries and t1scout's own fields ([README, decision 3](README.md#decisions-for-the-maintainer)). A value **without** `units` is pinned on import to the **source site's display units**, read from its status or settings; if the source doesn't reveal them, the owner picks them on the migration screen. The output still omits `units`. | v1-status-032 (units spellings vary) |
 
 ## Idempotency and re-runs
 
@@ -62,11 +63,10 @@ Fields that matter for typed columns, deduplication or clients. Every field not 
 
 ## Unknowns
 
-- U-mig-6: How ADR 0006 (#125) represents the ObjectId form of `_id` versus a 24-hex string, and whether it can
-  store non-string ids (mig-id-001, mig-id-003). Migration needs only that the two forms round-trip as Nightscout
-  shows them.
-- U-mig-7: Whether ADR 0006 makes `identifier` unique per collection (mig-id-007). Nightscout doesn't index it as
-  unique; a duplicate identifier is possible after a client re-sent a document through v1.
+- U-mig-6 (answered by ADR 0006 §2): an ObjectId is stored as lower-case hex marked as an ObjectId, any string
+  `_id` as sent; non-string ids are not stored (mig-id-003 unchanged).
+- U-mig-7 (answered by ADR 0006 §2): `identifier` is not unique; addressing by identifier uses the v3-common-051
+  order (mig-id-007).
 - U-mig-8: Whether any client depends on `srvCreated` being absent rather than equal to `srvModified` on
   documents written before server dates existed. mig-doc-002 keeps it absent, which is what the old site showed
   in history.

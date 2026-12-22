@@ -5,6 +5,7 @@ import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Button } from '../Button/Button';
 import { ButtonObject } from '../Button/Button.po';
+import { EmptyState } from '../EmptyState/EmptyState';
 import { GlucoseValue } from '../GlucoseValue/GlucoseValue';
 import { GlucoseValueObject } from '../GlucoseValue/GlucoseValue.po';
 import { TrendArrow } from '../TrendArrow/TrendArrow';
@@ -114,6 +115,8 @@ const LONG_ROWS: readonly SampleRow[] = [
 
 const TABLE_NAME = en('catalog.sample.tableTitle');
 const EMPTY_TEXT = en('catalog.sample.tableEmpty');
+const EMPTY_BODY = en('catalog.sample.tableEmptyBody');
+const EMPTY_STATE = <EmptyState title={EMPTY_TEXT} />;
 
 function sampleTime(iso: string): string {
   return new Intl.DateTimeFormat('en', { hour: '2-digit', minute: '2-digit' }).format(
@@ -410,7 +413,7 @@ function SortHarness({
         onSortChange?.(descriptor);
         setSortDescriptor(descriptor);
       }}
-      emptyState={EMPTY_TEXT}
+      emptyState={EMPTY_STATE}
     />
   );
 }
@@ -422,7 +425,7 @@ describe('Table', () => {
         aria-label={TABLE_NAME}
         columns={readingColumns('mg/dL')}
         items={catalogReadings()}
-        emptyState={EMPTY_TEXT}
+        emptyState={EMPTY_STATE}
       />,
     );
 
@@ -439,7 +442,7 @@ describe('Table', () => {
         columns={readingColumns('mg/dL')}
         items={catalogReadingsSortedByGlucoseDesc()}
         sortDescriptor={{ column: 'glucose', direction: 'descending' }}
-        emptyState={EMPTY_TEXT}
+        emptyState={EMPTY_STATE}
       />,
     );
 
@@ -500,7 +503,7 @@ describe('Table', () => {
         aria-label={TABLE_NAME}
         columns={readingColumns('mg/dL')}
         items={catalogReadings()}
-        emptyState={EMPTY_TEXT}
+        emptyState={EMPTY_STATE}
       />,
     );
 
@@ -510,37 +513,46 @@ describe('Table', () => {
     await screenshot();
   });
 
-  test('renders empty state with the provided emptyState node', async () => {
+  test('empty: renders EmptyState with title and body in a row header and keeps the table name', async () => {
     const { container, locator } = await renderWithProviders(
       <Table
         aria-label={TABLE_NAME}
         columns={readingColumns('mg/dL')}
         items={[]}
-        emptyState={EMPTY_TEXT}
+        emptyState={<EmptyState title={EMPTY_TEXT}>{EMPTY_BODY}</EmptyState>}
       />,
     );
 
     const table = findTable(locator);
+    const empty = table.emptyState();
     await table.expectAccessible();
-    await table.expectEmpty(EMPTY_TEXT);
+    await table.expectEmptyRow();
+    await empty.expectAccessible();
+    await empty.expectTitle(EMPTY_TEXT);
+    await empty.expectBody(EMPTY_BODY);
 
     await expectNoAxeViolations(container);
     await screenshot();
   });
 
-  test('renders empty-many-columns state with the provided emptyState node', async () => {
+  test('empty-many-columns: renders EmptyState with title and body readable in the viewport', async () => {
     const { container, locator } = await renderWithProviders(
       <Table
         aria-label={TABLE_NAME}
         columns={manyReadingColumns('mg/dL')}
         items={[]}
-        emptyState={EMPTY_TEXT}
+        emptyState={<EmptyState title={EMPTY_TEXT}>{EMPTY_BODY}</EmptyState>}
       />,
     );
 
     const table = findTable(locator);
+    const empty = table.emptyState();
     await table.expectAccessible();
-    await table.expectEmpty(EMPTY_TEXT);
+    await table.expectEmptyRow();
+    await empty.expectAccessible();
+    await empty.expectTitle(EMPTY_TEXT);
+    await empty.expectBody(EMPTY_BODY);
+    await empty.expectTitleInViewport();
 
     await expectNoAxeViolations(container);
     await screenshot();
@@ -552,7 +564,7 @@ describe('Table', () => {
         aria-label={TABLE_NAME}
         columns={manyReadingColumns('mg/dL')}
         items={catalogReadings()}
-        emptyState={EMPTY_TEXT}
+        emptyState={EMPTY_STATE}
       />,
     );
 
@@ -569,7 +581,7 @@ describe('Table', () => {
         aria-label={TABLE_NAME}
         columns={readingColumns('mg/dL')}
         items={catalogReadingsLongNote()}
-        emptyState={EMPTY_TEXT}
+        emptyState={EMPTY_STATE}
       />,
     );
 
@@ -586,7 +598,7 @@ describe('Table', () => {
         aria-label={TABLE_NAME}
         columns={readingColumns('mg/dL')}
         items={catalogReadings()}
-        emptyState={EMPTY_TEXT}
+        emptyState={EMPTY_STATE}
       />,
     );
 
@@ -655,7 +667,7 @@ describe('Table', () => {
         aria-label={TABLE_NAME}
         columns={readingColumns('mmol/L')}
         items={catalogReadings()}
-        emptyState={EMPTY_TEXT}
+        emptyState={EMPTY_STATE}
       />,
     );
 
@@ -711,7 +723,7 @@ describe('Table', () => {
 
   test('T1 renders a named grid with labelled headers, given row order and row headers', async () => {
     const { container, locator } = await renderWithProviders(
-      <Table aria-label={TABLE_NAME} columns={COLUMNS} items={ROWS} emptyState={EMPTY_TEXT} />,
+      <Table aria-label={TABLE_NAME} columns={COLUMNS} items={ROWS} emptyState={EMPTY_STATE} />,
     );
 
     const table = findTable(locator);
@@ -738,7 +750,7 @@ describe('Table', () => {
         columns={COLUMNS}
         items={ROWS}
         onSortChange={onSortChange}
-        emptyState={EMPTY_TEXT}
+        emptyState={EMPTY_STATE}
       />,
     );
 
@@ -763,7 +775,7 @@ describe('Table', () => {
         items={ROWS}
         sortDescriptor={{ column: 'glucose', direction: 'ascending' }}
         onSortChange={onSortChange}
-        emptyState={EMPTY_TEXT}
+        emptyState={EMPTY_STATE}
       />,
     );
 
@@ -787,7 +799,7 @@ describe('Table', () => {
           columns={COLUMNS}
           items={ROWS}
           onSortChange={onSortChange}
-          emptyState={EMPTY_TEXT}
+          emptyState={EMPTY_STATE}
         />
       </div>,
     );
@@ -825,7 +837,7 @@ describe('Table', () => {
           columns={COLUMNS}
           items={ROWS}
           onSortChange={onSortChange}
-          emptyState={EMPTY_TEXT}
+          emptyState={EMPTY_STATE}
         />
       </div>,
     );
@@ -857,7 +869,7 @@ describe('Table', () => {
         columns={COLUMNS}
         items={ROWS}
         sortDescriptor={{ column: 'glucose', direction: 'ascending' }}
-        emptyState={EMPTY_TEXT}
+        emptyState={EMPTY_STATE}
       />,
     );
 
@@ -883,7 +895,7 @@ describe('Table', () => {
         columns={COLUMNS}
         items={ROWS}
         sortDescriptor={{ column: 'glucose', direction: 'descending' }}
-        emptyState={EMPTY_TEXT}
+        emptyState={EMPTY_STATE}
       />,
     );
 
@@ -953,7 +965,7 @@ describe('Table', () => {
         <Button data-testid="before-table" variant="quiet">
           {en('catalog.sample.close')}
         </Button>
-        <Table aria-label={TABLE_NAME} columns={COLUMNS} items={ROWS} emptyState={EMPTY_TEXT} />
+        <Table aria-label={TABLE_NAME} columns={COLUMNS} items={ROWS} emptyState={EMPTY_STATE} />
         <Button data-testid="after-table" variant="quiet">
           {en('catalog.sample.save')}
         </Button>
@@ -994,19 +1006,6 @@ describe('Table', () => {
     await screenshot();
   });
 
-  test('T7 renders the empty state in a row header and keeps the table name', async () => {
-    const { container, locator } = await renderWithProviders(
-      <Table aria-label={TABLE_NAME} columns={COLUMNS} items={[]} emptyState={EMPTY_TEXT} />,
-    );
-
-    const table = findTable(locator);
-    await table.expectAccessible();
-    await table.expectEmpty(EMPTY_TEXT);
-
-    await expectNoAxeViolations(container);
-    await screenshot();
-  });
-
   test('T8 keeps many columns usable at phone width and can focus the last cell', async () => {
     const { container, locator } = await renderWithProviders(
       <div>
@@ -1017,7 +1016,7 @@ describe('Table', () => {
           aria-label={TABLE_NAME}
           columns={MANY_COLUMNS}
           items={ROWS}
-          emptyState={EMPTY_TEXT}
+          emptyState={EMPTY_STATE}
         />
       </div>,
     );
@@ -1053,7 +1052,12 @@ describe('Table', () => {
 
   test('T10 shows long cell text in full', async () => {
     const { container, locator } = await renderWithProviders(
-      <Table aria-label={TABLE_NAME} columns={COLUMNS} items={LONG_ROWS} emptyState={EMPTY_TEXT} />,
+      <Table
+        aria-label={TABLE_NAME}
+        columns={COLUMNS}
+        items={LONG_ROWS}
+        emptyState={EMPTY_STATE}
+      />,
     );
 
     const table = findTable(locator);
