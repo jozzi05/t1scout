@@ -188,6 +188,9 @@ fn help_lists_all_env_vars() {
         "T1SCOUT_PORT",
         "T1SCOUT_DATA_DIR",
         "T1SCOUT_DATABASE_PATH",
+        "T1SCOUT_PEPPER_FILE",
+        "T1SCOUT_ENCRYPTION_KEY_FILE",
+        "T1SCOUT_JWT_KEY_FILE",
     ] {
         let expected = format!("[env: {var}");
         assert!(

@@ -7,6 +7,7 @@ use tracing_subscriber::filter::LevelFilter;
 
 use t1scout::AppState;
 use t1scout::config::Config;
+use t1scout::keys::{self, KEYS_DIR_NAME, KeySources};
 use t1scout::store::Store;
 
 #[tokio::main]
@@ -21,6 +22,29 @@ async fn main() -> ExitCode {
         eprintln!("cannot serve the web UI: {detail}");
         return ExitCode::FAILURE;
     }
+
+    // Before the database: credential work needs the keys, and a bad key must not leave a half-started server.
+    let key_sources = KeySources {
+        keys_dir: config.data_dir.join(KEYS_DIR_NAME),
+        pepper_file: config.pepper_file.clone(),
+        encryption_key_file: config.encryption_key_file.clone(),
+        jwt_key_file: config.jwt_key_file.clone(),
+    };
+    let keys = match tokio::task::spawn_blocking(move || keys::load_or_create(&key_sources)).await {
+        Ok(Ok(keys)) => keys,
+        Ok(Err(err)) => {
+            let detail = report(&err);
+            tracing::error!(error = %detail, "cannot load the key files");
+            eprintln!("cannot load the key files: {detail}");
+            return ExitCode::FAILURE;
+        }
+        Err(err) => {
+            let detail = report(&err);
+            tracing::error!(error = %detail, "key loading task failed");
+            eprintln!("key loading task failed: {detail}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     let database_path = config.database_path();
     let store = match Store::open(&database_path).await {
@@ -61,6 +85,8 @@ async fn main() -> ExitCode {
     .await;
 
     store.close().await;
+    // Held for the server's lifetime; the first consumer (#142) moves it into `AppState`.
+    drop(keys);
 
     if let Err(err) = result {
         tracing::error!(error = %err, "server exited with error");

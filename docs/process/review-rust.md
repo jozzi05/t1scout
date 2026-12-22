@@ -18,7 +18,7 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - Timeouts, caps and backpressure against denial of service.
    - Secrets wrapped (`secrecy`, `zeroize`) and never logged.
    - Crypto only from well-vetted crates (RustCrypto, `ring`/`aws-lc-rs`), constant-time comparisons (`subtle`),
-     `OsRng`, and the hashing/encryption decisions in [auth.md](../api/auth.md) (D1–D4).
+     `OsRng` or `getrandom`, and the hashing/encryption decisions in [auth.md](../api/auth.md) (D1–D4).
    - Error bodies don't leak internals; audit entries as required by [ADR 0003](../adr/0003-auth-and-audit.md).
 2. **Architecture**
    - Fits the ADRs and the existing modules; layering HTTP ↔ domain ↔ storage.

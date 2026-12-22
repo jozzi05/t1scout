@@ -5,6 +5,9 @@ pub const ENV_BIND_ADDRESS: &str = "T1SCOUT_BIND_ADDRESS";
 pub const ENV_PORT: &str = "T1SCOUT_PORT";
 pub const ENV_DATA_DIR: &str = "T1SCOUT_DATA_DIR";
 pub const ENV_DATABASE_PATH: &str = "T1SCOUT_DATABASE_PATH";
+pub const ENV_PEPPER_FILE: &str = "T1SCOUT_PEPPER_FILE";
+pub const ENV_ENCRYPTION_KEY_FILE: &str = "T1SCOUT_ENCRYPTION_KEY_FILE";
+pub const ENV_JWT_KEY_FILE: &str = "T1SCOUT_JWT_KEY_FILE";
 
 pub const DEFAULT_BIND_ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 pub const DEFAULT_PORT: u16 = 1337;
@@ -56,6 +59,36 @@ pub struct Config {
         value_parser = non_empty_path,
     )]
     database_path: Option<PathBuf>,
+
+    /// File with the pepper (HMAC key for stored credentials), e.g. a Docker secret: 32 raw bytes or 64 hex
+    /// characters. Never created (default: generated in <T1SCOUT_DATA_DIR>/keys/pepper.key).
+    #[arg(
+        long = "pepper-file",
+        env = ENV_PEPPER_FILE,
+        value_name = ENV_PEPPER_FILE,
+        value_parser = non_empty_path,
+    )]
+    pub pepper_file: Option<PathBuf>,
+
+    /// File with the encryption key (AES-256-GCM, for encrypted token copies), e.g. a Docker secret: 32 raw
+    /// bytes or 64 hex characters. Never created (default: generated in <T1SCOUT_DATA_DIR>/keys/encryption.key).
+    #[arg(
+        long = "encryption-key-file",
+        env = ENV_ENCRYPTION_KEY_FILE,
+        value_name = ENV_ENCRYPTION_KEY_FILE,
+        value_parser = non_empty_path,
+    )]
+    pub encryption_key_file: Option<PathBuf>,
+
+    /// File with the JWT signing key (HS256), e.g. a Docker secret: 32 raw bytes or 64 hex characters.
+    /// Never created (default: generated in <T1SCOUT_DATA_DIR>/keys/jwt.key).
+    #[arg(
+        long = "jwt-key-file",
+        env = ENV_JWT_KEY_FILE,
+        value_name = ENV_JWT_KEY_FILE,
+        value_parser = non_empty_path,
+    )]
+    pub jwt_key_file: Option<PathBuf>,
 }
 
 fn non_empty_path(s: &str) -> Result<PathBuf, String> {
@@ -216,6 +249,74 @@ mod tests {
         assert_eq!(cfg.database_path(), PathBuf::from("/srv/db/t1scout.sqlite"));
     }
 
+    const KEY_FILE_SETTINGS: [(&str, &str, &str); 3] = [
+        ("--pepper-file", "pepper_file", ENV_PEPPER_FILE),
+        (
+            "--encryption-key-file",
+            "encryption_key_file",
+            ENV_ENCRYPTION_KEY_FILE,
+        ),
+        ("--jwt-key-file", "jwt_key_file", ENV_JWT_KEY_FILE),
+    ];
+
+    #[test]
+    fn key_files_default_to_none() {
+        let cfg = Config::try_parse_from(["t1scout"]).expect("defaults should parse");
+        assert_eq!(cfg.pepper_file, None);
+        assert_eq!(cfg.encryption_key_file, None);
+        assert_eq!(cfg.jwt_key_file, None);
+    }
+
+    #[test]
+    fn key_file_flags_parse() {
+        let cfg = Config::try_parse_from([
+            "t1scout",
+            "--pepper-file",
+            "/run/secrets/pepper",
+            "--encryption-key-file",
+            "/run/secrets/encryption",
+            "--jwt-key-file",
+            "/run/secrets/jwt",
+        ])
+        .expect("key file flags should parse");
+        assert_eq!(cfg.pepper_file, Some(PathBuf::from("/run/secrets/pepper")));
+        assert_eq!(
+            cfg.encryption_key_file,
+            Some(PathBuf::from("/run/secrets/encryption"))
+        );
+        assert_eq!(cfg.jwt_key_file, Some(PathBuf::from("/run/secrets/jwt")));
+    }
+
+    #[test]
+    fn key_file_settings_read_their_env_vars() {
+        // Setting variables in-process needs `unsafe`; the binary tests set them for real.
+        let command = Config::command();
+        for (_, id, var) in KEY_FILE_SETTINGS {
+            let arg = command
+                .get_arguments()
+                .find(|arg| arg.get_id() == id)
+                .expect("argument should exist");
+            assert_eq!(
+                arg.get_env().and_then(|env| env.to_str()),
+                Some(var),
+                "for {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_empty_key_file_paths() {
+        for (flag, _, var) in KEY_FILE_SETTINGS {
+            for bad in ["", "   "] {
+                let err = Config::try_parse_from(["t1scout", flag, bad])
+                    .expect_err("empty key file path should fail");
+                assert_eq!(err.kind(), ErrorKind::ValueValidation, "for {flag}");
+                let msg = err.to_string();
+                assert!(msg.contains(var), "error should name {var}: {msg}");
+            }
+        }
+    }
+
     #[test]
     fn clap_command_is_valid() {
         Config::command().debug_assert();
@@ -224,7 +325,15 @@ mod tests {
     #[test]
     fn long_help_lists_all_env_vars() {
         let help = Config::command().render_long_help().to_string();
-        for var in [ENV_BIND_ADDRESS, ENV_PORT, ENV_DATA_DIR, ENV_DATABASE_PATH] {
+        for var in [
+            ENV_BIND_ADDRESS,
+            ENV_PORT,
+            ENV_DATA_DIR,
+            ENV_DATABASE_PATH,
+            ENV_PEPPER_FILE,
+            ENV_ENCRYPTION_KEY_FILE,
+            ENV_JWT_KEY_FILE,
+        ] {
             let expected = format!("[env: {var}");
             assert!(
                 help.contains(&expected),
