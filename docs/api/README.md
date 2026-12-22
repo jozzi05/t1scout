@@ -7,6 +7,8 @@ The t1scout-native HTTP API is described by the generated OpenAPI document
 [`openapi.json`](openapi.json). How it is produced and kept in sync is in
 [docs/process/openapi.md](../process/openapi.md).
 
+Legacy Nightscout endpoints are off unless a [legacy flag](legacy-flags.md) is on.
+
 ## Pinned reference
 
 | | |

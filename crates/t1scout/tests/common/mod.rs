@@ -16,6 +16,7 @@ use t1scout::store::Store;
 pub struct TestEnv {
     pub dir: TempDir,
     pub store: Store,
+    state: AppState,
 }
 
 impl TestEnv {
@@ -23,11 +24,14 @@ impl TestEnv {
         let dir = TempDir::new().expect("temp dir should be created");
         let path = dir.path().join(DATABASE_FILE_NAME);
         let store = Store::open(&path).await.expect("test store should open");
-        Self { dir, store }
+        let state = AppState::load(store.clone())
+            .await
+            .expect("legacy flags should load");
+        Self { dir, store, state }
     }
 
     pub fn state(&self) -> AppState {
-        AppState::new(self.store.clone())
+        self.state.clone()
     }
 
     pub fn router(&self) -> Router {

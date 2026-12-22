@@ -9,9 +9,8 @@ use t1scout::AppState;
 use t1scout::config::Config;
 use t1scout::store::Store;
 
-// Keep the ADR 0006 §1 layering until the binary uses both libraries directly.
+// Keep the ADR 0006 §1 layering until the binary uses the core directly.
 use t1scout_core as _;
-use t1scout_nightscout as _;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -33,6 +32,17 @@ async fn main() -> ExitCode {
             let detail = report(&err);
             tracing::error!(error = %detail, "failed to open database");
             eprintln!("{detail}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let state = match AppState::load(store.clone()).await {
+        Ok(state) => state,
+        Err(err) => {
+            let detail = report(&err);
+            tracing::error!(error = %detail, "failed to load legacy flags");
+            eprintln!("{detail}");
+            store.close().await;
             return ExitCode::FAILURE;
         }
     };
@@ -59,7 +69,7 @@ async fn main() -> ExitCode {
         "t1scout server listening"
     );
 
-    let result = t1scout::serve(listener, AppState::new(store.clone()), shutdown).await;
+    let result = t1scout::serve(listener, state, shutdown).await;
 
     store.close().await;
 

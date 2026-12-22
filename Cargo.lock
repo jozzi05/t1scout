@@ -1786,7 +1786,12 @@ dependencies = [
 name = "t1scout-nightscout"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "sqlx",
  "t1scout-core",
+ "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -1,0 +1,79 @@
+# Legacy compatibility flags
+
+Legacy Nightscout APIs (v1, v2, `/pebble`, and the `api-secret` header) sit behind two-level
+switches. Each endpoint flag belongs to a group. The flag is **served** only when its group is on
+**and** the flag itself is on. Turning a group off hides every flag in that group; turning the group
+back on restores the previous endpoint selection.
+
+A fresh install serves only API v3: every group and every flag is **off**. The v2 token exchange
+(`v2` and `v2.authorization.request`) stays off until a maintainer decision; the code holds that
+choice in one constant.
+
+A disabled legacy endpoint is answered like an unknown route: the same status, headers and body as a
+path that was never registered, for every method, including HEAD and OPTIONS. That equality holds
+while no outer router layer bases its response on which route matched. Future body limits, timeouts,
+rate limits and CORS must stay independent of the matched path (rate-limit by client, CORS
+router-wide).
+
+Ids below are the stable contract with the database, the admin API and the settings UI. They are
+never renamed.
+
+## Groups
+
+| Id | Default |
+|---|---|
+| `v1` | off |
+| `v2` | off |
+| `api-secret` | off |
+| `watch` | off |
+
+## `v1`
+
+| Id | Method and path | Clients | Data | Replacement | Default |
+|---|---|---|---|---|---|
+| `v1.entries.read` | GET `/api/v1/entries`, `/api/v1/entries.json`, `/api/v1/entries/{spec}` | [xdrip](clients/xdrip.md), [nightguard](clients/nightguard.md), [trio](clients/trio.md), [xdrip4ios](clients/xdrip4ios.md), [glucodatahandler](clients/glucodatahandler.md), [nightscout-reporter](clients/nightscout-reporter.md), [nightscout-librelink-up](clients/nightscout-librelink-up.md), [home-assistant](clients/home-assistant.md), [nsfitbit](clients/nsfitbit.md), [pebble-watchfaces](clients/pebble-watchfaces.md), [nightwear](clients/nightwear.md), [garmin-xdrip-watchface](clients/garmin-xdrip-watchface.md), [zightscout](clients/zightscout.md) | entries | `/api/v3/entries` | off |
+| `v1.entries.write` | POST `/api/v1/entries`, `/api/v1/entries.json` | [xdrip](clients/xdrip.md), [juggluco](clients/juggluco.md), [loop](clients/loop.md), [trio](clients/trio.md), [xdrip4ios](clients/xdrip4ios.md), [glucodatahandler](clients/glucodatahandler.md), [nightscout-reporter](clients/nightscout-reporter.md), [nightscout-librelink-up](clients/nightscout-librelink-up.md) | entries | `/api/v3/entries` | off |
+
+Nightscout also mounts the v1 app under `/api/v2/…` (`/api/v2/entries`, …). No surveyed client uses
+that mount ([auth.md](auth.md), "API v1 (and v1 under `/api/v2`)"). t1scout does not serve it.
+
+## `v2`
+
+| Id | Method and path | Clients | Data | Replacement | Default |
+|---|---|---|---|---|---|
+| `v2.authorization.request` | GET `/api/v2/authorization/request/{token}` | [aaps](clients/aaps.md), [juggluco](clients/juggluco.md), [nightguard](clients/nightguard.md), [nightscout-librelink-up](clients/nightscout-librelink-up.md) | credentials | the canonical v3 path once its ticket names it | off |
+| `v2.properties` | GET `/api/v2/properties` | [nightguard](clients/nightguard.md), [glance](clients/glance.md), [nsfitbit](clients/nsfitbit.md) | entries, treatments, device status | none yet | off |
+
+## `api-secret`
+
+| Id | Method and path | Clients | Data | Replacement | Default |
+|---|---|---|---|---|---|
+| `api-secret.header` | none (credential source: the `api-secret` header) | [xdrip](clients/xdrip.md), [loop](clients/loop.md), [trio](clients/trio.md), [juggluco](clients/juggluco.md), [xdrip4ios](clients/xdrip4ios.md), [glucodatahandler](clients/glucodatahandler.md), [nightscout-librelink-up](clients/nightscout-librelink-up.md), [home-assistant](clients/home-assistant.md), [nightwear](clients/nightwear.md), [nsfitbit](clients/nsfitbit.md), [zightscout](clients/zightscout.md) | credentials | use a device token | off |
+
+This seed has one flag, for the `api-secret` header. Other credential sources (`?secret=`, body
+`secret`) are decided with authentication: one flag per source. See
+[auth.md](auth.md#compatibility-vs-our-defaults).
+
+## `watch`
+
+| Id | Method and path | Clients | Data | Replacement | Default |
+|---|---|---|---|---|---|
+| `watch.pebble` | GET `/pebble` | [glucodatahandler](clients/glucodatahandler.md), [glance](clients/glance.md), [pebble-watchfaces](clients/pebble-watchfaces.md) | entries, treatments, device status | none yet | off |
+
+## Stored state
+
+Changed switches live in `ns_legacy_flags`. A missing row means the release default from the
+catalogue. Ids the running release does not know are ignored and logged, never served.
+
+Each later endpoint ticket adds its flag to the catalogue, a row here, and its tests.
+
+## Operators
+
+Flag changes made outside the server (`sqlite3`, swapping or restoring the database file under a
+running server) take effect at the next restart or the next change of that switch. The startup log
+lists the served flag ids.
+
+## Known difference from Nightscout
+
+Nightscout serves a registered legacy route whenever the process is up. t1scout answers a disabled
+legacy endpoint like an unknown route (404).
