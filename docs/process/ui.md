@@ -10,6 +10,11 @@ reader, looking at values they act on. Target: WCAG 2.2 AA from the first screen
 built on React Aria Components; nothing is signalled by colour alone; every page has a `main` landmark, one
 `h1` and the right `<html lang>`.
 
+Charts and other data graphics follow the data graphics rules in
+[review-frontend.md](review-frontend.md) (accessibility fallback and matching table, shape-plus-colour
+marks and minimum sizes, SVG geometry, separate treatment scale, dense series, and forced-colours checks on
+a light colour scheme).
+
 ## Component catalog first
 
 The UI is built from a small catalog of reusable components in `web/src/components/`, indexed in
