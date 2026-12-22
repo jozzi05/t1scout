@@ -42,6 +42,7 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    (`default-features = false` where sensible).
 4. **Tests:** the plan lists them: success, validation errors, permission failures, the compatibility case IDs from
    `docs/api/`, edge cases.
+   Each test checks behaviour we own (see **Tests** in the code review below), not a library's.
 
 ## Code review (before merge)
 
@@ -108,6 +109,9 @@ Clippy's `-D warnings` does not cover them.
 - Handlers through the router (`tower::ServiceExt::oneshot`), including validation and permission failures.
 - Domain logic unit-tested without I/O; deterministic (fixed clock and ids, no sleeps).
 - The compatibility cases named in the issue.
+- Test the behaviour we own: our defaults, environment variable names, error mapping, status and exit codes. Don't
+  re-test library internals (clap parsing a `u16`, sqlx detecting a changed migration, a tower layer setting a header).
+  Keep one end-to-end check per library guarantee we rely on; when touching an area, remove duplicates of it.
 
 **Dependencies:** justified, latest stable versions (crates, toolchain and tools in `mise.toml`; an older version only
 with a written reason), minimal features, `cargo-deny` clean, `Cargo.lock` changes match `Cargo.toml`.
