@@ -52,6 +52,10 @@ export class EmptyStateObject extends ComponentObject {
     await this.expectPartText(this.title(), title);
   }
 
+  async expectTitleInViewport(): Promise<void> {
+    await expect.element(this.title()).toBeInViewport({ ratio: 1 });
+  }
+
   async expectBody(text: string): Promise<void> {
     await this.expectPartText(this.body(), text);
   }

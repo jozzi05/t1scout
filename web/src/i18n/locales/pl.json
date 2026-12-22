@@ -168,6 +168,7 @@
       "tableCarbs": "Węglowodany",
       "tableInsulin": "Insulina",
       "tableEmpty": "Brak odczytów w tym okresie",
+      "tableEmptyBody": "Wybierz dłuższy okres albo sprawdź, czy aplikacja przesyłająca wysyła odczyty.",
       "tableNoteWalk": "Po spacerze",
       "tableNoteMeal": "Po posiłku",
       "tableNoteNone": "—",

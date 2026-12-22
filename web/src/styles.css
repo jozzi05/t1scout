@@ -103,6 +103,11 @@
   --text-3xl--line-height: 2.5rem;
 }
 
+/* Width of the enclosing inline-size container (e.g. a scrolling table's visible viewport). */
+@utility w-scrollport {
+  width: 100cqi;
+}
+
 /* The user asked for more contrast: muted text and borders become as strong as body text. */
 @media (prefers-contrast: more) {
   :root {
