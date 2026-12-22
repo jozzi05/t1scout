@@ -14,7 +14,8 @@ impl EpochMillis {
     }
 }
 
-/// Client-supplied UTC offset in whole minutes, −1440..=1440.
+/// Client-supplied UTC offset in whole minutes, −1440..=1440 (the `utc_offset_min` column of ADR 0006; the range
+/// is v3-common-063 in `docs/api/v3/conventions.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UtcOffsetMinutes(i16);
 

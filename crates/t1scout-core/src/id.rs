@@ -26,7 +26,7 @@ pub enum IdSource {
     System,
     /// Deterministic v7 ids at a fixed time for tests. The counter, shared by all clones, is written big-endian
     /// into the last 8 of the 10 random bytes; ids are strictly increasing while it stays below 2^62 (the
-    /// variant bits mask its top two bits).
+    /// variant bits mask its top two bits). `millis` must be below 2^48: uuid keeps only its low 48 bits.
     Sequence {
         millis: u64,
         counter: Arc<AtomicU64>,

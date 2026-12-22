@@ -52,6 +52,9 @@ impl Clock {
 ///
 /// Once `last` is `i64::MAX` no row matches and this returns `RowNotFound`: the cursor never wraps and `last` is
 /// left unchanged. Anything that raises `last` directly (the import) must keep it within the instant range.
+///
+/// Callers must map every error from this function, `RowNotFound` included, to an internal server error
+/// (500), never to 404: it means the write failed, not that a document is missing.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "first caller is the entries service (#126)")
