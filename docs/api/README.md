@@ -66,4 +66,4 @@ settled by a case against the pinned container before t1scout relies on it.
 - **Auth:** `api-secret` (SHA1), access tokens, roles and permissions, JWT for v3 ([auth.md](auth.md)).
 - **API v3** and **realtime** (socket.io events and payloads).
 - **Compatibility cases:** the harness is in [compat/](../../compat/README.md) (`mise run test:compat`); cases exist so far
-  for part of `/api/v1/entries` and run in CI (job `compat`). Still to come: the remaining IDs and a t1scout target.
+  for part of `/api/v1/entries` and run in CI (job `compat`) against Nightscout and t1scout. Still to come: the remaining IDs.

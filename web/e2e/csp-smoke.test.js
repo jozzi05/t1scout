@@ -4,6 +4,7 @@
 // Runs with `node --test 'e2e/*.test.js'` via `mise run test:ui:embedded`; not part of `mise run test:web`.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -75,6 +76,10 @@ before(async () => {
       T1SCOUT_BIND_ADDRESS: HOST,
       T1SCOUT_PORT: String(port),
       T1SCOUT_DATA_DIR: dataDir,
+      // Throwaway keys for this run only.
+      T1SCOUT_PEPPER: randomBytes(32).toString('hex'),
+      T1SCOUT_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
+      T1SCOUT_JWT_KEY: randomBytes(32).toString('hex'),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -112,6 +117,35 @@ test('the UI is served with the exact Content Security Policy', async () => {
   const response = await fetch(`${baseUrl}/`);
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('content-security-policy'), CSP);
+});
+
+test('the blocking theme script is served as JavaScript', async () => {
+  const response = await fetch(`${baseUrl}/color-scheme.js`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /^(text|application)\/javascript(?:;|$)/i);
+});
+
+test('the saved theme is applied at startup under the release CSP', async () => {
+  const context = await browser.newContext({ colorScheme: 'light' });
+  try {
+    await context.addInitScript(() => {
+      localStorage.setItem('t1scout.colorScheme', 'dark');
+      globalThis.__cspViolations = [];
+      globalThis.addEventListener('securitypolicyviolation', (event) => {
+        globalThis.__cspViolations.push(event.violatedDirective);
+      });
+      // Modules also run before DOMContentLoaded. Only the public script applies the initial scheme.
+      globalThis.addEventListener('DOMContentLoaded', () => {
+        globalThis.__initialScheme = globalThis.document.documentElement.dataset.colorScheme;
+      });
+    });
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/`);
+    assert.equal(await page.evaluate(() => globalThis.__initialScheme), 'dark');
+    assert.deepEqual(await page.evaluate(() => globalThis.__cspViolations), []);
+  } finally {
+    await context.close();
+  }
 });
 
 for (const path of ['/', '/settings/x', '/dev/components']) {

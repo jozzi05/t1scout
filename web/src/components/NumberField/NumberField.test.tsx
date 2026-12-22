@@ -371,6 +371,64 @@ describe('NumberField', () => {
     await ambiguousField.expectValue('1.2');
   });
 
+  test('pasting " 5,5\\n" in en trims and normalises to 5.5', async () => {
+    const onChange = vi.fn();
+    const label = en('catalog.sample.numberFieldMmolLabel');
+    const unit = en('unit.mmol');
+    const { locator } = await renderWithProviders(
+      <NumberField label={label} unit={unit} minValue={0} step={0.1} onChange={onChange} />,
+    );
+
+    const field = NumberFieldObject.find(locator, { label, unit });
+    await field.paste(' 5,5\n');
+    await field.expectValue('5.5');
+    await field.blur();
+
+    expect(onChange).toHaveBeenLastCalledWith(5.5);
+    await field.expectValue('5.5');
+  });
+
+  test("pasting 5,5 in en calls the caller's onPaste once and still normalises to 5.5", async () => {
+    const onChange = vi.fn();
+    const onPaste = vi.fn();
+    const label = en('catalog.sample.numberFieldMmolLabel');
+    const unit = en('unit.mmol');
+    const { locator } = await renderWithProviders(
+      <NumberField
+        label={label}
+        unit={unit}
+        minValue={0}
+        step={0.1}
+        onChange={onChange}
+        onPaste={onPaste}
+      />,
+    );
+
+    const field = NumberFieldObject.find(locator, { label, unit });
+    await field.paste('5,5');
+    await field.blur();
+
+    expect(onPaste).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith(5.5);
+    await field.expectValue('5.5');
+  });
+
+  test("pasting 5.5 in en (no normalisation) calls the caller's onPaste once", async () => {
+    const onPaste = vi.fn();
+    const label = en('catalog.sample.numberFieldMmolLabel');
+    const unit = en('unit.mmol');
+    const { locator } = await renderWithProviders(
+      <NumberField label={label} unit={unit} minValue={0} step={0.1} onPaste={onPaste} />,
+    );
+
+    const field = NumberFieldObject.find(locator, { label, unit });
+    await field.paste('5.5');
+    await field.blur();
+
+    expect(onPaste).toHaveBeenCalledTimes(1);
+    await field.expectValue('5.5');
+  });
+
   test('out-of-range value blocks form submit and focuses the field', async () => {
     const onSubmit = vi.fn((event: SubmitEvent<HTMLFormElement>) => {
       event.preventDefault();

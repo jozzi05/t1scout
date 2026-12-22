@@ -10,6 +10,8 @@ import {
   type SortDirection,
 } from 'react-aria-components';
 
+import { Icon } from '../Icon/Icon';
+
 export type { SortDescriptor, SortDirection };
 
 export interface TableColumn<T> {
@@ -34,12 +36,15 @@ export type TableProps<T extends { id: string | number }> = TableNameProps & {
   items: readonly T[];
   sortDescriptor?: SortDescriptor;
   onSortChange?: (descriptor: SortDescriptor) => void;
-  /** Rendered in a single full-width cell when `items` is empty. */
+  /** Pass an `EmptyState`; rendered in a single full-width row-header cell, pinned to the visible width when the table scrolls. An empty Table needs a definite width from its parent (block, or a stretching flex/grid item; in a flex row give it `flex-1 min-w-0`). */
   emptyState: ReactNode;
   'data-testid'?: string;
 };
 
 const wrapperClasses = 'w-full overflow-x-auto scroll-p-2 p-2';
+
+/** Size containment only while empty: the pinned empty body needs it, a Table with rows must keep its intrinsic width. */
+const emptyWrapperClasses = '@container w-full overflow-x-auto scroll-p-2 p-2';
 
 const tableClasses =
   'min-w-full border-separate border-spacing-0 bg-surface-raised text-on-surface data-focus-visible:outline-2 data-focus-visible:-outline-offset-2 data-focus-visible:outline-focus-ring';
@@ -62,51 +67,18 @@ const cellClasses =
 const cellEndClasses =
   'border-b border-border px-2 py-2 text-end align-middle text-base tabular-nums whitespace-normal break-normal data-focus-visible:outline-2 data-focus-visible:-outline-offset-2 data-focus-visible:outline-focus-ring';
 
-const emptyClasses = 'px-2 py-3 text-start text-base text-muted';
-
-const sortMarkClasses = 'size-4 shrink-0 fill-current';
+const emptyClasses = 'sticky start-0 w-scrollport';
 
 function SortMark({ sortDirection }: { sortDirection: SortDirection | undefined }) {
   if (sortDirection === 'ascending') {
-    return (
-      <svg
-        data-testid="table-sort-mark"
-        className={sortMarkClasses}
-        viewBox="0 0 16 16"
-        aria-hidden="true"
-        focusable="false"
-      >
-        <path d="M8 3.5 13 12.5 H3 Z" />
-      </svg>
-    );
+    return <Icon name="chevron-up" data-testid="table-sort-mark" />;
   }
 
   if (sortDirection === 'descending') {
-    return (
-      <svg
-        data-testid="table-sort-mark"
-        className={sortMarkClasses}
-        viewBox="0 0 16 16"
-        aria-hidden="true"
-        focusable="false"
-      >
-        <path d="M8 12.5 3 3.5 H13 Z" />
-      </svg>
-    );
+    return <Icon name="chevron-down" data-testid="table-sort-mark" />;
   }
 
-  return (
-    <svg
-      data-testid="table-sort-mark"
-      className={sortMarkClasses}
-      viewBox="0 0 16 16"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <path d="M8 2.5 11.5 7 H4.5 Z" />
-      <path d="M8 13.5 4.5 9 H11.5 Z" />
-    </svg>
-  );
+  return <Icon name="chevrons-up-down" data-testid="table-sort-mark" />;
 }
 
 /**
@@ -127,7 +99,7 @@ export function Table<T extends { id: string | number }>({
   const rowHeaderId = columns[0]?.id;
 
   return (
-    <div className={wrapperClasses}>
+    <div className={items.length === 0 ? emptyWrapperClasses : wrapperClasses}>
       <AriaTable
         {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
         {...(ariaLabelledBy !== undefined ? { 'aria-labelledby': ariaLabelledBy } : {})}

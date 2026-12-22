@@ -1,9 +1,15 @@
-@import 'tailwindcss';
+@import 'tailwindcss' source('.');
 @import '@fontsource-variable/inter/wght.css';
 
-/* Tailwind scans even unimported files. Never generate utilities from lint fixtures. */
+/*
+ * Tailwind scans only `web/src` (`source('.')` resolves relative to this file). The `@source not`
+ * lines exclude lint fixtures and docs inside it (never generate utilities from examples). Any class
+ * used outside `web/src` (e.g. a future class on `index.html`'s `<body>`) needs an explicit
+ * `@source`, or it silently disappears from the build.
+ */
 @source not './lint-fixtures';
 @source not './test/lint-fixture.ts';
+@source not './components/README.md';
 
 /*
  * The theme. Every design token of the UI lives in this file, and a restyle only edits it.
@@ -101,6 +107,16 @@
   --text-2xl--line-height: 2rem;
   --text-3xl: 2.25rem;
   --text-3xl--line-height: 2.5rem;
+}
+
+/* Keeps a portalled overlay at least as wide as its trigger. */
+@utility min-w-trigger {
+  min-width: var(--trigger-width);
+}
+
+/* Width of the enclosing inline-size container (e.g. a scrolling table's visible viewport). */
+@utility w-scrollport {
+  width: 100cqi;
 }
 
 /* The user asked for more contrast: muted text and borders become as strong as body text. */

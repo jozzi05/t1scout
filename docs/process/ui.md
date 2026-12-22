@@ -10,6 +10,11 @@ reader, looking at values they act on. Target: WCAG 2.2 AA from the first screen
 built on React Aria Components; nothing is signalled by colour alone; every page has a `main` landmark, one
 `h1` and the right `<html lang>`.
 
+Charts and other data graphics follow the data graphics rules in
+[review-frontend.md](review-frontend.md) (accessibility fallback and matching table, shape-plus-colour
+marks and minimum sizes, SVG geometry, separate treatment scale, dense series, and forced-colours checks on
+a light colour scheme).
+
 ## Component catalog first
 
 The UI is built from a small catalog of reusable components in `web/src/components/`, indexed in
@@ -25,10 +30,16 @@ Rules:
    tests, with no feature code. Layout:
    `web/src/components/<Name>/{<Name>.tsx,<Name>.po.ts,<Name>.test.tsx,<Name>.catalog.tsx}`; add a row to the
    README index.
-   Each `<Name>.catalog.tsx` default-exports a `CatalogEntry` (`{ name, states: [{ id, render }] }`, typed in
+   Each `<Name>.catalog.tsx` default-exports a `CatalogEntry` (`{ name, states: [{ id, render, fullPage?: true }] }`, typed in
    `web/src/catalog/entry.ts`), where `name` matches the `<Name>` folder and each state `id` is kebab-case.
    `web/src/catalog/entries.ts` discovers them automatically via `import.meta.glob`. Identifiers on the dev-only
-   catalog page (component names, state ids) are not translated; any prose on it (title, empty state) is.
+   catalog page (component names, state ids) are not translated; any prose on it (title, empty state, preview
+   link, not-found page) is.
+   Components that render page landmarks (`main`, banner, main navigation) use `fullPage: true`. The catalog
+   listing shows the translated preview link instead of calling `render()`, and the state renders alone at
+   `/dev/components/<entry>/<state>` (kebab-case segments, no dots, no empty segments). The preview URL
+   resolves only full-page states; any other URL renders the not-found page. Both the preview route and the
+   pathname matcher sit behind the same `import.meta.env.DEV` + lazy gate as `/dev/components`.
    `web/src/catalog/` is dev tooling, the one place with styled elements outside catalog components (tokens only,
    minimal layout).
 3. Feature work only assembles catalog components. No styled elements inside features or pages.
@@ -71,9 +82,9 @@ them, not `/apiary`) to `mise run dev:server`. Vitest never gets this proxy: spe
   of inputs, never catalog states. `CatalogPage.test.tsx` ("renders default discovered entries accessibly") is
   the single catalog-wide axe smoke test. Test-only controls (focus targets, triggers) use the catalog `Button`,
   never a raw `<button>`.
-- **Page tests:** pages render against a **mocked typed API client** that returns fixture data in the exact
-  API format, so every page can be rendered quickly without a server. Page specs follow the same rules as
-  component specs.
+- **Page tests:** pages render against a **mocked typed API client** (`createMockApiClient` passed to
+  `renderWithProviders(ui, { apiClient })`) that returns fixture data in the exact API format, so every
+  page can be rendered quickly without a server. Page specs follow the same rules as component specs.
 - **End-to-end (few):** Playwright against the real binary with a seeded temporary SQLite database,
   only for flows mocks can't prove (import, login, uploader → chart update).
 
@@ -91,6 +102,8 @@ How specs are written (details in ADR 0004):
   user-visible text into a spec.
 - Call `screenshot()` after rendering each state. The pictures (`web/test-results/screenshots/`) are for the
   author and reviewers to look at; they are not committed or compared. A failed CI run uploads them.
+- A viewport size set in one test carries over to later tests in the same file, so each test that cares about
+  viewport sets its own.
 
 ## i18n and units
 

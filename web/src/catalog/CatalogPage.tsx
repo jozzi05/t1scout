@@ -1,7 +1,10 @@
 import { useTranslation } from 'react-i18next';
 
+import { Heading } from '../components/Heading/Heading';
+import { Text } from '../components/Text/Text';
+import { Link } from '../components/Link/Link';
 import { entries as discoveredEntries } from './entries';
-import { toKebabCase, type CatalogEntry } from './entry';
+import { catalogStatePreviewPath, toKebabCase, type CatalogEntry } from './entry';
 
 export interface CatalogPageProps {
   /** Override discovered catalog entries (used by tests). */
@@ -21,14 +24,14 @@ export function CatalogPage({ entries = discoveredEntries }: CatalogPageProps) {
       data-testid="catalog-page"
       className="mx-auto flex min-h-dvh max-w-5xl flex-col gap-8 bg-surface p-6 font-body text-on-surface"
     >
-      <h1 data-testid="catalog-heading" className="font-heading text-3xl font-semibold">
+      <Heading level={1} data-testid="catalog-heading">
         {t('catalog.title')}
-      </h1>
+      </Heading>
 
       {sortedEntries.length === 0 ? (
-        <p data-testid="catalog-empty" className="text-base text-muted">
+        <Text variant="muted" data-testid="catalog-empty">
           {t('catalog.empty')}
-        </p>
+        </Text>
       ) : (
         <div className="flex flex-col gap-10">
           {sortedEntries.map((entry) => {
@@ -42,13 +45,9 @@ export function CatalogPage({ entries = discoveredEntries }: CatalogPageProps) {
                 aria-labelledby={entryHeadingId}
                 className="flex flex-col gap-4 border-t border-border pt-6"
               >
-                <h2
-                  id={entryHeadingId}
-                  data-testid={entryHeadingId}
-                  className="font-heading text-2xl font-semibold"
-                >
+                <Heading level={2} id={entryHeadingId} data-testid={entryHeadingId}>
                   {entry.name}
-                </h2>
+                </Heading>
                 <div className="flex flex-col gap-4">
                   {entry.states.map((state) => {
                     const stateHeadingId = `catalog-state-heading-${entrySlug}-${state.id}`;
@@ -60,15 +59,25 @@ export function CatalogPage({ entries = discoveredEntries }: CatalogPageProps) {
                         aria-labelledby={`${entryHeadingId} ${stateHeadingId}`}
                         className="flex flex-col gap-3 rounded-md border border-border bg-surface-raised p-4"
                       >
-                        <h3
+                        <Heading
+                          level={3}
+                          size="label"
                           id={stateHeadingId}
                           data-testid={stateHeadingId}
-                          className="font-mono text-sm font-medium text-muted"
                         >
                           {state.id}
-                        </h3>
+                        </Heading>
                         <div data-testid={`catalog-state-content-${entrySlug}-${state.id}`}>
-                          {state.render()}
+                          {state.fullPage === true ? (
+                            <Link
+                              href={catalogStatePreviewPath(entry.name, state.id)}
+                              data-testid={`catalog-open-full-page-${entrySlug}-${state.id}`}
+                            >
+                              {t('catalog.openFullPagePreview')}
+                            </Link>
+                          ) : (
+                            state.render()
+                          )}
                         </div>
                       </section>
                     );

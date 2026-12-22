@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { CatalogEntry } from '../../catalog/entry';
+import { EmptyState } from '../EmptyState/EmptyState';
 import { GlucoseValue } from '../GlucoseValue/GlucoseValue';
 import { TrendArrow } from '../TrendArrow/TrendArrow';
 import { Table, type SortDescriptor, type TableColumn } from './Table';
@@ -192,7 +193,7 @@ function DefaultTable() {
       aria-label={t('catalog.sample.tableTitle')}
       columns={columns}
       items={SAMPLE_READINGS}
-      emptyState={t('catalog.sample.tableEmpty')}
+      emptyState={<EmptyState title={t('catalog.sample.tableEmpty')} />}
     />
   );
 }
@@ -221,7 +222,7 @@ function SortedTable() {
       items={items}
       sortDescriptor={sortDescriptor}
       onSortChange={setSortDescriptor}
-      emptyState={t('catalog.sample.tableEmpty')}
+      emptyState={<EmptyState title={t('catalog.sample.tableEmpty')} />}
     />
   );
 }
@@ -234,7 +235,7 @@ function NumericAlignTable() {
       aria-label={t('catalog.sample.tableTitle')}
       columns={columns}
       items={SAMPLE_READINGS}
-      emptyState={t('catalog.sample.tableEmpty')}
+      emptyState={<EmptyState title={t('catalog.sample.tableEmpty')} />}
     />
   );
 }
@@ -247,7 +248,11 @@ function EmptyTable({ many = false }: { many?: boolean }) {
       aria-label={t('catalog.sample.tableTitle')}
       columns={columns}
       items={[]}
-      emptyState={t('catalog.sample.tableEmpty')}
+      emptyState={
+        <EmptyState title={t('catalog.sample.tableEmpty')}>
+          {t('catalog.sample.tableEmptyBody')}
+        </EmptyState>
+      }
     />
   );
 }
@@ -260,7 +265,7 @@ function ManyColumnsTable() {
       aria-label={t('catalog.sample.tableTitle')}
       columns={columns}
       items={SAMPLE_READINGS}
-      emptyState={t('catalog.sample.tableEmpty')}
+      emptyState={<EmptyState title={t('catalog.sample.tableEmpty')} />}
     />
   );
 }
@@ -273,7 +278,7 @@ function LongTextTable() {
       aria-label={t('catalog.sample.tableTitle')}
       columns={columns}
       items={LONG_TEXT_READINGS}
-      emptyState={t('catalog.sample.tableEmpty')}
+      emptyState={<EmptyState title={t('catalog.sample.tableEmpty')} />}
     />
   );
 }
@@ -286,7 +291,7 @@ function GlucoseUnitTable({ unit }: { unit: 'mg/dL' | 'mmol/L' }) {
       aria-label={t('catalog.sample.tableTitle')}
       columns={columns}
       items={SAMPLE_READINGS}
-      emptyState={t('catalog.sample.tableEmpty')}
+      emptyState={<EmptyState title={t('catalog.sample.tableEmpty')} />}
     />
   );
 }

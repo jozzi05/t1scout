@@ -117,35 +117,70 @@ pub async fn serve(
 }
 
 /// Resolves when SIGINT (Ctrl+C) or SIGTERM is received.
-pub async fn shutdown_signal() {
-    let ctrl_c = async {
-        if let Err(err) = tokio::signal::ctrl_c().await {
+///
+/// The handlers are installed when this function is called, not when the returned future is first
+/// polled. Call it after the server is ready to shut down (after the TCP bind) and before logging
+/// that the server is listening.
+///
+/// # Panics
+///
+/// Panics if called outside a Tokio runtime with the signal driver enabled.
+pub fn shutdown_signal() -> impl Future<Output = ()> + Send + 'static {
+    #[cfg(unix)]
+    {
+        let interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
+        if let Err(err) = &interrupt {
             tracing::error!(error = %err, "failed to install Ctrl+C signal handler");
         }
-    };
+        let terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+        if let Err(err) = &terminate {
+            tracing::error!(error = %err, "failed to install SIGTERM signal handler");
+        }
 
-    #[cfg(unix)]
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut stream) => {
-                stream.recv().await;
-            }
-            Err(err) => {
-                tracing::error!(error = %err, "failed to install SIGTERM signal handler");
-                std::future::pending::<()>().await;
+        async move {
+            let ctrl_c = async {
+                match interrupt {
+                    Ok(mut stream) => {
+                        stream.recv().await;
+                    }
+                    Err(_) => std::future::pending::<()>().await,
+                }
+            };
+            let terminate = async {
+                match terminate {
+                    Ok(mut stream) => {
+                        stream.recv().await;
+                    }
+                    Err(_) => std::future::pending::<()>().await,
+                }
+            };
+
+            tokio::select! {
+                () = ctrl_c => {
+                    tracing::info!("received SIGINT, starting graceful shutdown");
+                }
+                () = terminate => {
+                    tracing::info!("received SIGTERM, starting graceful shutdown");
+                }
             }
         }
-    };
+    }
 
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
+    #[cfg(windows)]
+    {
+        let ctrl_c = tokio::signal::windows::ctrl_c();
+        if let Err(err) = &ctrl_c {
+            tracing::error!(error = %err, "failed to install Ctrl+C signal handler");
+        }
 
-    tokio::select! {
-        () = ctrl_c => {
+        async move {
+            match ctrl_c {
+                Ok(mut stream) => {
+                    stream.recv().await;
+                }
+                Err(_) => std::future::pending::<()>().await,
+            }
             tracing::info!("received SIGINT, starting graceful shutdown");
-        }
-        () = terminate => {
-            tracing::info!("received SIGTERM, starting graceful shutdown");
         }
     }
 }

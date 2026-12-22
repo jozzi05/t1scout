@@ -1,13 +1,20 @@
+use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+
+use clap::builder::TypedValueParser;
+use clap::error::ErrorKind;
+use clap::parser::ValueSource;
+use clap::{Arg, Command, CommandFactory, FromArgMatches};
+use secrecy::SecretString;
+
+use crate::keys::KeyInput;
+pub use crate::keys::{ENV_ENCRYPTION_KEY, ENV_JWT_KEY, ENV_PEPPER};
 
 pub const ENV_BIND_ADDRESS: &str = "T1SCOUT_BIND_ADDRESS";
 pub const ENV_PORT: &str = "T1SCOUT_PORT";
 pub const ENV_DATA_DIR: &str = "T1SCOUT_DATA_DIR";
 pub const ENV_DATABASE_PATH: &str = "T1SCOUT_DATABASE_PATH";
-pub const ENV_PEPPER_FILE: &str = "T1SCOUT_PEPPER_FILE";
-pub const ENV_ENCRYPTION_KEY_FILE: &str = "T1SCOUT_ENCRYPTION_KEY_FILE";
-pub const ENV_JWT_KEY_FILE: &str = "T1SCOUT_JWT_KEY_FILE";
 
 pub const DEFAULT_BIND_ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 pub const DEFAULT_PORT: u16 = 1337;
@@ -15,12 +22,20 @@ pub const DEFAULT_DATA_DIR: &str = "data";
 /// File name of the database inside the data directory, unless `T1SCOUT_DATABASE_PATH` overrides it.
 pub const DATABASE_FILE_NAME: &str = "t1scout.sqlite";
 
-// Settings that will hold secrets (e.g. API_SECRET, key material) must use `hide_env_values = true`,
-// have no default shown in help, be read as a plain `String` with no fallible `value_parser` (clap
-// errors print the raw value), and be wrapped in `secrecy` and validated after parsing with an error
-// that never prints the value.
+/// Arg ids (from the derive) and variables of the key settings, which are read from the environment only.
+const KEY_ARGS: [(&str, &str); 3] = [
+    ("pepper", ENV_PEPPER),
+    ("encryption_key", ENV_ENCRYPTION_KEY),
+    ("jwt_key", ENV_JWT_KEY),
+];
+
+// Secret settings (the three keys now, API_SECRET later) are read from the environment only; `Config::load`
+// refuses a value given on the command line (command lines are visible to other processes). They use
+// `hide_env_values = true`, no default, and an infallible value parser straight into a `secrecy` type (clap
+// errors print the raw value). They are validated after parsing by their own module, whose error names the
+// variable and never the value.
 /// Nightscout-compatible CGM server.
-#[derive(Debug, Clone, PartialEq, Eq, clap::Parser)]
+#[derive(Debug, Clone, clap::Parser)]
 #[command(name = "t1scout", version, about)]
 pub struct Config {
     /// Address to bind to.
@@ -60,35 +75,37 @@ pub struct Config {
     )]
     database_path: Option<PathBuf>,
 
-    /// File with the pepper (HMAC key for stored credentials), e.g. a Docker secret: 32 raw bytes or 64 hex
-    /// characters. Never created (default: generated in <T1SCOUT_DATA_DIR>/keys/pepper.key).
+    /// Pepper: HMAC-SHA256 key for stored credentials. Required, 64 hex characters (`openssl rand -hex 32`).
+    /// Environment only.
     #[arg(
-        long = "pepper-file",
-        env = ENV_PEPPER_FILE,
-        value_name = ENV_PEPPER_FILE,
-        value_parser = non_empty_path,
+        long = "pepper",
+        env = ENV_PEPPER,
+        value_name = ENV_PEPPER,
+        hide_env_values = true,
+        value_parser = KeyInputParser,
     )]
-    pub pepper_file: Option<PathBuf>,
+    pub pepper: Option<KeyInput>,
 
-    /// File with the encryption key (AES-256-GCM, for encrypted token copies), e.g. a Docker secret: 32 raw
-    /// bytes or 64 hex characters. Never created (default: generated in <T1SCOUT_DATA_DIR>/keys/encryption.key).
+    /// Encryption key: AES-256-GCM, for encrypted token copies. Required, 64 hex characters
+    /// (`openssl rand -hex 32`). Environment only.
     #[arg(
-        long = "encryption-key-file",
-        env = ENV_ENCRYPTION_KEY_FILE,
-        value_name = ENV_ENCRYPTION_KEY_FILE,
-        value_parser = non_empty_path,
+        long = "encryption-key",
+        env = ENV_ENCRYPTION_KEY,
+        value_name = ENV_ENCRYPTION_KEY,
+        hide_env_values = true,
+        value_parser = KeyInputParser,
     )]
-    pub encryption_key_file: Option<PathBuf>,
+    pub encryption_key: Option<KeyInput>,
 
-    /// File with the JWT signing key (HS256), e.g. a Docker secret: 32 raw bytes or 64 hex characters.
-    /// Never created (default: generated in <T1SCOUT_DATA_DIR>/keys/jwt.key).
+    /// JWT signing key (HS256). Required, 64 hex characters (`openssl rand -hex 32`). Environment only.
     #[arg(
-        long = "jwt-key-file",
-        env = ENV_JWT_KEY_FILE,
-        value_name = ENV_JWT_KEY_FILE,
-        value_parser = non_empty_path,
+        long = "jwt-key",
+        env = ENV_JWT_KEY,
+        value_name = ENV_JWT_KEY,
+        hide_env_values = true,
+        value_parser = KeyInputParser,
     )]
-    pub jwt_key_file: Option<PathBuf>,
+    pub jwt_key: Option<KeyInput>,
 }
 
 fn non_empty_path(s: &str) -> Result<PathBuf, String> {
@@ -99,7 +116,58 @@ fn non_empty_path(s: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// Infallible, so clap never builds an error holding a key value, and a non-UTF-8 value reaches `Keys::load`,
+/// which names the variable (clap's own UTF-8 error names none).
+#[derive(Debug, Clone, Copy)]
+struct KeyInputParser;
+
+impl TypedValueParser for KeyInputParser {
+    type Value = KeyInput;
+
+    fn parse_ref(
+        &self,
+        _: &Command,
+        _: Option<&Arg>,
+        value: &OsStr,
+    ) -> Result<KeyInput, clap::Error> {
+        Ok(match value.to_str() {
+            Some(text) => KeyInput::Text(SecretString::from(text)),
+            None => KeyInput::NotUtf8,
+        })
+    }
+}
+
 impl Config {
+    /// Parse the process arguments and environment. Use this, not `Config::parse`: it refuses key values given
+    /// on the command line.
+    pub fn load() -> Result<Self, clap::Error> {
+        Self::load_with(Self::command(), std::env::args_os())
+    }
+
+    pub(crate) fn load_with<I, T>(mut cmd: Command, args: I) -> Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<OsString> + Clone,
+    {
+        let mut matches = cmd.try_get_matches_from_mut(args)?;
+        for (id, var) in KEY_ARGS {
+            if matches.value_source(id) == Some(ValueSource::CommandLine) {
+                drop(matches);
+                return Err(cmd.error(
+                    ErrorKind::ArgumentConflict,
+                    format!(
+                        "set {var} in the environment, not on the command line \
+                         (command lines are visible to other processes)"
+                    ),
+                ));
+            }
+        }
+        // Moves the typed values out instead of cloning them; the raw values go with `matches` right away.
+        let config = Self::from_arg_matches_mut(&mut matches).map_err(|err| err.format(&mut cmd));
+        drop(matches);
+        config
+    }
+
     pub fn database_path(&self) -> PathBuf {
         self.database_path
             .clone()
@@ -116,14 +184,35 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     use clap::error::ErrorKind;
-    use clap::{CommandFactory, Parser};
 
     use super::*;
 
+    const HEX: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    /// `Config::command()` with every `env` removed, so no test depends on the process environment.
+    fn command_without_env() -> Command {
+        let mut cmd = Config::command();
+        let ids: Vec<_> = cmd
+            .get_arguments()
+            .filter(|arg| arg.get_env().is_some())
+            .map(|arg| arg.get_id().clone())
+            .collect();
+        for id in ids {
+            cmd = cmd.mut_arg(id, |arg| arg.env(None::<&'static str>));
+        }
+        cmd
+    }
+
+    fn parse(args: &[&str]) -> Result<Config, clap::Error> {
+        Config::load_with(
+            command_without_env(),
+            std::iter::once("t1scout").chain(args.iter().copied()),
+        )
+    }
+
     #[test]
     fn defaults_when_no_args_are_passed() {
-        // Assumes no T1SCOUT_* variables are set in the test environment.
-        let cfg = Config::try_parse_from(["t1scout"]).expect("defaults should parse");
+        let cfg = parse(&[]).expect("defaults should parse");
         assert_eq!(cfg.bind_addr, IpAddr::V4(Ipv4Addr::LOCALHOST));
         assert_eq!(cfg.port, 1337);
         assert_eq!(cfg.data_dir, PathBuf::from("data"));
@@ -136,8 +225,7 @@ mod tests {
 
     #[test]
     fn overrides_all_four_settings() {
-        let cfg = Config::try_parse_from([
-            "t1scout",
+        let cfg = parse(&[
             "--bind-address",
             "0.0.0.0",
             "--port",
@@ -161,15 +249,13 @@ mod tests {
 
     #[test]
     fn supports_ipv6_bind_address() {
-        let cfg = Config::try_parse_from(["t1scout", "--bind-address", "::1"])
-            .expect("IPv6 bind address should parse");
+        let cfg = parse(&["--bind-address", "::1"]).expect("IPv6 bind address should parse");
         assert_eq!(cfg.bind_addr, IpAddr::V6(Ipv6Addr::LOCALHOST));
     }
 
     #[test]
     fn rejects_invalid_bind_address() {
-        let err = Config::try_parse_from(["t1scout", "--bind-address", "not-an-ip"])
-            .expect_err("invalid IP should fail");
+        let err = parse(&["--bind-address", "not-an-ip"]).expect_err("invalid IP should fail");
         assert_eq!(err.kind(), ErrorKind::ValueValidation);
         let msg = err.to_string();
         assert!(
@@ -191,8 +277,7 @@ mod tests {
             "--port=70000",
             "--port=",
         ] {
-            let err =
-                Config::try_parse_from(["t1scout", arg]).expect_err("invalid port should fail");
+            let err = parse(&[arg]).expect_err("invalid port should fail");
             assert_eq!(err.kind(), ErrorKind::ValueValidation, "for {arg}");
             let msg = err.to_string();
             assert!(msg.contains(ENV_PORT), "error should name var: {msg}");
@@ -202,8 +287,7 @@ mod tests {
     #[test]
     fn rejects_empty_data_dir() {
         for bad in ["", "   "] {
-            let err = Config::try_parse_from(["t1scout", "--data-dir", bad])
-                .expect_err("empty data dir should fail");
+            let err = parse(&["--data-dir", bad]).expect_err("empty data dir should fail");
             assert_eq!(err.kind(), ErrorKind::ValueValidation);
             let msg = err.to_string();
             assert!(msg.contains(ENV_DATA_DIR), "error should name var: {msg}");
@@ -213,8 +297,8 @@ mod tests {
     #[test]
     fn rejects_empty_database_path() {
         for bad in ["", "   "] {
-            let err = Config::try_parse_from(["t1scout", "--database-path", bad])
-                .expect_err("empty database path should fail");
+            let err =
+                parse(&["--database-path", bad]).expect_err("empty database path should fail");
             assert_eq!(err.kind(), ErrorKind::ValueValidation);
             let msg = err.to_string();
             assert!(
@@ -226,8 +310,7 @@ mod tests {
 
     #[test]
     fn database_path_follows_data_dir() {
-        let cfg = Config::try_parse_from(["t1scout", "--data-dir", "/var/lib/t1scout"])
-            .expect("data dir should parse");
+        let cfg = parse(&["--data-dir", "/var/lib/t1scout"]).expect("data dir should parse");
         assert_eq!(cfg.data_dir, PathBuf::from("/var/lib/t1scout"));
         assert_eq!(
             cfg.database_path(),
@@ -237,8 +320,7 @@ mod tests {
 
     #[test]
     fn database_path_override_wins_over_data_dir() {
-        let cfg = Config::try_parse_from([
-            "t1scout",
+        let cfg = parse(&[
             "--data-dir",
             "/var/lib/t1scout",
             "--database-path",
@@ -249,49 +331,25 @@ mod tests {
         assert_eq!(cfg.database_path(), PathBuf::from("/srv/db/t1scout.sqlite"));
     }
 
-    const KEY_FILE_SETTINGS: [(&str, &str, &str); 3] = [
-        ("--pepper-file", "pepper_file", ENV_PEPPER_FILE),
-        (
-            "--encryption-key-file",
-            "encryption_key_file",
-            ENV_ENCRYPTION_KEY_FILE,
-        ),
-        ("--jwt-key-file", "jwt_key_file", ENV_JWT_KEY_FILE),
+    const KEY_FLAGS: [(&str, &str); 3] = [
+        ("--pepper", ENV_PEPPER),
+        ("--encryption-key", ENV_ENCRYPTION_KEY),
+        ("--jwt-key", ENV_JWT_KEY),
     ];
 
     #[test]
-    fn key_files_default_to_none() {
-        let cfg = Config::try_parse_from(["t1scout"]).expect("defaults should parse");
-        assert_eq!(cfg.pepper_file, None);
-        assert_eq!(cfg.encryption_key_file, None);
-        assert_eq!(cfg.jwt_key_file, None);
+    fn key_settings_default_to_none() {
+        let cfg = parse(&[]).expect("defaults should parse");
+        assert!(cfg.pepper.is_none());
+        assert!(cfg.encryption_key.is_none());
+        assert!(cfg.jwt_key.is_none());
     }
 
     #[test]
-    fn key_file_flags_parse() {
-        let cfg = Config::try_parse_from([
-            "t1scout",
-            "--pepper-file",
-            "/run/secrets/pepper",
-            "--encryption-key-file",
-            "/run/secrets/encryption",
-            "--jwt-key-file",
-            "/run/secrets/jwt",
-        ])
-        .expect("key file flags should parse");
-        assert_eq!(cfg.pepper_file, Some(PathBuf::from("/run/secrets/pepper")));
-        assert_eq!(
-            cfg.encryption_key_file,
-            Some(PathBuf::from("/run/secrets/encryption"))
-        );
-        assert_eq!(cfg.jwt_key_file, Some(PathBuf::from("/run/secrets/jwt")));
-    }
-
-    #[test]
-    fn key_file_settings_read_their_env_vars() {
+    fn key_settings_read_their_env_vars_and_hide_values() {
         // Setting variables in-process needs `unsafe`; the binary tests set them for real.
         let command = Config::command();
-        for (_, id, var) in KEY_FILE_SETTINGS {
+        for (id, var) in KEY_ARGS {
             let arg = command
                 .get_arguments()
                 .find(|arg| arg.get_id() == id)
@@ -301,20 +359,33 @@ mod tests {
                 Some(var),
                 "for {id}"
             );
+            assert!(arg.is_hide_env_values_set(), "for {id}");
         }
     }
 
     #[test]
-    fn rejects_empty_key_file_paths() {
-        for (flag, _, var) in KEY_FILE_SETTINGS {
-            for bad in ["", "   "] {
-                let err = Config::try_parse_from(["t1scout", flag, bad])
-                    .expect_err("empty key file path should fail");
-                assert_eq!(err.kind(), ErrorKind::ValueValidation, "for {flag}");
-                let msg = err.to_string();
+    fn key_on_the_command_line_is_rejected_without_echoing_it() {
+        for (flag, var) in KEY_FLAGS {
+            let joined = format!("{flag}={HEX}");
+            for args in [vec![flag, HEX], vec![joined.as_str()]] {
+                let err = parse(&args).expect_err("a key on the command line should fail");
+                assert_eq!(err.kind(), ErrorKind::ArgumentConflict, "for {args:?}");
+                let msg = err.render().to_string();
                 assert!(msg.contains(var), "error should name {var}: {msg}");
+                assert!(!msg.contains(HEX), "error should not echo the key: {msg}");
             }
         }
+    }
+
+    #[test]
+    fn config_debug_redacts_keys() {
+        let mut cfg = parse(&[]).expect("defaults should parse");
+        cfg.pepper = Some(KeyInput::Text(SecretString::from(HEX)));
+        cfg.encryption_key = Some(KeyInput::Text(SecretString::from(HEX)));
+        cfg.jwt_key = Some(KeyInput::NotUtf8);
+        let debug = format!("{cfg:?}");
+        assert!(!debug.contains(HEX), "Debug should redact keys: {debug}");
+        assert!(!debug.contains(&HEX[..16]), "Debug leaks a prefix: {debug}");
     }
 
     #[test]
@@ -330,14 +401,13 @@ mod tests {
             ENV_PORT,
             ENV_DATA_DIR,
             ENV_DATABASE_PATH,
-            ENV_PEPPER_FILE,
-            ENV_ENCRYPTION_KEY_FILE,
-            ENV_JWT_KEY_FILE,
+            ENV_PEPPER,
+            ENV_ENCRYPTION_KEY,
+            ENV_JWT_KEY,
         ] {
-            let expected = format!("[env: {var}");
             assert!(
-                help.contains(&expected),
-                "long help should contain {expected:?}:\n{help}"
+                help.contains(&format!("[env: {var}")),
+                "long help should contain [env: {var}:\n{help}"
             );
         }
     }

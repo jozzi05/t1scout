@@ -1,29 +1,29 @@
-//! Binary tests for key material: created at first start next to the database, refused when unsafe, and
-//! never written to the logs.
-#![cfg(unix)]
+//! Binary tests for key material: read from the environment only, checked before the database is opened, and
+//! never written to the output.
 #![allow(
     clippy::expect_used,
     clippy::panic,
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
 )]
 
-use std::fs;
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tempfile::TempDir;
 
 use t1scout::config::DATABASE_FILE_NAME;
-use t1scout::keys::KEYS_DIR_NAME;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const LISTENING_MSG: &[u8] = b"t1scout server listening";
-const KEY_FILES: [&str; 3] = ["pepper.key", "encryption.key", "jwt.key"];
+const PEPPER: &str = "T1SCOUT_PEPPER";
+const ENCRYPTION: &str = "T1SCOUT_ENCRYPTION_KEY";
+const JWT: &str = "T1SCOUT_JWT_KEY";
+const OPENSSL: &str = "openssl rand -hex 32";
 
 /// Output of one server run: stdout and stderr bytes, and the exit status if it exited by itself.
 struct Run {
@@ -32,6 +32,7 @@ struct Run {
     status: Option<ExitStatus>,
 }
 
+/// The server with trace logging and no key variables; each test sets the ones it needs.
 fn command(data_dir: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_t1scout"));
     command
@@ -41,11 +42,33 @@ fn command(data_dir: &Path) -> Command {
         .env("RUST_LOG", "trace")
         .env("NO_COLOR", "1")
         .env_remove("T1SCOUT_DATABASE_PATH")
-        .env_remove("T1SCOUT_PEPPER_FILE")
-        .env_remove("T1SCOUT_ENCRYPTION_KEY_FILE")
-        .env_remove("T1SCOUT_JWT_KEY_FILE")
+        .env_remove(PEPPER)
+        .env_remove(ENCRYPTION)
+        .env_remove(JWT)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    command
+}
+
+/// Distinct, recognisable key bytes per seed.
+fn sample(seed: u8) -> [u8; 32] {
+    std::array::from_fn(|i| {
+        seed.wrapping_mul(31)
+            .wrapping_add(u8::try_from(i).expect("index fits in u8"))
+    })
+}
+
+fn lower_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `command` with all three keys set to valid, distinct values.
+fn with_valid_keys(data_dir: &Path) -> Command {
+    let mut command = command(data_dir);
+    command
+        .env(PEPPER, lower_hex(&sample(1)))
+        .env(ENCRYPTION, lower_hex(&sample(2)))
+        .env(JWT, lower_hex(&sample(3)));
     command
 }
 
@@ -61,9 +84,10 @@ fn collect(mut reader: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
 
 /// Runs the server until it listens (then stops it) or until it exits by itself.
 fn run(mut command: Command) -> Run {
-    let mut child: Child = command.spawn().expect("t1scout binary should start");
+    let mut child = command.spawn().expect("t1scout binary should start");
     let stdout = child.stdout.take().expect("stdout should be piped");
     let stderr = collect(child.stderr.take().expect("stderr should be piped"));
+    // Signals once on the listening line; dropping `tx` at end of output tells the process has exited.
     let (tx, rx) = mpsc::channel();
     let stdout = thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
@@ -85,19 +109,18 @@ fn run(mut command: Command) -> Run {
         all
     });
 
-    let deadline = Instant::now() + TIMEOUT;
-    let status = loop {
-        if rx.try_recv().is_ok() {
-            child.kill().expect("server should be stoppable");
-            child.wait().expect("server should be reaped");
-            break None;
+    let listening = match rx.recv_timeout(TIMEOUT) {
+        Ok(()) => true,
+        Err(RecvTimeoutError::Disconnected) => false,
+        Err(RecvTimeoutError::Timeout) => {
+            let _ = child.kill();
+            panic!("timed out waiting for t1scout to listen or exit");
         }
-        if let Some(status) = child.try_wait().expect("try_wait should succeed") {
-            break Some(status);
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for t1scout");
-        thread::sleep(Duration::from_millis(20));
     };
+    if listening {
+        child.kill().expect("server should be stoppable");
+    }
+    let status = child.wait().expect("server should be reaped");
 
     let mut output = stdout.join().expect("stdout reader should finish");
     let stderr = stderr.join().expect("stderr reader should finish");
@@ -105,12 +128,8 @@ fn run(mut command: Command) -> Run {
     Run {
         output,
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
-        status,
+        status: (!listening).then_some(status),
     }
-}
-
-fn lower_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -131,113 +150,161 @@ fn assert_not_logged(output: &[u8], secret: &[u8]) {
     );
 }
 
-fn mode(path: &Path) -> u32 {
-    fs::symlink_metadata(path)
-        .expect("path should exist")
-        .permissions()
-        .mode()
-        & 0o7777
-}
-
-#[test]
-fn first_start_creates_owner_only_keys_next_to_the_database() {
-    let data_dir = TempDir::new().expect("temp dir should be created");
-    let run = run(command(data_dir.path()));
-    assert!(run.status.is_none(), "server should listen: {}", run.stderr);
-
-    let keys_dir = data_dir.path().join(KEYS_DIR_NAME);
-    assert_eq!(mode(&keys_dir), 0o700);
-    for name in KEY_FILES {
-        let path = keys_dir.join(name);
-        assert_eq!(mode(&path), 0o600, "{name}");
-        assert_eq!(fs::read(&path).expect("key should be readable").len(), 32);
-    }
-    assert!(data_dir.path().join(DATABASE_FILE_NAME).is_file());
-}
-
-#[test]
-fn keys_never_appear_in_logs() {
-    let data_dir = TempDir::new().expect("temp dir should be created");
-    let first = run(command(data_dir.path()));
-    assert!(
-        first.status.is_none(),
-        "server should listen: {}",
-        first.stderr
-    );
-    let second = run(command(data_dir.path()));
-    assert!(
-        second.status.is_none(),
-        "server should listen: {}",
-        second.stderr
-    );
-    assert!(
-        contains(&first.output, b"created key files"),
-        "trace logging should be on"
-    );
-    assert!(
-        contains(&second.output, b"loaded key file"),
-        "loaded key file should be captured"
-    );
-
-    for name in KEY_FILES {
-        let key = fs::read(data_dir.path().join(KEYS_DIR_NAME).join(name))
-            .expect("key should be readable");
-        assert_not_logged(&first.output, &key);
-        assert_not_logged(&second.output, &key);
-    }
-}
-
-#[test]
-fn malformed_key_file_is_refused_without_logging_it() {
-    let data_dir = TempDir::new().expect("temp dir should be created");
-    let secrets = TempDir::new().expect("temp dir should be created");
-    // 64 characters, not hex: decodes to nothing, so only the content itself could leak.
-    let content = "0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQR";
-    let pepper = secrets.path().join("pepper");
-    fs::write(&pepper, content).expect("secret should be written");
-
-    let mut cmd = command(data_dir.path());
-    cmd.env("T1SCOUT_PEPPER_FILE", &pepper);
-    let run = run(cmd);
-
-    let status = run.status.expect("server should exit");
+/// The run exited with a failure and left no database behind.
+fn assert_refused(out: &Run, data_dir: &Path) {
+    let status = out.status.expect("server should exit");
     assert!(!status.success(), "expected a failure, got {status}");
     assert!(
-        run.stderr.contains(&pepper.display().to_string()),
-        "stderr should name the file: {}",
-        run.stderr
-    );
-    assert!(!contains(&run.output, content.as_bytes()));
-    assert!(!contains(&run.output, &content.as_bytes()[..16]));
-    assert!(!data_dir.path().join(DATABASE_FILE_NAME).exists());
-}
-
-#[test]
-fn key_readable_by_others_stops_startup_before_the_database() {
-    let data_dir = TempDir::new().expect("temp dir should be created");
-    let keys_dir = data_dir.path().join(KEYS_DIR_NAME);
-    let sources = t1scout::keys::KeySources {
-        keys_dir: keys_dir.clone(),
-        pepper_file: None,
-        encryption_key_file: None,
-        jwt_key_file: None,
-    };
-    t1scout::keys::load_or_create(&sources).expect("keys should be created");
-    let pepper = keys_dir.join("pepper.key");
-    fs::set_permissions(&pepper, fs::Permissions::from_mode(0o644)).expect("mode should be set");
-
-    let run = run(command(data_dir.path()));
-
-    let status = run.status.expect("server should exit");
-    assert!(!status.success(), "expected a failure, got {status}");
-    assert!(
-        run.stderr.contains(&pepper.display().to_string()),
-        "stderr should name the file: {}",
-        run.stderr
-    );
-    assert!(run.stderr.contains("chmod 600"), "{}", run.stderr);
-    assert!(
-        !data_dir.path().join(DATABASE_FILE_NAME).exists(),
+        !data_dir.join(DATABASE_FILE_NAME).exists(),
         "the database must not be created"
     );
+}
+
+#[test]
+fn invalid_keys_never_create_the_database() {
+    // All missing.
+    let data_dir = TempDir::new().expect("temp dir should be created");
+    let out = run(command(data_dir.path()));
+    assert_refused(&out, data_dir.path());
+    assert!(
+        out.stderr
+            .contains(&format!("missing {PEPPER}, {ENCRYPTION}, {JWT}")),
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains(OPENSSL), "{}", out.stderr);
+
+    // One malformed.
+    let data_dir = TempDir::new().expect("temp dir should be created");
+    let mut cmd = with_valid_keys(data_dir.path());
+    cmd.env(PEPPER, "zz".repeat(32));
+    let out = run(cmd);
+    assert_refused(&out, data_dir.path());
+    assert!(
+        out.stderr.contains(&format!("malformed {PEPPER} ")),
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains(OPENSSL), "{}", out.stderr);
+
+    // Two equal.
+    let data_dir = TempDir::new().expect("temp dir should be created");
+    let mut cmd = with_valid_keys(data_dir.path());
+    cmd.env(JWT, lower_hex(&sample(1)));
+    let out = run(cmd);
+    assert_refused(&out, data_dir.path());
+    assert!(
+        out.stderr
+            .contains(&format!("{PEPPER} and {JWT} hold the same key")),
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains(OPENSSL), "{}", out.stderr);
+    assert_not_logged(&out.output, &sample(1));
+}
+
+#[test]
+fn malformed_key_stops_startup_without_logging_it() {
+    let data_dir = TempDir::new().expect("temp dir should be created");
+    // 64 characters, not hex: decodes to nothing, so only the value itself could leak.
+    let value = "0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQR";
+    let mut cmd = with_valid_keys(data_dir.path());
+    cmd.env(ENCRYPTION, value);
+    let out = run(cmd);
+
+    assert_refused(&out, data_dir.path());
+    assert!(
+        out.stderr.contains(&format!("malformed {ENCRYPTION} ")),
+        "{}",
+        out.stderr
+    );
+    assert!(!contains(&out.output, value.as_bytes()));
+    assert!(!contains(&out.output, &value.as_bytes()[..16]));
+    for seed in [1, 3] {
+        assert_not_logged(&out.output, &sample(seed));
+    }
+}
+
+#[test]
+fn valid_keys_start_and_never_appear_in_logs() {
+    let data_dir = TempDir::new().expect("temp dir should be created");
+    let out = run(with_valid_keys(data_dir.path()));
+    assert!(out.status.is_none(), "server should listen: {}", out.stderr);
+    assert!(
+        contains(&out.output, b"TRACE") || contains(&out.output, b"DEBUG"),
+        "trace logging should be on"
+    );
+    for seed in 1..=3 {
+        assert_not_logged(&out.output, &sample(seed));
+    }
+}
+
+#[test]
+fn empty_key_counts_as_missing() {
+    let data_dir = TempDir::new().expect("temp dir should be created");
+    let mut cmd = with_valid_keys(data_dir.path());
+    cmd.env(JWT, "");
+    let out = run(cmd);
+    assert_refused(&out, data_dir.path());
+    assert!(
+        out.stderr.contains(&format!("missing {JWT};")),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("malformed"), "{}", out.stderr);
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_key_is_named_and_not_echoed() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let data_dir = TempDir::new().expect("temp dir should be created");
+    // 64 bytes: valid hex except for two bytes that are not UTF-8.
+    let mut value = lower_hex(&sample(9)).into_bytes();
+    value[10] = 0xff;
+    value[11] = 0xfe;
+    let mut cmd = with_valid_keys(data_dir.path());
+    cmd.env(ENCRYPTION, OsStr::from_bytes(&value));
+    let out = run(cmd);
+
+    assert_refused(&out, data_dir.path());
+    assert!(
+        out.stderr.contains(&format!("malformed {ENCRYPTION} ")),
+        "{}",
+        out.stderr
+    );
+    assert!(!contains(&out.output, &value));
+    assert!(!contains(&out.output, &value[..10]), "prefix echoed");
+    assert!(!contains(&out.output, &value[12..]), "suffix echoed");
+}
+
+#[test]
+fn help_and_version_run_without_keys() {
+    for flag in ["--help", "--version"] {
+        let data_dir = TempDir::new().expect("temp dir should be created");
+        let mut cmd = command(data_dir.path());
+        cmd.arg(flag);
+        let out = run(cmd);
+        let status = out.status.expect("t1scout should exit");
+        assert!(status.success(), "{flag}: {status}, {}", out.stderr);
+        assert!(!data_dir.path().join(DATABASE_FILE_NAME).exists());
+    }
+}
+
+#[test]
+fn key_on_the_command_line_is_refused_even_when_the_env_var_is_set() {
+    let data_dir = TempDir::new().expect("temp dir should be created");
+    let other = lower_hex(&sample(4));
+    let mut cmd = with_valid_keys(data_dir.path());
+    cmd.args(["--jwt-key", &other]);
+    let out = run(cmd);
+
+    let status = out.status.expect("server should exit");
+    assert_eq!(status.code(), Some(2), "{}", out.stderr);
+    assert!(out.stderr.contains(JWT), "{}", out.stderr);
+    assert!(!data_dir.path().join(DATABASE_FILE_NAME).exists());
+    for seed in 1..=4 {
+        assert_not_logged(&out.output, &sample(seed));
+    }
 }

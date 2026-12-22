@@ -1,0 +1,10 @@
+/*
+ * React Aria usePress defaults (STYLE_ID = 'react-aria-pressable-style', PRESSABLE_ATTRIBUTE),
+ * checked against react-aria 3.54.0. Served externally because React Aria's inline injection is
+ * blocked by the CSP (style-src 'self'). Recheck this rule on every react-aria upgrade.
+ */
+@layer {
+  [data-react-aria-pressable] {
+    touch-action: pan-x pan-y pinch-zoom;
+  }
+}

@@ -1,6 +1,6 @@
 # Review standard: Rust
 
-Every change to Rust code (`crates/`, `Cargo.toml`, `Cargo.lock`, `deny.toml`) is reviewed against this document
+Every change to `crates/`, `migrations/`, `Cargo.toml`, `Cargo.lock` or `deny.toml` is reviewed against this document
 twice: **the plan before work starts** (design review) and **the code before merge** (code review). Changes that
 touch the standard itself update this file in the same pull request.
 
@@ -18,18 +18,35 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - Timeouts, caps and backpressure against denial of service.
    - Secrets wrapped (`secrecy`, `zeroize`) and never logged.
    - Crypto only from well-vetted crates (RustCrypto, `ring`/`aws-lc-rs`), constant-time comparisons (`subtle`),
-     `OsRng` or `getrandom`, and the hashing/encryption decisions in [auth.md](../api/auth.md) (D1–D4).
+     `OsRng`, and the hashing/encryption decisions in [auth.md](../api/auth.md) (D1–D4).
    - Error bodies don't leak internals; audit entries as required by [ADR 0003](../adr/0003-auth-and-audit.md).
 2. **Architecture**
    - Fits the ADRs and the existing modules; layering HTTP ↔ domain ↔ storage.
    - One error type per module, converted to HTTP in one place (`IntoResponse`).
    - Small public surface; no trait with a single implementation; no configuration nobody asked for.
    - The Nightscout behaviour in [docs/api/](../api/) is covered, including its quirks.
+   - Layering as in [ADR 0006](../adr/0006-storage-schema.md) §1: `t1scout-core` never depends on
+     `t1scout-nightscout`; the Nightscout layer reaches core tables only through core services and runs SQL only on
+     `ns_*` tables; repositories stay private to the core.
+   - Storage integrity: `STRICT` tables, real column types with `CHECK`s, foreign keys with `ON DELETE CASCADE`
+     for child and `ns_*` rows, and one `BEGIN IMMEDIATE` transaction for the core row, its `ns_*` rows, the clock
+     tick and the audit entry.
+   - Per-request database work is O(1) statements for bookkeeping (clock, audit); per-document statements only for
+     the documents themselves, batched where the driver allows.
+   - Values that become HTTP headers (dates, ETags) are range-checked before formatting; header formatting never
+     panics.
+   - Unknown fields go only into `extra`, with the size, depth and key caps of ADR 0006 §7; nothing filters, sorts
+     or indexes on `extra`.
+   - Expected results of every cast and normalisation rule come from the Nightscout spec and compatibility cases,
+     never from what a library happens to do.
+   - A value whose meaning depends on a mutable setting (e.g. a glucose value without `units`) is pinned when it is
+     written, never resolved when it is read.
 3. **Dependencies:** each new crate justified, maintained, at its **latest stable version** (an older one only with a
    written reason next to it), licence allowed by `deny.toml`, minimal features
    (`default-features = false` where sensible).
 4. **Tests:** the plan lists them: success, validation errors, permission failures, the compatibility case IDs from
    `docs/api/`, edge cases.
+   Each test checks behaviour we own (see **Tests** in the code review below), not a library's.
 
 ## Code review (before merge)
 
@@ -40,17 +57,22 @@ mise run lint:server   # rustfmt check, clippy -D warnings, cargo-deny
 mise run test:server
 ```
 
+Set Cargo's own lints, including `unused_dependencies`, to `deny` in `[workspace.lints.cargo]`.
+Clippy's `-D warnings` does not cover them.
+
 **Errors**
 - No `unwrap`, `expect`, `panic!`, panicking indexing or truncating `as` outside tests (clippy enforces this;
   `#[allow]` needs a `reason`). Start-up code may fail with a clear message.
 - Start-up errors print the full `source()` chain.
 - Typed errors with `thiserror`. A wrapped parse error is a field named `reason`, shown in the message and not
   exposed as `source()`, so error-chain reporters don't print it twice.
-- CLI and environment variable parsing uses `clap`'s error, not a hand-written enum.
+- CLI and environment variable parsing uses `clap`'s error, not a hand-written enum; secret settings are the
+  exception (next bullets).
 - Error formats match what Nightscout clients expect (`docs/api/`). No swallowed `Result`s.
 - Messages may include the offending value only for non-secret settings; secrets are never echoed.
-- `clap` prints invalid values in parse errors and `hide_env_values` only affects help, so secret settings are
-  parsed as plain strings, wrapped in `secrecy`, and validated after parsing with an error that never echoes the
+- `clap` prints invalid values in parse errors and `hide_env_values` only affects help, so secret settings use an
+  infallible value parser into a `secrecy` type (or a plain `String` wrapped right after parsing), are refused on
+  the command line, and are validated after parsing by a module error that names the variable only, never the
   value.
 
 **Async**
@@ -63,13 +85,27 @@ mise run test:server
 **Storage**
 - Bound parameters only, never `format!` SQL; allow-listed dynamic fields.
 - Transactions for multi-step writes; write transactions on SQLite use `BEGIN IMMEDIATE`.
-- Migrations are embedded with `sqlx::migrate!` plus a `build.rs` `cargo:rerun-if-changed=migrations`;
-  migrations are additive and never edited after merge.
+- Bookkeeping per write request (clock reservation, audit entry) is a constant number of statements, not one per
+  document.
+- The binary embeds the workspace-root `migrations/` once with `sqlx::migrate!("../../migrations")`.
+  Every crate that embeds it sets `cargo:rerun-if-changed=../../migrations` in `build.rs`.
+  Migrations are additive and never edited after merge.
 - Files the server creates in the data directory are owner-only (`0700` dirs, `0600` files).
 - Indexes for the queries clients run constantly; timestamps in UTC with millisecond precision as Nightscout does.
+- Dynamic SQL (`QueryBuilder::push`) only pushes string literals and `Column` names; every value goes through
+  `push_bind`. Filter fields come from the collection's allow-list; anything else answers 400.
+- User regexes are compiled with `regex` in Rust and rejected with a 400 before any SQL runs.
+- Keyset keys end in a unique column (the core `id`) and their predicates handle NULLs in the sort's NULL order,
+  so ties and NULLs never drop or repeat a row.
+- Large list responses are keyset-paged; no pooled connection is held across client I/O (release it before
+  writing the page out).
+- A streamed response that fails after the first byte is aborted, never completed as valid JSON.
+- Sanitising leaves strings without markup byte for byte unchanged (Nightscout's purifier condition, ADR 0006 §3).
 
 **HTTP (axum)**
 - Extractors parse into explicitly typed structs; router-level body limit; caps on `count` and similar.
+- Header values (HTTP dates, ETags) are range-checked before formatting; formatting never panics (an out-of-range
+  value gives no header).
 - Permission check per route. Unknown Nightscout fields preserved only where Nightscout preserves them, with a cap.
 - Request spans record method, matched path and request id, never query strings (clients send `?token=` and
   `?secret=`) or headers.
@@ -83,6 +119,9 @@ mise run test:server
 - Handlers through the router (`tower::ServiceExt::oneshot`), including validation and permission failures.
 - Domain logic unit-tested without I/O; deterministic (fixed clock and ids, no sleeps).
 - The compatibility cases named in the issue.
+- Test the behaviour we own: our defaults, environment variable names, error mapping, status and exit codes. Don't
+  re-test library internals (clap parsing a `u16`, sqlx detecting a changed migration, a tower layer setting a header).
+  Keep one end-to-end check per library guarantee we rely on; when touching an area, remove duplicates of it.
 
 **Dependencies:** justified, latest stable versions (crates, toolchain and tools in `mise.toml`; an older version only
 with a written reason), minimal features, `cargo-deny` clean, `Cargo.lock` changes match `Cargo.toml`.

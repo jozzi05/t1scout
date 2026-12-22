@@ -79,9 +79,7 @@ export class DialogObject extends ComponentObject {
     await expect.element(this.root).toHaveRole(this.role);
     await expect.element(this.root).toHaveAccessibleName(this.title);
     await expect.element(this.root).toHaveAccessibleDescription(this.description ?? '');
-    // eslint-disable-next-line no-restricted-syntax -- toHaveRole cannot assert heading level; getByRole verifies level 2 via the accessibility tree.
-    const heading = this.root.getByRole('heading', { level: 2, name: this.title });
-    await expect.element(heading).toBeVisible();
+    await this.expectPartHeading(this.root, 2, this.title);
     if (this.description !== undefined) {
       await expect.element(this.descriptionPart).toBeVisible();
     } else {

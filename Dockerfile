@@ -11,7 +11,7 @@ WORKDIR /src/web
 
 RUN npm install -g "pnpm@${PNPM_VERSION}"
 
-COPY web/package.json web/pnpm-lock.yaml ./
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN --mount=type=cache,id=t1scout-pnpm-store,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --store-dir /root/.local/share/pnpm/store
 
@@ -43,6 +43,7 @@ RUN apt-get update && \
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
+COPY migrations/ migrations/
 COPY --from=web /src/web/dist web/dist
 
 RUN --mount=type=cache,id=t1scout-cargo-registry,target=/usr/local/cargo/registry \

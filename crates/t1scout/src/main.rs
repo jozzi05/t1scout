@@ -1,20 +1,23 @@
 use std::process::ExitCode;
 
-use clap::Parser;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 
 use t1scout::AppState;
 use t1scout::config::Config;
-use t1scout::keys::{self, KEYS_DIR_NAME, KeySources};
+use t1scout::keys::{KeySources, Keys};
 use t1scout::store::Store;
+
+// Keep the ADR 0006 §1 layering until the binary uses both libraries directly.
+use t1scout_core as _;
+use t1scout_nightscout as _;
 
 #[tokio::main]
 async fn main() -> ExitCode {
     init_tracing();
 
-    let config = Config::try_parse().unwrap_or_else(|err| err.exit());
+    let mut config = Config::load().unwrap_or_else(|err| err.exit());
 
     if let Err(err) = t1scout::ui::check_embedded() {
         let detail = report(&err);
@@ -24,24 +27,18 @@ async fn main() -> ExitCode {
     }
 
     // Before the database: credential work needs the keys, and a bad key must not leave a half-started server.
+    // Moved out of `config`, so the decoded keys and the process environment are the only plaintext copies.
     let key_sources = KeySources {
-        keys_dir: config.data_dir.join(KEYS_DIR_NAME),
-        pepper_file: config.pepper_file.clone(),
-        encryption_key_file: config.encryption_key_file.clone(),
-        jwt_key_file: config.jwt_key_file.clone(),
+        pepper: config.pepper.take(),
+        encryption: config.encryption_key.take(),
+        jwt: config.jwt_key.take(),
     };
-    let keys = match tokio::task::spawn_blocking(move || keys::load_or_create(&key_sources)).await {
-        Ok(Ok(keys)) => keys,
-        Ok(Err(err)) => {
-            let detail = report(&err);
-            tracing::error!(error = %detail, "cannot load the key files");
-            eprintln!("cannot load the key files: {detail}");
-            return ExitCode::FAILURE;
-        }
+    let keys = match Keys::load(key_sources) {
+        Ok(keys) => keys,
         Err(err) => {
             let detail = report(&err);
-            tracing::error!(error = %detail, "key loading task failed");
-            eprintln!("key loading task failed: {detail}");
+            tracing::error!(error = %detail, "invalid key settings");
+            eprintln!("invalid key settings: {detail}");
             return ExitCode::FAILURE;
         }
     };
@@ -70,6 +67,8 @@ async fn main() -> ExitCode {
     };
 
     let local_addr = listener.local_addr().unwrap_or(addr);
+    // Install handlers before the listening line so SIGTERM right after startup shuts down gracefully.
+    let shutdown = t1scout::shutdown_signal();
     tracing::info!(
         addr = %local_addr,
         data_dir = %config.data_dir.display(),
@@ -77,12 +76,7 @@ async fn main() -> ExitCode {
         "t1scout server listening"
     );
 
-    let result = t1scout::serve(
-        listener,
-        AppState::new(store.clone()),
-        t1scout::shutdown_signal(),
-    )
-    .await;
+    let result = t1scout::serve(listener, AppState::new(store.clone()), shutdown).await;
 
     store.close().await;
     // Held for the server's lifetime; the first consumer (#142) moves it into `AppState`.

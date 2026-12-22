@@ -6,6 +6,8 @@ import {
   Heading,
 } from 'react-aria-components';
 
+import { Icon } from '../Icon/Icon';
+
 export type DisclosureHeadingLevel = 2 | 3 | 4 | 5 | 6;
 
 export interface DisclosureProps {
@@ -23,7 +25,7 @@ export interface DisclosureProps {
 const triggerClasses =
   'flex min-h-11 w-full cursor-pointer items-center gap-2 py-2 text-left text-base font-medium text-on-surface';
 
-const chevronClasses = 'size-4 shrink-0 group-data-expanded:rotate-90';
+const chevronClasses = 'inline-flex shrink-0 group-data-expanded:rotate-90';
 
 const panelClasses = 'text-base text-on-surface';
 
@@ -50,18 +52,9 @@ export function Disclosure({
     >
       <Heading level={headingLevel} data-testid={`${testId}-heading`}>
         <Button slot="trigger" data-testid={`${testId}-trigger`} className={triggerClasses}>
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className={chevronClasses}
-          >
-            <path d="M6 4l4 4-4 4" />
-          </svg>
+          <span className={chevronClasses}>
+            <Icon name="chevron-right" />
+          </span>
           {title}
         </Button>
       </Heading>

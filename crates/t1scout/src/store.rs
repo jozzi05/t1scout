@@ -1,7 +1,8 @@
 //! SQLite storage handle and schema migrations.
 //!
-//! Opens a single SQLite database file in WAL mode with `synchronous = NORMAL`, `foreign_keys = ON`,
-//! a 5 s busy timeout, and a bounded connection pool suitable for single-user deployments.
+//! Opens a single SQLite database file with the connection and pool settings from `t1scout_core::db`
+//! (WAL, `synchronous = NORMAL`, `foreign_keys = ON`, busy timeout, REGEXP, a small pool), the same
+//! settings the core tests use.
 //!
 //! Repository methods (ADR 0001) hang off [`Store`]. Any write transaction on SQLite must start with
 //! `pool.begin_with("BEGIN IMMEDIATE")` rather than a deferred `pool.begin()`: upgrading a deferred
@@ -14,12 +15,8 @@ use std::time::Duration;
 
 use sqlx::SqlitePool;
 use sqlx::migrate::MigrateError;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use t1scout_core::db;
 
-/// Single-user scale: a handful of concurrent connections.
-const MAX_CONNECTIONS: u32 = 4;
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 const PING_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, thiserror::Error)]
@@ -59,8 +56,8 @@ pub struct Store {
 }
 
 impl Store {
-    /// Open (or create) the SQLite database at `path`, configure WAL mode and connection pragmas,
-    /// and apply all embedded schema migrations.
+    /// Open (or create) the SQLite database at `path` with the shared connection settings
+    /// (`t1scout_core::db`) and apply all embedded schema migrations.
     ///
     /// Missing parent directories are created with mode `0700` on Unix and a missing database file
     /// is created with mode `0600` (SQLite inherits the file mode for `-wal` and `-shm`). Existing
@@ -68,25 +65,15 @@ impl Store {
     pub async fn open(path: &Path) -> Result<Self, StoreError> {
         ensure_owner_only_paths(path).await?;
 
-        let options = SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
-            .foreign_keys(true)
-            .busy_timeout(BUSY_TIMEOUT);
-
-        let pool = SqlitePoolOptions::new()
-            .max_connections(MAX_CONNECTIONS)
-            .acquire_timeout(ACQUIRE_TIMEOUT)
-            .connect_with(options)
+        let pool = db::sqlite_pool_options()
+            .connect_with(db::sqlite_connect_options(path))
             .await
             .map_err(|source| StoreError::Open {
                 path: path.to_path_buf(),
                 source,
             })?;
 
-        if let Err(source) = sqlx::migrate!("./migrations").run(&pool).await {
+        if let Err(source) = sqlx::migrate!("../../migrations").run(&pool).await {
             pool.close().await;
             return Err(StoreError::Migrate {
                 path: path.to_path_buf(),
@@ -190,6 +177,50 @@ mod tests {
         assert_eq!(synchronous, 1, "expected synchronous = NORMAL (1)");
         assert_eq!(busy_timeout, 5000);
         assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+
+        drop(conn);
+        store.close().await;
+    }
+
+    #[tokio::test]
+    async fn pooled_connection_has_regexp() {
+        let dir = TempDir::new().expect("temp dir should be created");
+        let path = dir.path().join(DATABASE_FILE_NAME);
+        let store = Store::open(&path).await.expect("store should open");
+        let mut conn = store
+            .pool
+            .acquire()
+            .await
+            .expect("should acquire pooled connection");
+
+        let case_insensitive: i64 = sqlx::query_scalar("SELECT 'Site Change' REGEXP '(?i)change'")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("REGEXP should be registered");
+        let anchored: i64 = sqlx::query_scalar("SELECT 'Site Change' REGEXP '^change'")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("REGEXP should be registered");
+        let null_value: Option<i64> = sqlx::query_scalar("SELECT NULL REGEXP 'a'")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("a NULL value should not fail the statement");
+        let null_pattern: Option<i64> = sqlx::query_scalar("SELECT 'x' REGEXP NULL")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("a NULL pattern should not fail the statement");
+        let invalid = sqlx::query_scalar::<_, i64>("SELECT 'x' REGEXP '('")
+            .fetch_one(&mut *conn)
+            .await;
+
+        assert_eq!(case_insensitive, 1);
+        assert_eq!(anchored, 0);
+        assert_eq!(null_value, None);
+        assert_eq!(null_pattern, None);
+        assert!(
+            invalid.is_err(),
+            "an invalid pattern should fail the statement"
+        );
 
         drop(conn);
         store.close().await;

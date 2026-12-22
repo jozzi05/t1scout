@@ -1,0 +1,337 @@
+# ADR 0006: Storage schema: typed tables, a core and a Nightscout layer
+
+- Status: accepted (2026-12-22, PR #282)
+- Date: 2026-12-22
+
+## Context
+
+[ADR 0001](0001-stack.md) put storage in SQLite behind a small repository layer. Backlog decision 1 (#122)
+proposed typed columns plus the whole Nightscout document as JSON. That keeps every document byte for byte, but it
+makes the JSON the real schema: every query would need a fallback into the document, types would stay as loose as
+whatever a client once sent, and the Nightscout shape would leak into every part of t1scout.
+
+t1scout must serve Nightscout's API v3 fully and the legacy v1/v2 surface behind flags
+([ADR 0002](0002-api-compatibility-scope.md) and its amendment), keep documents round-tripping for migration
+([docs/migration](../migration/README.md)), record an audit entry for every write
+([ADR 0003](0003-auth-and-audit.md)), and still be able to drop the Nightscout APIs one day without touching its
+own data model.
+
+The maintainer decided on #125:
+
+1. Proper tables with real column types and real indexes: one column per documented field, documented nested data
+   in child tables.
+2. Every value is cast to its column type before it is saved. Specs cover every cast rule and edge case.
+3. One JSONB column (`extra`) holds only new or unsupported fields.
+4. Nothing filters, sorts or indexes on `extra`. Filters are an allow-list of implemented columns; any other field
+   answers 400. Adding a filter needs a column and tests first.
+5. No custom implementations where a built-in or a widely used library exists.
+6. t1scout's own services and query builders build every query. The Nightscout APIs are a translation layer from
+   the old model to the new one, separated so that removing them is painless.
+
+This ADR turns these into rules. The collection issues (#126–#132) own the full column list of each table, the
+query builder issue (#134) the builder, the parser issues (#135, #136) the query parsers. Backlog decision 1 in
+#122 is superseded.
+
+Inputs: the API specs ([docs/api](../api/README.md), cited by behaviour ID such as `v1-query-102`), the client
+surveys ([docs/api/clients](../api/clients/README.md)) and the migration spec
+([docs/migration](../migration/README.md)). Nightscout source citations are `path:line` at the pinned reference,
+v15.0.9.
+
+## Decision
+
+### 1. Layering
+
+```
+ nightscout::v3 (on by default)            nightscout::legacy (v1, v2, /pebble; flags, off by default)
+        \  parse body/query → Nightscout DTO → core input/filter; Nightscout ids, dates, units, ns_* rows /
+         \__________________________ crate t1scout-nightscout ______________________________________/
+                                     | services only; its own SQL only on ns_* tables
+  crate t1scout-core:  services → query builders → repositories (crate-private) → core tables
+  crate t1scout (bin): configuration, router composition, Store, the one migrations/ directory
+```
+
+- **Three workspace crates.** `t1scout-core` holds domain types, services, query builders, repositories, the clock
+  and the id source. `t1scout-nightscout` holds API v3, the legacy APIs, the translators between Nightscout
+  documents and core types, and the `ns_*` tables. The binary `t1scout` composes them. The core never depends on the
+  Nightscout crate. Cargo rejects cycles between normal dependencies; the `cargo deny` wrapper rule also catches
+  dev-dependency edges back into the Nightscout crate. Crates only the Nightscout layer needs (`bson`, `serde_qs`,
+  `ammonia`) are banned everywhere else the same way.
+- **The Nightscout layer reaches core tables only through core services.** Repositories are private to the core.
+  The Nightscout crate runs SQL only on its own `ns_*` tables; reads that need `ns_*` columns go through the core
+  builder's extension point (§4), so the core never names an `ns_*` table.
+- **v3 vs legacy.** API v3 is fully implemented, on by default and the only data API of a fresh install. Removing
+  `legacy` is painless now; removing `v3` becomes painless once a native data API replaces it. There are **no
+  native HTTP data routes** in this ADR or the collection issues. v3 routes are documented through the OpenAPI
+  router ([openapi.md](../process/openapi.md)); legacy routes are plain routes.
+- **One migration set.** One `migrations/` directory at the workspace root, embedded once by the binary (two
+  migrators on one database fail on each other's versions). Test helpers embed the same directory. Nightscout
+  migrations are named `NNNN_ns_<collection>.sql`, so dropping the Nightscout layer later is one additive migration
+  that drops the `ns_*` tables.
+- **Transactions.** Core services work on the caller's connection and never commit a transaction they didn't open.
+  A Nightscout write opens one `BEGIN IMMEDIATE` transaction, calls the core service (core row, clock tick, audit
+  entry), writes its `ns_*` rows and commits: all or nothing.
+- **Audit granularity:** one audit entry per write request (a 5 000-entry POST or a delete-by-filter is one entry
+  with collection, operation and count), never one per document. The change feed (#133) carries per-document events.
+- **The change cursor and soft delete live in the core**, because sync, the change feed, realtime and migration
+  re-runs need them, and v3 history must report deletions.
+
+### 2. Tables
+
+**Every table** is `STRICT`, with foreign keys on. Booleans are `INTEGER CHECK (x IN (0,1))`; enumerations are
+`INTEGER` or `TEXT` with a `CHECK` of the allowed values. Instants are `INTEGER` epoch milliseconds UTC, plus
+`utc_offset_min` (−1440…1440) where the client supplied an offset. Every column in a collection issue is specified
+with its type, nullability, `CHECK` and the API fields it maps from.
+
+#### Core columns (every core collection table)
+
+| Column | Meaning | Nightscout field |
+|---|---|---|
+| `id` | UUID v7, 16-byte `BLOB` primary key | none (Nightscout ids live in `ns_*`) |
+| `modified_at` | change cursor from the strictly increasing clock (§6); NULL only for imported documents that never had one (mig-doc-002, v3-history-004) | `srvModified` |
+| `server_created_at` | first server write | `srvCreated` |
+| `deleted_at` | soft delete | `isValid` = `deleted_at IS NULL` |
+
+Every core table is indexed on `modified_at` and on its collection instant. v3 `DELETE` soft-deletes; a hard delete
+(v1 `DELETE`, v3 `permanent=true`) removes the row and cascades. Both are audited.
+
+#### Core collection tables
+
+Native column names, no Nightscout spelling. The key columns this ADR fixes; the collection issues add the rest.
+
+| Table | Key columns | Indexes |
+|---|---|---|
+| `entries` (#126) | `measured_at` (`date`), `kind` (sgv, mbg, cal, other; NULL = untyped, v1-entries-011), `glucose_mgdl` REAL, `direction` (known spellings; anything else is `other` with the original text kept, never 400), `trend`, `noise`, raw values, `rssi`, `device` | `measured_at`; `kind, measured_at` |
+| `treatments` (#127) | `occurred_at` (`created_at`), `event_type` (free text, may be missing, v1-treatments-030), `insulin`, `carbs`, `fat`, `protein`, `duration_min`, `rate`, `percent`, `absolute` (all REAL), `notes`, `author` (`enteredBy`), `glucose` + unit + source, targets + unit, `profile_name` | `occurred_at`; `event_type, occurred_at` |
+| `devicestatus` (#128) | `recorded_at` (`created_at`), `device`; one optional child row each for `uploader`, `pump`, `loop`, `openaps`, present exactly when the object was | `recorded_at` |
+| `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `valid_from`; `recorded_at` |
+| `food` (#130) | `name`, `category`, `subcategory`, `portion`, `unit`, `carbs`, `fat`, `protein`, `energy`, `gi`, `hidden`, `hide_after_use`, `position`, `created_at` | `created_at` |
+| `activity` (#132) | `occurred_at`, … | `occurred_at` |
+| `app_settings` (#131) | `app_key`; the app-defined content lives in the Nightscout row's `extra` (settings are app-owned and unsanitised, v3-common-013; only `modified_at` is a date, v3-history-022) | `app_key` |
+
+Every child row that stands for an array element has a `position`; child rows reference their parent with
+`ON DELETE CASCADE`, and every child foreign key is indexed.
+
+#### Nightscout tables (`ns_*`)
+
+One `ns_<table>` per core table, **1:1**, keyed by the core row's id with `ON DELETE CASCADE`. No polymorphic
+tables. Each holds what only Nightscout needs:
+
+- **Ids.** `ns_id` is the Nightscout `_id`: an ObjectId as lowercase hex (`id_kind = 0`), anything else as the
+  string sent (`id_kind = 1`, including uppercase 24-hex strings, mig-id-001). A generated lookup key folds 24-hex
+  ids to lowercase and is **unique**: an ObjectId and a 24-hex string with the same hex in any case are one id, as
+  Nightscout matches them (v1-query-070, v3-common-051, mig-id-002), so a delete by id hits one row. Non-string ids
+  are not stored (mig-id-003). This answers U-mig-6.
+- **`identifier` is not unique**: duplicates are possible through v1 (mig-id-007). Addressing by identifier uses
+  the v3-common-051 order: a stored identifier first, ObjectId before string, then the larger id. This answers
+  U-mig-7.
+- **Nightscout-only fields clients filter or deduplicate on** are typed, indexed columns: client ids (`uuid`, `id`,
+  `syncIdentifier`, `NSCLIENT_ID`), pump ids, `profilePlugin`, `isAnnouncement`, the treatment `date`, the entry
+  `dateString` instant and `sysTime`, the original text of a non-standard entry `type`, top-level
+  `uploaderBattery`, and every deduplication key (v1-entries-052, v1-treatments-027, v3-doc-004). Each lookup has an
+  `EXPLAIN QUERY PLAN` test. Plus `subject`, `modifiedBy`, `app` and the read-only flags.
+- **Companion rows at every modelled level.** Each modelled object level that can carry unknown keys (a profile
+  store, a schedule item, each devicestatus subtree) has an optional companion `ns_*` row with its own `extra`.
+  Unmodelled subtrees go into the nearest modelled level's `extra` (e.g. `openaps.suggested`).
+- **`extra`** is a JSONB column (`jsonb()`, written from text, read back as text with `json()`) holding only fields
+  t1scout doesn't model. It is never in a `WHERE`, `ORDER BY` or index. Round-trips compare JSON values; key order
+  is not significant (mig-doc-001).
+
+### 3. Write pipeline
+
+Every Nightscout write, v1 and v3, goes through the same steps:
+
+1. **Parse** the body into a JSON value (the last duplicate key wins, as `JSON.parse`; v3 needs the value for its
+   `{}`/array checks, v3-common-012). The size caps (§7) apply here.
+2. **Sanitise** string leaves (v1-query-102, v3-common-013; `settings` documents are exempt). The condition is
+   Nightscout's own (`lib/server/purifier.js:49,85-104`): a string is passed to the sanitiser **only if it matches
+   `/<[!/?A-Za-z]/`** (a `<` followed by an ASCII letter, `!`, `/` or `?`), and the sanitised result is kept only
+   if its HTML-decoded text differs from the decoded input; otherwise the original string is kept. Every other
+   string stays byte for byte, so `Pizza & beer`, `5 < 7` and `<3` are unchanged. The sanitiser (`ammonia`) is
+   configured like Nightscout's: sanitize-html's default allow-list plus `img`, disallowed tags discarded with
+   their content. Expected outputs come from compatibility cases; any difference is a known difference (§8).
+3. **Normalise** as Nightscout does per endpoint (table below).
+4. **Validate** v3 input in the spec's order with its verbatim messages (v3-common-032, v3-common-063).
+5. **Deserialise** into the Nightscout DTO, with unknown keys collected into `extra` at each modelled level; the
+   error names the field path.
+6. **Map errors** in one place per API (v1 and v3 formats). Messages name the field and the reason, never the value.
+7. **Convert** into the core input type (units, ids, enumerations); the core service checks domain rules and writes.
+
+Nightscout normalisation rules (each has a test in the issue that owns its collection):
+
+| Rule | Source | t1scout |
+|---|---|---|
+| Treatment `carbs`, `insulin`, `targetTop`, `targetBottom`, `percent`, `relative`, `notes`, `preBolus`: `""`, `0`, `NaN`, `null` remove the field | v1-treatments-024/025 | same |
+| `absolute`, `duration`: removed only when NaN; `0` kept | v1-treatments-025 | same |
+| `glucose` 0 or NaN removes `glucose`, `glucoseType` and `units` | v1-treatments-025 | same |
+| `eventTime` replaces `created_at` and is removed | v1-treatments-023 | same |
+| `Announcement` adds `isAnnouncement: true` | v1-treatments-026 | same |
+| v1 `created_at` missing → now | v1-treatments-021, v1-devicestatus-022 | same |
+| v1 `created_at` unparsable → now | v1-treatments-021, v1-devicestatus-022 | **400** (known difference) |
+| ISO date without offset | read as UTC in the reference container | read as UTC |
+| Fractional epoch milliseconds (Loop sends a Double) | — | truncated to whole ms, never rejected or rounded |
+| v3 numbers below 946 684 800 000 are Unix seconds; still below → unparsable | v3-common-061 | same |
+| `+` in query offsets decoded as a space | v1-query-063 | repaired before parsing |
+| v1 single entry without `date` → `200 []` | v1-entries-051 | same |
+| Entry `dateString` → UTC ISO; `sysTime`, `utcOffset` derived | v1 entries | same; stored as instants |
+| devicestatus `predBGs` truncated to 288 | v1-devicestatus-023 | same |
+
+### 4. Queries
+
+- **Allow-list.** Each collection has a closed set of filterable fields mapped to columns. Values are typed and
+  cast with the §5 rules. An unknown field, an unknown operator, a key that only exists in `extra`, or a hostile
+  name (`$where`, `a;DROP`, `json_extract(...)`) answers **400** with the API's error body (v1-query-042 format;
+  v3's spec'd message). Every filter, sort and projection the surveyed clients send
+  ([clients](../api/clients/README.md)) maps to a column; the coverage table lives in #134 and the parser issues.
+- **Core builds the SQL.** A filter is a tree of comparisons, `IN`, exists, regex, `AND`, `OR` and `NOT` over the
+  collection's field enum. SQL is built with `sqlx::QueryBuilder`: **values are always bound; only string literals
+  and `Column` names (an enum whose names are `'static` strings) are ever pushed as SQL text.** Fields of child
+  tables are rendered as fixed `EXISTS (…)` predicates, so Nightscout's `loop.failureReason $not $exists` also
+  matches documents without `loop`, as in MongoDB.
+- **Extension for Nightscout columns.** The Nightscout crate adds its columns to core queries through one
+  extension per collection: a fixed `LEFT JOIN` of the 1:1 `ns_*` table, its prefixed `SELECT` columns, its field
+  enum and its row type. The core's search, count and delete-by-filter are generic over the extension; the core
+  alone uses an empty one. Children and companions are loaded once per page with a single bound list of the page's
+  ids (`json_each`), never one query per row.
+- **Delete-by-filter** (v1 `DELETE`, used by Trio and xDrip4iOS) deletes the matching core rows inside the caller's
+  transaction, cascades to `ns_*` and child rows, and writes one audit entry.
+- **Regular expressions** use SQLite `REGEXP` backed by the `regex` crate (linear time). The parser compiles every
+  pattern in Rust **before** any SQL runs: invalid or JavaScript-only syntax (lookaround, backreferences) answers
+  400 with the spec'd body. `/pattern/i` becomes `(?i)`; other flags answer 400.
+- **Sorting** uses each collection's default sort; v3's tie-breakers `identifier, created_at, date, _id` in the same
+  direction (v3-search-031), with NULLs first when ascending, as in MongoDB.
+- **Large v1 reads** (`count` up to the §7 clamp, possibly anonymous) are read in **keyset pages** of at most 1 000
+  rows. The key is the full sort tuple **ending in the unique core `id`**, compared with NULL-aware predicates that
+  follow the sort's NULL order, so ties and NULLs never drop or repeat a row. The first page is read before the
+  response starts, so a timeout or error there is a normal error response. Each later page is read on a pooled
+  connection that is **released before the page is written to the client**, and the body is a streamed JSON array
+  under a per-request deadline. If a page fails or the deadline passes **after the first byte**, the response is
+  aborted: the closing `]` is never written, so a client never receives a valid but incomplete array.
+- **Projection** (`fields=`) is applied to the output document (v3-search-052).
+- **Not adopted:** `sea-query`. Its SQLx binding pulls in SQLite extension loading; `QueryBuilder` is enough until
+  joins or subqueries outgrow it.
+
+### 5. Casting and units
+
+Every value is cast to its column type before saving. A rejected value is a **400** over the API and a skipped,
+reported document in migration ([documents.md](../migration/documents.md)). **The expected result of every cast
+rule comes from Nightscout's behaviour** (JavaScript `Number()` or moment for coerced fields, the spec IDs), never
+from what a library happens to do; where a library differs, the adapter is adjusted or the difference is listed in
+§8.
+
+| Kind | Accepts | Rejects |
+|---|---|---|
+| Real | JSON number; numeric string as `Number()` reads it (`"120"`, `" 12 "`, `"1e2"`, `"+0120"`) | `""` (where §3 doesn't drop it), whitespace only, `"NaN"`, `"Infinity"`, NaN/±∞, hex/binary/octal strings, booleans, arrays, objects |
+| Integer | integer, whole float (`120.0`), numeric string of a whole number | a fraction, out of range, non-numeric |
+| Instant | epoch ms as number or numeric string (fraction truncated); ISO 8601 (`Z`, `+02:00`, `+0200`, space separator; µs truncated to ms); ISO without offset as UTC; RFC 2822 (v3-common-061) | unparsable; in v3 also before 2000 |
+| Boolean | `true`/`false`; `"true"`/`"false"` only where Nightscout coerces (v1-query-044) | anything else |
+| Enumeration | known spellings | unknown: kept as text where Nightscout allows free text (entry `type`), else rejected |
+| Text | a string within the column's length cap | over the cap; numbers in text fields per collection (default: rejected) |
+| `null` | stored as absent | — |
+
+Fields Nightscout types as numbers (`sgv`, `mbg`, `carbs`, `insulin`, `duration`, `rate`, `percent`, `absolute`,
+targets, raw values) are REAL; INTEGER only where Nightscout says integer. **A health value is never rounded.**
+
+**Units:**
+
+- Entries are always mg/dL (Nightscout entries are mg/dL; backlog decision 2).
+- Treatment `glucose` and targets, and profile `sens`, `target_low`, `target_high` are stored **in the unit they
+  were sent in**, with the unit beside them, and converted (factor 18) where they are read, through one glucose
+  type. Converting on write would change values: `(x·18)/18 ≠ x` in floating point for thousands of three-decimal
+  values. `basal` (U/h) and `carbratio` (g/U) are never converted. This matches mig-doc-030.
+- **A missing unit is pinned when the value is written**, never resolved when it is read; otherwise changing the
+  site's display units would silently change stored values by a factor of 18. At write time: a treatment's own
+  `units`, else the site's display units at that moment; a profile store's `units`, else the profile's, else the
+  site's. A `CHECK` makes a glucose value without a unit impossible. The Nightscout row remembers that `units` was
+  absent, so output still omits it. Import uses the **source** site's display units. There is no silent mg/dL
+  default anywhere.
+- Unit spellings (`mmol`, `mmol/L`, `mg/dl`, `mg/dL`, v1-status-032) parse to one enumeration; a non-canonical
+  spelling is kept in the Nightscout row so output round-trips.
+
+### 6. Clock and ids
+
+- **Clock.** The change cursor (`modified_at`, Nightscout `srvModified`) comes from a single-row clock table ticked
+  inside the write transaction: `max(now, last + 1)`. It is strictly increasing even when the wall clock goes
+  backwards, gives **each document its own stamp**, also inside a batch (so v3 history keeps a strict order within
+  a 5 000-entry POST), and after an import continues above the largest imported `srvModified` (mig-doc-007). A
+  write request reserves the stamps of all its documents in **one statement** (a block `max(now, last + 1) ..=
+  max(now, last + 1) + n − 1`), not one statement per document. Stamps stay below 10000-01-01 (v3 history sends
+  them as HTTP dates); exhausting the clock is a write error (500), never a wrap or clamp, and the import must keep
+  imported `srvModified` below the same limit.
+- **Ids.** Core ids are UUID v7. Nightscout ObjectIds come from the `bson` crate; v3 identifiers are UUID v5 in
+  Nightscout's namespace (v3-common-052).
+- **Deterministic in tests:** the clock and both id sources can be fixed or sequenced; tests never sleep.
+
+### 7. Caps
+
+Each cap answers 400 with the API's error body unless noted, and each has a test.
+
+| Cap | Value | Reason |
+|---|---|---|
+| Request body | 16 MiB (Nightscout: 50 MB entries/treatments, 1 MB elsewhere, v1-query-100) | Juggluco's 5 000 entries ≈ 1.7 MB; over the limit gets the API's body-limit answer |
+| Documents per write array | 10 000 for entries, devicestatus and food with v1-query-101's body; treatments and profile bounded by the body only | as Nightscout; Juggluco sends up to 5 000 and retries forever on non-200 |
+| `extra` per level | 128 KiB serialised; 256 keys per object, at any depth | bounded unknown data |
+| `extra` per document | 512 KiB (all levels together) | |
+| `extra` for `settings` | 1 MiB per document and per level; 4 096 keys per object | app settings (AAPS `aaps`, `aaps-state`) live almost entirely in `extra`; the client survey records no sizes, so #131 checks these caps against real AAPS documents |
+| JSON depth | 32 (Nightscout: 1024, v1-query-102) | |
+| Objects / properties per document | 10 240 / 51 200 (v1-query-102) | Nightscout answers 500; t1scout 400 |
+| Markup-bearing text per document | 64 KiB (v1-query-102) | as above |
+| Text column | 1 024 characters by default; `notes` 16 384; names 256 | per column in the collection issue |
+| Child arrays | profile stores 64; schedule items 288 per kind; `predBGs` 288 | |
+| Filter leaves per request | 32 | Trio uses about 9 |
+| `$in` / `\|` list | 100 items | xDrip4iOS uses 50 |
+| Regex pattern | 256 characters | |
+| Bind parameters per statement | 512, checked before building | |
+| Query string | 16 KiB | |
+| v1 `count` | **clamped** to 100 000, not rejected | Nightscout Reporter sends 1 000 000; memory stays at one page (§4) |
+| v1 read deadline | 30 s per request | reads may be anonymous |
+| v3 `limit` | 1 000 (v3-search-040) | |
+
+### 8. Known differences from Nightscout
+
+Each is covered by a compatibility case or a test, and the issue that implements it records it in the API spec it
+touches.
+
+- Filters and sorts only on implemented fields (Nightscout allows any field); everything the surveyed clients use
+  is implemented.
+- Known fields with wrong types are cast or rejected; spellings are normalised (`"120"` → `120`, dates to UTC ISO
+  with milliseconds).
+- A v1 write with an unparsable `created_at` answers 400 (Nightscout stores "now"). A missing one is still "now".
+- Numeric strings where JavaScript `Number()` differs: `"0x10"`, `"0b11"`, `"0o7"` and `"Infinity"` are rejected,
+  and `""` or whitespace is never read as `0` (where §3 doesn't drop the field, `""` answers 400).
+- An explicit `null` on a modelled field is stored as absent. Output rules still emit `null` where Nightscout
+  always does (v1 treatments always carry `carbs` and `insulin`, v1-treatments-007).
+- `dateString`, `created_at` and (on `/api/v1/profiles` only) `startDate` filters compare instants, not strings
+  (v1-entries-007, v1-query-065, v1-profile-005); a numeric string on an ISO date field is read as epoch ms.
+  `/api/v1/profile` ignores `find`, as upstream (v1-profile-001).
+- Profile `startDate` and `created_at` are output normalised (Nightscout keeps them as sent, v1-profile-022).
+- Two string `_id`s that differ only in hex case are one id.
+- Sanitiser output, wherever the compatibility cases show `ammonia` and sanitize-html differ.
+- Dotted filters only for modelled nested fields; JavaScript-only regex syntax answers 400.
+- Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500.
+- The pages of a large v1 read are not one snapshot: a write between pages may show up.
+- The §7 caps: body size, v1 `count` clamp, JSON depth 32 instead of 1024, `extra` size.
+
+## Alternatives considered
+
+- **Typed columns plus the whole document as JSON** (backlog decision 1, #122). Rejected: the JSON becomes the real
+  schema, queries need a JSON fallback, and the Nightscout shape spreads into the core.
+- **Filtering on `extra` as a fallback** for fields without a column. Rejected: unindexed, untyped, and it would make
+  any client field part of the query surface; adding a column is cheap.
+- **Converting glucose values to mg/dL on write.** Rejected: floating-point round trips change the value a client
+  sent (§5).
+- **One generic `ns_documents` table** for all collections. Rejected: polymorphic rows can't use foreign keys or
+  per-collection constraints.
+
+## Consequences
+
+- Every stored value has a real type, and every query a real index; the schema documents itself.
+- The core knows nothing about Nightscout. Dropping the legacy APIs removes one module; dropping API v3 later
+  removes one crate and the `ns_*` tables in one migration.
+- Some Nightscout behaviour changes at the edges (§8), always toward rejecting bad input with a 400 rather than
+  storing it.
+- Migration casts modelled fields on import and skips, with a report, documents it can't cast
+  ([documents.md](../migration/documents.md), [report.md](../migration/report.md)). Unknown fields still
+  round-trip through `extra`.
+- Every new client filter needs a column and tests first: a deliberate cost.
+- Follow-up work: the workspace split, the shared pieces (clock, id sources, cast adapters, glucose type, write
+  pipeline helpers, caps), then the query builder (#134) and the collections (#126–#132).

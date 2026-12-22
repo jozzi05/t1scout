@@ -16,6 +16,7 @@ import {
   FieldErrorText,
   FieldLabel,
   fieldWrapperClasses,
+  inputSurfaceClasses,
 } from '../Field/FieldParts';
 
 export type NumberFieldProps = Omit<
@@ -31,8 +32,7 @@ export type NumberFieldProps = Omit<
 
 const INTERNAL_FORMAT_OPTIONS: Intl.NumberFormatOptions = { useGrouping: false };
 
-const groupClasses =
-  'flex min-h-11 w-full items-center gap-2 rounded-md border border-border bg-surface-raised px-3 text-base text-on-surface data-disabled:cursor-not-allowed data-disabled:bg-surface data-disabled:text-muted data-focus-visible:outline-2 data-focus-visible:outline-offset-2 data-focus-visible:outline-focus-ring data-invalid:border-2 data-invalid:border-danger data-readonly:bg-surface';
+const groupClasses = `${inputSurfaceClasses} flex items-center gap-2 data-focus-visible:outline-2 data-focus-visible:outline-offset-2 data-focus-visible:outline-focus-ring`;
 
 const inputClasses =
   'min-w-0 flex-1 bg-transparent py-2 text-base text-on-surface outline-none data-disabled:cursor-not-allowed data-disabled:text-muted';
@@ -77,10 +77,11 @@ function normalisePastedText(
   decimalSeparator: string,
   otherSeparator: string,
 ): string | null {
-  if (!text || !text.includes(otherSeparator)) return null;
-  if (text.includes(decimalSeparator) || remaining.includes(decimalSeparator)) return null;
-  if (text.split(otherSeparator).length !== 2) return null;
-  return text.replace(otherSeparator, decimalSeparator);
+  const trimmed = text.trim();
+  if (!trimmed || !trimmed.includes(otherSeparator)) return null;
+  if (trimmed.includes(decimalSeparator) || remaining.includes(decimalSeparator)) return null;
+  if (trimmed.split(otherSeparator).length !== 2) return null;
+  return trimmed.replace(otherSeparator, decimalSeparator);
 }
 
 /**
@@ -100,6 +101,7 @@ export function NumberField({
   maxValue,
   step,
   validate,
+  onPaste,
   'data-testid': testId = 'number-field',
   ...props
 }: NumberFieldProps) {
@@ -118,58 +120,50 @@ export function NumberField({
     const decimalSeparator = getDecimalSeparator(locale);
     const otherSeparator = decimalSeparator === ',' ? '.' : ',';
 
-    // Capture phase runs before React Aria's bubble-phase beforeinput validator and root-delegated
-    // onPaste handler, so typing or pasting the alternate decimal separator inserts the locale
-    // separator instead of being dropped or parsed as NaN.
+    // Capture phase runs before React Aria's bubble-phase beforeinput validator, so typing the
+    // alternate decimal separator inserts the locale separator instead of being dropped or parsed
+    // as NaN.
     const handleBeforeInput = (event: InputEvent) => {
-      const start = input.selectionStart ?? input.value.length;
-      const end = input.selectionEnd ?? input.value.length;
-      const remaining = input.value.slice(0, start) + input.value.slice(end);
-
-      if (event.inputType === 'insertText') {
-        if (event.data !== otherSeparator) return;
-        if (remaining.includes(decimalSeparator)) return;
-
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        replaceSelectionAndDispatch(input, start, end, decimalSeparator);
-        return;
-      }
-
-      if (event.inputType === 'insertFromPaste' || event.inputType === 'insertReplacementText') {
-        const text = event.data ?? event.dataTransfer?.getData('text/plain');
-        if (!text) return;
-        const normalised = normalisePastedText(text, remaining, decimalSeparator, otherSeparator);
-        if (normalised === null) return;
-
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        replaceSelectionAndDispatch(input, start, end, normalised);
-      }
-    };
-
-    const handlePaste = (event: ClipboardEvent) => {
-      const text = event.clipboardData?.getData('text/plain');
-      if (!text) return;
+      if (event.inputType !== 'insertText') return;
 
       const start = input.selectionStart ?? input.value.length;
       const end = input.selectionEnd ?? input.value.length;
       const remaining = input.value.slice(0, start) + input.value.slice(end);
-      const normalised = normalisePastedText(text, remaining, decimalSeparator, otherSeparator);
-      if (normalised === null) return;
+
+      if (event.data !== otherSeparator) return;
+      if (remaining.includes(decimalSeparator)) return;
 
       event.preventDefault();
       event.stopImmediatePropagation();
-      replaceSelectionAndDispatch(input, start, end, normalised);
+      replaceSelectionAndDispatch(input, start, end, decimalSeparator);
     };
 
     input.addEventListener('beforeinput', handleBeforeInput, true);
-    input.addEventListener('paste', handlePaste, true);
     return () => {
       input.removeEventListener('beforeinput', handleBeforeInput, true);
-      input.removeEventListener('paste', handlePaste, true);
     };
   }, [locale]);
+
+  // Runs inside React Aria's onPaste before its whole-selection check; inserting the normalised
+  // value collapses the selection so React Aria skips committing raw clipboard text.
+  const handlePaste: NonNullable<NumberFieldProps['onPaste']> = (event) => {
+    onPaste?.(event);
+
+    const input = inputRef.current;
+    const text = event.clipboardData.getData('text/plain');
+    if (!input || !text) return;
+
+    const decimalSeparator = getDecimalSeparator(locale);
+    const otherSeparator = decimalSeparator === ',' ? '.' : ',';
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? input.value.length;
+    const remaining = input.value.slice(0, start) + input.value.slice(end);
+    const normalised = normalisePastedText(text, remaining, decimalSeparator, otherSeparator);
+    if (normalised === null) return;
+
+    event.preventDefault();
+    replaceSelectionAndDispatch(input, start, end, normalised);
+  };
 
   const formatNumber = (value: number): string =>
     new Intl.NumberFormat(locale, INTERNAL_FORMAT_OPTIONS).format(value);
@@ -202,6 +196,7 @@ export function NumberField({
       {...(maxValue !== undefined ? { maxValue } : {})}
       {...(step !== undefined ? { step } : {})}
       {...(validate !== undefined ? { validate } : {})}
+      onPaste={handlePaste}
       data-testid={testId}
       className={fieldWrapperClasses}
     >

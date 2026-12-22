@@ -7,9 +7,22 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 project="t1scout-smoke-$$"
 max_image_bytes=30000000 # 30 MB
 
+# Throwaway keys for this run only, exported for Compose interpolation (never echoed: no `set -x` here).
+key_vars=(T1SCOUT_PEPPER T1SCOUT_ENCRYPTION_KEY T1SCOUT_JWT_KEY)
+key() { od -An -tx1 -N32 /dev/urandom | tr -d " \n"; }
+for var in "${key_vars[@]}"; do
+  value=$(key)
+  [[ ${#value} -eq 64 ]] || { echo "error: cannot generate $var" >&2; exit 1; }
+  printf -v "$var" "%s" "$value"
+  export "${var?}"
+done
+unset value
+
 tmpdir=$(mktemp -d)
 override="$tmpdir/compose.override.yaml"
-compose() { docker compose -p "$project" -f "$repo/compose.yaml" -f "$override" "$@"; }
+# An empty env file, so a repo-root .env never takes part.
+: > "$tmpdir/empty.env"
+compose() { docker compose -p "$project" --env-file "$tmpdir/empty.env" -f "$repo/compose.yaml" -f "$override" "$@"; }
 cleanup() {
   compose down -v --remove-orphans >/dev/null 2>&1 || true
   rm -rf "$tmpdir"
@@ -29,6 +42,11 @@ services:
       - "127.0.0.1::1337"
 EOF
 
+echo "==> Checking that compose.yaml requires the keys"
+if (unset "${key_vars[@]}"; compose config -q) >/dev/null 2>&1; then
+  fail "compose config succeeded without the key variables"
+fi
+
 echo "==> Building and starting compose.yaml"
 compose up -d --build --wait --wait-timeout 60
 cid=$(compose ps -q t1scout)
@@ -39,6 +57,16 @@ health=$(curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "http://${addr
 [[ "$health" == *'"status":"ok"'* ]] || fail "unexpected /healthz body: $health"
 ui=$(curl -fsS "http://${addr}/") || fail "GET / failed"
 grep -qiE '<!doctype html|<html' <<< "$ui" || fail "GET / did not return the UI"
+
+echo "==> Checking that no key appears in the logs"
+logs=$(compose logs --no-color t1scout | tr "[:upper:]" "[:lower:]")
+for var in "${key_vars[@]}"; do
+  if [[ "$logs" == *"${!var}"* ]]; then
+    # Not `fail`: it would print the logs, and with them the key.
+    echo "error: a key value appears in compose logs" >&2
+    exit 1
+  fi
+done
 
 echo "==> Checking hardening"
 expect() { # <docker inspect template> <expected substring>

@@ -39,6 +39,9 @@ and screen-reader users. Accessibility is a requirement of every change, not a l
 - Every screen works with a screen reader and with the keyboard alone: semantic HTML first, correct roles and
   accessible names, headings in order, landmarks, visible focus, live regions for values that update (new readings,
   alarms), no keyboard traps.
+- Required and invalid states must reach assistive technology for non-input triggers (button-based fields:
+  required as a word in the accessible name, invalid as the error text in the accessible description; never
+  aria-required/aria-invalid on role button).
 - Nothing is conveyed by colour alone. Glucose ranges, alarms and states always carry text or an icon with an
   accessible name as well.
 - The theme supports alternative themes without code changes: all colour comes from role tokens, so themes for
@@ -60,7 +63,8 @@ sizes or pixels. Screenshots are a review aid; CI never compares them. Lint bans
 string access) across `src/**/*.test.{ts,tsx}`, `src/**/*.po.ts` and `src/test/**`.
 A no-horizontal-scroll check
 (`expectNoHorizontalScroll()`, called from `expectNoAxeViolations()`) is an allowed behaviour assertion
-(reflow, WCAG 1.4.10). Every spec runs in `desktop-light` (1280×800) and `phone-dark` (320×640).
+(reflow, WCAG 1.4.10). Every spec runs in `desktop-light` (1280×800) and `phone-dark` (320×640); a test that
+changes viewport must set the size it needs rather than relying on a previous test.
 
 UI tests render in English only and never hard-code user-visible text: expected text comes from the English
 translations by key (the test helper next to `renderWithProviders`), so updating a translation never breaks a test.
@@ -89,6 +93,8 @@ spec, it goes through the object:
   `container.getByTestId(...)`; pass the container (e.g. the render result's `locator` or a parent locator)
   when more than one instance may be rendered. Components used several times per screen accept options,
   `static find(container: Container = page, { testId = '...', ... })`, so callers can target a specific instance.
+- Content rendered in a portal (popover, listbox, menu) is looked up at `page` level by a test id derived from
+  the component's root id, never by a fixed id.
 - To prove a disabled or pending control fires no action on click, Playwright's actionability check would time
   out on a normal click; expose a dedicated forced-press helper (e.g. `pressIgnoringState()` calling
   `click({ force: true })`) on the component object instead of calling `{ force: true }` inline in specs.
@@ -123,13 +129,22 @@ dependencies and tests. Check:
    units always shown and converted by the shared formatter; numeric entry never silently changes a typed value
    (no clamping, rounding or grouping on commit); error messages say how to fix the input (WCAG 3.3.3: expected
    format, range or step with unit), and server-side validation messages reach the field; stale data visibly marked;
-   locale-aware dates and numbers.
+   locale-aware dates and numbers; landmark components (`main`, banner, main navigation) are reviewed as
+   full-page catalog states (`fullPage: true`), listed with a preview link and rendered alone at
+   `/dev/components/<entry>/<state>`.
 5. **i18n:** every user-visible string (including `aria-label`, `title`, `alt`, placeholders, errors) exists in `en`
    and real Polish `pl`, with proper plural forms.
 6. **Tests:** behaviour only (see above): component states, page states (loading, empty, error) against the mocked
    API client through page objects (a simple spec may call `getByTestId` directly; elements found by test id,
    accessibility asserted); screenshots (light/dark, mobile/desktop where relevant) for review;
    end-to-end only for API + UI paths.
+7. **Data graphics:** every chart is `aria-hidden`, backed by a text summary and a data table that agree with the
+   plot (including meter vs sensor values). Marks are told apart by shape and colour, never colour alone, with a
+   minimum drawn size of 10 CSS px and non-scaling strokes of at least 1.5 px (WCAG 1.4.11). Size and position
+   come from SVG geometry attributes, never CSS sizes on nested `<svg>` elements. Non-glucose markers
+   (treatments) sit outside the glucose scale. When point spacing is smaller than the mark size, use a line or
+   thinned marks. Under `forced-colors: active`, every hidden legend or key graphic maps to system colours (colour
+   set on an HTML wrapper or via an explicit rule; an `<svg>` with its own colour class is not forced).
 
 ## Code review (before merge)
 
@@ -145,6 +160,19 @@ mise run test:ui:embedded  # runs `mise run build` first, then the CSP smoke tes
 Then check every point above in the code and look at the screenshots. They are a review aid and are attached to
 failed CI runs; CI does not compare them (pixel comparison is flaky). Clipped or overflowing text is a finding; for
 layouts with long labels, check the Polish text by hand (it is often longer).
+
+For data graphics, also check:
+- Plot, text summary and data table agree, including meter vs sensor values, and the chart itself is `aria-hidden`.
+- Marks differ by shape as well as colour, are at least 10 CSS px, and use non-scaling strokes of at least 1.5 px
+  (WCAG 1.4.11).
+- Geometry comes from SVG attributes, not CSS sizes on nested `<svg>`, and non-glucose markers (treatments) stay
+  outside the glucose scale.
+- Dense series switch to a line or thinned marks when point spacing is smaller than the mark size.
+- Open plot screenshots at 100 % zoom. Under `forced-colors: active` with a light colour scheme (emulation with a
+  dark scheme does not force colours), every hidden legend or key graphic maps to system colours (colour on an HTML
+  wrapper or an explicit rule; an `<svg>` with its own colour class is not forced). The PR body states the
+  forced-colours check.
+
 Also: strict TypeScript (no `any`, unexplained `!` or `@ts-ignore`); minimal
 effects with correct dependencies; stable keys; subscriptions and timers cleaned up; lazy loading where the bundle
 grows; lockfile changes match `package.json`; each new dependency justified with its size and maintenance status and at
@@ -159,6 +187,11 @@ Component specs render the component directly, one test per catalog state, with 
 `if`/`switch`/ternary branching (except inside JSX attributes/spreads), no branching on state ids, no loops
 inside tests, and no loops generating tests (`test.each` only with an inline literal table). Test-only controls
 use catalog `Button`, never raw `<button>`. Lint enforces these rules under `src/components/**/*.test.tsx`.
+`test.skipIf` / `test.runIf` only gate on an environment capability, with a one-line comment giving the reason;
+never on state, data or locale.
+
+Production CSS contains no arbitrary-value, arbitrary-property, variable-shorthand or bracket-variant utilities;
+`web/e2e/dist-css-theme-only.test.js` (run by `mise run test:ui:embedded`) enforces it.
 
 ## Verdict
 
