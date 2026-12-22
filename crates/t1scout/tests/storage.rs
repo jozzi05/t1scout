@@ -27,7 +27,7 @@ async fn raw_connection(path: &Path) -> SqliteConnection {
 }
 
 fn disk_migration_versions() -> Vec<i64> {
-    let migrations_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let migrations_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
     let mut versions = Vec::new();
     for entry in fs::read_dir(&migrations_dir).expect("migrations dir should be readable") {
         let entry = entry.expect("dir entry should be readable");

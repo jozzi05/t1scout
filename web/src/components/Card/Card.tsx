@@ -1,5 +1,7 @@
 import { useId, type ReactNode } from 'react';
 
+import { Heading } from '../Heading/Heading';
+
 export type CardHeadingLevel = 2 | 3 | 4;
 
 export interface CardProps {
@@ -15,10 +17,6 @@ export interface CardProps {
 
 const cardClasses =
   'flex flex-col gap-3 rounded-lg border border-border bg-surface-raised p-4 text-on-surface shadow-sm';
-
-const headingClasses = 'font-heading text-lg font-semibold';
-
-const headingTags = { 2: 'h2', 3: 'h3', 4: 'h4' } as const;
 
 const headerWithHeadingClasses = 'flex items-start justify-between gap-2';
 const headerActionsOnlyClasses = 'flex justify-end';
@@ -40,7 +38,6 @@ export function Card({
   const hasHeading = heading != null;
   const hasActions = actions != null;
   const isLandmark = landmark && hasHeading;
-  const HeadingTag = headingTags[headingLevel];
   const headerClasses = hasHeading ? headerWithHeadingClasses : headerActionsOnlyClasses;
 
   const body = (
@@ -48,13 +45,14 @@ export function Card({
       {(hasHeading || hasActions) && (
         <div data-testid="card-header" className={headerClasses}>
           {hasHeading && (
-            <HeadingTag
-              id={isLandmark ? headingId : undefined}
+            <Heading
+              level={headingLevel}
+              size="label"
+              {...(isLandmark ? { id: headingId } : {})}
               data-testid="card-heading"
-              className={headingClasses}
             >
               {heading}
-            </HeadingTag>
+            </Heading>
           )}
           {hasActions && (
             <div data-testid="card-actions" className={actionsClasses}>

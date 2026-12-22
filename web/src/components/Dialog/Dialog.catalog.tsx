@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import type { CatalogEntry } from '../../catalog/entry';
 import { Button } from '../Button/Button';
+import { Text } from '../Text/Text';
 import { Dialog, DialogTrigger } from './Dialog';
 
 interface DialogSampleProps {
@@ -37,7 +38,7 @@ function DialogSample({
           </Button>
         )}
       >
-        <p>{t('catalog.sample.dialogBody')}</p>
+        <Text>{t('catalog.sample.dialogBody')}</Text>
       </Dialog>
     </DialogTrigger>
   );

@@ -33,7 +33,8 @@ stable version; an older one needs a written reason here.
 | Tests | **Vitest browser mode**, Playwright provider, headless Chromium; `vitest-browser-react`; **axe-core** | yes | Real browser layout, focus and accessibility tree. See "Testing". |
 | Accessible primitives | **React Aria Components** | no: first catalog component | The base of every interactive component: unstyled, accessible behaviour (focus, keyboard, ARIA, screen reader announcements) that we style with tokens; Adobe-maintained; built-in i18n of its own strings incl. Polish. |
 | Routing | **TanStack Router** | no: first page | Type-safe routes and search params (report ranges and filters live in the URL), file-free code routes are fine at our size. |
-| Data fetching | **TanStack Query** | no: typed API client issue | Caching, refetch and loading/error states without effects; pairs with the mocked typed API client in page tests. |
+| Data fetching | **TanStack Query** | yes | Caching, refetch and loading/error states without effects; pairs with the mocked typed API client in page tests. |
+| API client | **openapi-fetch** + **openapi-typescript** (dev) | yes | Typed same-origin HTTP client and generated `paths`/`components` types from `docs/api/openapi.json`; `openapi-react-query` is not used because it discards the HTTP status on errors. |
 
 ### TypeScript 7 and 6
 
@@ -44,6 +45,9 @@ experimental; its peer range is `typescript <6.1`. So the `typescript` package n
 `@typescript/typescript6`, the compatibility package the TypeScript team publishes for exactly this
 side-by-side setup, and is used only by typescript-eslint. Remove it, and make `typescript` the 7.x package
 again, once a typescript-eslint release supports TypeScript 7 without an experimental flag.
+`web/pnpm-workspace.yaml` also carries a scoped peer override (`openapi-typescript>typescript:peer`) because
+`openapi-typescript` 7 declares `typescript ^5.x` while `typescript` here is the TypeScript 6 alias; remove
+it once `openapi-typescript` supports TypeScript 6/7.
 
 ### Theme and design tokens
 

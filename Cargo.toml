@@ -1,12 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/t1scout"]
+members = ["crates/t1scout", "crates/t1scout-core", "crates/t1scout-nightscout"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "AGPL-3.0-or-later"
+
+[workspace.lints.cargo]
+unused_dependencies = "deny"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

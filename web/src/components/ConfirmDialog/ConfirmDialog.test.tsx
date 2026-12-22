@@ -7,13 +7,14 @@ import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Button } from '../Button/Button';
 import { ButtonObject } from '../Button/Button.po';
 import { DialogTrigger } from '../Dialog/Dialog';
+import { Heading } from '../Heading/Heading';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ConfirmDialogObject } from './ConfirmDialog.po';
 
 function PageFixture({ children }: { children: ReactNode }) {
   return (
     <main>
-      <h1>{en('catalog.title')}</h1>
+      <Heading level={1}>{en('catalog.title')}</Heading>
       {children}
     </main>
   );

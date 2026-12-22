@@ -9,6 +9,10 @@ use t1scout::AppState;
 use t1scout::config::Config;
 use t1scout::store::Store;
 
+// Keep the ADR 0006 §1 layering until the binary uses both libraries directly.
+use t1scout_core as _;
+use t1scout_nightscout as _;
+
 #[tokio::main]
 async fn main() -> ExitCode {
     init_tracing();
@@ -46,6 +50,8 @@ async fn main() -> ExitCode {
     };
 
     let local_addr = listener.local_addr().unwrap_or(addr);
+    // Install handlers before the listening line so SIGTERM right after startup shuts down gracefully.
+    let shutdown = t1scout::shutdown_signal();
     tracing::info!(
         addr = %local_addr,
         data_dir = %config.data_dir.display(),
@@ -53,12 +59,7 @@ async fn main() -> ExitCode {
         "t1scout server listening"
     );
 
-    let result = t1scout::serve(
-        listener,
-        AppState::new(store.clone()),
-        t1scout::shutdown_signal(),
-    )
-    .await;
+    let result = t1scout::serve(listener, AppState::new(store.clone()), shutdown).await;
 
     store.close().await;
 

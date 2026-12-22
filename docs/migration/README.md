@@ -12,7 +12,7 @@ citation is `path:line` at that commit, or a behaviour ID of the API specs, whic
 | File | Covers |
 |---|---|
 | [sources.md](sources.md) | The three sources (Nightscout API, JSON export, MongoDB URL): what each reads, how, and how exactly |
-| [documents.md](documents.md) | Field mapping per collection, what is kept verbatim (`_id`, `identifier`, `srvModified`), identity, idempotency and re-runs |
+| [documents.md](documents.md) | Field mapping per collection, what is cast and what is kept verbatim (`_id`, `identifier`, `srvModified`), identity, idempotency and re-runs |
 | [access.md](access.md) | Roles, subjects and tokens (ADR 0005 §8), the API secret and access tokens (auth spec D1–D3), site settings |
 | [sync.md](sync.md) | Continuous sync from the old site, and cutover |
 | [report.md](report.md) | The migration report and the audit entries of a run |
@@ -23,9 +23,11 @@ These hold everywhere in this spec; behaviours below refine them.
 
 1. **The source is never written to.** Migration only reads from the old site, its database or its files. Every
    change to the old site (turning it off, revoking its secret) is the owner's, done outside t1scout.
-2. **Documents arrive as Nightscout stored them.** Unknown fields, odd types and odd values are kept, so a
-   client reading t1scout sees what it saw on the old site. Where a source can't show the stored form, the
-   report says what was lost (fidelity levels below).
+2. **Documents arrive as Nightscout stored them.** Unknown fields are kept and known fields are cast to their
+   type ([ADR 0006](../adr/0006-storage-schema.md)), so a client reading t1scout sees what it saw on the old site,
+   with only the spelling of dates and numbers normalised. A value that can't be cast skips its document, with a
+   reason in the report. Where a source can't show the stored form, the report says what was lost (fidelity
+   levels below).
 3. **Nothing is lost silently.** Every document read ends up in exactly one report count (inserted, updated,
    unchanged, skipped), and every skip has a reason.
 4. **A run can be repeated.** Running the same import again changes nothing; running it after the source changed
@@ -107,10 +109,11 @@ starts.
    t1scout never misses a change. The alternative (always verbatim) can hide documents from AAPS.
 2. **Hard deletes on the source** ([mig-sync-020](sync.md#deletions)): mirrored as soft deletes in t1scout, only for
    documents migration wrote and nobody changed in t1scout since.
-3. **Units in treatments and profiles** ([mig-doc-030](documents.md#per-collection-notes)): backlog decision 2
-   (#122) stores glucose in mg/dL only. Migration keeps the values verbatim and the round-trip test depends on it;
-   the conversion belongs at the edge where t1scout reads these values. Confirm that decision 2 applies to entries
-   and t1scout's own fields only.
+3. **Units in treatments and profiles** ([mig-doc-030](documents.md#per-collection-notes)), decided on #125: backlog
+   decision 2 (#122, glucose in mg/dL only) applies to entries and t1scout's own fields. Treatment and profile
+   values are stored in their own unit and converted where t1scout reads them (ADR 0006 §5). A value without
+   `units` is pinned on import to the source site's display units, or to the owner's choice on the migration
+   screen when the source doesn't reveal them.
 4. **The API source without an admin token** ([mig-api-020](sources.md#nightscout-api)): allowed, at the
    **API** level with the losses listed. The alternative is to refuse and require an admin access token.
 5. **Continuous sync over the API only** ([mig-sync-001](sync.md#continuous-sync)): the MongoDB URL is never
@@ -130,8 +133,8 @@ All `U-mig-*` questions, collected from the files:
 | U-mig-3 | Whether to accept `mongodump` BSON archives and compressed files | [sources.md](sources.md#unknowns) |
 | U-mig-4 | Whether a v1 JSON array of devicestatus or treatments can be told apart from a mongoexport `--jsonArray` file in relaxed mode | [sources.md](sources.md#unknowns) |
 | U-mig-5 | Minimum MongoDB server version to support, and whether Atlas shared tiers need anything special | [sources.md](sources.md#unknowns) |
-| U-mig-6 | How ADR 0006 stores the ObjectId/string distinction of `_id`, and whether it allows non-string `_id`s | [documents.md](documents.md#unknowns) |
-| U-mig-7 | Two documents with the same `identifier` in one collection: does ADR 0006 allow it? | [documents.md](documents.md#unknowns) |
+| U-mig-6 | How ADR 0006 stores the ObjectId/string distinction of `_id`, and whether it allows non-string `_id`s (answered) | [documents.md](documents.md#unknowns) |
+| U-mig-7 | Two documents with the same `identifier` in one collection: does ADR 0006 allow it? (answered: yes) | [documents.md](documents.md#unknowns) |
 | U-mig-8 | Whether any client keys on `srvCreated` such that a missing value must be kept missing (no back-fill on import) | [documents.md](documents.md#unknowns) |
 | U-mig-9 | Verifying an API secret given with a MongoDB or file source when the old site is not reachable | [access.md](access.md#unknowns) |
 | U-mig-10 | A subject role name that matches no role anywhere: keep it translated (`legacy-<name>`) or as given | [access.md](access.md#unknowns) |

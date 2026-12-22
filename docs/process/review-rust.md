@@ -1,6 +1,6 @@
 # Review standard: Rust
 
-Every change to Rust code (`crates/`, `Cargo.toml`, `Cargo.lock`, `deny.toml`) is reviewed against this document
+Every change to `crates/`, `migrations/`, `Cargo.toml`, `Cargo.lock` or `deny.toml` is reviewed against this document
 twice: **the plan before work starts** (design review) and **the code before merge** (code review). Changes that
 touch the standard itself update this file in the same pull request.
 
@@ -25,6 +25,18 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - One error type per module, converted to HTTP in one place (`IntoResponse`).
    - Small public surface; no trait with a single implementation; no configuration nobody asked for.
    - The Nightscout behaviour in [docs/api/](../api/) is covered, including its quirks.
+   - Layering as in [ADR 0006](../adr/0006-storage-schema.md) §1: `t1scout-core` never depends on
+     `t1scout-nightscout`; the Nightscout layer reaches core tables only through core services and runs SQL only on
+     `ns_*` tables; repositories stay private to the core.
+   - Storage integrity: `STRICT` tables, real column types with `CHECK`s, foreign keys with `ON DELETE CASCADE`
+     for child and `ns_*` rows, and one `BEGIN IMMEDIATE` transaction for the core row, its `ns_*` rows, the clock
+     tick and the audit entry.
+   - Unknown fields go only into `extra`, with the size, depth and key caps of ADR 0006 §7; nothing filters, sorts
+     or indexes on `extra`.
+   - Expected results of every cast and normalisation rule come from the Nightscout spec and compatibility cases,
+     never from what a library happens to do.
+   - A value whose meaning depends on a mutable setting (e.g. a glucose value without `units`) is pinned when it is
+     written, never resolved when it is read.
 3. **Dependencies:** each new crate justified, maintained, at its **latest stable version** (an older one only with a
    written reason next to it), licence allowed by `deny.toml`, minimal features
    (`default-features = false` where sensible).
@@ -39,6 +51,9 @@ Run first; any failure blocks:
 mise run lint:server   # rustfmt check, clippy -D warnings, cargo-deny
 mise run test:server
 ```
+
+Set Cargo's own lints, including `unused_dependencies`, to `deny` in `[workspace.lints.cargo]`.
+Clippy's `-D warnings` does not cover them.
 
 **Errors**
 - No `unwrap`, `expect`, `panic!`, panicking indexing or truncating `as` outside tests (clippy enforces this;
@@ -63,10 +78,20 @@ mise run test:server
 **Storage**
 - Bound parameters only, never `format!` SQL; allow-listed dynamic fields.
 - Transactions for multi-step writes; write transactions on SQLite use `BEGIN IMMEDIATE`.
-- Migrations are embedded with `sqlx::migrate!` plus a `build.rs` `cargo:rerun-if-changed=migrations`;
-  migrations are additive and never edited after merge.
+- The binary embeds the workspace-root `migrations/` once with `sqlx::migrate!("../../migrations")`.
+  Every crate that embeds it sets `cargo:rerun-if-changed=../../migrations` in `build.rs`.
+  Migrations are additive and never edited after merge.
 - Files the server creates in the data directory are owner-only (`0700` dirs, `0600` files).
 - Indexes for the queries clients run constantly; timestamps in UTC with millisecond precision as Nightscout does.
+- Dynamic SQL (`QueryBuilder::push`) only pushes string literals and `Column` names; every value goes through
+  `push_bind`. Filter fields come from the collection's allow-list; anything else answers 400.
+- User regexes are compiled with `regex` in Rust and rejected with a 400 before any SQL runs.
+- Keyset keys end in a unique column (the core `id`) and their predicates handle NULLs in the sort's NULL order,
+  so ties and NULLs never drop or repeat a row.
+- Large list responses are keyset-paged; no pooled connection is held across client I/O (release it before
+  writing the page out).
+- A streamed response that fails after the first byte is aborted, never completed as valid JSON.
+- Sanitising leaves strings without markup byte for byte unchanged (Nightscout's purifier condition, ADR 0006 §3).
 
 **HTTP (axum)**
 - Extractors parse into explicitly typed structs; router-level body limit; caps on `count` and similar.
