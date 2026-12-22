@@ -8,6 +8,7 @@ you need is missing, build it here first, in its own issue and PR ([docs/process
 | Component       | What it is for                                                                                                                   | Built on                                                                                                 |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `Alert`         | Persistent inline banner (`info`, `warning`, `critical`); never colour alone                                                     | semantic HTML, `ToneMessage/`, `Button`, `Marks/`                                                        |
+| `AppShell`      | Page layout with skip link, header, responsive navigation, theme choice and main landmark                                        | `Link`, `Button`, `Icon`, `Dialog`, `RadioGroup`                                                         |
 | `Badge`         | Count or short highlight next to something                                                                                       | none (plain HTML)                                                                                        |
 | `Button`        | Primary, secondary, quiet and danger actions, with pending and disabled states                                                   | React Aria `Button`, `ProgressBar`                                                                       |
 | `Card`          | Raised container with an optional heading, landmark and actions                                                                  | none (plain HTML)                                                                                        |
@@ -40,6 +41,7 @@ Internal helper folders (not catalog entries): `Field/` holds shared label/descr
 
 Usage notes:
 
+- `AppShell`: render once per document. Supply translated navigation items with unique kebab-case ids, `currentNavId` when applicable, and page content with one `h1` (no nested `main`). The skip link targets `#main-content`. The sidebar becomes a dismissable Menu dialog below `lg`. Full-page previews can force a scheme on the shell root; it does not reach the menu portalled to `body`. The app sets the scheme on `html`, so the menu follows it too.
 - `Alert` vs `Toast` vs `Dialog`: blocking decisions → `Dialog`; messages that must persist or need an action → `Alert`; transient confirmation → `Toast`. Glucose alarms are NOT toasts (they get their own alarm UI later). `Alert` and `Toast` are not built on `Card`: `Card` is a neutral raised surface without tone, `Alert` warning/critical surfaces are tone tokens, and `Toast`'s root must be the React Aria `Toast` element for role, focus and timers. Adding tone to `Card` would turn it into a banner.
 - `Alert`: `critical` is the same tone as `Pill`'s `danger`. Set `announce` only for banners inserted after a user action; never on page load, never for glucose values or alarms. When `onDismiss` removes the banner, the caller moves focus to a sensible place.
 - `Toast`: `ToastProvider` is mounted in `AppProviders.tsx` and creates an isolated queue (newest first, `maxVisibleToasts: 3` hides the oldest toast—even a critical one—until a visible toast closes). `info` and `success` auto-close after 6 s (paused on hover/focus); `warning` and `critical` never auto-close. `useToast()` throws outside a `ToastProvider`.
@@ -135,6 +137,11 @@ only values that exist. Lint rejects anything else, including arbitrary values (
 ## Themes
 
 Colours follow the system light/dark setting; `data-color-scheme="light|dark"` forces one for a subtree.
+`useColorScheme()` stores only an explicit light or dark choice per device (`t1scout.colorScheme`).
+Choosing the system setting removes the key. If storage is blocked, changes last for this page only.
+Only `public/color-scheme.js` sets the initial scheme on `html`, before paint; the hook applies changes
+from the user and other tabs.
+
 To add a theme (high contrast, colour-vision friendly, …):
 
 1. In `src/styles.css`, add a block that overrides only the colours that change, each as

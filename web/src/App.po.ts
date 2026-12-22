@@ -1,6 +1,7 @@
 import { expect } from 'vitest';
 import { page } from 'vitest/browser';
 
+import { AppShellObject } from './components/AppShell/AppShell.po';
 import { ComponentObject, type Container } from './test/component-object';
 import { en } from './test/render';
 
@@ -14,16 +15,19 @@ export class AppPage extends ComponentObject {
     return new AppPage(container.getByTestId('app'));
   }
 
+  get shell() {
+    return AppShellObject.find(this.root);
+  }
+
   override async expectAccessible(): Promise<void> {
-    await this.expectPart(this.root, 'main');
-    // Level 1 is enforced by axe's page-has-heading-one rule.
-    await this.expectPart(this.part('app-heading'), 'heading', en('app.name'));
-    await this.expectPart(this.part('app-tagline'), 'paragraph');
+    await this.shell.expectAccessible();
+    await this.shell.heading(en('app.name'), 'app-heading').expectAccessible();
+    await this.shell.text('app-tagline').expectAccessible();
   }
 
   /** Asserts the rendered tagline shows exactly `text`. */
   async expectTagline(text: string): Promise<void> {
-    await this.expectPartText(this.part('app-tagline'), text);
+    await this.shell.text('app-tagline').expectText(text);
   }
 
   /** Asserts the active `<html lang>` value (read from the document, not the component root). */

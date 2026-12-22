@@ -4,6 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>t1scout</title>
+    <script src="/color-scheme.js"></script>
+    <!-- React Aria checks this id before injecting its pressable styles. CSP forbids inline CSS. Keep this link before the app's CSS so its anonymous @layer keeps the lowest priority. -->
+    <link id="react-aria-pressable-style" rel="stylesheet" href="/pressable.css" />
   </head>
   <body>
     <div id="root"></div>
