@@ -6,6 +6,8 @@ import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Button } from '../Button/Button';
 import { ButtonObject } from '../Button/Button.po';
+import { Heading } from '../Heading/Heading';
+import { Text } from '../Text/Text';
 import { Disclosure } from './Disclosure';
 import { DisclosureObject } from './Disclosure.po';
 
@@ -18,14 +20,14 @@ function ControlledDisclosure({
 
   return (
     <main>
-      <h1>{en('catalog.title')}</h1>
-      <h2>{en('app.name')}</h2>
+      <Heading level={1}>{en('catalog.title')}</Heading>
+      <Heading level={2}>{en('app.name')}</Heading>
       <Disclosure
         title={en('catalog.sample.disclosureTitle')}
         isExpanded={isExpanded}
         onExpandedChange={onExpandedChange}
       >
-        <p>{en('catalog.sample.disclosureBody')}</p>
+        <Text>{en('catalog.sample.disclosureBody')}</Text>
       </Disclosure>
       <Button
         data-testid="parent-expand"
@@ -43,10 +45,10 @@ describe('Disclosure', () => {
   test('renders collapsed state accessibly', async () => {
     const { locator } = await renderWithProviders(
       <main>
-        <h1>{en('catalog.title')}</h1>
-        <h2>{en('app.name')}</h2>
+        <Heading level={1}>{en('catalog.title')}</Heading>
+        <Heading level={2}>{en('app.name')}</Heading>
         <Disclosure title={en('catalog.sample.disclosureTitle')}>
-          <p>{en('catalog.sample.disclosureBody')}</p>
+          <Text>{en('catalog.sample.disclosureBody')}</Text>
         </Disclosure>
       </main>,
     );
@@ -63,10 +65,10 @@ describe('Disclosure', () => {
   test('renders expanded state accessibly', async () => {
     const { locator } = await renderWithProviders(
       <main>
-        <h1>{en('catalog.title')}</h1>
-        <h2>{en('app.name')}</h2>
+        <Heading level={1}>{en('catalog.title')}</Heading>
+        <Heading level={2}>{en('app.name')}</Heading>
         <Disclosure title={en('catalog.sample.disclosureTitle')} defaultExpanded>
-          <p>{en('catalog.sample.disclosureBody')}</p>
+          <Text>{en('catalog.sample.disclosureBody')}</Text>
         </Disclosure>
       </main>,
     );
@@ -84,10 +86,10 @@ describe('Disclosure', () => {
   test('DS1: is collapsed by default with a level-3 heading trigger and hidden panel', async () => {
     const { locator } = await renderWithProviders(
       <main>
-        <h1>{en('catalog.title')}</h1>
-        <h2>{en('app.name')}</h2>
+        <Heading level={1}>{en('catalog.title')}</Heading>
+        <Heading level={2}>{en('app.name')}</Heading>
         <Disclosure title={en('catalog.sample.disclosureTitle')}>
-          <p>{en('catalog.sample.disclosureBody')}</p>
+          <Text>{en('catalog.sample.disclosureBody')}</Text>
         </Disclosure>
       </main>,
     );
@@ -104,13 +106,13 @@ describe('Disclosure', () => {
     const onExpandedChange = vi.fn();
     const { locator } = await renderWithProviders(
       <main>
-        <h1>{en('catalog.title')}</h1>
-        <h2>{en('app.name')}</h2>
+        <Heading level={1}>{en('catalog.title')}</Heading>
+        <Heading level={2}>{en('app.name')}</Heading>
         <Disclosure
           title={en('catalog.sample.disclosureTitle')}
           onExpandedChange={onExpandedChange}
         >
-          <p>{en('catalog.sample.disclosureBody')}</p>
+          <Text>{en('catalog.sample.disclosureBody')}</Text>
         </Disclosure>
       </main>,
     );
@@ -141,10 +143,10 @@ describe('Disclosure', () => {
   test('DS3: supports defaultExpanded and controlled isExpanded', async () => {
     const { locator: uncontrolledLocator } = await renderWithProviders(
       <main>
-        <h1>{en('catalog.title')}</h1>
-        <h2>{en('app.name')}</h2>
+        <Heading level={1}>{en('catalog.title')}</Heading>
+        <Heading level={2}>{en('app.name')}</Heading>
         <Disclosure title={en('catalog.sample.disclosureTitle')} defaultExpanded>
-          <p>{en('catalog.sample.disclosureBody')}</p>
+          <Text>{en('catalog.sample.disclosureBody')}</Text>
         </Disclosure>
       </main>,
     );
@@ -179,9 +181,9 @@ describe('Disclosure', () => {
   test('DS4: renders a level-2 heading when headingLevel={2}', async () => {
     const { locator } = await renderWithProviders(
       <main>
-        <h1>{en('catalog.title')}</h1>
+        <Heading level={1}>{en('catalog.title')}</Heading>
         <Disclosure title={en('catalog.sample.disclosureTitle')} headingLevel={2}>
-          <p>{en('catalog.sample.disclosureBody')}</p>
+          <Text>{en('catalog.sample.disclosureBody')}</Text>
         </Disclosure>
       </main>,
     );

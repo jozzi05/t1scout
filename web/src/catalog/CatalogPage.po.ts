@@ -18,7 +18,7 @@ export class CatalogPageObject extends ComponentObject {
 
   override async expectAccessible(): Promise<void> {
     await this.expectPart(this.root, 'main');
-    await this.expectPart(this.part('catalog-heading'), 'heading', en('catalog.title'));
+    await this.expectPartHeading(this.root, 1, en('catalog.title'), 'catalog-heading');
   }
 
   /** Asserts the empty state is shown with its message. */
@@ -35,13 +35,23 @@ export class CatalogPageObject extends ComponentObject {
   /** Asserts a component entry is a region named after the component, with a matching heading. */
   async expectEntry(name: string): Promise<void> {
     await this.expectPart(this.entry(name), 'region', name);
-    await this.expectPart(this.entryHeading(name), 'heading', name);
+    await this.expectPartHeading(
+      this.entry(name),
+      2,
+      name,
+      `catalog-entry-heading-${toKebabCase(name)}`,
+    );
   }
 
   /** Asserts a state of a component entry is a region named `<name> <id>`, with a heading named `<id>`. */
   async expectState(name: string, id: string): Promise<void> {
     await this.expectPart(this.state(name, id), 'region', `${name} ${id}`);
-    await this.expectPart(this.stateHeading(name, id), 'heading', id);
+    await this.expectPartHeading(
+      this.state(name, id),
+      3,
+      id,
+      `catalog-state-heading-${toKebabCase(name)}-${id}`,
+    );
   }
 
   /** Asserts the rendered content of a state of a component entry shows exactly `text`. */
@@ -74,19 +84,11 @@ export class CatalogPageObject extends ComponentObject {
     return this.part(`catalog-entry-${toKebabCase(name)}`);
   }
 
-  private entryHeading(name: string): Locator {
-    return this.part(`catalog-entry-heading-${toKebabCase(name)}`);
-  }
-
   private state(name: string, id: string): Locator {
     return this.part(`catalog-state-${toKebabCase(name)}-${id}`);
   }
 
   private stateContent(name: string, id: string): Locator {
     return this.part(`catalog-state-content-${toKebabCase(name)}-${id}`);
-  }
-
-  private stateHeading(name: string, id: string): Locator {
-    return this.part(`catalog-state-heading-${toKebabCase(name)}-${id}`);
   }
 }

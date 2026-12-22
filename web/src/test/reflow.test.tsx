@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 
+import { Heading } from '../components/Heading/Heading';
+import { Text } from '../components/Text/Text';
 import { expectNoAxeViolations } from './axe';
 import { expectNoHorizontalScroll } from './reflow';
 import { renderWithProviders } from './render';
@@ -20,7 +22,7 @@ describe('expectNoHorizontalScroll', () => {
   });
 
   test('passes on wrapping content', async () => {
-    await renderWithProviders(<p data-testid="wrapping-text">{'word '.repeat(80)}</p>);
+    await renderWithProviders(<Text data-testid="wrapping-text">{'word '.repeat(80)}</Text>);
 
     await expect.element(page.getByTestId('wrapping-text')).toBeVisible();
     expectNoHorizontalScroll();
@@ -29,7 +31,7 @@ describe('expectNoHorizontalScroll', () => {
   test('is invoked by expectNoAxeViolations', async () => {
     await renderWithProviders(
       <main>
-        <h1>{'Reflow check'}</h1>
+        <Heading level={1}>{'Reflow check'}</Heading>
         <div data-testid="overflow-box" className="whitespace-nowrap">
           {'x'.repeat(400)}
         </div>

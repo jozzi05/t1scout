@@ -2,6 +2,8 @@ import { expect } from 'vitest';
 import type { Locator } from 'vitest/browser';
 
 type Role = Parameters<ReturnType<typeof expect.element>['toHaveRole']>[0];
+type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
+type RoleScope = Pick<Locator, 'getByRole'>;
 
 /** Where a `find()` looks: the vitest `page`, a render result's `locator`, or any parent `Locator`. */
 export type Container = Pick<Locator, 'getByTestId'>;
@@ -37,6 +39,24 @@ export abstract class ComponentObject {
     await expect.element(part).toHaveRole(role);
     if (name !== undefined) {
       await expect.element(part).toHaveAccessibleName(name);
+    }
+  }
+
+  /**
+   * Asserts that `scope` contains a visible heading at `level` with accessible `name`.
+   * When `testId` is provided, also verifies the matched heading carries that `data-testid`.
+   */
+  protected async expectPartHeading(
+    scope: RoleScope,
+    level: HeadingLevel,
+    name: string,
+    testId?: string,
+  ): Promise<void> {
+    // eslint-disable-next-line no-restricted-syntax -- toHaveRole cannot assert heading level; getByRole verifies the level via the accessibility tree.
+    const heading = scope.getByRole('heading', { level, name });
+    await expect.element(heading).toBeVisible();
+    if (testId !== undefined) {
+      await expect.element(heading).toHaveAttribute('data-testid', testId);
     }
   }
 }

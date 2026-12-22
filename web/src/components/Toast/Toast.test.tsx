@@ -9,13 +9,14 @@ import { Button } from '../Button/Button';
 import { ButtonObject } from '../Button/Button.po';
 import { Dialog, DialogTrigger } from '../Dialog/Dialog';
 import { DialogObject } from '../Dialog/Dialog.po';
+import { Heading } from '../Heading/Heading';
 import { ToastRegionObject } from './Toast.po';
 import { useToast, type ToastApi } from './useToast';
 
 function PageFixture({ children }: { children: ReactNode }) {
   return (
     <main>
-      <h1>{en('catalog.title')}</h1>
+      <Heading level={1}>{en('catalog.title')}</Heading>
       {children}
     </main>
   );
