@@ -1,9 +1,15 @@
-@import 'tailwindcss';
+@import 'tailwindcss' source('.');
 @import '@fontsource-variable/inter/wght.css';
 
-/* Tailwind scans even unimported files. Never generate utilities from lint fixtures. */
+/*
+ * Tailwind scans only `web/src` (`source('.')` resolves relative to this file). The `@source not`
+ * lines exclude lint fixtures and docs inside it (never generate utilities from examples). Any class
+ * used outside `web/src` (e.g. a future class on `index.html`'s `<body>`) needs an explicit
+ * `@source`, or it silently disappears from the build.
+ */
 @source not './lint-fixtures';
 @source not './test/lint-fixture.ts';
+@source not './components/README.md';
 
 /*
  * The theme. Every design token of the UI lives in this file, and a restyle only edits it.
