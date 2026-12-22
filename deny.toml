@@ -35,6 +35,8 @@ deny = [
     # Layering (ADR 0006 §1): only the binary may depend on the Nightscout layer.
     # Also catches dev-dependency cycles, which Cargo allows.
     { crate = "t1scout-nightscout", wrappers = ["t1scout"] },
+    # Layering (ADR 0006 §1): bson is only for the Nightscout layer.
+    { crate = "bson", wrappers = ["t1scout-nightscout"] },
 ]
 
 [sources]
