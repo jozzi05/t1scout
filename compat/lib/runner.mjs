@@ -1,7 +1,8 @@
-// Executes cases against a live server over HTTP.
+// Executes cases against a live server over HTTP and Socket.IO.
 import { createHash } from 'node:crypto';
 import { generate } from './generate.mjs';
-import { normalise } from './compare.mjs';
+import { assertRecordable, normalise } from './compare.mjs';
+import { collectEvents, connectNamespace } from './socket.mjs';
 
 const COLLECTIONS = ['entries', 'treatments', 'devicestatus'];
 // Delete everything the cases can create; explicit date bounds skip the 4-day default window (v1-query-060).
@@ -53,11 +54,7 @@ export function createClient(baseUrl, secret) {
   };
 }
 
-/**
- * Reset the target, insert the case's setup data, run its request.
- * @returns {{response: object, problems: string[]}} normalised response and expectation failures
- */
-export async function runCase(request, c) {
+async function prepare(request, c) {
   for (const path of RESET) {
     const r = await request({ method: 'DELETE', path });
     if (r.status !== 200) throw new Error(`reset ${path} answered ${r.status}`);
@@ -68,11 +65,44 @@ export async function runCase(request, c) {
     const r = await request({ method: 'POST', path: `/api/v1/${collection}`, body: docs[collection] });
     if (r.status !== 200) throw new Error(`setup ${collection} answered ${r.status}`);
   }
-  const res = await request(c.request);
-  const headers = Object.fromEntries((c.compareHeaders ?? ['content-type']).map((h) => [h, res.headers.get(h)]));
-  const knownIds = new Set(COLLECTIONS.flatMap((col) => docs[col].map((d) => String(d._id).toLowerCase())));
-  const response = normalise({ status: res.status, headers, body: res.body },
-    { knownIds, ignoreKeys: c.normalise?.ignoreKeys ?? [] });
-  const problems = res.status === c.expect.status ? [] : [`expected status ${c.expect.status}, got ${res.status}`];
+  return new Set(COLLECTIONS.flatMap((col) => docs[col].map((d) => String(d._id).toLowerCase())));
+}
+
+function result(c, knownIds, res, realtime = {}) {
+  const headers = res ? Object.fromEntries((c.compareHeaders ?? ['content-type']).map((h) => [h, res.headers.get(h)])) : {};
+  const response = normalise({ status: res?.status ?? null, headers, body: res?.body ?? null, ...realtime },
+    { knownIds, ignoreKeys: c.normalise?.ignoreKeys });
+  assertRecordable(response);
+  const problems = [];
+  if (res && res.status !== c.expect.status) problems.push(`expected status ${c.expect.status}, got ${res.status}`);
+  if (response.events) {
+    const expected = c.expect?.events ?? [];
+    if (response.events.length !== expected.length) {
+      problems.push(`expected ${expected.length} events, got ${response.events.length}`);
+    }
+    expected.forEach(({ name }, i) => {
+      if (response.events[i]?.name !== name) problems.push(`expected event ${name} at index ${i}`);
+    });
+  }
   return { response, problems };
+}
+
+export async function runCase(request, c) {
+  const knownIds = await prepare(request, c);
+  return result(c, knownIds, await request(c.request));
+}
+
+export async function runRealtimeCase(request, c, baseUrl) {
+  assertThrowawayTarget(baseUrl);
+  const knownIds = await prepare(request, c);
+  const collector = collectEvents(c.expect?.events ?? []);
+  const { socket, ack } = await connectNamespace(baseUrl, c.socket, c.id, collector);
+  try {
+    const res = c.request ? await request(c.request) : null;
+    const events = await collector.wait(socket, c.socket.timeoutMs ?? 5000, c.id);
+    return result(c, knownIds, res, { ack, events });
+  } finally {
+    socket.offAny(collector.receive);
+    socket.disconnect();
+  }
 }

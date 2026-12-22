@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 
-export const CASE_ID = /^(v\d-[a-z]+-\d{3})(-[a-z0-9-]+)?$/;
+export const CASE_ID = /^((?:v\d-[a-z]+|rt-(?:proto|legacy|delta|storage|alarm))-\d{3})(-[a-z0-9]+(?:-[a-z0-9]+)*)?$/;
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE'];
 const T1SCOUT_KEYS = ['pending', 'differs'];
 const DIFFERS_KEYS = ['reason', 'decision'];
@@ -43,15 +43,50 @@ function validateT1scout(t, problems) {
   if (!('pending' in t) && !('differs' in t)) problems.push('t1scout must set pending or differs');
 }
 
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const named = (v) => typeof v === 'string' && v.trim() !== '';
+
+function validateSocket({ socket, expect, request }, problems) {
+  if (!isObject(socket)) {
+    problems.push('socket must be an object');
+    return;
+  }
+  const { namespace, timeoutMs, subscribe } = socket;
+  if (!['/', '/storage', '/alarm'].includes(namespace)) {
+    problems.push('socket.namespace must be /, /storage or /alarm');
+  }
+  if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647)) {
+    problems.push('socket.timeoutMs must be a positive 32-bit integer');
+  }
+  if (subscribe !== undefined && (!named(subscribe?.event) || !isObject(subscribe?.payload))) {
+    problems.push('socket.subscribe requires an event and a payload object');
+  }
+  if (Object.keys(subscribe?.payload ?? {}).some((k) => /token$|^jwt$|secret$/i.test(k))
+      || Object.entries(request?.headers ?? {}).some(([k, v]) =>
+        /^api-secret$/i.test(k) || (/^authorization$/i.test(k) && v !== 'Bearer ${jwt}'))) {
+    problems.push('realtime credentials must be supplied at runtime');
+  }
+  if (expect?.events !== undefined && (!Array.isArray(expect.events) || !expect.events.every((e) => named(e?.name)))) {
+    problems.push('expect.events must be an array of named events');
+  }
+}
+
 /** Returns a list of problems with a parsed case; empty when valid. */
 export function validateCase(c, fileName) {
   const problems = [];
-  if (!CASE_ID.test(c.id ?? '')) problems.push(`id ${JSON.stringify(c.id)} is not v<N>-<area>-<NNN>[-slug]`);
+  const realtime = typeof c.id === 'string' && c.id.startsWith('rt-');
+  if (!CASE_ID.test(c.id ?? '')) {
+    problems.push(`id ${JSON.stringify(c.id)} is not ${realtime ? 'rt' : 'v<N>'}-<area>-<NNN>[-slug]`);
+  }
   if (fileName && basename(fileName, '.json') !== c.id) problems.push(`file name must be ${c.id}.json`);
   if (!c.title) problems.push('title is required');
-  if (!c.request || !METHODS.includes(c.request.method)) problems.push(`request.method must be one of ${METHODS}`);
-  if (!c.request?.path?.startsWith('/')) problems.push('request.path must start with /');
-  if (!Number.isInteger(c.expect?.status)) problems.push('expect.status must be an integer');
+  if (realtime) validateSocket(c, problems);
+  else if (c.socket !== undefined) problems.push('socket requires an rt case id');
+  if (!realtime || c.request !== undefined || c.expect?.status !== undefined) {
+    if (!METHODS.includes(c.request?.method)) problems.push(`request.method must be one of ${METHODS}`);
+    if (typeof c.request?.path !== 'string' || !c.request.path.startsWith('/')) problems.push('request.path must start with /');
+    if (!Number.isInteger(c.expect?.status)) problems.push('expect.status must be an integer');
+  }
   for (const k of Object.keys(c.setup ?? {})) {
     if (!['generated', 'entries', 'treatments', 'devicestatus'].includes(k)) problems.push(`unknown setup key ${k}`);
   }
