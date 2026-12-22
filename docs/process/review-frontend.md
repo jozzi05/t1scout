@@ -165,6 +165,9 @@ Component specs render the component directly, one test per catalog state, with 
 inside tests, and no loops generating tests (`test.each` only with an inline literal table). Test-only controls
 use catalog `Button`, never raw `<button>`. Lint enforces these rules under `src/components/**/*.test.tsx`.
 
+Production CSS contains no arbitrary-value, arbitrary-property, variable-shorthand or bracket-variant utilities;
+`web/e2e/dist-css-theme-only.test.js` (run by `mise run test:ui:embedded`) enforces it.
+
 ## Verdict
 
 Findings are `blocker`, `major` or `minor`, each with a location and a concrete fix. A change is accepted only with
