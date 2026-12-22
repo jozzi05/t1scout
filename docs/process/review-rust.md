@@ -1,6 +1,6 @@
 # Review standard: Rust
 
-Every change to Rust code (`crates/`, `Cargo.toml`, `Cargo.lock`, `deny.toml`) is reviewed against this document
+Every change to `crates/`, `migrations/`, `Cargo.toml`, `Cargo.lock` or `deny.toml` is reviewed against this document
 twice: **the plan before work starts** (design review) and **the code before merge** (code review). Changes that
 touch the standard itself update this file in the same pull request.
 
@@ -52,6 +52,9 @@ mise run lint:server   # rustfmt check, clippy -D warnings, cargo-deny
 mise run test:server
 ```
 
+Set Cargo's own lints, including `unused_dependencies`, to `deny` in `[workspace.lints.cargo]`.
+Clippy's `-D warnings` does not cover them.
+
 **Errors**
 - No `unwrap`, `expect`, `panic!`, panicking indexing or truncating `as` outside tests (clippy enforces this;
   `#[allow]` needs a `reason`). Start-up code may fail with a clear message.
@@ -75,8 +78,9 @@ mise run test:server
 **Storage**
 - Bound parameters only, never `format!` SQL; allow-listed dynamic fields.
 - Transactions for multi-step writes; write transactions on SQLite use `BEGIN IMMEDIATE`.
-- Migrations are embedded with `sqlx::migrate!` plus a `build.rs` `cargo:rerun-if-changed=migrations`;
-  migrations are additive and never edited after merge.
+- The binary embeds the workspace-root `migrations/` once with `sqlx::migrate!("../../migrations")`.
+  Every crate that embeds it sets `cargo:rerun-if-changed=../../migrations` in `build.rs`.
+  Migrations are additive and never edited after merge.
 - Files the server creates in the data directory are owner-only (`0700` dirs, `0600` files).
 - Indexes for the queries clients run constantly; timestamps in UTC with millisecond precision as Nightscout does.
 - Dynamic SQL (`QueryBuilder::push`) only pushes string literals and `Column` names; every value goes through
