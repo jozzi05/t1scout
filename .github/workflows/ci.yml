@@ -59,7 +59,9 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          install_args: node
+          install_args: node pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: mise run audit:root
       # Harness unit tests, then every case against the pinned Nightscout in Docker (images pinned by digest,
       # internal network with no egress), compared with compat/recorded/. Then t1scout built from this tree
       # against the same recordings. Fails on any difference unless the case is marked pending or as an
@@ -179,6 +181,7 @@ jobs:
       # Builds web/dist and target/release/t1scout with the UI embedded (`build` is a dependency, so the
       # smoke test never runs a stale binary), then the CSP smoke test against that binary.
       - run: mise run test:ui:embedded
+      - run: mise run report:bundle-size
       - run: mise run test:server:embedded
       # Screenshot and server log of a failed smoke-test page, for debugging a failed run.
       - if: failure()

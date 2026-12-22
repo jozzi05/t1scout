@@ -32,7 +32,7 @@ stable version; an older one needs a written reason here.
 | Format | **Prettier** | yes | Standard. ESLint runs with `eslint-config-prettier` so they don't argue. |
 | Tests | **Vitest browser mode**, Playwright provider, headless Chromium; `vitest-browser-react`; **axe-core** | yes | Real browser layout, focus and accessibility tree. See "Testing". |
 | Accessible primitives | **React Aria Components** | no: first catalog component | The base of every interactive component: unstyled, accessible behaviour (focus, keyboard, ARIA, screen reader announcements) that we style with tokens; Adobe-maintained; built-in i18n of its own strings incl. Polish. |
-| Routing | **TanStack Router** | no: first page | Type-safe routes and search params (report ranges and filters live in the URL), file-free code routes are fine at our size. |
+| Routing | **TanStack Router** (`@tanstack/react-router`) | yes | MIT; actively maintained with frequent stable releases (10 stable releases between 2026-09-16 and 2026-12-05, installed at `^1.171.0`). Type-safe code-based routes and search params (report ranges and filters live in the URL); file-free code routes fit our size and strict CSP. Initial JS delta vs `origin/staging` (`467.71 kB` min / `146.42 kB` gzip → `551.56 kB` min / `175.25 kB` gzip): `+83.85 kB` min / `+28.83 kB` gzip (includes `@tanstack/router-core`, `@tanstack/history`, `@tanstack/react-store`, `@tanstack/store` and eager fallbacks; SSR-only transitive packages `seroval`, `seroval-plugins`, `isbot` and `cookie-es` tree-shake out completely); CSS unchanged (`35.41 kB` / `6.96 kB` gzip); lazy route chunks `0.21–0.28 kB` gzip each. |
 | Data fetching | **TanStack Query** | yes | Caching, refetch and loading/error states without effects; pairs with the mocked typed API client in page tests. |
 | API client | **openapi-fetch** + **openapi-typescript** (dev) | yes | Typed same-origin HTTP client and generated `paths`/`components` types from `docs/api/openapi.json`; `openapi-react-query` is not used because it discards the HTTP status on errors. |
 
@@ -48,6 +48,23 @@ again, once a typescript-eslint release supports TypeScript 7 without an experim
 `web/pnpm-workspace.yaml` also carries a scoped peer override (`openapi-typescript>typescript:peer`) because
 `openapi-typescript` 7 declares `typescript ^5.x` while `typescript` here is the TypeScript 6 alias; remove
 it once `openapi-typescript` supports TypeScript 6/7.
+
+### Routing and React Aria bridge
+
+Routes are registered in `web/src/app/router.tsx` using TanStack Router's code-based API (`createRootRoute`,
+`createRoute`, `createRouter`) with `lazyRouteComponent` for per-page code splitting (no Vite codegen plugin,
+clean under strict CSP). `AppLayout` (`web/src/app/AppLayout.tsx`) mounts React Aria's `RouterProvider` with
+`useHref` as identity and a `navigate` bridge:
+
+- Fragment links (`href` starting with `#`, such as the skip link `#main-content`) focus the target element
+  directly without pushing a history entry, because React Aria's `RouterProvider` calls `preventDefault()` on
+  same-origin links before invoking `navigate`.
+- All other links delegate to `void router.navigate({ href })`. React Aria's second `routerOptions` argument is
+  intentionally ignored because `RouterConfig` is not augmented and catalog `Link` does not expose
+  `routerOptions`.
+- React Aria's `RouterConfig.href` is intentionally **not** augmented: keeping `href: string` preserves
+  `AppShellNavItem.href`, keeps `#main-content` valid, and keeps `web/src/components/` decoupled from the
+  router. Shared route targets live in `web/src/app/links.ts` via `linkOptions(...)`.
 
 ### Theme and design tokens
 

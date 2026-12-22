@@ -109,9 +109,13 @@ description = "Audit web dependencies: fail on high or critical advisories"
 dir = "web"
 run = ["pnpm install --frozen-lockfile", "pnpm audit --audit-level high"]
 
+[tasks."audit:root"]
+description = "Audit root dependencies: fail on high or critical advisories"
+run = ["pnpm install --frozen-lockfile", "pnpm audit --audit-level high"]
+
 [tasks."test:compat:unit"]
 description = "Fast unit tests for the API compatibility harness (no Docker)"
-run = "node --test 'compat/test/*.test.mjs'"
+run = ["pnpm install --frozen-lockfile", "node --test 'compat/test/*.test.mjs'"]
 
 [tasks."test:compat"]
 description = "API compatibility cases against Nightscout and t1scout in Docker, compared with the recordings, then load and verify the generated dataset"
@@ -124,7 +128,7 @@ run = "node compat/compat.mjs dataset --seed 202"
 
 [tasks."compat:record"]
 description = "Re-record expected responses from the pinned Nightscout (review the diff before committing)"
-run = "compat/docker.sh record http://nightscout:1337"
+run = ["pnpm install --frozen-lockfile", "compat/docker.sh record http://nightscout:1337"]
 
 [tasks."build:web"]
 description = "Build the web UI into web/dist (fails if web/public/assets/ exists: that path is for hashed build output)"
@@ -134,6 +138,11 @@ run = [
   "pnpm install --frozen-lockfile",
   "pnpm build",
 ]
+
+[tasks."report:bundle-size"]
+description = "Report initial and lazy web bundle sizes from web/dist (appends to GITHUB_STEP_SUMMARY when set)"
+dir = "web"
+run = "node bundle-size.js"
 
 [tasks.build]
 description = "Build the release binary with the web UI embedded (target/release/t1scout)"

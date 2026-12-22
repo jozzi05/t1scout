@@ -43,6 +43,10 @@ Rules:
    `web/src/catalog/` is dev tooling, the one place with styled elements outside catalog components (tokens only,
    minimal layout).
 3. Feature work only assembles catalog components. No styled elements inside features or pages.
+   Pages live in `web/src/pages/` (`<Name>Page.tsx`, plus `<Name>Page.po.ts` and `<Name>Page.test.tsx` once a
+   page has its own content or interactions), compose only catalog components, and are registered in
+   `web/src/app/router.tsx` as lazy routes (the 404 page and route fallbacks are bundled eagerly) with shared
+   `linkOptions` targets in `web/src/app/links.ts`.
 4. Styling uses only the theme's tokens (`web/src/styles.css`); lint rejects anything else. A restyle or a new
    theme edits only that file.
    - Class maps in `.ts` and `.tsx` files must be named `*Classes` or `*ClassNames` (e.g. `toneClasses`) so

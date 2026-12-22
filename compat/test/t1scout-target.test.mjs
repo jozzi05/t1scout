@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fakeSocket, storage } from './fake-socket.mjs';
 
 const compat = join(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = join(compat, 'compat.mjs');
@@ -13,14 +14,14 @@ const cli = join(compat, 'compat.mjs');
 const recording = { status: 200, headers: { 'content-type': 'application/json' }, body: [{ sgv: 100 }] };
 const mismatch = { status: 200, headers: { 'content-type': 'application/json' }, body: [{ sgv: 101 }] };
 
-function writeTree(root, cases) {
+function writeTree(root, cases, expected = recording) {
   const casesDir = join(root, 'cases');
   const recordedDir = join(root, 'recorded');
   mkdirSync(casesDir);
   mkdirSync(recordedDir);
   for (const c of cases) {
     writeFileSync(join(casesDir, `${c.id}.json`), `${JSON.stringify(c, null, 2)}\n`);
-    writeFileSync(join(recordedDir, `${c.id}.json`), `${JSON.stringify(recording, null, 2)}\n`);
+    writeFileSync(join(recordedDir, `${c.id}.json`), `${JSON.stringify(expected, null, 2)}\n`);
   }
   return { casesDir, recordedDir };
 }
@@ -70,6 +71,43 @@ function runCli(args, env = {}) {
 function runCompare(args, env) {
   return runCli(['compare', ...args], env);
 }
+
+async function realtimeTarget(t, ack) {
+  const root = mkdtempSync(join(tmpdir(), 'compat-rt-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const c = { id: 'rt-storage-003', title: 'Subscribe', socket: storage, t1scout: { pending: true } };
+  const { casesDir, recordedDir } = writeTree(root, [c], {
+    status: null, headers: {}, body: null, ack: { success: true }, events: [],
+  });
+  const { url, namespace } = await fakeSocket(t);
+  namespace.on('connection', (peer) => peer.on('subscribe', (_data, reply) => reply(ack)));
+  return { recordedDir, url, env: { COMPAT_CASES: casesDir }, out: join(root, 'out') };
+}
+
+test('compare --target t1scout exits 0 when the realtime case is pending', async (t) => {
+  const { recordedDir, url, env } = await realtimeTarget(t, { success: false });
+  const result = await runCompare(['--target', 't1scout', recordedDir, url], env);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /pend  rt-storage-003\n +ack.success: true ≠ false/);
+});
+
+test('compare without --target fails a realtime recording mismatch', async (t) => {
+  const { recordedDir, url, env } = await realtimeTarget(t, { success: false });
+  const result = await runCompare([recordedDir, url], env);
+  assert.equal(result.code, 1);
+  assert.match(result.stdout, /DIFF  rt-storage-003\n +ack.success: true ≠ false/);
+});
+
+test('record and compare refuse credential-bearing acks without printing the values', async (t) => {
+  const { recordedDir, url, env, out } = await realtimeTarget(t, { nested: { accessToken: 'synthetic-private' } });
+  for (const args of [['record', url, '--out', out], ['compare', recordedDir, url]]) {
+    const result = await runCli(args, env);
+    assert.equal(result.code, 1);
+    assert.match(result.stdout + result.stderr, /containing credentials/);
+    assert.doesNotMatch(result.stdout + result.stderr, /synthetic-private/);
+  }
+  assert.equal(existsSync(join(out, 'rt-storage-003.json')), false);
+});
 
 test('compare --target t1scout exits 0 when every case is pending or an intended difference', async () => {
   const root = mkdtempSync(join(tmpdir(), 'compat-t1scout-'));

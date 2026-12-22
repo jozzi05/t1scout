@@ -9,6 +9,49 @@ import { assertThrowawayTarget, setupDocs } from '../lib/runner.mjs';
 
 const compat = join(dirname(fileURLToPath(import.meta.url)), '..');
 const cases = loadCases(join(compat, 'cases'));
+const realtime = {
+  id: 'rt-storage-003-ack', title: 'Subscribe', spec: 'docs/api/realtime.md',
+  socket: { namespace: '/storage', timeoutMs: 5000, subscribe: { event: 'subscribe', payload: { collections: ['entries'] } } },
+};
+
+test('validateCase accepts an rt-storage case with socket and v3 request', () => {
+  assert.deepEqual(validateCase(realtime), []);
+  assert.deepEqual(validateCase({
+    ...realtime, request: { method: 'POST', path: '/api/v3/entries' },
+    expect: { status: 201, events: [{ name: 'create' }] },
+  }), []);
+});
+
+test('validateCase rejects rt id that is not rt-<area>-<NNN>', () => {
+  for (const id of ['rt-other-001', 'rt-storage-1', 'rt-storage-1234', 'rt-alarm-001-']) {
+    assert.match(validateCase({ ...realtime, id })[0], /not rt-/);
+  }
+});
+
+test('realtime credentials cannot be literal case fields', () => {
+  const subscribe = { event: 'subscribe', payload: { accessToken: 'synthetic' } };
+  const request = { method: 'GET', path: '/', headers: { Authorization: 'Bearer ${jwt}' } };
+  const c = { ...realtime, request, expect: { status: 200 } };
+  assert.deepEqual(validateCase(c), []);
+  assert.deepEqual(validateCase({ ...c, socket: { ...c.socket, subscribe } }),
+    ['realtime credentials must be supplied at runtime']);
+});
+
+test('validateCase rejects socket.namespace that is not /, /storage, or /alarm', () => {
+  assert.deepEqual(validateCase({ ...realtime, socket: { namespace: '/other' } }),
+    ['socket.namespace must be /, /storage or /alarm']);
+});
+
+test('validateCase checks socket fields, event names and the optional HTTP pair', () => {
+  assert.deepEqual(validateCase({ ...realtime, socket: undefined }), ['socket must be an object']);
+  assert.deepEqual(validateCase({
+    ...realtime, socket: { namespace: '/', timeoutMs: 0, subscribe: {} },
+    request: { method: 'GET', path: '/' }, expect: { events: [{}] },
+  }), [
+    'socket.timeoutMs must be a positive 32-bit integer', 'socket.subscribe requires an event and a payload object',
+    'expect.events must be an array of named events', 'expect.status must be an integer',
+  ]);
+});
 
 test('validateCase reports every problem', () => {
   assert.deepEqual(validateCase({ id: 'entries-1', request: { method: 'PATCH', path: 'x' }, setup: { food: [] } }, 'other.json'), [
@@ -19,7 +62,8 @@ test('validateCase reports every problem', () => {
 });
 
 test('every case maps to a behaviour ID in the API spec and names unknowns that exist', () => {
-  for (const c of cases) {
+  for (const c of [...cases, realtime]) {
+    if (c.id.startsWith('rt-')) assert.equal(c.spec, 'docs/api/realtime.md');
     const spec = readFileSync(join(compat, '..', c.spec), 'utf8');
     assert.ok(spec.includes(`| ${CASE_ID.exec(c.id)[1]} |`), `${c.id}: not in ${c.spec}`);
     for (const u of c.unknowns ?? []) assert.ok(/U-[a-z]+-\d+/.test(u), `${c.id}: bad unknown ${u}`);

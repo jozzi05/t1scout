@@ -1,8 +1,37 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { diff, normalise, report } from '../lib/compare.mjs';
+import { assertRecordable, diff, normalise, report } from '../lib/compare.mjs';
 
 const res = (body, status = 200) => ({ status, headers: { 'content-type': 'application/json' }, body });
+
+test('rejects JWTs in event text and secret echoes in REST responses', () => {
+  const header = Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url');
+  const events = [{ name: 'create', payload: { message: `echo ${header}.synthetic.` } }];
+  assert.throws(() => assertRecordable({ events }), /containing credentials/);
+  assert.throws(() => assertRecordable(res('echo synthetic-private'), ['synthetic-private']), /containing credentials/);
+});
+
+test('normalise replaces srvModified and lastModified inside event payloads', () => {
+  const _id = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const result = normalise({
+    ...res({ _id, lastModified: 1 }), ack: { _id, srvCreated: 2, extra: 3 },
+    events: [{ name: 'create', payload: { doc: { _id, identifier: 'keep', srvModified: 4, lastModified: 5, extra: 6 } } }],
+  }, { ignoreKeys: ['extra'] });
+  assert.deepEqual(result.body, { _id: '<id:1>', lastModified: '<server-time>' });
+  assert.deepEqual(result.ack, { _id: '<id:1>', srvCreated: '<server-time>', extra: '<ignored>' });
+  assert.deepEqual(result.events[0].payload.doc, {
+    _id: '<id:1>', identifier: 'keep', srvModified: '<server-time>', lastModified: '<server-time>', extra: '<ignored>',
+  });
+});
+
+test('diff reports event name, payload path, and event-list length', () => {
+  const left = { ack: { success: true }, events: [{ name: 'create', payload: { doc: { sgv: 100 } } }] };
+  const right = { ack: { success: false }, events: [{ name: 'update', payload: { doc: { sgv: 101 } } }, {}] };
+  assert.deepEqual(diff(left, right), [
+    'ack.success: true ≠ false', 'events: length 1 ≠ 2',
+    'events[0].name: "create" ≠ "update"', 'events[0].payload.doc.sgv: 100 ≠ 101',
+  ]);
+});
 
 test('normalise numbers unknown ids by first appearance and keeps known ones', () => {
   const body = [
