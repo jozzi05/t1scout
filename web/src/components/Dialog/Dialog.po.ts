@@ -79,7 +79,7 @@ export class DialogObject extends ComponentObject {
     await expect.element(this.root).toHaveRole(this.role);
     await expect.element(this.root).toHaveAccessibleName(this.title);
     await expect.element(this.root).toHaveAccessibleDescription(this.description ?? '');
-    await this.expectPartHeading(this.root, 2, this.title, 'dialog-title');
+    await this.expectPartHeading(this.root, 2, this.title);
     if (this.description !== undefined) {
       await expect.element(this.descriptionPart).toBeVisible();
     } else {
