@@ -181,6 +181,7 @@ jobs:
       # Builds web/dist and target/release/t1scout with the UI embedded (`build` is a dependency, so the
       # smoke test never runs a stale binary), then the CSP smoke test against that binary.
       - run: mise run test:ui:embedded
+      - run: mise run report:bundle-size
       - run: mise run test:server:embedded
       # Screenshot and server log of a failed smoke-test page, for debugging a failed run.
       - if: failure()
