@@ -58,8 +58,13 @@ services:
     networks: [compat]
     depends_on:
       nightscout: { condition: service_healthy }
-    working_dir: /compat
-    volumes: [.:/compat]
+    working_dir: /repo/compat
+    # Only the harness and the root dependencies it imports (socket.io-client), never the whole repo.
+    volumes:
+      - .:/repo/compat:ro
+      - ./recorded:/repo/compat/recorded
+      - ../node_modules:/repo/node_modules:ro
+      - ../package.json:/repo/package.json:ro
     environment:
       COMPAT_API_SECRET: *api-secret
     entrypoint: [node, compat.mjs]

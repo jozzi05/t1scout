@@ -1,6 +1,6 @@
 # API compatibility harness
 
-Runs the same HTTP requests against the pinned real Nightscout and against t1scout, and diffs the responses.
+Runs HTTP and Socket.IO cases against the pinned real Nightscout and against t1scout, and diffs the responses.
 Every case implements one behaviour ID from the [API spec](../docs/api/README.md) (`v1-entries-001`, …).
 
 ```bash
@@ -16,6 +16,11 @@ compat/docker.sh check      # Nightscout vs. recordings, then t1scout vs. the sa
 ```
 
 ## Setup
+
+Run `pnpm install --frozen-lockfile` at the repo root before calling the CLI or `docker.sh` directly.
+The compat unit and recording tasks install first. The runner mounts only `compat/` (read-only, with
+`compat/recorded` writable), the root `package.json` and `node_modules` (read-only), so `compat.mjs` resolves
+`socket.io-client` offline without seeing the rest of the repo.
 
 `compose.yaml` runs MongoDB and Nightscout **v15.0.9** (image pinned by digest; its source was checked
 file by file against commit `c6a0d8e`, the commit the spec cites). `check` also builds the `t1scout` service
@@ -53,7 +58,7 @@ The full expectation is the recorded response in `recorded/nightscout-15.0.9/<id
 headers and body. Before recording or comparing, responses are normalised:
 
 - `_id`s the case did not send become `<id:1>`, `<id:2>`, … in order of appearance (ids from setup data are kept);
-- `srvModified` / `srvCreated` become `<server-time>`;
+- `srvModified` / `srvCreated` / `lastModified` become `<server-time>`;
 - JSON bodies are compared structurally (key order does not matter), text bodies line by line.
 
 Each case empties the target first, so the runner only accepts loopback or Docker service names (no dots).
@@ -63,11 +68,46 @@ Reset and setup use the public v1 `DELETE` and `POST` routes, the same as Nights
 Generated data starts at `2026-01-15T00:00:00Z`, so cases set explicit date bounds: Nightscout only looks at the
 last 4 days otherwise (`v1-query-060`). Only generated data may be recorded; never point the recorder at a real site.
 
+### Socket.IO cases
+
+Use `rt-<area>-<NNN>[-slug]` from [the realtime spec](../docs/api/realtime.md), where the area is
+`proto`, `legacy`, `delta`, `storage` or `alarm`. The harness uses `socket.io-client` **4.8.3** to match
+Nightscout 15.0.9 (`rt-proto-001`). It connects at `/socket.io/` using polling only, without reconnection.
+This avoids relying on native WebSocket addons across the host and Alpine runner.
+
+Example case fields for a synthetic server:
+
+```json
+{
+  "socket": {
+    "namespace": "/storage",
+    "timeoutMs": 5000,
+    "subscribe": { "event": "subscribe", "payload": { "collections": ["entries"] } }
+  },
+  "request": { "method": "POST", "path": "/api/v3/entries", "body": { "sgv": 123 } },
+  "expect": { "status": 201, "events": [{ "name": "create" }] }
+}
+```
+
+- `socket.namespace` is required: `/`, `/storage` or `/alarm`. `timeoutMs` defaults to 5000 per wait.
+- After reset and setup the runner starts listening, connects, then emits the optional `subscribe.event`
+  with its `payload` object and waits for the acknowledgement before making the request.
+- Omit `request` and `expect.status` together for a socket-only case. `expect.events` lists event names
+  in arrival order (default `[]`). The runner returns as soon as the count is reached after the act.
+  Wrong names and already buffered extras fail; an empty list does not test silence over time.
+
+Recordings add `ack` and `events` to `{status, headers, body}`. Without a request the HTTP fields are
+`null`, `{}` and `null`; without a subscription `ack` is `null`. Each event is `{name, payload}`.
+The body, ack and payloads share one ID map, timestamp rules and `normalise.ignoreKeys`.
+Keep credentials out of case files. The harness rejects credential-bearing responses before writing or
+diffing them. Auth bootstrap and the first live recording are separate work; unit tests use a local server.
+
 ### t1scout markers
 
 Nightscout-vs-recordings ignores `t1scout`. `compare --target t1scout` applies it. With that flag the left
 argument is the recordings directory and the right argument is the t1scout base URL. Pending cases still run
-(reset, setup, request). Do not infer pending from a 404.
+(including any socket steps). A pending connection error reports `pend`; a full match including ack and
+events reports `STALE` and fails. Do not infer pending from a 404.
 
 ```json
 "t1scout": { "pending": true }

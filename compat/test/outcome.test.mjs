@@ -1,8 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { outcome, outcomeFailed } from '../lib/outcome.mjs';
+import { diff } from '../lib/compare.mjs';
 
 const pending = { pending: true };
+
+test('pending realtime connect error is pending and is not failed', () => {
+  const kind = outcome(pending, { error: 'rt-storage-003: could not connect to /storage' });
+  assert.equal(kind, 'pending');
+  assert.equal(outcomeFailed(kind), false);
+});
+
+test('pending realtime full match is stale and fails', () => {
+  const response = { status: 201, ack: { success: true }, events: [{ name: 'create', payload: {} }] };
+  const kind = outcome(pending, { differences: diff(response, structuredClone(response)), status: 201 });
+  assert.equal(kind, 'stale');
+  assert.equal(outcomeFailed(kind), true);
+});
+
 const differs = { differs: { reason: 'Anonymous reads are refused.', decision: 'docs/adr/0003-auth-and-audit.md' } };
 
 test('unmarked match passes and is not failed', () => {

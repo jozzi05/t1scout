@@ -4,9 +4,10 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, statSync } from 'no
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { createHash } from 'node:crypto';
 import { loadCases } from './lib/cases.mjs';
-import { createClient, runCase } from './lib/runner.mjs';
-import { diff, report } from './lib/compare.mjs';
+import { createClient, runCase, runRealtimeCase } from './lib/runner.mjs';
+import { assertRecordable, diff, report } from './lib/compare.mjs';
 import { generate } from './lib/generate.mjs';
 import { outcome, outcomeFailed } from './lib/outcome.mjs';
 import { DATASET_SEED, generateDataset } from './lib/dataset.mjs';
@@ -46,15 +47,21 @@ function isDirectory(path) {
 
 /** Returns a function id → {response, problems} for a URL target or a recordings directory. */
 function source(target) {
-  if (isUrl(target)) {
-    const request = createClient(target, process.env.COMPAT_API_SECRET);
-    return (c) => runCase(request, c);
-  }
-  if (!existsSync(target)) throw new Error(`${target}: not a URL and no such directory`);
+  const secret = process.env.COMPAT_API_SECRET;
+  const secrets = secret ? [secret, createHash('sha1').update(secret).digest('hex')] : [];
+  const request = isUrl(target) ? createClient(target, secret) : null;
+  if (!request && !existsSync(target)) throw new Error(`${target}: not a URL and no such directory`);
   return async (c) => {
-    const file = join(target, `${c.id}.json`);
-    if (!existsSync(file)) throw new Error(`no recording ${file}`);
-    return { response: JSON.parse(readFileSync(file, 'utf8')), problems: [] };
+    let result;
+    if (request) {
+      result = c.socket ? await runRealtimeCase(request, c, target) : await runCase(request, c);
+    } else {
+      const file = join(target, `${c.id}.json`);
+      if (!existsSync(file)) throw new Error(`no recording ${file}`);
+      result = { response: JSON.parse(readFileSync(file, 'utf8')), problems: [] };
+    }
+    assertRecordable(result.response, secrets);
+    return result;
   };
 }
 

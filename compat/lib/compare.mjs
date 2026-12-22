@@ -1,12 +1,22 @@
 // Normalising responses and diffing two of them. Pure functions, no I/O.
 
-export const SERVER_TIME_KEYS = ['srvModified', 'srvCreated'];
+export const SERVER_TIME_KEYS = ['srvModified', 'srvCreated', 'lastModified'];
 const HEX_ID = /^[0-9a-f]{24}$/i;
+
+// Check both live and file sources before a response reaches the recorder or a value-bearing diff.
+export function assertRecordable(response, secrets = []) {
+  const text = JSON.stringify(response);
+  if (/\b(?:authorization|(?:access|refresh|jwt)?[-_]?token|jwt|(?:api[-_]?)?secret|set-cookie)(?:\\?")?\s*[:=]/i.test(text)
+      || /\bBearer\s+|\beyJ[\w-]*\.[\w-]+\.[\w-]*|\b\w{1,10}-[a-f0-9]{16}\b/i.test(text)
+      || secrets.some((s) => s && text.includes(s))) {
+    throw new Error('refusing to record or compare a response containing credentials');
+  }
+}
 
 /**
  * Make a recorded response comparable across servers and runs:
  * - `_id` values the case did not send become `<id:N>`, numbered by first appearance;
- * - server timestamps (`srvModified`, `srvCreated`) become `<server-time>`;
+ * - server timestamps become `<server-time>`;
  * - keys listed in `ignoreKeys` become `<ignored>` wherever they appear.
  * @param {{status:number, headers:object, body:any}} response
  * @param {{knownIds?: Set<string>, ignoreKeys?: string[]}} opts
@@ -26,7 +36,12 @@ export function normalise(response, { knownIds = new Set(), ignoreKeys = [] } = 
     }
     return value;
   };
-  return { ...response, body: walk(response.body) };
+  const result = { ...response, body: walk(response.body) };
+  if ('ack' in response) result.ack = walk(response.ack);
+  if ('events' in response) {
+    result.events = response.events.map(({ name, payload }) => ({ name, payload: walk(payload) }));
+  }
+  return result;
 }
 
 const show = (v) => (v === undefined ? '(missing)' : JSON.stringify(v));
@@ -57,9 +72,9 @@ function diffValues(a, b, path, out) {
 /** List of human-readable differences (`path: left ≠ right`); empty when equal. */
 export function diff(left, right) {
   const out = [];
-  diffValues(left.status, right.status, 'status', out);
-  diffValues(left.headers, right.headers, 'headers', out);
-  diffValues(left.body, right.body, 'body', out);
+  for (const key of ['status', 'headers', 'body', 'ack', 'events']) {
+    diffValues(left[key], right[key], key, out);
+  }
   return out;
 }
 
