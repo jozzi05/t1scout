@@ -1,6 +1,6 @@
 # ADR 0006: Storage schema: typed tables, a core and a Nightscout layer
 
-- Status: proposed
+- Status: accepted (2026-12-22, PR #282)
 - Date: 2026-12-22
 
 ## Context
@@ -53,8 +53,9 @@ v15.0.9.
 - **Three workspace crates.** `t1scout-core` holds domain types, services, query builders, repositories, the clock
   and the id source. `t1scout-nightscout` holds API v3, the legacy APIs, the translators between Nightscout
   documents and core types, and the `ns_*` tables. The binary `t1scout` composes them. The core never depends on the
-  Nightscout crate; Cargo (no cycles) and `cargo deny` bans enforce the direction. Crates only the Nightscout layer
-  needs (`bson`, `serde_qs`, `ammonia`) are banned everywhere else the same way.
+  Nightscout crate. Cargo rejects cycles between normal dependencies; the `cargo deny` wrapper rule also catches
+  dev-dependency edges back into the Nightscout crate. Crates only the Nightscout layer needs (`bson`, `serde_qs`,
+  `ammonia`) are banned everywhere else the same way.
 - **The Nightscout layer reaches core tables only through core services.** Repositories are private to the core.
   The Nightscout crate runs SQL only on its own `ns_*` tables; reads that need `ns_*` columns go through the core
   builder's extension point (§4), so the core never names an `ns_*` table.
