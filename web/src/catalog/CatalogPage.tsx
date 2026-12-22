@@ -2,8 +2,9 @@ import { useTranslation } from 'react-i18next';
 
 import { Heading } from '../components/Heading/Heading';
 import { Text } from '../components/Text/Text';
+import { Link } from '../components/Link/Link';
 import { entries as discoveredEntries } from './entries';
-import { toKebabCase, type CatalogEntry } from './entry';
+import { catalogStatePreviewPath, toKebabCase, type CatalogEntry } from './entry';
 
 export interface CatalogPageProps {
   /** Override discovered catalog entries (used by tests). */
@@ -67,7 +68,16 @@ export function CatalogPage({ entries = discoveredEntries }: CatalogPageProps) {
                           {state.id}
                         </Heading>
                         <div data-testid={`catalog-state-content-${entrySlug}-${state.id}`}>
-                          {state.render()}
+                          {state.fullPage === true ? (
+                            <Link
+                              href={catalogStatePreviewPath(entry.name, state.id)}
+                              data-testid={`catalog-open-full-page-${entrySlug}-${state.id}`}
+                            >
+                              {t('catalog.openFullPagePreview')}
+                            </Link>
+                          ) : (
+                            state.render()
+                          )}
                         </div>
                       </section>
                     );

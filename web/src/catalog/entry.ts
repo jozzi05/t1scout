@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { CATALOG_PATH } from './route';
 
 /** A single state or variant of a component shown on the dev-only catalog page. */
 export interface CatalogState {
@@ -6,6 +7,8 @@ export interface CatalogState {
   id: string;
   /** Renders the component in this state. */
   render: () => ReactNode;
+  /** When true, the catalog lists a link to the full-page preview instead of rendering inline. */
+  fullPage?: true;
 }
 
 /**
@@ -24,4 +27,9 @@ export function toKebabCase(name: string): string {
     .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
     .toLowerCase();
+}
+
+/** Returns the dev-only preview path for a component state (e.g. `/dev/components/time-in-range/with-nav`). */
+export function catalogStatePreviewPath(entryName: string, stateId: string): string {
+  return `${CATALOG_PATH}/${toKebabCase(entryName)}/${stateId}`;
 }

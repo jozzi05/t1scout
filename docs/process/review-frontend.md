@@ -63,7 +63,8 @@ sizes or pixels. Screenshots are a review aid; CI never compares them. Lint bans
 string access) across `src/**/*.test.{ts,tsx}`, `src/**/*.po.ts` and `src/test/**`.
 A no-horizontal-scroll check
 (`expectNoHorizontalScroll()`, called from `expectNoAxeViolations()`) is an allowed behaviour assertion
-(reflow, WCAG 1.4.10). Every spec runs in `desktop-light` (1280×800) and `phone-dark` (320×640).
+(reflow, WCAG 1.4.10). Every spec runs in `desktop-light` (1280×800) and `phone-dark` (320×640); a test that
+changes viewport must set the size it needs rather than relying on a previous test.
 
 UI tests render in English only and never hard-code user-visible text: expected text comes from the English
 translations by key (the test helper next to `renderWithProviders`), so updating a translation never breaks a test.
@@ -128,7 +129,9 @@ dependencies and tests. Check:
    units always shown and converted by the shared formatter; numeric entry never silently changes a typed value
    (no clamping, rounding or grouping on commit); error messages say how to fix the input (WCAG 3.3.3: expected
    format, range or step with unit), and server-side validation messages reach the field; stale data visibly marked;
-   locale-aware dates and numbers.
+   locale-aware dates and numbers; landmark components (`main`, banner, main navigation) are reviewed as
+   full-page catalog states (`fullPage: true`), listed with a preview link and rendered alone at
+   `/dev/components/<entry>/<state>`.
 5. **i18n:** every user-visible string (including `aria-label`, `title`, `alt`, placeholders, errors) exists in `en`
    and real Polish `pl`, with proper plural forms.
 6. **Tests:** behaviour only (see above): component states, page states (loading, empty, error) against the mocked

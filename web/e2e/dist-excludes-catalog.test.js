@@ -8,7 +8,13 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const DIST_DIR = fileURLToPath(new URL('../dist', import.meta.url));
-const FORBIDDEN_MARKERS = ['catalog-page', 'catalog-entry-'];
+const FORBIDDEN_MARKERS = [
+  'catalog-page',
+  'catalog-entry-',
+  'catalog-state-preview',
+  'catalog-open-full-page-',
+  '/dev/components',
+];
 
 async function listFiles(dir) {
   const entries = await readdir(dir, { withFileTypes: true });

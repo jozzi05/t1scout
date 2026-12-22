@@ -13,6 +13,25 @@ function FixtureTagline() {
   return <Text>{t('app.tagline')}</Text>;
 }
 
+function FixtureLandmarkState() {
+  const { t } = useTranslation();
+  return (
+    <main>
+      <Text>{t('app.name')}</Text>
+    </main>
+  );
+}
+
+const fullPageFixtures: CatalogEntry[] = [
+  {
+    name: 'AppShell',
+    states: [
+      { id: 'inline', render: () => <FixtureTagline /> },
+      { id: 'with-nav', fullPage: true, render: () => <FixtureLandmarkState /> },
+    ],
+  },
+];
+
 const unsortedFixtures: CatalogEntry[] = [
   {
     name: 'TimeInRange',
@@ -57,6 +76,23 @@ describe('CatalogPage', () => {
     const catalog = CatalogPageObject.find();
     await catalog.expectAccessible();
     await catalog.expectEmptyState();
+
+    await expectNoAxeViolations();
+    await screenshot();
+  });
+
+  test('full-page state shows the preview link and does not render the component', async () => {
+    const { locator } = await renderWithProviders(<CatalogPage entries={fullPageFixtures} />);
+
+    const catalog = CatalogPageObject.find(locator);
+    await catalog.expectAccessible();
+    await catalog.expectNoEmptyState();
+    await catalog.expectEntry('AppShell');
+    await catalog.expectState('AppShell', 'inline');
+    await catalog.expectStateHasText('AppShell', 'inline', en('app.tagline'));
+    await catalog.expectState('AppShell', 'with-nav');
+    await catalog.expectStateHasText('AppShell', 'with-nav', en('catalog.openFullPagePreview'));
+    await catalog.fullPagePreviewLink('AppShell', 'with-nav').expectAccessible();
 
     await expectNoAxeViolations();
     await screenshot();

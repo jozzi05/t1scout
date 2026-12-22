@@ -2,9 +2,10 @@ import { expect } from 'vitest';
 import type { Locator } from 'vitest/browser';
 import { page } from 'vitest/browser';
 
+import { LinkObject } from '../components/Link/Link.po';
 import { ComponentObject, type Container } from '../test/component-object';
 import { en } from '../test/render';
-import { toKebabCase } from './entry';
+import { catalogStatePreviewPath, toKebabCase } from './entry';
 
 /** Page object for the dev-only `CatalogPage` (`/dev/components`). */
 export class CatalogPageObject extends ComponentObject {
@@ -57,6 +58,15 @@ export class CatalogPageObject extends ComponentObject {
   /** Asserts the rendered content of a state of a component entry shows exactly `text`. */
   async expectStateHasText(name: string, id: string, text: string): Promise<void> {
     await this.expectPartText(this.stateContent(name, id), text);
+  }
+
+  /** Locates the full-page preview link for a full-page state of a component entry. */
+  fullPagePreviewLink(name: string, id: string): LinkObject {
+    return LinkObject.find(this.root, {
+      testId: `catalog-open-full-page-${toKebabCase(name)}-${id}`,
+      name: en('catalog.openFullPagePreview'),
+      href: catalogStatePreviewPath(name, id),
+    });
   }
 
   /** Asserts the entries appear in the given order (at least two names). */

@@ -87,6 +87,8 @@ Each component lives in `src/components/<Name>/`:
     name: 'Button', // must match the folder name; not translated
     states: [
       { id: 'default', render: () => <Button /> }, // kebab-case state id; not translated
+      // Optional `fullPage: true` for landmark components (`main`, banner, main navigation):
+      // listed with a preview link and rendered alone at `/dev/components/<entry>/<state>`.
     ],
   } satisfies CatalogEntry;
   ```

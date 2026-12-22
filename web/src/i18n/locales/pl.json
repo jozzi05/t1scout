@@ -75,6 +75,10 @@
   "catalog": {
     "title": "Katalog komponentów",
     "empty": "Brak komponentów w katalogu.",
+    "openFullPagePreview": "Otwórz podgląd na całej stronie",
+    "previewNotFoundTitle": "Nie znaleziono stanu katalogu",
+    "previewNotFound": "Żaden stan komponentu w katalogu nie pasuje do tego adresu.",
+    "backToCatalog": "Wróć do katalogu komponentów",
     "sample": {
       "save": "Zapisz",
       "delete": "Usuń",
