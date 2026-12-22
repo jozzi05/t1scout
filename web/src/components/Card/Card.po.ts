@@ -50,9 +50,7 @@ export class CardObject extends ComponentObject {
   }
 
   async expectHeading(level: CardHeadingLevel, name: string): Promise<void> {
-    const heading = this.part('card-heading');
-    await this.expectPart(heading, 'heading', name);
-    expect((await heading.findElement()).tagName).toBe(`H${String(level)}`);
+    await this.expectPartHeading(this.root, level, name, 'card-heading');
   }
 
   async expectBody(text: string): Promise<void> {

@@ -6,13 +6,15 @@ import { expectHiddenFromAssistiveTech, expectNoAxeViolations } from '../../test
 import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Button } from '../Button/Button';
 import { ButtonObject } from '../Button/Button.po';
+import { Heading } from '../Heading/Heading';
+import { Text } from '../Text/Text';
 import { Dialog, DialogTrigger } from './Dialog';
 import { DialogObject } from './Dialog.po';
 
 function PageFixture({ children }: { children: ReactNode }) {
   return (
     <main>
-      <h1>{en('catalog.title')}</h1>
+      <Heading level={1}>{en('catalog.title')}</Heading>
       {children}
     </main>
   );
@@ -34,7 +36,7 @@ describe('Dialog', () => {
               </Button>
             )}
           >
-            <p>{en('catalog.sample.dialogBody')}</p>
+            <Text>{en('catalog.sample.dialogBody')}</Text>
           </Dialog>
         </DialogTrigger>
       </PageFixture>,
@@ -71,7 +73,7 @@ describe('Dialog', () => {
               </Button>
             )}
           >
-            <p>{en('catalog.sample.dialogBody')}</p>
+            <Text>{en('catalog.sample.dialogBody')}</Text>
           </Dialog>
         </DialogTrigger>
       </PageFixture>,
@@ -107,7 +109,7 @@ describe('Dialog', () => {
               </Button>
             )}
           >
-            <p>{en('catalog.sample.dialogBody')}</p>
+            <Text>{en('catalog.sample.dialogBody')}</Text>
           </Dialog>
         </DialogTrigger>
       </PageFixture>,
@@ -144,7 +146,7 @@ describe('Dialog', () => {
               </Button>
             )}
           >
-            <p>{en('catalog.sample.dialogBody')}</p>
+            <Text>{en('catalog.sample.dialogBody')}</Text>
           </Dialog>
         </DialogTrigger>
       </PageFixture>,
@@ -172,7 +174,7 @@ describe('Dialog', () => {
               </Button>
             )}
           >
-            <p>{en('catalog.sample.dialogBody')}</p>
+            <Text>{en('catalog.sample.dialogBody')}</Text>
           </Dialog>
         </DialogTrigger>
       </PageFixture>,
@@ -205,7 +207,7 @@ describe('Dialog', () => {
               </>
             )}
           >
-            <p>{en('catalog.sample.dialogBody')}</p>
+            <Text>{en('catalog.sample.dialogBody')}</Text>
           </Dialog>
         </DialogTrigger>
       </PageFixture>,
@@ -251,7 +253,7 @@ describe('Dialog', () => {
               </Button>
             )}
           >
-            <p>{en('catalog.sample.dialogBody')}</p>
+            <Text>{en('catalog.sample.dialogBody')}</Text>
           </Dialog>
         </DialogTrigger>
       </PageFixture>,
@@ -280,7 +282,7 @@ describe('Dialog', () => {
               </Button>
             )}
           >
-            <p>{en('catalog.sample.dialogBody')}</p>
+            <Text>{en('catalog.sample.dialogBody')}</Text>
           </Dialog>
         </DialogTrigger>
       </PageFixture>,
@@ -311,7 +313,7 @@ describe('Dialog', () => {
               </Button>
             )}
           >
-            <p>{en('catalog.sample.dialogBody')}</p>
+            <Text>{en('catalog.sample.dialogBody')}</Text>
           </Dialog>
         </DialogTrigger>
       </PageFixture>,
@@ -342,7 +344,7 @@ describe('Dialog', () => {
               </Button>
             )}
           >
-            <p>{en('catalog.sample.dialogBody')}</p>
+            <Text>{en('catalog.sample.dialogBody')}</Text>
           </Dialog>
         </DialogTrigger>
       </PageFixture>,
@@ -372,7 +374,7 @@ describe('Dialog', () => {
               </Button>
             )}
           >
-            <p>{en('catalog.sample.dialogBody')}</p>
+            <Text>{en('catalog.sample.dialogBody')}</Text>
           </Dialog>
         </DialogTrigger>
       </PageFixture>,
@@ -400,7 +402,7 @@ describe('Dialog', () => {
             </Button>
           )}
         >
-          <p>{en('catalog.sample.dialogBody')}</p>
+          <Text>{en('catalog.sample.dialogBody')}</Text>
         </Dialog>
       </PageFixture>,
     );
@@ -423,7 +425,7 @@ describe('Dialog', () => {
             </Button>
           )}
         >
-          <p>{en('catalog.sample.dialogBody')}</p>
+          <Text>{en('catalog.sample.dialogBody')}</Text>
         </Dialog>
       </PageFixture>,
     );
@@ -455,7 +457,7 @@ describe('Dialog', () => {
           >
             <div className="flex flex-col gap-3">
               {paragraphs.map((key) => (
-                <p key={key}>{paragraph}</p>
+                <Text key={key}>{paragraph}</Text>
               ))}
             </div>
           </Dialog>

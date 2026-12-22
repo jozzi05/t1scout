@@ -23,11 +23,19 @@ allow = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Workspace path dependencies (all crates are publish = false).
+allow-wildcard-paths = true
 highlight = "all"
 workspace-default-features = "allow"
 external-default-features = "allow"
-# Keep the single static binary on rustls (ADR 0001): no native TLS.
-deny = [{ name = "openssl" }, { name = "openssl-sys" }]
+deny = [
+    # Keep the single static binary on rustls (ADR 0001): no native TLS.
+    { name = "openssl" },
+    { name = "openssl-sys" },
+    # Layering (ADR 0006 §1): only the binary may depend on the Nightscout layer.
+    # Also catches dev-dependency cycles, which Cargo allows.
+    { crate = "t1scout-nightscout", wrappers = ["t1scout"] },
+]
 
 [sources]
 unknown-registry = "deny"

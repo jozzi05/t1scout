@@ -86,7 +86,7 @@ impl Store {
                 source,
             })?;
 
-        if let Err(source) = sqlx::migrate!("./migrations").run(&pool).await {
+        if let Err(source) = sqlx::migrate!("../../migrations").run(&pool).await {
             pool.close().await;
             return Err(StoreError::Migrate {
                 path: path.to_path_buf(),

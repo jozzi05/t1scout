@@ -8,18 +8,16 @@ export interface FieldObjectOptions {
 }
 
 /**
- * Shared component object base for form field catalog components (`TextField`, `NumberField`).
- * Scopes generic part lookups (`field-label`, `field-description`, `field-error`) to the root.
+ * Shared component object base for field catalog components that expose label, description and
+ * error parts (`TextField`, `NumberField`, `Select`, `RadioGroup`).
  */
-export abstract class FieldObject extends ComponentObject {
+export abstract class FieldPartsObject extends ComponentObject {
   protected readonly label: string;
 
   constructor(root: Locator, options: FieldObjectOptions) {
     super(root);
     this.label = options.label;
   }
-
-  protected abstract get input(): Locator;
 
   protected get labelPart(): Locator {
     return this.part('field-label');
@@ -32,6 +30,28 @@ export abstract class FieldObject extends ComponentObject {
   protected get errorPart(): Locator {
     return this.part('field-error');
   }
+
+  protected async expectPartDescription(target: Locator, text: string): Promise<void> {
+    await expect.element(target).toHaveAccessibleDescription(text);
+    await this.expectPartText(this.descriptionPart, text);
+  }
+
+  protected async expectPartError(target: Locator, text: string | null): Promise<void> {
+    if (text === null) {
+      await expect.element(this.errorPart).not.toBeInTheDocument();
+      return;
+    }
+    await this.expectPartText(this.errorPart, text);
+    await expect.element(target).toHaveAccessibleDescription(text);
+  }
+}
+
+/**
+ * Shared component object base for text-input form field catalog components (`TextField`,
+ * `NumberField`). Extends `FieldPartsObject` with input editing and native validity assertions.
+ */
+export abstract class FieldObject extends FieldPartsObject {
+  protected abstract get input(): Locator;
 
   async fill(value: string): Promise<void> {
     await this.input.fill(value);
@@ -90,17 +110,11 @@ export abstract class FieldObject extends ComponentObject {
   }
 
   async expectDescription(text: string): Promise<void> {
-    await expect.element(this.input).toHaveAccessibleDescription(text);
-    await this.expectPartText(this.descriptionPart, text);
+    await this.expectPartDescription(this.input, text);
   }
 
   async expectError(text: string | null): Promise<void> {
-    if (text === null) {
-      await expect.element(this.errorPart).not.toBeInTheDocument();
-      return;
-    }
-    await this.expectPartText(this.errorPart, text);
-    await expect.element(this.input).toHaveAccessibleDescription(text);
+    await this.expectPartError(this.input, text);
   }
 
   async expectInvalid(invalid: boolean): Promise<void> {

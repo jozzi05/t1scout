@@ -10,6 +10,9 @@ import { useTranslation } from 'react-i18next';
 
 import { fieldErrorMessage, hasFormValidationError } from '../Field/fieldErrorMessage';
 import {
+  choiceIndicatorBaseClasses,
+  choiceMetaIndentClasses,
+  choiceRowBaseClasses,
   FieldDescription,
   FieldErrorText,
   fieldWrapperClasses,
@@ -28,15 +31,13 @@ export type CheckboxProps = Omit<
   'data-testid'?: string;
 };
 
-const controlClasses =
-  'group/checkbox inline-flex min-h-11 w-fit cursor-pointer items-start gap-3 py-2.5 select-none data-disabled:cursor-not-allowed';
+const controlClasses = `group/checkbox ${choiceRowBaseClasses}`;
 
-const boxClasses =
-  'flex size-6 shrink-0 items-center justify-center rounded-sm border border-border bg-surface-raised text-on-primary group-data-selected/checkbox:border-primary group-data-selected/checkbox:bg-primary group-data-invalid/checkbox:border-2 group-data-invalid/checkbox:border-danger group-data-invalid/checkbox:group-data-selected/checkbox:border-danger group-data-disabled/checkbox:border-border group-data-disabled/checkbox:bg-surface group-data-disabled/checkbox:text-muted group-data-disabled/checkbox:group-data-selected/checkbox:border-border group-data-disabled/checkbox:group-data-selected/checkbox:bg-surface group-data-disabled/checkbox:group-data-selected/checkbox:text-muted group-data-focus-visible/checkbox:outline-2 group-data-focus-visible/checkbox:outline-offset-2 group-data-focus-visible/checkbox:outline-focus-ring';
+const boxClasses = `${choiceIndicatorBaseClasses} rounded-sm group-data-selected/checkbox:border-primary group-data-selected/checkbox:bg-primary group-data-invalid/checkbox:border-2 group-data-invalid/checkbox:border-danger group-data-invalid/checkbox:group-data-selected/checkbox:border-danger group-data-disabled/checkbox:border-border group-data-disabled/checkbox:bg-surface group-data-disabled/checkbox:text-muted group-data-disabled/checkbox:group-data-selected/checkbox:border-border group-data-disabled/checkbox:group-data-selected/checkbox:bg-surface group-data-disabled/checkbox:group-data-selected/checkbox:text-muted group-data-focus-visible/checkbox:outline-2 group-data-focus-visible/checkbox:outline-offset-2 group-data-focus-visible/checkbox:outline-focus-ring`;
 
 const checkMarkClasses = 'hidden size-4 group-data-selected/checkbox:block';
 const textClasses = `${labelClasses} pt-0.5 group-data-disabled/checkbox:text-muted`;
-const metaIndentClasses = 'pl-9 empty:hidden';
+const metaIndentClasses = choiceMetaIndentClasses;
 
 // React Aria strips `data-*` from the hidden native input, so attach the test id via a stable ref callback.
 function setCheckboxInputTestId(el: HTMLInputElement | null): void {

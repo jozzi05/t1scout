@@ -80,6 +80,12 @@ describe('spec structure fixture', () => {
     expect(node).toBeDefined();
   });
 
+  test('flags raw heading in a component spec', () => {
+    // eslint-disable-next-line no-restricted-syntax -- fixture: raw typography
+    const node = <h2 data-testid="raw-heading">{'Fixture heading'}</h2>;
+    expect(node).toBeDefined();
+  });
+
   test('allows ternary in JSX prop callback, conditional spread in JSX spread, and non-test map', () => {
     const labels = cases.map((item) => `item-${String(item)}`);
     const node = (

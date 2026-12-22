@@ -3,6 +3,7 @@
 import { useTranslation } from 'react-i18next';
 
 import type { CatalogEntry } from '../../catalog/entry';
+import { Text } from '../Text/Text';
 import { Tabs, type TabItem } from './Tabs';
 
 function DefaultTabsSample() {
@@ -11,17 +12,17 @@ function DefaultTabsSample() {
     {
       id: 'day',
       title: t('catalog.sample.tabDay'),
-      content: <p>{t('catalog.sample.tabDayBody')}</p>,
+      content: <Text>{t('catalog.sample.tabDayBody')}</Text>,
     },
     {
       id: 'week',
       title: t('catalog.sample.tabWeek'),
-      content: <p>{t('catalog.sample.tabWeekBody')}</p>,
+      content: <Text>{t('catalog.sample.tabWeekBody')}</Text>,
     },
     {
       id: 'month',
       title: t('catalog.sample.tabMonth'),
-      content: <p>{t('catalog.sample.tabMonthBody')}</p>,
+      content: <Text>{t('catalog.sample.tabMonthBody')}</Text>,
     },
   ];
 
@@ -34,42 +35,42 @@ function ManyTabsSample() {
     {
       id: 'day',
       title: t('catalog.sample.tabDay'),
-      content: <p>{t('catalog.sample.tabDayBody')}</p>,
+      content: <Text>{t('catalog.sample.tabDayBody')}</Text>,
     },
     {
       id: 'week',
       title: t('catalog.sample.tabWeek'),
-      content: <p>{t('catalog.sample.tabWeekBody')}</p>,
+      content: <Text>{t('catalog.sample.tabWeekBody')}</Text>,
     },
     {
       id: 'month',
       title: t('catalog.sample.tabMonth'),
-      content: <p>{t('catalog.sample.tabMonthBody')}</p>,
+      content: <Text>{t('catalog.sample.tabMonthBody')}</Text>,
     },
     {
       id: 'quarter',
       title: t('catalog.sample.tabQuarter'),
-      content: <p>{t('catalog.sample.tabQuarterBody')}</p>,
+      content: <Text>{t('catalog.sample.tabQuarterBody')}</Text>,
     },
     {
       id: 'half-year',
       title: t('catalog.sample.tabHalfYear'),
-      content: <p>{t('catalog.sample.tabHalfYearBody')}</p>,
+      content: <Text>{t('catalog.sample.tabHalfYearBody')}</Text>,
     },
     {
       id: 'year',
       title: t('catalog.sample.tabYear'),
-      content: <p>{t('catalog.sample.tabYearBody')}</p>,
+      content: <Text>{t('catalog.sample.tabYearBody')}</Text>,
     },
     {
       id: 'patterns',
       title: t('catalog.sample.tabPatterns'),
-      content: <p>{t('catalog.sample.tabPatternsBody')}</p>,
+      content: <Text>{t('catalog.sample.tabPatternsBody')}</Text>,
     },
     {
       id: 'statistics',
       title: t('catalog.sample.tabStatistics'),
-      content: <p>{t('catalog.sample.tabStatisticsBody')}</p>,
+      content: <Text>{t('catalog.sample.tabStatisticsBody')}</Text>,
     },
   ];
 
