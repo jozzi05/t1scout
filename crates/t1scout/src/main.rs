@@ -46,6 +46,8 @@ async fn main() -> ExitCode {
     };
 
     let local_addr = listener.local_addr().unwrap_or(addr);
+    // Install handlers before the listening line so SIGTERM right after startup shuts down gracefully.
+    let shutdown = t1scout::shutdown_signal();
     tracing::info!(
         addr = %local_addr,
         data_dir = %config.data_dir.display(),
@@ -53,12 +55,7 @@ async fn main() -> ExitCode {
         "t1scout server listening"
     );
 
-    let result = t1scout::serve(
-        listener,
-        AppState::new(store.clone()),
-        t1scout::shutdown_signal(),
-    )
-    .await;
+    let result = t1scout::serve(listener, AppState::new(store.clone()), shutdown).await;
 
     store.close().await;
 
