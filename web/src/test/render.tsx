@@ -1,4 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { createMemoryHistory } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { onTestFinished } from 'vitest';
 import { page } from 'vitest/browser';
@@ -6,7 +7,9 @@ import { render } from 'vitest-browser-react';
 
 import type { ApiClient } from '../api/client';
 import { createQueryClient } from '../api/queryClient';
+import { App } from '../App';
 import { AppProviders } from '../app/AppProviders';
+import { createAppRouter, type PageImporters } from '../app/router';
 import { createI18n, syncDocumentLanguage } from '../i18n';
 import { createMockApiClient } from './api';
 
@@ -24,11 +27,12 @@ export interface RenderWithProvidersOptions {
 }
 
 /**
- * Renders `ui` the way the app does: inside `AppProviders` (i18next, React Aria locale, API client
- * and TanStack Query client; router when it arrives), in English, with `<html lang>` following the
- * language. Defaults to `createMockApiClient({})` and `createQueryClient({ retry: false })`.
- * UI tests render in English only except for locale-plumbing tests; the other languages are covered
- * by the checks on the translation files (src/i18n/locales.test.ts).
+ * Renders `ui` inside `AppProviders` (i18next, React Aria locale, API client and TanStack Query
+ * client), in English, with `<html lang>` following the language. Defaults to
+ * `createMockApiClient({})` and `createQueryClient({ retry: false })`.
+ * For router and full-page specs, use `renderApp` instead so components stay decoupled from the
+ * router. UI tests render in English only except for locale-plumbing tests; the other languages
+ * are covered by the checks on the translation files (`src/i18n/locales.test.ts`).
  */
 export async function renderWithProviders(ui: ReactNode, options?: RenderWithProvidersOptions) {
   const i18n = createI18n('en');
@@ -51,6 +55,39 @@ export async function renderWithProviders(ui: ReactNode, options?: RenderWithPro
     i18n,
     apiClient,
     queryClient,
+  };
+}
+
+export interface RenderAppOptions extends RenderWithProvidersOptions {
+  initialPath?: string;
+  pendingMs?: number;
+  importers?: PageImporters;
+  onRenderRetry?: () => void;
+}
+
+/**
+ * Renders the full `App` with an isolated memory-history TanStack Router instance starting at
+ * `initialPath` (default `'/'`), inside `AppProviders`.
+ */
+export async function renderApp(options: RenderAppOptions = {}) {
+  const previousTitle = document.title;
+  onTestFinished(() => {
+    document.title = previousTitle;
+  });
+  const history = createMemoryHistory({
+    initialEntries: [options.initialPath ?? '/'],
+  });
+  const router = createAppRouter({
+    history,
+    ...(options.pendingMs !== undefined && { pendingMs: options.pendingMs }),
+    ...(options.importers !== undefined && { importers: options.importers }),
+    ...(options.onRenderRetry !== undefined && { onRenderRetry: options.onRenderRetry }),
+  });
+  const screen = await renderWithProviders(<App router={router} />, options);
+  return {
+    ...screen,
+    router,
+    history,
   };
 }
 
