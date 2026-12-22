@@ -7,6 +7,7 @@ import {
   Circle,
   CircleAlert,
   Info,
+  Menu,
   OctagonX,
   TriangleAlert,
   X,
@@ -22,6 +23,7 @@ export type IconName =
   | 'circle'
   | 'circle-alert'
   | 'info'
+  | 'menu'
   | 'octagon-x'
   | 'triangle-alert'
   | 'x';
@@ -43,6 +45,7 @@ const icons: Record<IconName, LucideIcon> = {
   circle: Circle,
   'circle-alert': CircleAlert,
   info: Info,
+  menu: Menu,
   'octagon-x': OctagonX,
   'triangle-alert': TriangleAlert,
   x: X,

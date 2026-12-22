@@ -3,6 +3,21 @@
     "name": "t1scout",
     "tagline": "Twoje dane o glukozie, na Twoim własnym serwerze."
   },
+  "appShell": {
+    "skipToContent": "Przejdź do treści głównej",
+    "menu": "Menu",
+    "closeMenu": "Zamknij menu",
+    "navLabel": "Główna",
+    "colorScheme": {
+      "label": "Motyw",
+      "system": "Jak w urządzeniu",
+      "light": "Jasny",
+      "dark": "Ciemny"
+    }
+  },
+  "nav": {
+    "home": "Strona główna"
+  },
   "api": {
     "error": {
       "network": "Nie udało się połączyć z serwerem. Sprawdź połączenie i spróbuj ponownie.",
@@ -80,6 +95,8 @@
     "previewNotFound": "Żaden stan komponentu w katalogu nie pasuje do tego adresu.",
     "backToCatalog": "Wróć do katalogu komponentów",
     "sample": {
+      "navTreatments": "Leczenie",
+      "shellPageBody": "Tu jest treść strony.",
       "save": "Zapisz",
       "delete": "Usuń",
       "close": "Zamknij",

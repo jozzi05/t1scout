@@ -114,6 +114,35 @@ test('the UI is served with the exact Content Security Policy', async () => {
   assert.equal(response.headers.get('content-security-policy'), CSP);
 });
 
+test('the blocking theme script is served as JavaScript', async () => {
+  const response = await fetch(`${baseUrl}/color-scheme.js`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /^(text|application)\/javascript(?:;|$)/i);
+});
+
+test('the saved theme is applied at startup under the release CSP', async () => {
+  const context = await browser.newContext({ colorScheme: 'light' });
+  try {
+    await context.addInitScript(() => {
+      localStorage.setItem('t1scout.colorScheme', 'dark');
+      globalThis.__cspViolations = [];
+      globalThis.addEventListener('securitypolicyviolation', (event) => {
+        globalThis.__cspViolations.push(event.violatedDirective);
+      });
+      // Modules also run before DOMContentLoaded. Only the public script applies the initial scheme.
+      globalThis.addEventListener('DOMContentLoaded', () => {
+        globalThis.__initialScheme = globalThis.document.documentElement.dataset.colorScheme;
+      });
+    });
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/`);
+    assert.equal(await page.evaluate(() => globalThis.__initialScheme), 'dark');
+    assert.deepEqual(await page.evaluate(() => globalThis.__cspViolations), []);
+  } finally {
+    await context.close();
+  }
+});
+
 for (const path of ['/', '/settings/x', '/dev/components']) {
   test(`${path} renders without CSP violations or failed requests`, async () => {
     const page = await browser.newPage();

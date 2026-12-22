@@ -3,6 +3,21 @@
     "name": "t1scout",
     "tagline": "Your glucose data, on your own server."
   },
+  "appShell": {
+    "skipToContent": "Skip to main content",
+    "menu": "Menu",
+    "closeMenu": "Close menu",
+    "navLabel": "Main",
+    "colorScheme": {
+      "label": "Theme",
+      "system": "Same as device",
+      "light": "Light",
+      "dark": "Dark"
+    }
+  },
+  "nav": {
+    "home": "Home"
+  },
   "api": {
     "error": {
       "network": "Could not reach the server. Check your connection and try again.",
@@ -76,6 +91,8 @@
     "previewNotFound": "No catalog component state matches this address.",
     "backToCatalog": "Back to the component catalog",
     "sample": {
+      "navTreatments": "Treatments",
+      "shellPageBody": "Page content goes here.",
       "save": "Save",
       "delete": "Delete",
       "close": "Close",

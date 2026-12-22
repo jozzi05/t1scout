@@ -61,6 +61,10 @@ export class ButtonObject extends ComponentObject {
     await expect.element(this.root).toBeDisabled();
   }
 
+  async expectExpanded(expanded: boolean): Promise<void> {
+    await expect.element(this.root).toHaveAttribute('aria-expanded', String(expanded));
+  }
+
   async expectPending(): Promise<void> {
     const pendingLabel = en('button.pending');
     await expect.element(this.root).toHaveAttribute('aria-disabled', 'true');
