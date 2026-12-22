@@ -135,6 +135,13 @@ dependencies and tests. Check:
    API client through page objects (a simple spec may call `getByTestId` directly; elements found by test id,
    accessibility asserted); screenshots (light/dark, mobile/desktop where relevant) for review;
    end-to-end only for API + UI paths.
+7. **Data graphics:** every chart is `aria-hidden`, backed by a text summary and a data table that agree with the
+   plot (including meter vs sensor values). Marks are told apart by shape and colour, never colour alone, with a
+   minimum drawn size of 10 CSS px and non-scaling strokes of at least 1.5 px (WCAG 1.4.11). Size and position
+   come from SVG geometry attributes, never CSS sizes on nested `<svg>` elements. Non-glucose markers
+   (treatments) sit outside the glucose scale. When point spacing is smaller than the mark size, use a line or
+   thinned marks. Under `forced-colors: active`, every hidden legend or key graphic maps to system colours (colour
+   set on an HTML wrapper or via an explicit rule; an `<svg>` with its own colour class is not forced).
 
 ## Code review (before merge)
 
@@ -150,6 +157,19 @@ mise run test:ui:embedded  # runs `mise run build` first, then the CSP smoke tes
 Then check every point above in the code and look at the screenshots. They are a review aid and are attached to
 failed CI runs; CI does not compare them (pixel comparison is flaky). Clipped or overflowing text is a finding; for
 layouts with long labels, check the Polish text by hand (it is often longer).
+
+For data graphics, also check:
+- Plot, text summary and data table agree, including meter vs sensor values, and the chart itself is `aria-hidden`.
+- Marks differ by shape as well as colour, are at least 10 CSS px, and use non-scaling strokes of at least 1.5 px
+  (WCAG 1.4.11).
+- Geometry comes from SVG attributes, not CSS sizes on nested `<svg>`, and non-glucose markers (treatments) stay
+  outside the glucose scale.
+- Dense series switch to a line or thinned marks when point spacing is smaller than the mark size.
+- Open plot screenshots at 100 % zoom. Under `forced-colors: active` with a light colour scheme (emulation with a
+  dark scheme does not force colours), every hidden legend or key graphic maps to system colours (colour on an HTML
+  wrapper or an explicit rule; an `<svg>` with its own colour class is not forced). The PR body states the
+  forced-colours check.
+
 Also: strict TypeScript (no `any`, unexplained `!` or `@ts-ignore`); minimal
 effects with correct dependencies; stable keys; subscriptions and timers cleaned up; lazy loading where the bundle
 grows; lockfile changes match `package.json`; each new dependency justified with its size and maintenance status and at
@@ -164,6 +184,8 @@ Component specs render the component directly, one test per catalog state, with 
 `if`/`switch`/ternary branching (except inside JSX attributes/spreads), no branching on state ids, no loops
 inside tests, and no loops generating tests (`test.each` only with an inline literal table). Test-only controls
 use catalog `Button`, never raw `<button>`. Lint enforces these rules under `src/components/**/*.test.tsx`.
+`test.skipIf` / `test.runIf` only gate on an environment capability, with a one-line comment giving the reason;
+never on state, data or locale.
 
 Production CSS contains no arbitrary-value, arbitrary-property, variable-shorthand or bracket-variant utilities;
 `web/e2e/dist-css-theme-only.test.js` (run by `mise run test:ui:embedded`) enforces it.
