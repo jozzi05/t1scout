@@ -75,8 +75,8 @@ run = [
 ]
 
 [tasks."dev:server"]
-description = "Run the Rust server locally"
-run = "cargo run --locked -p t1scout"
+description = "Run the Rust server locally; loads the keys from the gitignored .env (only this task does)"
+run = "if [ -f .env ]; then set -a; . ./.env; set +a; fi; exec cargo run --locked -p t1scout"
 
 [tasks."test:server"]
 description = "Run Rust unit and integration tests"

@@ -35,6 +35,16 @@ impl Drop for ServerGuard {
     }
 }
 
+/// Three valid, distinct test keys; they replace any key variables inherited from the developer's shell.
+fn test_keys() -> [(&'static str, String); 3] {
+    let key = |fill: u8| format!("{fill:02x}").repeat(32);
+    [
+        ("T1SCOUT_PEPPER", key(0x11)),
+        ("T1SCOUT_ENCRYPTION_KEY", key(0x22)),
+        ("T1SCOUT_JWT_KEY", key(0x33)),
+    ]
+}
+
 fn spawn_server(configure: impl FnOnce(&mut Command, &TempDir)) -> ServerGuard {
     let data_dir = TempDir::new().expect("temp dir should be created");
     let mut command = Command::new(env!("CARGO_BIN_EXE_t1scout"));
@@ -43,6 +53,7 @@ fn spawn_server(configure: impl FnOnce(&mut Command, &TempDir)) -> ServerGuard {
         .env("T1SCOUT_BIND_ADDRESS", "127.0.0.1")
         .env("T1SCOUT_DATA_DIR", data_dir.path())
         .env_remove("T1SCOUT_DATABASE_PATH")
+        .envs(test_keys())
         .env("NO_COLOR", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -188,12 +199,31 @@ fn help_lists_all_env_vars() {
         "T1SCOUT_PORT",
         "T1SCOUT_DATA_DIR",
         "T1SCOUT_DATABASE_PATH",
+        "T1SCOUT_PEPPER",
+        "T1SCOUT_ENCRYPTION_KEY",
+        "T1SCOUT_JWT_KEY",
     ] {
         let expected = format!("[env: {var}");
         assert!(
             stdout.contains(&expected),
             "stdout should contain {expected:?}:\n{stdout}"
         );
+    }
+}
+
+#[test]
+fn help_does_not_show_key_values() {
+    let mut server = spawn_server(|command, _| {
+        command.arg("--help").stderr(Stdio::piped());
+    });
+    let (status, stdout, stderr) = wait_for_exit(&mut server.child);
+
+    assert!(status.success(), "expected --help to exit 0, got {status}");
+    let output = format!("{stdout}{stderr}");
+    for (var, value) in test_keys() {
+        assert!(output.contains(var), "help should list {var}");
+        assert!(!output.contains(&value), "help shows the value of {var}");
+        assert!(!output.contains(&value[..8]), "help shows part of {var}");
     }
 }
 

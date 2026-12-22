@@ -1,12 +1,12 @@
 use std::process::ExitCode;
 
-use clap::Parser;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 
 use t1scout::AppState;
 use t1scout::config::Config;
+use t1scout::keys::{KeySources, Keys};
 use t1scout::store::Store;
 
 // Keep the ADR 0006 §1 layering until the binary uses both libraries directly.
@@ -17,7 +17,7 @@ use t1scout_nightscout as _;
 async fn main() -> ExitCode {
     init_tracing();
 
-    let config = Config::try_parse().unwrap_or_else(|err| err.exit());
+    let mut config = Config::load().unwrap_or_else(|err| err.exit());
 
     if let Err(err) = t1scout::ui::check_embedded() {
         let detail = report(&err);
@@ -25,6 +25,23 @@ async fn main() -> ExitCode {
         eprintln!("cannot serve the web UI: {detail}");
         return ExitCode::FAILURE;
     }
+
+    // Before the database: credential work needs the keys, and a bad key must not leave a half-started server.
+    // Moved out of `config`, so the decoded keys and the process environment are the only plaintext copies.
+    let key_sources = KeySources {
+        pepper: config.pepper.take(),
+        encryption: config.encryption_key.take(),
+        jwt: config.jwt_key.take(),
+    };
+    let keys = match Keys::load(key_sources) {
+        Ok(keys) => keys,
+        Err(err) => {
+            let detail = report(&err);
+            tracing::error!(error = %detail, "invalid key settings");
+            eprintln!("invalid key settings: {detail}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     let database_path = config.database_path();
     let store = match Store::open(&database_path).await {
@@ -62,6 +79,8 @@ async fn main() -> ExitCode {
     let result = t1scout::serve(listener, AppState::new(store.clone()), shutdown).await;
 
     store.close().await;
+    // Held for the server's lifetime; the first consumer (#142) moves it into `AppState`.
+    drop(keys);
 
     if let Err(err) = result {
         tracing::error!(error = %err, "server exited with error");

@@ -1,4 +1,5 @@
 pub mod config;
+pub mod keys;
 pub mod openapi;
 pub mod store;
 pub mod ui;

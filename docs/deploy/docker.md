@@ -5,11 +5,34 @@ t1scout ships as a single static binary with the web UI embedded, packaged in a 
 
 ## Quick start with Docker Compose
 
+t1scout needs three keys (see [Keys](#keys)). Create them once in a `.env` file next to `compose.yaml`
+(gitignored; Compose reads it automatically). The snippet prints nothing, creates the file readable by you
+only, adds only the keys that are missing (so re-running it never replaces a key), and stops if `openssl`
+fails instead of writing an empty key:
+
+```sh
+(
+  umask 077
+  for var in T1SCOUT_PEPPER T1SCOUT_ENCRYPTION_KEY T1SCOUT_JWT_KEY; do
+    grep -q "^$var=." .env 2>/dev/null && continue
+    key=$(openssl rand -hex 32) || exit 1
+    printf '%s=%s\n' "$var" "$key" >> .env
+  done
+  chmod 600 .env
+)
+```
+
+A re-run also repairs a key line left empty (the later line wins). Back up `.env` separately from the
+database (see [Keys](#keys)).
+
 Build and start t1scout locally:
 
 ```bash
 docker compose up -d --build
 ```
+
+Without the keys, `docker compose` stops with `generate with openssl rand -hex 32` and names the missing
+variable.
 
 Verify the container is running and serving the health endpoint:
 
@@ -36,11 +59,13 @@ Build the image:
 docker build -t t1scout:local .
 ```
 
-Run it with the same hardening as `compose.yaml`:
+Run it with the same hardening as `compose.yaml`, taking the keys from the `.env` file created in the
+[quick start](#quick-start-with-docker-compose):
 
 ```bash
 docker run -d \
   --name t1scout \
+  --env-file .env \
   --read-only \
   --tmpfs /tmp:size=64m,mode=1777,noexec,nosuid \
   --cap-drop ALL \
@@ -54,7 +79,8 @@ docker run -d \
 ## Data volume and backups
 
 All persistent state lives under `/data` (`T1SCOUT_DATA_DIR`): the SQLite database (`t1scout.sqlite`)
-along with its WAL sidecar files (`t1scout.sqlite-wal`, `t1scout.sqlite-shm`) and, later, keys.
+along with its WAL sidecar files (`t1scout.sqlite-wal`, `t1scout.sqlite-shm`). The keys are not stored
+there (see [Keys](#keys)).
 
 - **Named volume (recommended):** `compose.yaml` defines `t1scout-data:/data`. Docker initialises
   its ownership from the `/data` directory in the image (`65532:65532`).
@@ -76,7 +102,33 @@ along with its WAL sidecar files (`t1scout.sqlite-wal`, `t1scout.sqlite-shm`) an
   database.
 - **Backups:** the distroless image has no `sqlite3` binary. Stop the container cleanly
   (`docker compose down` or `docker stop`, which checkpoints the WAL into `t1scout.sqlite`), then
-  copy the volume.
+  copy the volume. Back up `.env` **separately**, to a different place than the database backups
+  (see [Keys](#keys)).
+
+## Keys
+
+t1scout needs three independent 32-byte keys, kept outside the database so that a copy of the database
+alone never exposes or authenticates credentials. They are read from environment variables only (a key
+given as a command-line flag is refused, because command lines are visible to other processes); t1scout
+never generates or stores them. Each value must be exactly 64 hex characters (`openssl rand -hex 32`);
+an empty value counts as missing, and the three keys must all be different. If a key is missing or
+invalid, t1scout names the variable (never the value) and exits before opening the database.
+
+| Variable | Used for | Effect of changing it |
+|---|---|---|
+| `T1SCOUT_PEPPER` | Keyed hashes (HMAC-SHA256) of the stored API secret and of every token. | The stored API-secret hash and every token hash stop matching: every uploader and follower app fails until the secret is reset on the host (`t1scout admin reset-secret`) and new tokens are issued to each device. Rotate it in a maintenance window. |
+| `T1SCOUT_ENCRYPTION_KEY` | Encrypted copies of tokens that clients read back (`GET /api/v2/authorization/subjects`). | Those copies can't be decrypted any more; the affected tokens must be issued again. |
+| `T1SCOUT_JWT_KEY` | Signing the JWTs t1scout issues. | Issued JWTs stop verifying; clients exchange their token for a new JWT and people sign in again. |
+
+- **One at a time:** each key can be changed on its own; the others keep working. To change one, replace
+  its line in `.env` with a new `openssl rand -hex 32` value and recreate the container
+  (`docker compose up -d`).
+- **Losing `.env` is the same as changing all three keys at once.** Back it up separately from the
+  database: keeping keys and database backups apart means a stolen database backup cannot be used to
+  authenticate.
+- **Exposure:** environment values are visible to root and to the container user on the host (for
+  example through `docker inspect` and `/proc/<pid>/environ`). Keep `.env` at mode `0600` and the
+  Docker socket restricted. t1scout never logs the keys.
 
 ## Environment variables
 
@@ -86,9 +138,12 @@ along with its WAL sidecar files (`t1scout.sqlite-wal`, `t1scout.sqlite-shm`) an
 | `T1SCOUT_PORT` | `1337` | TCP port the server listens on. |
 | `T1SCOUT_DATA_DIR` | `/data` | Directory for persistent data. |
 | `T1SCOUT_DATABASE_PATH` | `$T1SCOUT_DATA_DIR/t1scout.sqlite` | Override for the SQLite database file path. |
+| `T1SCOUT_PEPPER` | none, required | Pepper: 64 hex characters. See [Keys](#keys). |
+| `T1SCOUT_ENCRYPTION_KEY` | none, required | Encryption key: 64 hex characters. See [Keys](#keys). |
+| `T1SCOUT_JWT_KEY` | none, required | JWT signing key: 64 hex characters. See [Keys](#keys). |
 | `RUST_LOG` | `info` | `tracing_subscriber` filter (e.g. `info`, `t1scout=debug`). |
 
-Run `t1scout --help` (in a container: `docker run --rm <image> --help`, the binary is the entrypoint) to list every setting with its environment variable name and corresponding CLI flag. Precedence is CLI flag > environment variable > default.
+Run `t1scout --help` (in a container: `docker run --rm <image> --help`, the binary is the entrypoint) to list every setting with its environment variable name and corresponding CLI flag. Precedence is CLI flag > environment variable > default, except for the three keys, which are read from the environment only (a key given on the command line is refused).
 
 ## Security and read-only root filesystem
 
@@ -101,7 +156,8 @@ Run `t1scout --help` (in a container: `docker run --rm <image> --help`, the bina
 - **Health checks:** the image has no `HEALTHCHECK` (distroless has no shell or `curl`). Let the
   orchestrator probe `GET /healthz` instead (e.g. a Kubernetes HTTP probe or your reverse proxy).
 - **Checks:** `mise run lint:docker` lints the `Dockerfile` with hadolint; `mise run test:docker` builds the
-  image, starts `compose.yaml` and checks `/healthz`, the UI, the hardening and the image size.
+  image, checks that `compose.yaml` refuses to start without the keys, starts it with throwaway keys and checks
+  `/healthz`, the UI, that no key appears in the logs, the hardening and the image size.
 
 ## Multi-architecture builds
 

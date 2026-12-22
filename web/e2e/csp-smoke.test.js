@@ -4,6 +4,7 @@
 // Runs with `node --test 'e2e/*.test.js'` via `mise run test:ui:embedded`; not part of `mise run test:web`.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -75,6 +76,10 @@ before(async () => {
       T1SCOUT_BIND_ADDRESS: HOST,
       T1SCOUT_PORT: String(port),
       T1SCOUT_DATA_DIR: dataDir,
+      // Throwaway keys for this run only.
+      T1SCOUT_PEPPER: randomBytes(32).toString('hex'),
+      T1SCOUT_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
+      T1SCOUT_JWT_KEY: randomBytes(32).toString('hex'),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

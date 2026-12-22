@@ -66,11 +66,13 @@ Clippy's `-D warnings` does not cover them.
 - Start-up errors print the full `source()` chain.
 - Typed errors with `thiserror`. A wrapped parse error is a field named `reason`, shown in the message and not
   exposed as `source()`, so error-chain reporters don't print it twice.
-- CLI and environment variable parsing uses `clap`'s error, not a hand-written enum.
+- CLI and environment variable parsing uses `clap`'s error, not a hand-written enum; secret settings are the
+  exception (next bullets).
 - Error formats match what Nightscout clients expect (`docs/api/`). No swallowed `Result`s.
 - Messages may include the offending value only for non-secret settings; secrets are never echoed.
-- `clap` prints invalid values in parse errors and `hide_env_values` only affects help, so secret settings are
-  parsed as plain strings, wrapped in `secrecy`, and validated after parsing with an error that never echoes the
+- `clap` prints invalid values in parse errors and `hide_env_values` only affects help, so secret settings use an
+  infallible value parser into a `secrecy` type (or a plain `String` wrapped right after parsing), are refused on
+  the command line, and are validated after parsing by a module error that names the variable only, never the
   value.
 
 **Async**

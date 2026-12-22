@@ -33,6 +33,11 @@ Requests authenticate with it as `api-secret: <sha1>` unless a case sets `"auth"
 
 SQLite for the t1scout container lives on tmpfs and is discarded with the stack.
 
+`docker.sh` generates the three t1scout keys (`T1SCOUT_PEPPER`, `T1SCOUT_ENCRYPTION_KEY`, `T1SCOUT_JWT_KEY`)
+from `/dev/urandom` per run and passes them through `${VAR:?}` in `compose.yaml`; nothing is committed, and
+running `docker compose -f compat/compose.yaml` directly needs them set. `check` fails if any of them appears in
+`compose logs t1scout`.
+
 ## Case format
 
 One JSON file per case under `cases/<api>/<resource>/`, named after its `id`.
