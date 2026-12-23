@@ -46,6 +46,9 @@ The plan names the modules, types, data flow, new crates and tests. Check:
      never from what a library happens to do.
    - A value whose meaning depends on a mutable setting (e.g. a glucose value without `units`) is pinned when it is
      written, never resolved when it is read.
+   - For a collection Nightscout stores without a schema, each typed column names the client, compat dataset row or
+     spec case that reads, writes or filters it; everything else goes to `extra`, and the type rejection is a listed
+     known difference.
 3. **Dependencies:** each new crate justified, maintained, at its **latest stable version** (an older one only with a
    written reason next to it), licence allowed by `deny.toml`, minimal features
    (`default-features = false` where sensible).

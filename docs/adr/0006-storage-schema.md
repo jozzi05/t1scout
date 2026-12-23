@@ -106,7 +106,7 @@ Native column names, no Nightscout spelling. The key columns this ADR fixes; the
 | `devicestatus` (#128) | `recorded_at` (`created_at`), `device`; one optional child row each for `uploader`, `pump`, `loop`, `openaps`, present exactly when the object was | `recorded_at` |
 | `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `valid_from`; `recorded_at` |
 | `food` (#130) | `name`, `category`, `subcategory`, `portion`, `unit`, `carbs`, `fat`, `protein`, `energy`, `gi`, `hidden`, `hide_after_use`, `position`, `created_at` | `created_at` |
-| `activity` (#132) | `occurred_at`, … | `occurred_at` |
+| `activity` (#132) | `occurred_at` (`created_at`), `kind` (`type`, free text, ≤ 1 024), `bpm`, `steps`, `accuracy`, `heartrate` (all REAL), `author` (`enteredBy`, ≤ 1 024). POST-equivalent replace by core id (Nightscout `replaceOne` by `_id`). Default v1 read is expected to return `isValid: false` (Nightscout `list` does not hide them; unverified, no recorded case); core search supports `Live` and `All`. `deleted_at` stores `isValid: false`; no activity `soft_delete`. v1 `DELETE` (hard) is core delete-by-filter owned by #134. Index `(occurred_at, id)` arrives with the first activity query. | PK autoindex until the first activity query |
 | `app_settings` (#131) | `app_key`; the app-defined content lives in the Nightscout row's `extra` (settings are app-owned and unsanitised, v3-common-013; only `modified_at` is a date, v3-history-022) | `app_key` |
 
 Every child row that stands for an array element has a `position`; child rows reference their parent with
@@ -279,7 +279,7 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 |---|---|---|
 | Request body | 16 MiB after decompression (Nightscout, also after decompression: 50 MB entries/treatments, 1 MB elsewhere, v1-query-100) | Juggluco's 5 000 entries ≈ 1.7 MB; over the limit gets the API's body-limit answer |
 | JSON values per request body | 1 048 576 (objects, arrays and scalars at any depth), counted while parsing | bounds the parsed body's memory (≈ 250 MiB worst case) before the per-document caps; a full 16 MiB body of entries is ≈ 800 000 values |
-| Documents per write array | 10 000 for entries, treatments, devicestatus and food with v1-query-101's body; profile bounded by the body only | as Nightscout for entries, devicestatus and food; t1scout also caps treatments (KD-29); Juggluco sends up to 5 000 and retries forever on non-200 |
+| Documents per write array | 10 000 for entries, treatments, activity, devicestatus and food with v1-query-101's body (`Too many activity records` for activity); profile bounded by the body only | as Nightscout for entries, activity, devicestatus and food; t1scout also caps treatments (KD-29); Juggluco sends up to 5 000 and retries forever on non-200 |
 | `extra` per level | 128 KiB serialised; 256 keys per object, at any depth | bounded unknown data |
 | `extra` per document | 512 KiB (all levels together) | |
 | `extra` for `settings` | 1 MiB per document and per level; 4 096 keys per object | app settings (AAPS `aaps`, `aaps-state`) live almost entirely in `extra`; the client survey records no sizes, so #131 checks these caps against real AAPS documents |
@@ -396,6 +396,9 @@ touches.
 - **KD-29** a v1 treatments write of more than 10 000 documents answers 400 `Too many treatments` (v1-query-101
   shape). Nightscout has no such cap. A document with `preBolus` and carbs becomes two core rows, so the core
   write cap is 20 000 rows.
+- **KD-70** activity fields kept as typed columns reject values Nightscout would store (wrong type, `"n/a"` on
+  `bpm`, unparsable `created_at`). API answers 400; import skips and reports the document (mig-doc-010). Nightscout
+  stores activity without a schema.
 
 ## Alternatives considered
 
