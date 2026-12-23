@@ -185,7 +185,23 @@ values of props, and template literals in attributes (`` aria-label={`Close`} ``
   runs the same image locally, so screenshots look the same everywhere. `web/playwright-image.test.js` keeps
   the two image references and the package version in step.
 
+### Installable app (PWA)
+
+Added 2026-12-23 (#224). A local Vite plugin (`web/pwa/plugin.ts`) emits the web app manifest at build time,
+and the icons are generated from SVG sources and committed (details in `docs/process/ui.md`). There's no PWA
+dependency.
+
+The Content Security Policy now names `worker-src 'self'` and `manifest-src 'self'`. This changes nothing in
+effect: both would otherwise fall back to `script-src` and `default-src`, which are `'self'`. Spelled out, they keep
+service workers and the manifest same-origin even if `script-src` or `default-src` change later. Never add
+`blob:` or `data:` to `worker-src`. The policy literal lives in `crates/t1scout/src/ui.rs` and is mirrored, in the
+same directive order, in `crates/t1scout/tests/ui.rs` and `web/e2e/csp-smoke.test.js`.
+
 ## Alternatives considered
+
+- **`vite-plugin-pwa` / Workbox for the manifest and service worker:** the usual choice, but Workbox brings
+  ~100+ transitive packages, its Vite 8 support is unverified, and we'd use none of its caching strategies.
+  Rejected for a small local plugin and a hand-written worker.
 
 - **Biome instead of ESLint + Prettier:** one fast tool, but no type-aware rules comparable to
   `strictTypeChecked` and no equivalent of the i18next literal-string rule. Rejected: the lint rules are the point.

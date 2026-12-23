@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Placeholder artwork. {{primary}} and {{on-primary}} are replaced with the light theme's token values by pwa/icons.js. -->
+  <rect width="512" height="512" rx="112" fill="{{primary}}"/>
+  <path d="M104 336 L200 232 L280 296 L408 160" fill="none" stroke="{{on-primary}}" stroke-width="44" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

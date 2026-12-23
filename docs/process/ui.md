@@ -77,6 +77,26 @@ them, not `/apiary`) to `mise run dev:server`. Vitest never gets this proxy: spe
   its UI in headless Chromium and fails on any violation, uncaught error, failed request or same-origin
   response with status 400 or above.
 
+### Installable app (PWA)
+
+- **Manifest:** the local Vite plugin `web/pwa/plugin.ts` runs in production builds only. It emits
+  `dist/manifest.webmanifest` and adds the manifest, icon and `theme-color` tags to `index.html`. The dev
+  server, Vitest and the catalog don't change. The manifest has no `description` or `lang`, because a static file
+  can't follow the user's language. Its colours are the light `--color-surface`, converted from the theme by
+  `web/pwa/oklch.js`, and a node test keeps them equal.
+- **`theme-color` follows the system colour scheme** (`prefers-color-scheme`), not the in-app light/dark
+  override: the tags are static and nothing rewrites them at runtime.
+- **Icons:** `web/pwa/icon.svg` (any) and `web/pwa/icon-maskable.svg` (full bleed, glyph inside the central 80 %)
+  are placeholder artwork. Their `{{primary}}`/`{{on-primary}}` placeholders become the light token values.
+  `mise run icons:web` renders them with Playwright's Chromium into `web/public/icons/` and records an input hash
+  in `web/pwa/icons.inputs.sha256`. Commit the PNGs. Builds and Docker need no browser. If the sources or those
+  tokens change without regenerating the icons, `mise run test:web` fails with "icons are stale".
+- **Root only.** The manifest's `id`, `start_url` and `scope` are `/`. Hosting under a subpath is not supported.
+- **Installing needs a secure context** (HTTPS, or `localhost`). A plain-HTTP LAN address still serves the UI,
+  but browsers won't offer to install it. There's no workaround by design.
+- **Checked in CI:** `web/e2e/pwa.test.js` (`mise run test:ui:embedded`) asks Chromium for installability
+  errors on the release build and expects none.
+
 ## Testing
 
 - **Component tests:** Vitest browser mode, one spec per component, with one test per catalog state rendering

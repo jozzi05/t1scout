@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Placeholder artwork, full bleed; the glyph stays inside the central 80 % safe zone (radius 204.8). {{primary}} and {{on-primary}} are replaced with the light theme's token values by pwa/icons.js. -->
+  <rect width="512" height="512" fill="{{primary}}"/>
+  <path d="M144 312 L216 236 L276 284 L368 188" fill="none" stroke="{{on-primary}}" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
