@@ -129,8 +129,10 @@ tables. Each holds what only Nightscout needs:
   `syncIdentifier`, `NSCLIENT_ID`), pump ids, `profilePlugin`, `isAnnouncement`, the treatment `date`, the entry
   `dateString` instant and `sysTime`, the entry `type` as sent whenever one was sent (the dedup key, also for
   `sgv`/`mbg`/`cal`; the core `kind` is derived from it by one function), top-level `uploaderBattery`, and every
-  deduplication key (v1-entries-052, v1-treatments-027, v3-doc-004). Each lookup has an `EXPLAIN QUERY PLAN` test.
-  Plus `subject`, `modifiedBy`, `app` and the read-only flags.
+  deduplication key (v1-entries-052, v1-treatments-027, v3-doc-004). Dedup keys made of core fields are looked up
+  through the core service. Treatment `ns_treatments.client_ids_numeric` records which of the four client ids were
+  stored as JSON numbers (import); a set bit with a NULL id column is rejected by CHECK. Each lookup has an
+  `EXPLAIN QUERY PLAN` test. Plus `subject`, `modifiedBy`, `app` and the read-only flags.
 - **Companion rows at every modelled level.** Each modelled object level that can carry unknown keys (a profile
   store, a schedule item, each devicestatus subtree) has an optional companion `ns_*` row with its own `extra`.
   Unmodelled subtrees go into the nearest modelled level's `extra` (e.g. `openaps.suggested`).
@@ -380,7 +382,7 @@ touches.
 - **KD-18** v1 entries dedup compares `sysTime` as an instant, not as text (differs only for imported documents with
   another spelling). Of several stored entries with one key, the oldest (smallest core id) is updated and answered;
   Nightscout updates the first in natural order but may answer the `_id` of the last one `find` returns.
-- **KD-19** `isValid: true` is not kept as a field (validity is `deleted_at`). A `$set` merge whose resulting `extra`
+- **KD-19** `isValid: true` is not kept as a field (validity is `deleted_at`; this also applies to treatments). A `$set` merge whose resulting `extra`
   exceeds a §7 cap answers 400 (Nightscout has no cap). `date: null` or no `date` on a merge keeps `measured_at`.
 - **KD-20** a v1 array entry without `date` takes `measured_at` from `dateString`, and reads output it as `date`
   (Nightscout stores no `date`; the POST answer is the posted document in both). With neither, 400 naming `date`
@@ -392,10 +394,23 @@ touches.
   `type` or `sysTime`, and a stored row re-keyed that way no longer matches its old key. The key lookup returns only
   the oldest stored row per key (KD-18), so when that row was re-keyed earlier in the request, a later document with
   the old key inserts even if a newer stored row still has that key (Nightscout would update the newer row).
-- **KD-25..KD-28, KD-30, KD-31 reserved for #127.**
+- **KD-25** `UUID_HANDLING` is always on (Nightscout's default). t1scout has no switch. Any non-empty string `_id`
+  that is not 24 hex characters becomes `identifier`, rule 1 also matches a string `_id` equal to the identifier,
+  and `find[_id]=<UUID>` matches `identifier`.
+- **KD-26** Of several stored treatments that match one upsert key, the oldest (smallest core id) is replaced;
+  Nightscout replaces the first in natural order.
+- **KD-27** A v1 treatments write is all or nothing. Upstream's ordered `bulkWrite` keeps the documents before a
+  failing one. The preBolus path also keeps the documents before the failing one and never writes those after it;
+  the failing document's main row may stay when only its companion failed.
+- **KD-28** An ObjectId `_id` (rule 2) replaces a stored string-form `_id` of any hex case in place, keeping the
+  row's identity, and stores the id as ObjectId. Upstream inserts a new ObjectId document and deletes only the
+  lowercase and the as-sent spellings of the string form.
 - **KD-29** a v1 treatments write of more than 10 000 documents answers 400 `Too many treatments` (v1-query-101
   shape). Nightscout has no such cap. A document with `preBolus` and carbs becomes two core rows, so the core
   write cap is 20 000 rows.
+- **KD-30** In-request carry: t1scout carries `srvCreated` and `identifier` from the planned state of a row written
+  earlier in the same request. Upstream carries from the pre-request stored state.
+- **KD-31 reserved for #127.**
 
 ## Alternatives considered
 

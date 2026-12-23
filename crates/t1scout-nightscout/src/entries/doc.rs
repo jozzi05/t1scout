@@ -4,20 +4,14 @@ use bson::oid::ObjectId;
 use t1scout_core::entries::{Change, Entry};
 use t1scout_core::id::CoreId;
 use t1scout_core::number::FiniteF64;
-use t1scout_core::text::{BoundedText, TextTooLong};
+use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 
 use crate::pipeline::extra::Extra;
 
-/// A field as the client sent it: needed for `$set` (v1-entries-052, a `null` clears) and for echoing the posted
-/// document (v1-entries-055).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Sent<T> {
-    #[default]
-    Absent,
-    Null,
-    Value(T),
-}
+#[cfg(test)]
+pub(crate) use crate::doc::NsIdError;
+pub(crate) use crate::doc::{NsId, Sent};
 
 impl<T: Clone> Sent<T> {
     /// Folds this field into a `$set`: `Absent` keeps what `into` holds, `Null` sets NULL, a value sets it.
@@ -28,59 +22,6 @@ impl<T: Clone> Sent<T> {
             Self::Value(v) => *into = Change::Set(Some(v.clone())),
         }
     }
-
-    pub(crate) fn value(&self) -> Option<&T> {
-        match self {
-            Self::Value(v) => Some(v),
-            Self::Absent | Self::Null => None,
-        }
-    }
-}
-
-/// A Nightscout `_id` as stored: an ObjectId as lowercase hex (`id_kind` 0), anything else as sent (`id_kind` 1).
-/// The Rust side of `ns_entries`' `ns_id` and `id_kind` CHECKs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NsId {
-    text: String,
-    object_id: bool,
-}
-
-impl NsId {
-    pub(crate) fn object(id: ObjectId) -> Self {
-        Self {
-            text: id.to_hex(),
-            object_id: true,
-        }
-    }
-
-    /// A string `_id` (v3, imports): non-empty and at most 1 024 characters. A leading NUL is fine: the CHECK is
-    /// `ns_id <> ''`, not `length(ns_id) >= 1` (SQLite's `length()` stops at a NUL).
-    pub(crate) fn text(text: String) -> Result<Self, NsIdError> {
-        if text.is_empty() {
-            return Err(NsIdError::Empty);
-        }
-        let text = BoundedText::<1024>::new(text).map_err(NsIdError::TooLong)?;
-        Ok(Self {
-            text: text.as_str().to_owned(),
-            object_id: false,
-        })
-    }
-
-    pub(crate) fn as_str(&self) -> &str {
-        &self.text
-    }
-
-    pub(crate) fn id_kind(&self) -> i64 {
-        if self.object_id { 0 } else { 1 }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum NsIdError {
-    #[error("an _id must not be empty")]
-    Empty,
-    #[error(transparent)]
-    TooLong(TextTooLong),
 }
 
 /// One v1 entry after write-pipeline steps 1-7 (built by the v1 body conversion; by tests until then), with the
