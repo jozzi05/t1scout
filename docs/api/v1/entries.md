@@ -88,9 +88,9 @@ Fields written by the server on POST (`server/entries:117-163`). Everything else
 |---|---|---|
 | v1-entries-050 | Body: one object or an array (≤ 10 000). Shape errors → 400 per [v1-query-101](query.md#write-payloads). | `api/entries:282-290` |
 | v1-entries-051 | A **single object without a `date` key** is accepted and silently not stored: `200 []`. Arrays are stored regardless. | `api/entries:294-299` |
-| v1-entries-052 | Dedup key: `sysTime` + `type`, used when both are truthy (a non-empty `type`). An entry with the same instant and type **updates** the stored one with `$set` (fields not sent are kept, an explicit `null` clears); it keeps the stored `_id` (a sent `_id` is ignored). Entries without `type` (missing, `null` or `""`) are always inserted. The upserts apply in request order (`bulkWrite`, `ordered: true`): a later entry of the batch with the same key updates the entry an earlier one wrote; on an error the entries before the failing one stay stored. | `server/entries:132-163,198-199,301-319` |
+| v1-entries-052 | Dedup key: `sysTime` + `type`, used when both are truthy (a non-empty `type`). An entry with the same instant and type **updates** the stored one with `$set` (fields not sent are kept, an explicit `null` clears); it keeps the stored `_id` (a sent `_id` is ignored). Otherwise the upsert is on `_id`: an untyped entry (no `type`, `null` or `""`) whose `_id` is stored updates that entry with `$set`, whatever its type, keeping its `_id`; an untyped entry without `_id`, or with a new one, is inserted. A typed entry whose key doesn't match but whose `_id` is stored fails (duplicate `_id`) → 500. The upserts apply in request order (`bulkWrite`, `ordered: true`): a later entry of the batch with the same key (or, untyped, the same `_id`) updates the entry an earlier one wrote; on an error the entries before the failing one stay stored. | `server/entries:132-163,198-199,301-319` |
 | v1-entries-053 | Re-posting an entry that was soft-deleted (`isValid:false`) restores it (`$unset isValid`) unless `isValid` is sent. | `server/entries:150-155` |
-| v1-entries-054 | `_id`: 24-hex → stored as ObjectId (only on insert). Non-hex string (e.g. UUID) → dropped, copied to `identifier` when `UUID_HANDLING` is on and `identifier` is empty. `null`, `""`, numbers, other objects → dropped. Extended JSON `{"$oid": "<hex>"}` → that ObjectId. | `server/entries:330-346`, `lib/server/object-id-forms.js:57-69` |
+| v1-entries-054 | `_id`: 24-hex → stored as ObjectId on insert; for an untyped entry the `_id` also selects the entry to update (052). Non-hex string (e.g. UUID) → dropped, copied to `identifier` when `UUID_HANDLING` is on and `identifier` is empty. `null`, `""`, numbers, other objects → dropped. Extended JSON `{"$oid": "<hex>"}` → that ObjectId. | `server/entries:330-346`, `lib/server/object-id-forms.js:57-69` |
 | v1-entries-055 | Response: **200**, JSON array of the documents as stored, in request order, each with `_id` (the stored record's id when deduplicated), `sysTime`, `utcOffset`, normalised `dateString`, `srvModified`, and `srvCreated` for inserts. Always JSON, regardless of `Accept`. | `server/entries:194-233`, `api/entries:262-271` |
 | v1-entries-056 | A non-string `type` → **500** `Mongo Error`. Database errors → 500 `Mongo Error`. | `server/entries:105-114`, `api/entries:264-267` |
 | v1-entries-057 | Strings are HTML-sanitised before storage ([v1-query-102](query.md#write-payloads)). | `server/entries:104` |
@@ -108,7 +108,12 @@ t1scout notes on POST (ADR 0006 §8):
   keeps the stored `date`.
 - **KD-20** an array entry without `date` takes its `date` from `dateString`; Nightscout stores none. With neither →
   400 naming `date` (Nightscout stores `sysTime` = now).
-- `type: ""` is untyped for dedup (always inserted) but stored as sent: kind `other`, text `""`.
+- **KD-21** an ObjectId `_id` matches a stored 24-hex string `_id` in any case (one id, ADR 0006 §2): an untyped entry
+  updates it, and a typed entry with a new key answers 500 (duplicate `_id`); Nightscout inserts a second document in
+  both cases. Within one request, entries this request already wrote or updated win key matches over stored ones after
+  an `_id` update changed their `type` or `sysTime`; a stored entry whose key such an update changed no longer matches
+  its old key, so a later entry with that key is inserted even when another, newer stored entry has it.
+- `type: ""` is untyped for dedup (always inserted, or updated by `_id`) but stored as sent: kind `other`, text `""`.
 
 ## DELETE
 

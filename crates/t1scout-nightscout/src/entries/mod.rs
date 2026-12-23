@@ -1,10 +1,11 @@
 //! Nightscout entries store (#126): v1 writes with Nightscout's dedup (v1-entries-052…055) and reads by `_id`.
 //!
 //! The store runs SQL only on `ns_entries` and reaches `entries` through `t1scout_core::entries` (ADR 0006 §1). A
-//! write is one `BEGIN IMMEDIATE` transaction holding the lookup, the clock tick, the core rows and the ns rows: all or
-//! nothing (KD-17).
+//! write is one `BEGIN IMMEDIATE` transaction holding the lookups, the `extra` merges, the clock tick, the core rows
+//! and the ns rows: all or nothing (KD-17).
 
 mod doc;
+mod extra;
 mod plan;
 mod sql;
 
@@ -16,6 +17,7 @@ use t1scout_core::entries::{self as core, EntriesError};
 use t1scout_core::id::IdSource;
 
 pub(crate) use doc::{NsEntry, V1EntryDoc, WrittenEntry};
+use extra::{EXTRA_GROUP_BYTES, extra_groups, merge_group};
 use plan::plan_v1;
 
 use crate::ids::{NsIdSource, ns_id_lookup_key};
@@ -34,18 +36,16 @@ pub(crate) enum NsEntriesError {
     /// 400. An inserting document has neither `date` nor `dateString` (KD-20).
     #[error("document [{doc}]: required field date is missing")]
     MissingDate { doc: usize },
-    /// 500, decided by the planner before any write. Merging unknown fields into a stored row lands in 126.1b-2.
-    #[error("document [{doc}]: merging unknown fields into a stored entry is not supported yet")]
-    ExtraMergeUnsupported { doc: usize },
-    /// 500. Checked `extra` text failed to parse. A bug: the text was produced by `Extra::check`.
+    /// 500. Checked or stored `extra` text failed to parse as a JSON object. A bug: only `Extra::check` output is stored.
     #[error("checked extra text failed to parse")]
     ExtraText,
+    /// 500, decided by the planner before any write: v1 `Mongo Error` (v1-entries-056).
+    #[error("an _id is already used")]
+    DuplicateId,
     /// 500.
     #[error(transparent)]
     Core(#[from] EntriesError),
-    /// 500. A CHECK error here is a bug: every CHECK is enforced in Rust first.
-    ///
-    /// Until 126.1b-2 adds the `_id` path, an `_id` that is already stored also ends here (unique `ns_entries_ns_id`).
+    /// 500. A constraint error here is a bug: every CHECK is enforced in Rust first.
     #[error("entries storage failed")]
     Db(#[source] sqlx::Error),
     /// 500.
@@ -79,8 +79,13 @@ impl EntriesStore {
 
     /// v1 POST storage (v1-entries-052…055): one result per document, in request order.
     ///
-    /// Statements: BEGIN, key lookup (0 without typed documents), the clock tick, chunked core and ns writes, COMMIT.
-    /// Stored values other than keys are never read: unsent columns keep their value in SQL.
+    /// Statements: BEGIN, key lookup (0 without typed documents), id lookup (0 without `_id`s), 2 per `extra` group
+    /// (0 unless merged rows receive unknown fields), the clock tick, chunked core and ns writes, COMMIT. Stored
+    /// values other than keys are never read: unsent columns keep their value in SQL.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "extra_groups returns ranges within `merges`; debug_assert checks the group is in range"
+    )]
     pub(crate) async fn write_v1(
         &self,
         docs: Vec<V1EntryDoc>,
@@ -97,15 +102,46 @@ impl EntriesStore {
             .filter(|k| seen.insert(*k))
             .collect();
         let key_hits = sql::lookup_keys(&mut tx, &keys).await?;
+        let ids: Vec<String> = docs
+            .iter()
+            .filter_map(|d| d.id.map(|id| id.to_hex()))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let id_hits = sql::lookup_ids(&mut tx, &ids).await?;
 
         let (core_ids, ns_ids) = (self.ids.clone(), self.ns_ids.clone());
         let (docs, plan) = tokio::task::spawn_blocking(move || {
-            let plan = plan_v1(&docs, key_hits, &core_ids, &ns_ids);
+            let plan = plan_v1(&docs, key_hits, id_hits, &core_ids, &ns_ids);
             (docs, plan)
         })
         .await
         .map_err(NsEntriesError::Plan)?;
-        let plan = plan?;
+        let mut plan = plan?;
+
+        // Before the tick and the row writes, so a merged `extra` over a cap fails before anything else is written.
+        let mut merges = std::mem::take(&mut plan.extra_merges);
+        let mut docs = docs;
+        for group in extra_groups(&merges, EXTRA_GROUP_BYTES) {
+            debug_assert!(
+                group.end <= merges.len(),
+                "extra group is a range within merges"
+            );
+            let group_ids = merges[group.clone()].iter().map(|m| m.entry_id);
+            let stored = sql::fetch_extra(&mut tx, group_ids).await?;
+            let (back_docs, back_merges, merged) = tokio::task::spawn_blocking(move || {
+                debug_assert!(
+                    group.end <= merges.len(),
+                    "extra group is a range within merges"
+                );
+                let merged = merge_group(&docs, &merges[group], stored);
+                (docs, merges, merged)
+            })
+            .await
+            .map_err(NsEntriesError::Plan)?;
+            (docs, merges) = (back_docs, back_merges);
+            sql::update_extra(&mut tx, &merged?).await?;
+        }
 
         let stamps = core::write(&mut tx, self.clock.now(), &plan.core).await?;
         sql::insert_rows(&mut tx, &plan.ns, &docs).await?;
