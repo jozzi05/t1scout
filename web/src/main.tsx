@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 
 import { App } from './App';
 import { AppProviders } from './app/AppProviders';
+import { registerServiceWorker } from './app/registerServiceWorker';
 import { matchCatalogRoute } from './catalog/route';
 import { createI18n, syncDocumentLanguage } from './i18n';
 
@@ -43,3 +44,5 @@ createRoot(root).render(
     <AppProviders i18n={i18n}>{renderRoot()}</AppProviders>
   </StrictMode>,
 );
+
+registerServiceWorker();

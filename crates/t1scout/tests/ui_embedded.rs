@@ -131,6 +131,43 @@ async fn manifest_and_every_icon_it_lists_are_embedded() {
     }
 }
 
+#[tokio::test]
+async fn service_worker_is_embedded_and_served_with_js_content_type() {
+    assert!(Dist::get("sw.js").is_some(), "sw.js is not embedded");
+    let response = get("/sw.js").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(content_type(&response), "text/javascript; charset=utf-8");
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-cache")
+    );
+}
+
+#[tokio::test]
+async fn every_precached_path_in_sw_is_served() {
+    let sw = Dist::get("sw.js").expect("sw.js is embedded");
+    let source = std::str::from_utf8(&sw.data).expect("sw.js is UTF-8");
+    let start = source
+        .find("const PRECACHE = [")
+        .expect("PRECACHE array in sw.js")
+        + "const PRECACHE = ".len();
+    let rest = source.get(start..).expect("slice after PRECACHE");
+    let end = rest.find("];").expect("closing ]; for PRECACHE") + 1;
+    let json = rest.get(..end).expect("PRECACHE JSON array");
+    let paths: Vec<String> = serde_json::from_str(json).expect("PRECACHE is a JSON string array");
+    assert!(
+        paths.iter().any(|path| path == "/index.html"),
+        "PRECACHE does not include /index.html: {paths:?}"
+    );
+    for path in paths {
+        let response = get(&path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+    }
+}
+
 #[test]
 fn hashed_assets_only_and_no_source_maps() {
     let names: Vec<String> = Dist::iter().map(|name| name.into_owned()).collect();

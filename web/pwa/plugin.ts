@@ -2,6 +2,7 @@ import type { HtmlTagDescriptor, Plugin } from 'vite';
 
 import en from '../src/i18n/locales/en.json' with { type: 'json' };
 import { tokenHex } from './oklch.js';
+import { emitServiceWorker } from './sw-build.js';
 
 /** Output file name of the web app manifest, at the root of `dist/` (never under `assets/`). */
 export const MANIFEST_FILE = 'manifest.webmanifest';
@@ -66,20 +67,24 @@ export function headTags(css: string): HtmlTagDescriptor[] {
 }
 
 /**
- * Production builds only: emits `dist/manifest.webmanifest` and links it, the icons and `theme-color` from
- * `index.html`. Dev server, Vitest and the catalog are unchanged.
+ * Production builds only: emits `dist/manifest.webmanifest` and `dist/sw.js`, and links the manifest,
+ * the icons and `theme-color` from `index.html`. Dev server, Vitest and the catalog are unchanged.
  */
 export function pwa(): Plugin {
   let root = '';
+  let buildOutDir = 'dist';
   let css = '';
   return {
     name: 't1scout:pwa',
     apply: 'build',
     configResolved(config) {
       root = config.root;
+      buildOutDir = config.build.outDir;
     },
     async buildStart() {
-      css = await this.fs.readFile(`${root}/src/styles.css`, { encoding: 'utf8' });
+      const stylesPath = `${root}/src/styles.css`;
+      this.addWatchFile(stylesPath);
+      css = await this.fs.readFile(stylesPath, { encoding: 'utf8' });
     },
     transformIndexHtml() {
       return headTags(css);
@@ -90,6 +95,9 @@ export function pwa(): Plugin {
         fileName: MANIFEST_FILE,
         source: `${JSON.stringify(webManifest(css), null, 2)}\n`,
       });
+    },
+    closeBundle() {
+      emitServiceWorker(root, buildOutDir);
     },
   };
 }

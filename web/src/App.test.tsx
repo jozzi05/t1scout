@@ -425,4 +425,129 @@ describe('App', () => {
     await expectNoAxeViolations();
     await screenshot();
   });
+
+  test('rendered while already offline shows the offline alert in the status region', async () => {
+    const spy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+
+    await page.viewport(1280, 800);
+    const { locator } = await renderApp({ initialPath: '/' });
+
+    const app = AppPage.find(locator);
+    await app.expectAccessible();
+    await app.shell.expectStatusRegion();
+    const alert = app.shell.statusAlert('offline-alert');
+    await alert.expectAccessible();
+    await alert.expectRole(null);
+    await alert.expectTone('warning');
+    await alert.expectTitle('warning', en('offline.title'));
+    await alert.expectBody(en('offline.body'));
+
+    await expectNoAxeViolations();
+    await screenshot();
+  });
+
+  test('offline event shows the offline alert in the status region', async () => {
+    const spy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+
+    await page.viewport(1280, 800);
+    const { locator } = await renderApp({ initialPath: '/' });
+
+    const app = AppPage.find(locator);
+    await app.expectAccessible();
+    await app.shell.expectStatusRegion();
+    await app.shell.expectStatusEmpty();
+
+    spy.mockReturnValue(false);
+    window.dispatchEvent(new Event('offline'));
+
+    const alert = app.shell.statusAlert('offline-alert');
+    await alert.expectAccessible();
+    await alert.expectTitle('warning', en('offline.title'));
+    await alert.expectBody(en('offline.body'));
+
+    await expectNoAxeViolations();
+    await screenshot();
+  });
+
+  test('online event removes the offline alert from the status region', async () => {
+    const spy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+
+    await page.viewport(1280, 800);
+    const { locator } = await renderApp({ initialPath: '/' });
+
+    const app = AppPage.find(locator);
+    await app.expectAccessible();
+    await app.shell.expectStatusRegion();
+    await app.shell.statusAlert('offline-alert').expectAccessible();
+
+    spy.mockReturnValue(true);
+    window.dispatchEvent(new Event('online'));
+
+    await app.shell.expectStatusEmpty();
+
+    await expectNoAxeViolations();
+    await screenshot();
+  });
+
+  test('offline at /: heading renders and alert is in status region', async () => {
+    const spy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+
+    await page.viewport(1280, 800);
+    const { locator } = await renderApp({ initialPath: '/' });
+
+    const app = AppPage.find(locator);
+    await app.expectAccessible();
+    await app.shell.expectStatusRegion();
+    await app.expectPage(
+      'dashboard-heading',
+      en('pages.dashboard.title'),
+      en('pages.dashboard.placeholder'),
+    );
+    const alert = app.shell.statusAlert('offline-alert');
+    await alert.expectAccessible();
+    await alert.expectTitle('warning', en('offline.title'));
+
+    await expectNoAxeViolations();
+    await screenshot();
+  });
+
+  test('offline shell in Polish at 320px width has no horizontal overflow or axe violations', async () => {
+    const spy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+
+    await page.viewport(320, 640);
+    const { locator, i18n } = await renderApp({ initialPath: '/' });
+    const app = AppPage.find(locator);
+    await app.expectAccessible();
+
+    await i18n.changeLanguage('pl');
+
+    await app.expectDocumentLanguage('pl');
+    await app.shell.expectStatusRegion();
+    await app.expectPage(
+      'dashboard-heading',
+      i18n.t('pages.dashboard.title'),
+      i18n.t('pages.dashboard.placeholder'),
+    );
+    const alert = app.shell.statusAlert('offline-alert');
+    await alert.expectAccessible();
+    await alert.expectBody(i18n.t('offline.body'));
+
+    await expectNoAxeViolations();
+    await screenshot();
+  });
 });
