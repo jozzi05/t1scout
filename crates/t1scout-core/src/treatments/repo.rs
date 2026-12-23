@@ -6,7 +6,6 @@
 //! those `'static` names and integer constants; every value is bound. Each batched statement is built in one
 //! function used by production and by the EXPLAIN tests.
 
-use std::fmt::Write;
 use std::sync::LazyLock;
 
 use sqlx::sqlite::SqliteRow;
@@ -16,7 +15,7 @@ use super::{KeyHit, Treatment, TreatmentKey, TreatmentValues, TreatmentWrite, Va
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::glucose::{Glucose, GlucoseTargets, GlucoseUnit};
 use crate::id::CoreId;
-use crate::row::{BadColumn, Bind, core_id, decode, finite, instant, push, real};
+use crate::row::{BadColumn, Bind, core_id, decode, finite, ids_json, instant, push, real};
 use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 
@@ -248,22 +247,6 @@ pub(super) fn build_soft_delete_query(chunk: &[SoftDeleteRow]) -> QueryBuilder<S
          FROM v WHERE treatments.id = v.column1 AND treatments.id IN (SELECT column1 FROM v)",
     );
     query
-}
-
-pub(super) fn ids_json(ids: &[CoreId]) -> String {
-    let mut out = String::from("[");
-    for (i, id) in ids.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push('"');
-        for b in id.as_bytes() {
-            let _ = write!(out, "{b:02x}");
-        }
-        out.push('"');
-    }
-    out.push(']');
-    out
 }
 
 /// Builds the `get_many` statement. Production and EXPLAIN tests share this.
