@@ -509,9 +509,19 @@ for (const profile of only('PROFILES', Object.keys(PROFILES))) {
         // One discarded run, then RUNS measured runs, each on a fresh page (fresh context: cold HTTP and code
         // cache) that first does an unrecorded warm-up gesture (see warmUp).
         for (let i = 0; i <= RUNS; i++) {
-          const s = await open(profile, lib, style);
-          const m = await SCENARIOS[name](s, profile, lib);
-          await close(s);
+          // One retry if the page or browser fails mid-run (the run is then repeated from scratch).
+          let m;
+          for (let attempt = 0; ; attempt++) {
+            try {
+              const s = await open(profile, lib, style);
+              m = await SCENARIOS[name](s, profile, lib);
+              await close(s);
+              break;
+            } catch (e) {
+              if (attempt > 0) throw e;
+              console.error('retrying after', String(e).slice(0, 200));
+            }
+          }
           if (i > 0) runs.push(m);
         }
         r[name] = {
@@ -557,6 +567,8 @@ for (const profile of only('PROFILES', Object.keys(PROFILES))) {
         tapInpMedian: median(inp),
         tapInpMax: inp.length ? Math.max(...inp) : null,
       };
+      // Partial results after every library/style, so an interrupted run keeps what it measured.
+      writeFileSync(join(DIST, 'measurements.partial.json'), JSON.stringify(results, null, 2));
       console.error(
         profile,
         lib,

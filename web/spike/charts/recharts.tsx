@@ -126,8 +126,18 @@ function TooltipBody({
  * Fancy: range gradients in user space (hard stops at the thresholds, so the colour follows the y axis, not the
  * path's bounding box) and a glow filter. Rendered inside the chart's SVG; reads the y scale with a Recharts hook.
  */
-function RangeDefs({ id, series, colors }: { id: string; series: Series; colors: Colors }) {
-  const y = useYAxisScale();
+function RangeDefs({
+  id,
+  series,
+  colors,
+  yAxisId,
+}: {
+  id: string;
+  series: Series;
+  colors: Colors;
+  yAxisId?: string;
+}) {
+  const y = useYAxisScale(yAxisId);
   if (!y) return null;
   const y1 = y(series.yMax) ?? 0;
   const y2 = y(series.yMin) ?? 0;
@@ -236,11 +246,21 @@ function ChartImpl({ series, colors, request, onWindowChange, width, height, sty
   const panorama = useMemo(
     () => (
       <ComposedChart data={pts}>
-        <RangeDefs id={`${id}-pano`} series={series} colors={colors} />
-        {/* Its own full-range x axis: without it the panorama follows the main chart's zoomed window. */}
-        <XAxis dataKey="t" type="number" domain={[DATA_START, DATA_END]} hide />
-        <YAxis hide width={0} tick={false} axisLine={false} domain={[series.yMin, series.yMax]} />
+        <RangeDefs id={`${id}-pano`} series={series} colors={colors} yAxisId="pano" />
+        {/* Own axis ids and a full-range x axis: the panorama shares the parent chart's axis state in 3.11, so with
+            the default ids it follows (or overrides) the main chart's zoomed window. */}
+        <XAxis xAxisId="pano" dataKey="t" type="number" domain={[DATA_START, DATA_END]} hide />
+        <YAxis
+          yAxisId="pano"
+          hide
+          width={0}
+          tick={false}
+          axisLine={false}
+          domain={[series.yMin, series.yMax]}
+        />
         <Area
+          xAxisId="pano"
+          yAxisId="pano"
           dataKey="v"
           stroke={`url(#${id}-pano-line)`}
           fill={`url(#${id}-pano-area)`}
