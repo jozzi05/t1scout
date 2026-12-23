@@ -6,6 +6,7 @@ pub mod entries;
 pub mod glucose;
 pub mod id;
 pub mod number;
+pub mod query;
 pub mod text;
 pub mod time;
 

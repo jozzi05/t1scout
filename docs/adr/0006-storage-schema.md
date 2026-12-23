@@ -284,9 +284,13 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 | Text column | 1 024 characters by default; `notes` 16 384; names 256 | per column in the collection issue |
 | Child arrays | profile stores 64; schedule items 288 per kind; `predBGs` 288 | |
 | Filter leaves per request | 32 | Trio uses about 9 |
+| Filter tree nodes per request | 128 | 4 × leaves; stops empty `And`/`Or` floods while allowing 32 `Not`+leaf pairs |
+| Filter tree depth | 8 (the root is depth 1) | qs depth 5 plus the top level |
+| Regex conditions per request | 4 | worst-case compile is a few milliseconds each; charged before compiling |
 | `$in` / `\|` list | 100 items | xDrip4iOS uses 50 |
 | Regex pattern | 256 characters | |
 | Bind parameters per statement | 512 for client-driven queries, checked before building. Server-built batch writes use `WRITE_BINDS_PER_STATEMENT` (8 192, below SQLite's 32 766) | measured on #126: 512 binds per batch write halves its throughput |
+| Sort keys per request | 8 | v3 sort plus 4 tie-breakers is 5 |
 | Query string | 16 KiB | |
 | v1 `count` | **clamped** to 100 000, not rejected | Nightscout Reporter sends 1 000 000; memory stays at one page (§4) |
 | v1 read deadline | 30 s per request | reads may be anonymous |
