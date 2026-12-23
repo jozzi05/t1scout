@@ -1,0 +1,151 @@
+//! Hostile values stay bound; contract checks on the fixture tables.
+
+use super::columns::{FIXTURE_EXT_FIELDS, FIXTURE_FIELDS, FixtureColumn, FixtureExtColumn};
+use super::fixture::{
+    FixtureExt, FixtureTable, count_core, ext_col, install_schema, open_empty, open_fixture,
+    search_core_rows, search_ext_rows,
+};
+use crate::query::test_support::{
+    assert_extension_contract, assert_field_map_names_unique, assert_select_columns_unique,
+    assert_table_contract,
+};
+use crate::query::{CmpOp, Filter, InvalidQuery, Pattern, RegexBudget, Value, Visibility};
+
+fn text(s: &str) -> Value {
+    Value::Text(s.to_owned())
+}
+
+#[tokio::test]
+async fn h2_hostile_device_values_are_bound() {
+    let fx = open_fixture().await;
+    assert_eq!(
+        search_core_rows(
+            &fx,
+            Filter::Cmp {
+                col: FixtureColumn::Device,
+                op: CmpOp::Eq,
+                value: text("a;DROP TABLE fixture_items; --"),
+            }
+        )
+        .await,
+        Vec::<usize>::new()
+    );
+    assert_eq!(
+        search_core_rows(
+            &fx,
+            Filter::Cmp {
+                col: FixtureColumn::Device,
+                op: CmpOp::Eq,
+                value: text("x' OR '1'='1"),
+            }
+        )
+        .await,
+        Vec::<usize>::new()
+    );
+
+    let mut conn = fx.db.pool.acquire().await.expect("acquire");
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'fixture_%' ORDER BY name",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .expect("sqlite_master");
+    assert_eq!(
+        tables,
+        vec![
+            "fixture_ext".to_string(),
+            "fixture_items".to_string(),
+            "fixture_parts".to_string()
+        ]
+    );
+    drop(conn);
+    assert_eq!(
+        count_core(&fx, Filter::And(vec![]), Visibility::Live).await,
+        6
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn h3_device_matches_literal_and_embedded_nul() {
+    let fx = open_fixture().await;
+    assert_eq!(
+        search_core_rows(
+            &fx,
+            Filter::Cmp {
+                col: FixtureColumn::Device,
+                op: CmpOp::Eq,
+                value: text("json_extract(extra,'$.a')"),
+            }
+        )
+        .await,
+        vec![6]
+    );
+    assert_eq!(
+        search_core_rows(
+            &fx,
+            Filter::Cmp {
+                col: FixtureColumn::Device,
+                op: CmpOp::Eq,
+                value: text("a\0b"),
+            }
+        )
+        .await,
+        vec![4]
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn h4_hostile_regex_is_bound_or_rejected() {
+    let fx = open_fixture().await;
+    let mut budget = RegexBudget::new();
+    assert_eq!(
+        search_ext_rows(
+            &fx,
+            Filter::Regex {
+                col: ext_col(FixtureExtColumn::ClientId),
+                pattern: Pattern::new("a;DROP", false, &mut budget).expect("pattern"),
+            }
+        )
+        .await,
+        vec![5]
+    );
+    let mut budget = RegexBudget::new();
+    assert_eq!(
+        Pattern::new("'); DROP TABLE x; --", false, &mut budget),
+        Err(InvalidQuery::Pattern)
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn h5_table_contract() {
+    let db = open_empty().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    install_schema(&mut conn).await;
+    assert_table_contract::<FixtureTable>(&mut conn, &FIXTURE_FIELDS).await;
+    drop(conn);
+    db.close().await;
+}
+
+#[test]
+fn h1b_field_map_names_unique_via_test_support() {
+    assert_field_map_names_unique(&FIXTURE_FIELDS);
+    assert_field_map_names_unique(&FIXTURE_EXT_FIELDS);
+}
+
+#[tokio::test]
+async fn x2_select_columns_unique() {
+    assert_select_columns_unique::<FixtureExt>("ext_");
+}
+
+#[tokio::test]
+async fn x4_extension_contract() {
+    let db = open_empty().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    install_schema(&mut conn).await;
+    assert_extension_contract::<FixtureExt>(&mut conn, &FIXTURE_EXT_FIELDS).await;
+    drop(conn);
+    db.close().await;
+}
