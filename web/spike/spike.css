@@ -8,3 +8,147 @@
 .spike-plot .u-over {
   touch-action: none;
 }
+
+/* uPlot crosshair: a thin dashed line in the muted token (uPlot's default is a fixed grey). */
+.spike-plot .u-cursor-x {
+  border-right: 1px dashed var(--color-muted);
+}
+
+/* uPlot range slider (charts/uplot-ranger.ts). Scoped to the slider: uPlot's own .u-select stays untouched. */
+.spike-ranger {
+  touch-action: none;
+}
+.spike-ranger .u-over {
+  cursor: pointer;
+  touch-action: none;
+}
+.spike-ranger .u-select {
+  pointer-events: auto;
+  cursor: grab;
+  background: color-mix(in oklch, var(--color-primary) 12%, transparent);
+  border-block: 1px solid color-mix(in oklch, var(--color-primary) 50%, transparent);
+}
+.spike-ranger .u-select:active {
+  cursor: grabbing;
+}
+.spike-shade {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+  background: color-mix(in oklch, var(--color-surface) 55%, transparent);
+}
+.spike-shade-l {
+  left: 0;
+}
+.spike-shade-r {
+  right: 0;
+}
+/* Grip hit areas: 24 px wide, 4 px inside the window and 20 px outside, so a small window stays draggable. */
+.spike-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  cursor: ew-resize;
+}
+.spike-grip-l {
+  left: -20px;
+}
+.spike-grip-r {
+  right: -20px;
+}
+/* The visible grip: a rounded handle centred on the window edge. */
+.spike-grip::after {
+  content: '';
+  position: absolute;
+  top: 20%;
+  bottom: 20%;
+  width: 8px;
+  border-radius: var(--radius-full);
+  border: 1px solid color-mix(in oklch, var(--color-primary) 70%, transparent);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-sm);
+}
+.spike-grip-l::after {
+  left: 16px;
+}
+.spike-grip-r::after {
+  left: 0;
+}
+/* Fancy slider: a glassy window and pill grips. */
+.spike-ranger-fancy .u-select {
+  border: 1px solid color-mix(in oklch, var(--color-primary) 45%, transparent);
+  border-radius: var(--radius-md);
+  background: color-mix(in oklch, var(--color-surface-raised) 25%, transparent);
+  backdrop-filter: saturate(1.6) blur(1px);
+  box-shadow: var(--shadow-md);
+}
+.spike-ranger-fancy .spike-grip::after {
+  top: 25%;
+  bottom: 25%;
+  width: 10px;
+  background: var(--color-primary);
+  border-color: var(--color-surface-raised);
+}
+.spike-ranger-fancy .spike-grip-l::after {
+  left: 15px;
+}
+.spike-ranger-fancy .spike-grip-r::after {
+  left: -1px;
+}
+
+/* Fancy: pulsing latest-reading dot (uPlot overlay div, Recharts SVG ring). Colour from a glucose token class. */
+.spike-pulse {
+  position: absolute;
+  top: -6px;
+  left: -6px;
+  z-index: 5;
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+  border: 2px solid var(--color-surface-raised);
+  border-radius: var(--radius-full);
+  background: currentColor;
+}
+.spike-pulse::after,
+.spike-pulse-ring {
+  animation: spike-pulse 1.8s ease-out infinite;
+}
+.spike-pulse::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  background: currentColor;
+}
+.spike-pulse-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@keyframes spike-pulse {
+  from {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  to {
+    transform: scale(3.2);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spike-pulse::after,
+  .spike-pulse-ring {
+    animation: none;
+    opacity: 0;
+  }
+}
+@media (forced-colors: active) {
+  .spike-pulse::after,
+  .spike-pulse-ring {
+    display: none;
+  }
+  .spike-ranger .u-select {
+    border: 2px solid Highlight;
+  }
+}

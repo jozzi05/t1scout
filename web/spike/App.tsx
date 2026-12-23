@@ -23,7 +23,8 @@ import {
   makeSeries,
   type TimeWindow,
 } from './data';
-import { NOTES, type Lib } from './notes';
+import { FANCY, FANCY_ITEMS, NOTES, RULE_BREAKS, type Lib } from './notes';
+import type { Style } from './style';
 import { cssVarColors, resolvedColors } from './theme';
 
 declare global {
@@ -55,11 +56,13 @@ const pick = <T extends string>(key: string, options: readonly T[], fallback: T)
 const initialTab = pick<Tab>('lib', ['echarts', 'uplot', 'recharts', 'all'], 'echarts');
 const initialTheme = pick<Theme>('theme', ['light', 'dark'], 'light');
 const initialUnit = pick<GlucoseUnit>('unit', ['mg/dL', 'mmol/L'], 'mg/dL');
+const initialStyle = pick<Style>('style', ['clean', 'fancy'], 'clean');
 
 const HEIGHT = 340;
 const PRESETS = [
   { label: '3 h', hours: 3 },
   { label: '24 h', hours: 24 },
+  { label: '3 d', hours: 72 },
   { label: '14 d', hours: 24 * 14 },
 ] as const;
 
@@ -154,13 +157,65 @@ function Notes({ lib }: { lib: Lib }) {
   );
 }
 
+function FancyTable() {
+  return (
+    <section className="mt-6 text-sm" aria-labelledby="fancy-title">
+      <h2 id="fancy-title" className="text-lg font-semibold">
+        Fancy style (?style=fancy): built in, custom or not possible
+      </h2>
+      <div className="overflow-x-auto">
+        <table className="mt-2 w-full border-collapse text-start">
+          <thead>
+            <tr className="border-b border-border">
+              <th scope="col" className="py-1 pe-3 text-start">
+                Item
+              </th>
+              {LIBS.map((lib) => (
+                <th key={lib} scope="col" className="py-1 pe-3 text-start">
+                  {NOTES[lib].name}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {FANCY_ITEMS.map((item) => (
+              <tr key={item} className="border-b border-border align-top">
+                <th scope="row" className="py-1 pe-3 text-start font-semibold">
+                  {item}
+                </th>
+                {LIBS.map((lib) => {
+                  const cell = FANCY[lib][item];
+                  return (
+                    <td key={lib} className="py-1 pe-3">
+                      <span className="font-semibold">{cell.kind}</span>
+                      <span className="text-muted">: {cell.how}</span>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <h3 className="mt-4 font-semibold">Where the fancy style breaks the data-graphics rules</h3>
+      <ul className="list-disc ps-5 text-muted">
+        {RULE_BREAKS.map((r) => (
+          <li key={r}>{r}</li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function ChartCard({
   lib,
   width,
   request,
   series,
   colors,
+  style,
 }: {
+  style: Style;
   lib: Lib;
   width: number;
   request: WindowRequest;
@@ -200,6 +255,7 @@ function ChartCard({
             onWindowChange={onWindowChange}
             width={width}
             height={HEIGHT}
+            style={style}
           />
         </Suspense>
       </div>
@@ -216,6 +272,7 @@ export function App() {
   const [tab, setTab] = useState<Tab>(initialTab);
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [unit, setUnit] = useState<GlucoseUnit>(initialUnit);
+  const [style, setStyle] = useState<Style>(initialStyle);
   const [request, setRequest] = useState<WindowRequest>({ ...latest(24), seq: 0 });
   const [width, setWidth] = useState(0);
   const [colors, setColors] = useState<{
@@ -340,6 +397,23 @@ export function App() {
             Dark
           </Toggle>
         </div>
+        <div className="flex gap-2" role="group" aria-label="Style">
+          {(['clean', 'fancy'] as const).map((st) => (
+            <Toggle
+              key={st}
+              testId={`style-${st}`}
+              pressed={style === st}
+              onPress={() => {
+                // The rebuilt charts start at the window shown now.
+                go(current());
+                setStyle(st);
+                setUrl('style', st);
+              }}
+            >
+              {st === 'clean' ? 'Clean' : 'Fancy'}
+            </Toggle>
+          ))}
+        </div>
         <div className="flex gap-2" role="group" aria-label="Unit">
           {(['mg/dL', 'mmol/L'] as const).map((u) => (
             <Toggle
@@ -367,9 +441,11 @@ export function App() {
               request={request}
               series={series}
               colors={colors}
+              style={style}
             />
           ))}
       </div>
+      <FancyTable />
       <p className="mt-4 text-sm text-muted">
         Data range {axisLabel(DATA_START, 3 * 24 * HOUR)} – {axisLabel(DATA_END, 3 * 24 * HOUR)}{' '}
         (UTC). Timings and method: web/spike/RESULTS.md.

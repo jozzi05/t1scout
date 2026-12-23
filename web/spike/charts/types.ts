@@ -1,4 +1,5 @@
 import type { Series, TimeWindow } from '../data';
+import type { Style } from '../style';
 import type { Colors } from '../theme';
 
 /** A window the page asks for (preset or reset); `seq` changes on every click, even for the same window. */
@@ -17,6 +18,8 @@ export interface ChartProps {
   onWindowChange: (w: TimeWindow) => void;
   width: number;
   height: number;
+  /** "clean" (measured baseline) or "fancy" (?style=fancy). */
+  style: Style;
 }
 
 /** Calls `fn` with the latest value at most once per animation frame. */

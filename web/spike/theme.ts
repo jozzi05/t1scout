@@ -15,6 +15,9 @@ export interface Colors {
   border: string;
   line: string;
   band: string; // target band fill (translucent)
+  accent: string; // primary: the line in the clean style
+  grid: string; // subtle grid lines
+  night: string; // night-hours shading (fancy)
   low: string;
   high: string;
   range: Record<Range, string>;
@@ -29,6 +32,9 @@ export function cssVarColors(): Colors {
     border: 'var(--color-border)',
     line: 'var(--color-on-surface)',
     band: 'color-mix(in oklch, var(--color-glucose-in-range) 18%, transparent)',
+    accent: 'var(--color-primary)',
+    grid: 'color-mix(in oklch, var(--color-border) 55%, transparent)',
+    night: 'color-mix(in oklch, var(--color-muted) 7%, transparent)',
     low: 'var(--color-glucose-low)',
     high: 'var(--color-glucose-high)',
     range: Object.fromEntries(
@@ -64,6 +70,9 @@ export function resolvedColors(host: Element): Colors {
     border: resolve(vars.border),
     line: resolve(vars.line),
     band: resolve(vars.band),
+    accent: resolve(vars.accent),
+    grid: resolve(vars.grid),
+    night: resolve(vars.night),
     low: resolve(vars.low),
     high: resolve(vars.high),
     range: Object.fromEntries(
@@ -72,4 +81,9 @@ export function resolvedColors(host: Element): Colors {
   };
   probe.remove();
   return out;
+}
+
+/** The same rgba() colour with another alpha (for canvas gradients built from resolved tokens). */
+export function withAlpha(rgba: string, alpha: number): string {
+  return rgba.replace(/,\s*[\d.]+\)$/, `, ${alpha.toFixed(3)})`);
 }
