@@ -118,6 +118,22 @@ using `lib/server/count.js`.
 | v1-query-103 | The server stamps `srvModified` (epoch ms, strictly increasing per process) on every write and `srvCreated` when it inserts. Client-sent values are replaced. | `lib/server/srv-dates.js:61-75,82-97` |
 | v1-query-104 | Malformed JSON → **400** from the body parser via the final error handler: `{"error":{"message":"<parser message>","status":400}}` when JSON is acceptable, otherwise HTML or text. Body over the limit → **413** the same way. | `lib/server/error-handler.js:14-31,60-78`, `lib/server/app.js:390` |
 
+A JSON scalar (`5`, `"abc"`, `true`, `null`) or a whitespace-only body is a parser error too (body-parser strict
+mode, `lib/types/json.js:40,85-91` of body-parser 1.20.6, the version 15.0.9 locks), answered like v1-query-104; an
+empty body parses to `{}` (`json.js:78-83`), and one leading BOM is ignored (iconv-lite 0.4.24
+`lib/bom-handling.js:39-40`).
+
+t1scout's write errors (ADR 0006 §3 steps 1-6, [§8](../../adr/0006-storage-schema.md#8-known-differences-from-nightscout)
+KD-10…KD-16). `[i]` is the document's index in an array body; a single-object body has no index:
+
+| Error | Answer |
+|---|---|
+| Malformed JSON, a scalar or whitespace-only body, a body that isn't valid UTF-8 (KD-15; Nightscout reads bad bytes as U+FFFD), or a number beyond the double range such as `1e400` (KD-16; Nightscout reads ±Infinity) | **400** `{"error":{"message":"malformed JSON at line 1 column 9","status":400}}`: v1-query-104's shape with t1scout's own message (KD-13) |
+| More than 1 048 576 JSON values in the body (ADR §7) | **400** `{"status":400,"message":"Bad Request","description":"request body has more than 1048576 JSON values"}` |
+| Depth / objects / properties per document (ADR §7; Nightscout's 500 in v1-query-102) | **400** `…,"description":"document [3] nests deeper than 32 levels"}` (`has more than 10240 objects`, `has more than 51200 properties`) |
+| `extra` caps (ADR §7) | **400** `…,"description":"document [2]: unknown fields in loop exceed 131072 bytes"}` |
+| A modelled field that can't be cast | **400** `…,"description":"bad value in field [0].sgv: expected a number"}`; `bad value in field [3]: invalid value` when array element 3 isn't an object (treatments and profile, which skip v1-query-101's check), `bad value in field [0]: required field <name> is missing` for a field the DTO requires |
+
 ## Errors and status codes (common)
 
 | ID | Behaviour | Source |

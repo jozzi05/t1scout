@@ -36,9 +36,27 @@ CORS is applied by the outer app, as for v1 (v1-query-004 in [v1/query.md](../v1
 | ID | Behaviour | Source |
 |---|---|---|
 | v3-common-010 | Bodies are parsed as JSON for every route, before authentication, with a limit of 50 MiB (52 428 800 bytes). | `index.js:40-42` |
-| v3-common-011 | A body-parser error (malformed JSON, over the limit) answers **500** `{"status":500,"message":"Internal Server Error"}`, also for unauthenticated requests. | `index.js:42-47`, `const.json:43` |
-| v3-common-012 | Write operations take exactly one JSON object. A missing body, a body that is not JSON (`Content-Type` other than JSON) or `{}` → **400** `Bad or missing request body`; a non-empty array passes that check and fails validation later ([v3-doc-001](documents.md#create-post-col)). | `generic/create/operation.js:21-23`, `generic/update/operation.js:19-21`, `generic/patch/operation.js:21-23` |
+| v3-common-011 | A body-parser error (malformed JSON, over the limit), including a JSON scalar or whitespace-only body (body-parser strict mode), answers **500** `{"status":500,"message":"Internal Server Error"}`, also for unauthenticated requests. | `index.js:42-47`, `const.json:43` |
+| v3-common-012 | Write operations take exactly one JSON object. A missing body, a body that is not JSON (`Content-Type` other than JSON) or `{}` (an empty body parses to `{}`) → **400** `Bad or missing request body`; a non-empty array passes that check and fails validation later ([v3-doc-001](documents.md#create-post-col)). | `generic/create/operation.js:21-23`, `generic/update/operation.js:19-21`, `generic/patch/operation.js:21-23` |
 | v3-common-013 | String values in written documents are HTML-sanitised by the same purifier as v1 (v1-query-102) for `devicestatus`, `entries`, `food`, `profile`, `treatments`. **`settings` documents are not sanitised.** Keys are not changed. | `shared/writePurifier.js:3-27`, `lib/server/purifier.js:136-193` |
+
+Known differences (t1scout) in request bodies, each described in
+[ADR 0006 §8](../../adr/0006-storage-schema.md#8-known-differences-from-nightscout):
+
+- A body-parser error stays the 500 of v3-common-011. A body that isn't valid UTF-8 is such an error (**KD-15**;
+  Nightscout reads bad bytes as U+FFFD), a lone surrogate escape `"\ud800"` (**KD-12**) and a number beyond the double range
+  such as `1e400` (**KD-16**; Nightscout reads it as ±Infinity) too.
+- More than 1 048 576 JSON values in the body → **400** `{"status":400,"message":"request body has more than 1048576 JSON values"}`.
+- A document deeper than 32 levels, or with more than 10 240 objects or 51 200 properties (Nightscout: 1024 levels,
+  then its 500), → **400** `{"status":400,"message":"document nests deeper than 32 levels"}` (`document has more
+  than 10240 objects`, `document has more than 51200 properties`); also for `settings` (**KD-14**).
+- `extra` caps → **400** `{"status":400,"message":"unknown fields in loop exceed 131072 bytes"}`.
+- A modelled field that can't be cast → **400** `{"status":400,"message":"bad value in field sgv: expected a number"}`
+  (`bad value in the document: …` for an error at the document's root). These messages start lower-case, so
+  they never equal the verbatim `Bad or missing …` texts clients compare (v3-common-032).
+- **KD-10** keys that are canonical array indices keep their sent order; **KD-11** big and huge numbers in unknown
+  fields keep their digits or take serde_json's spelling; **KD-13** malformed-JSON detail is t1scout's own (v3
+  answers the plain 500 anyway).
 
 ## Output formats
 
@@ -167,5 +185,6 @@ UUID v5 implementation checked against the RFC 4122 test vector; to be confirmed
   (decided by the `csv-stringify` dependency, not read).
 - U-common-2: `utcOffset` derived from a numeric `date` depends on the server's time zone (v3-common-062). Which
   zone does the reference container run in (expected UTC → `0`)?
-- U-common-3: Exact body-parser behaviour for a JSON scalar body (`"abc"`, `5`) and for a non-JSON `Content-Type`
-  (expected: 500 per v3-common-011 and 400 per v3-common-012). Decided by the `body-parser` dependency, not read.
+- U-common-3: **Resolved.** A JSON scalar or whitespace-only body → 500 (v3-common-011), an empty body → `{}` → 400
+  (v3-common-012), a non-JSON `Content-Type` → 400 (v3-common-012). From body-parser 1.20.6 (the version 15.0.9
+  locks) `lib/types/json.js:40,78-91`. Kept so the ID isn't reused.

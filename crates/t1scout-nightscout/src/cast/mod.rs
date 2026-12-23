@@ -15,7 +15,7 @@ use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 #[cfg(test)]
 use instant::{Instant, V3Instant};
 #[cfg(test)]
-use number::{Integer, Real};
+pub(crate) use number::{Integer, Real};
 #[cfg(test)]
 use units::NsUnits;
 
@@ -41,6 +41,41 @@ pub(crate) enum CastError {
     TooLong { max: usize },
     #[error("unknown glucose unit")]
     UnknownUnit,
+}
+
+impl CastError {
+    /// The variant whose Display equals `msg` exactly, else `None`. Step 5 (`pipeline::error`) needs it because a
+    /// cast adapter's error comes back from `serde_json::Error`, which keeps only the message
+    /// (`D::Error::custom(cast_error)`), and a `Value` deserializer adds no position to it. Anchored: the whole
+    /// message must match (a prefix, suffix or position text gives `None`), so a serde message that merely contains a
+    /// cast text is never taken for one. `TooLong` takes `text is longer than ` + ASCII digits + ` characters`, and
+    /// the candidate must render back to `msg` (so `007` is refused).
+    pub(crate) fn from_message(msg: &str) -> Option<CastError> {
+        let candidate = match msg
+            .strip_prefix("text is longer than ")
+            .and_then(|rest| rest.strip_suffix(" characters"))
+        {
+            Some(digits) if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => {
+                CastError::TooLong {
+                    max: digits.parse().ok()?,
+                }
+            }
+            Some(_) => return None,
+            None => [
+                CastError::NotANumber,
+                CastError::NotFinite,
+                CastError::NotWhole,
+                CastError::OutOfRange,
+                CastError::NotADate,
+                CastError::NotABoolean,
+                CastError::NotText,
+                CastError::UnknownUnit,
+            ]
+            .into_iter()
+            .find(|candidate| candidate.to_string() == msg)?,
+        };
+        (candidate.to_string() == msg).then_some(candidate)
+    }
 }
 
 /// ECMAScript StrWhiteSpaceChar (ECMA-262 §7.1.4.1): `char::is_whitespace` minus U+0085, plus U+FEFF. Also the set of

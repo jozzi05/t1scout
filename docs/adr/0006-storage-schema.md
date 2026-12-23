@@ -140,8 +140,11 @@ tables. Each holds what only Nightscout needs:
 
 Every Nightscout write, v1 and v3, goes through the same steps:
 
-1. **Parse** the body into a JSON value (the last duplicate key wins, as `JSON.parse`; v3 needs the value for its
-   `{}`/array checks, v3-common-012). The size caps (§7) apply here.
+1. **Parse** the body into a JSON value (the last duplicate key wins and keeps the first key's position, as
+   `JSON.parse`; v3 needs the value for its `{}`/array checks, v3-common-012), with body-parser's strict rules: one
+   leading BOM is ignored, an empty body is `{}`, and the first non-whitespace character must be `{` or `[`. The
+   size caps (§7) apply here: the body size, the JSON values per body, and the document depth while parsing; the
+   object and property caps per document right after.
 2. **Sanitise** string leaves (v1-query-102, v3-common-013; `settings` documents are exempt). The condition is
    Nightscout's own (`lib/server/purifier.js:49,85-104`): a string is passed to the sanitiser **only if it matches
    `/<[!/?A-Za-z]/`** (a `<` followed by an ASCII letter, `!`, `/` or `?`), and the sanitised result is kept only
@@ -267,12 +270,13 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 
 | Cap | Value | Reason |
 |---|---|---|
-| Request body | 16 MiB (Nightscout: 50 MB entries/treatments, 1 MB elsewhere, v1-query-100) | Juggluco's 5 000 entries ≈ 1.7 MB; over the limit gets the API's body-limit answer |
+| Request body | 16 MiB after decompression (Nightscout, also after decompression: 50 MB entries/treatments, 1 MB elsewhere, v1-query-100) | Juggluco's 5 000 entries ≈ 1.7 MB; over the limit gets the API's body-limit answer |
+| JSON values per request body | 1 048 576 (objects, arrays and scalars at any depth), counted while parsing | bounds the parsed body's memory (≈ 250 MiB worst case) before the per-document caps; a full 16 MiB body of entries is ≈ 800 000 values |
 | Documents per write array | 10 000 for entries, devicestatus and food with v1-query-101's body; treatments and profile bounded by the body only | as Nightscout; Juggluco sends up to 5 000 and retries forever on non-200 |
 | `extra` per level | 128 KiB serialised; 256 keys per object, at any depth | bounded unknown data |
 | `extra` per document | 512 KiB (all levels together) | |
 | `extra` for `settings` | 1 MiB per document and per level; 4 096 keys per object | app settings (AAPS `aaps`, `aaps-state`) live almost entirely in `extra`; the client survey records no sizes, so #131 checks these caps against real AAPS documents |
-| JSON depth | 32 (Nightscout: 1024, v1-query-102) | |
+| JSON depth per document | 32 (Nightscout: 1024, v1-query-102) | checked while parsing, so serde_json's own limit (128) is never reached |
 | Objects / properties per document | 10 240 / 51 200 (v1-query-102) | Nightscout answers 500; t1scout 400 |
 | Markup-bearing text per document | 64 KiB (v1-query-102) | as above |
 | Text column | 1 024 characters by default; `notes` 16 384; names 256 | per column in the collection issue |
@@ -285,6 +289,12 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 | v1 `count` | **clamped** to 100 000, not rejected | Nightscout Reporter sends 1 000 000; memory stays at one page (§4) |
 | v1 read deadline | 30 s per request | reads may be anonymous |
 | v3 `limit` | 1 000 (v3-search-040) | |
+
+Depth, objects and properties are counted per document (one element of a v1 array body, or the v3 body), not per
+body, as Nightscout's purifier counts them (`lib/server/purifier.js:54-56,152-155,178-181`): the root container is
+depth 1 and object 1, arrays count as objects, and every object member and every array element counts as a
+property; a root scalar counts nothing. They apply to every collection, `settings` included (KD-14), and to
+migration (mig-src-004). A body whose document nests deeper than 32 is rejected while it is parsed.
 
 ### 8. Known differences from Nightscout
 
@@ -308,7 +318,9 @@ touches.
 - Two string `_id`s that differ only in hex case are one id.
 - Sanitiser output, wherever the compatibility cases show `ammonia` and sanitize-html differ.
 - Dotted filters only for modelled nested fields; JavaScript-only regex syntax answers 400.
-- Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500.
+- Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500; the `extra` caps, which
+  Nightscout doesn't have, answer 400 too.
+- A request body with more than 1 048 576 JSON values answers 400; Nightscout bounds bodies only by size.
 - The pages of a large v1 read are not one snapshot: a write between pages may show up.
 - The §7 caps: body size, v1 `count` clamp, JSON depth 32 instead of 1024, `extra` size.
 - **KD-1** v1 dates (`created_at` of treatments and devicestatus): a numeric string at or after `946684800000`
@@ -335,6 +347,23 @@ touches.
   includes millisecond values just below 2000 (`946684799999` × 1 000).
 - **KD-9** fields stored as INTEGER (e.g. `utcOffset`) reject fractions and values outside i64; Nightscout stores
   any number. Applies to v1 and v3 (v3 `utcOffset: 90.5` passes Nightscout's v3-common-063 and answers 400 here).
+- **KD-10** keys that are canonical array indices (`"0"`, `"12"`: decimal integers 0 … 2³²−2 without leading zeros)
+  keep their sent order. `JSON.parse` puts them first, in ascending numeric order. This matters only for profile
+  store order (#129).
+- **KD-11** numbers in unknown fields (`extra`): integers beyond ±(2⁵³−1) that still fit i64/u64 keep their exact
+  digits (`JSON.parse` rounds them to a double); integers beyond i64/u64 become doubles as in `JSON.parse`.
+  Any double in `extra` is written in serde_json's spelling: `1e+20` where JavaScript writes
+  `100000000000000000000`, `1e-6` where it writes `0.000001`. The values are equal; the text differs.
+- **KD-12** a lone UTF-16 surrogate escape (`"\ud800"`) is malformed JSON (serde_json rejects it; `JSON.parse`
+  accepts it).
+- **KD-13** the malformed-JSON message is t1scout's own (`malformed JSON at line L column C`, positions in bytes),
+  not the V8 parser text, which can quote the body.
+- **KD-14** the depth, object and property caps also apply to `settings`, which Nightscout doesn't purify
+  (v3-common-013).
+- **KD-15** a body that isn't valid UTF-8 is malformed JSON (v1 400 in v1-query-104's shape, v3 500 per
+  v3-common-011); body-parser replaces invalid bytes with U+FFFD and accepts the body.
+- **KD-16** a number beyond the double range (`1e400`, `-1e400`) is malformed JSON (serde_json rejects it;
+  `JSON.parse` reads it as ±Infinity). A number that underflows (`1e-400`) is 0 in both.
 
 ## Alternatives considered
 
