@@ -1,0 +1,279 @@
+//! SQL on `ns_entries`: key lookup, chunked insert and masked patch, get.
+//!
+//! The key list goes in as one JSON bind (`json_each`), driven by `CROSS JOIN` so each key is one index search.
+//! Column names, bind order and patch mask bits all come from [`ns_columns`]; SQL text is built only from `'static`
+//! names and integer constants, every value is bound.
+
+use std::sync::LazyLock;
+
+use serde_json::{Value, json};
+use sqlx::query_builder::Separated;
+use sqlx::sqlite::SqliteRow;
+use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
+use t1scout_core::db::{WRITE_BINDS_PER_STATEMENT, build_batch_query};
+use t1scout_core::entries::Change;
+use t1scout_core::id::CoreId;
+use t1scout_core::text::BoundedText;
+use t1scout_core::time::{DocInstant, EpochMillis};
+
+use super::doc::{NsEntryRow, V1EntryDoc};
+use super::plan::{NsPatch, NsWrite, RowExtra, StoredRow};
+
+#[derive(Debug, Clone, Copy)]
+enum Bind<'a> {
+    Int(Option<i64>),
+    Text(Option<&'a str>),
+}
+
+fn text<const MAX: usize>(c: &Change<Option<BoundedText<MAX>>>) -> Change<Bind<'_>> {
+    c.as_ref()
+        .map(|v| Bind::Text(v.as_ref().map(BoundedText::as_str)))
+}
+
+fn flag(c: Change<Option<bool>>) -> Change<Bind<'static>> {
+    c.map(|v| Bind::Int(v.map(i64::from)))
+}
+
+fn instant(c: Change<Option<DocInstant>>) -> Change<Bind<'static>> {
+    c.map(|v| Bind::Int(v.map(|i| i.get().get())))
+}
+
+/// The patchable columns in table order. Column `i` is mask bit `1 << i` of a patch and bind `3 + i` of its VALUES
+/// row; an insert binds them after `entry_id, ns_id, id_kind`.
+fn ns_columns(p: &NsPatch) -> [(&'static str, Change<Bind<'_>>); 12] {
+    [
+        ("identifier", text(&p.identifier)),
+        ("subject", text(&p.subject)),
+        ("modified_by", text(&p.modified_by)),
+        ("app", text(&p.app)),
+        ("is_read_only", flag(p.is_read_only)),
+        ("read_only", flag(p.read_only)),
+        ("readonly", flag(p.readonly)),
+        ("client_id", text(&p.client_id)),
+        ("type_text", text(&p.type_text)),
+        ("sys_time_at", instant(p.sys_time_at)),
+        ("date_string_at", instant(p.date_string_at)),
+        ("direction_text", text(&p.direction_text)),
+    ]
+}
+
+static NS_COLUMNS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    ns_columns(&NsPatch::default())
+        .iter()
+        .map(|(name, _)| *name)
+        .collect()
+});
+
+/// entry_id, ns_id, id_kind, the patchable columns, extra.
+pub(super) fn insert_binds_per_row() -> usize {
+    4 + NS_COLUMNS.len()
+}
+
+/// entry_id, mask, the patchable columns (`Keep` binds NULL).
+pub(super) fn patch_binds_per_row() -> usize {
+    2 + NS_COLUMNS.len()
+}
+
+pub(super) fn insert_rows_per_chunk() -> usize {
+    WRITE_BINDS_PER_STATEMENT / insert_binds_per_row()
+}
+
+pub(super) fn patch_rows_per_chunk() -> usize {
+    WRITE_BINDS_PER_STATEMENT / patch_binds_per_row()
+}
+
+static INSERT_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "INSERT INTO ns_entries (entry_id, ns_id, id_kind, {}, extra) ",
+        NS_COLUMNS.join(", ")
+    )
+});
+
+pub(super) static PATCH_SQL: LazyLock<String> = LazyLock::new(|| {
+    let set: Vec<String> = NS_COLUMNS
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            format!(
+                "{name} = CASE WHEN v.column2 & {bit} THEN v.column{col} ELSE ns_entries.{name} END",
+                bit = 1_i64 << i,
+                col = i + 3
+            )
+        })
+        .collect();
+    format!("UPDATE ns_entries SET {} FROM (", set.join(", "))
+});
+
+pub(super) const PATCH_TAIL: &str = ") AS v WHERE ns_entries.entry_id = v.column1";
+
+/// One row per key, the oldest (smallest UUID v7) of several stored with that key (KD-18). `?1`: `[[ms, type], …]`.
+pub(super) const KEY_LOOKUP_SQL: &str = "SELECT min(n.entry_id) AS entry_id, n.ns_id, n.sys_time_at, n.type_text \
+     FROM json_each(?1) AS k CROSS JOIN ns_entries AS n \
+     ON n.sys_time_at = k.value ->> 0 AND n.type_text = k.value ->> 1 \
+     GROUP BY n.sys_time_at, n.type_text";
+
+pub(super) const GET_SQL: &str = "SELECT entry_id, ns_id, id_kind, identifier, subject, modified_by, app, \
+     is_read_only, read_only, readonly, client_id, type_text, sys_time_at, date_string_at, direction_text, \
+     json(extra) AS extra FROM ns_entries WHERE ns_id_match = ?1";
+
+fn core_id(row: &SqliteRow, col: &str) -> Result<CoreId, sqlx::Error> {
+    let bytes: Vec<u8> = row.try_get(col)?;
+    <[u8; 16]>::try_from(bytes)
+        .map(CoreId::from_bytes)
+        .map_err(|_| sqlx::Error::ColumnDecode {
+            index: col.to_owned(),
+            source: "not a 16-byte id".into(),
+        })
+}
+
+fn stored_row(row: &SqliteRow) -> Result<StoredRow, sqlx::Error> {
+    Ok(StoredRow {
+        entry_id: core_id(row, "entry_id")?,
+        ns_id: row.try_get("ns_id")?,
+        sys_time_at: row.try_get("sys_time_at")?,
+        type_text: row.try_get("type_text")?,
+    })
+}
+
+/// Stored rows for the keys (sysTime ms, type), at most one per key.
+pub(super) async fn lookup_keys(
+    conn: &mut SqliteConnection,
+    keys: &[(i64, &str)],
+) -> Result<Vec<StoredRow>, sqlx::Error> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let list = Value::Array(keys.iter().map(|(ms, t)| json!([ms, t])).collect());
+    let rows = sqlx::query(KEY_LOOKUP_SQL)
+        .bind(list.to_string())
+        .fetch_all(conn)
+        .await?;
+    rows.iter().map(stored_row).collect()
+}
+
+fn push(row: &mut Separated<'_, Sqlite, &'static str>, bind: Change<Bind<'_>>) {
+    match bind {
+        Change::Set(Bind::Int(v)) => row.push_bind(v),
+        Change::Set(Bind::Text(v)) => row.push_bind(v.map(str::to_owned)),
+        Change::Keep => row.push_bind(Option::<i64>::None),
+    };
+}
+
+/// Inserts the new rows; the `extra` of a single document is bound from that document.
+pub(super) async fn insert_rows(
+    conn: &mut SqliteConnection,
+    writes: &[NsWrite],
+    docs: &[V1EntryDoc],
+) -> Result<(), sqlx::Error> {
+    let inserts: Vec<_> = writes
+        .iter()
+        .filter_map(|w| match w {
+            NsWrite::Insert {
+                entry_id,
+                ns_id,
+                patch,
+                extra,
+            } => {
+                let extra = match extra {
+                    RowExtra::None => None,
+                    RowExtra::Doc(i) => docs.get(*i).and_then(|d| d.extra.as_text()),
+                    RowExtra::Folded(e) => e.as_text(),
+                };
+                Some((entry_id, ns_id, patch, extra))
+            }
+            NsWrite::Patch { .. } => None,
+        })
+        .collect();
+    for chunk in inserts.chunks(insert_rows_per_chunk()) {
+        let mut query = QueryBuilder::<Sqlite>::new(INSERT_SQL.as_str());
+        query.push_values(chunk, |mut row, (entry_id, ns_id, patch, extra)| {
+            row.push_bind(entry_id.as_bytes().to_vec());
+            row.push_bind(ns_id.as_str().to_owned());
+            row.push_bind(ns_id.id_kind());
+            for (_, change) in ns_columns(patch) {
+                push(&mut row, change);
+            }
+            row.push("jsonb(");
+            row.push_bind_unseparated(extra.map(str::to_owned));
+            row.push_unseparated(")");
+        });
+        build_batch_query(&mut query, chunk.len(), insert_rows_per_chunk())
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Applies the masked `$set` of the merged rows.
+pub(super) async fn patch_rows(
+    conn: &mut SqliteConnection,
+    writes: &[NsWrite],
+) -> Result<(), sqlx::Error> {
+    let patches: Vec<_> = writes
+        .iter()
+        .filter_map(|w| match w {
+            NsWrite::Patch { entry_id, patch } => Some((entry_id, patch)),
+            NsWrite::Insert { .. } => None,
+        })
+        .collect();
+    let mut affected = 0_u64;
+    for chunk in patches.chunks(patch_rows_per_chunk()) {
+        let mut query = QueryBuilder::<Sqlite>::new(PATCH_SQL.as_str());
+        query.push_values(chunk, |mut row, (entry_id, patch)| {
+            let columns = ns_columns(patch);
+            let mask = columns
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, change))| matches!(change, Change::Set(_)))
+                .fold(0_i64, |mask, (i, _)| mask | (1 << i));
+            row.push_bind(entry_id.as_bytes().to_vec());
+            row.push_bind(mask);
+            for (_, change) in columns {
+                push(&mut row, change);
+            }
+        });
+        query.push(PATCH_TAIL);
+        affected += build_batch_query(&mut query, chunk.len(), patch_rows_per_chunk())
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+    }
+    debug_assert_eq!(
+        usize::try_from(affected).ok(),
+        Some(patches.len()),
+        "ns patch must update every targeted row"
+    );
+    Ok(())
+}
+
+/// The ns row whose `ns_id_match` is `key`, with its core id.
+pub(super) async fn get(
+    conn: &mut SqliteConnection,
+    key: &str,
+) -> Result<Option<(CoreId, NsEntryRow)>, sqlx::Error> {
+    let Some(row) = sqlx::query(GET_SQL).bind(key).fetch_optional(conn).await? else {
+        return Ok(None);
+    };
+    let instant = |col: &str| -> Result<Option<EpochMillis>, sqlx::Error> {
+        Ok(row.try_get::<Option<i64>, _>(col)?.map(EpochMillis::new))
+    };
+    let id_kind: i64 = row.try_get("id_kind")?;
+    let ns = NsEntryRow {
+        ns_id: row.try_get("ns_id")?,
+        object_id: id_kind == 0,
+        identifier: row.try_get("identifier")?,
+        subject: row.try_get("subject")?,
+        modified_by: row.try_get("modified_by")?,
+        app: row.try_get("app")?,
+        is_read_only: row.try_get("is_read_only")?,
+        read_only: row.try_get("read_only")?,
+        readonly: row.try_get("readonly")?,
+        client_id: row.try_get("client_id")?,
+        type_text: row.try_get("type_text")?,
+        sys_time_at: instant("sys_time_at")?,
+        date_string_at: instant("date_string_at")?,
+        direction_text: row.try_get("direction_text")?,
+        extra: row.try_get("extra")?,
+    };
+    Ok(Some((core_id(&row, "entry_id")?, ns)))
+}

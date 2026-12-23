@@ -31,8 +31,14 @@ serde_path_to_error = "0.1.20"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
 t1scout-core = { path = "../t1scout-core" }
 thiserror = "2"
-tokio = { version = "1", features = ["sync"] }
+# `rt`: `spawn_blocking` for the entries write planner and the `extra` merge (#126).
+tokio = { version = "1", features = ["sync", "rt"] }
 tracing = "0.1"
 # v3 identifiers are UUID v5 in Nightscout's namespace (v3-common-052).
 uuid = { version = "1.29.3", default-features = false, features = ["std", "v5"] }
+
+[dev-dependencies]
+# The shared migrated temporary database (`t1scout_core::test_db`).
+t1scout-core = { path = "../t1scout-core", features = ["test-support"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 

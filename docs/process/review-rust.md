@@ -93,7 +93,8 @@ Clippy's `-D warnings` does not cover them.
   integer constants; allow-listed dynamic fields.
 - Varying-length batch statements are cached (persistent) only when the chunk is full.
 - SQLite's `length()` counts characters before the first NUL: write non-empty checks as `x <> ''`, not
-  `length(x) >= 1`.
+  `length(x) >= 1`. SQL expressions that must agree with Rust (generated columns, `length()`, GLOB/LIKE, substr)
+  must be NUL-safe; their parity test includes an embedded NUL.
 - Transactions for multi-step writes; write transactions on SQLite use `BEGIN IMMEDIATE`.
 - Bookkeeping per write request (clock reservation, audit entry) is a constant number of statements, not one per
   document.

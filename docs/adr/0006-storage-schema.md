@@ -127,9 +127,10 @@ tables. Each holds what only Nightscout needs:
   U-mig-7.
 - **Nightscout-only fields clients filter or deduplicate on** are typed, indexed columns: client ids (`uuid`, `id`,
   `syncIdentifier`, `NSCLIENT_ID`), pump ids, `profilePlugin`, `isAnnouncement`, the treatment `date`, the entry
-  `dateString` instant and `sysTime`, the original text of a non-standard entry `type`, top-level
-  `uploaderBattery`, and every deduplication key (v1-entries-052, v1-treatments-027, v3-doc-004). Each lookup has an
-  `EXPLAIN QUERY PLAN` test. Plus `subject`, `modifiedBy`, `app` and the read-only flags.
+  `dateString` instant and `sysTime`, the entry `type` as sent whenever one was sent (the dedup key, also for
+  `sgv`/`mbg`/`cal`; the core `kind` is derived from it by one function), top-level `uploaderBattery`, and every
+  deduplication key (v1-entries-052, v1-treatments-027, v3-doc-004). Each lookup has an `EXPLAIN QUERY PLAN` test.
+  Plus `subject`, `modifiedBy`, `app` and the read-only flags.
 - **Companion rows at every modelled level.** Each modelled object level that can carry unknown keys (a profile
   store, a schedule item, each devicestatus subtree) has an optional companion `ns_*` row with its own `extra`.
   Unmodelled subtrees go into the nearest modelled level's `extra` (e.g. `openaps.suggested`).
@@ -365,6 +366,16 @@ touches.
   v3-common-011); body-parser replaces invalid bytes with U+FFFD and accepts the body.
 - **KD-16** a number beyond the double range (`1e400`, `-1e400`) is malformed JSON (serde_json rejects it;
   `JSON.parse` reads it as ±Infinity). A number that underflows (`1e-400`) is 0 in both.
+- **KD-17** a v1 entries batch is stored all or nothing (one transaction, §1): when one document fails, none is
+  stored and the answer is 500. Nightscout's ordered `bulkWrite` keeps the documents before the failing one.
+- **KD-18** v1 entries dedup compares `sysTime` as an instant, not as text (differs only for imported documents with
+  another spelling). Of several stored entries with one key, the oldest (smallest core id) is updated and answered;
+  Nightscout updates the first in natural order but may answer the `_id` of the last one `find` returns.
+- **KD-19** `isValid: true` is not kept as a field (validity is `deleted_at`). A `$set` merge whose resulting `extra`
+  exceeds a §7 cap answers 400 (Nightscout has no cap). `date: null` or no `date` on a merge keeps `measured_at`.
+- **KD-20** a v1 array entry without `date` takes `measured_at` from `dateString`, and reads output it as `date`
+  (Nightscout stores no `date`; the POST answer is the posted document in both). With neither, 400 naming `date`
+  (Nightscout stores `sysTime` = now: a value of unknown age shown as current).
 
 ## Alternatives considered
 

@@ -88,13 +88,27 @@ Fields written by the server on POST (`server/entries:117-163`). Everything else
 |---|---|---|
 | v1-entries-050 | Body: one object or an array (≤ 10 000). Shape errors → 400 per [v1-query-101](query.md#write-payloads). | `api/entries:282-290` |
 | v1-entries-051 | A **single object without a `date` key** is accepted and silently not stored: `200 []`. Arrays are stored regardless. | `api/entries:294-299` |
-| v1-entries-052 | Dedup key: `sysTime` + `type`. An entry with the same instant and type **updates** the stored one with `$set` (fields not sent are kept); it keeps the stored `_id`. Entries without `type` are always inserted. | `server/entries:132-163,301-319` |
+| v1-entries-052 | Dedup key: `sysTime` + `type`, used when both are truthy (a non-empty `type`). An entry with the same instant and type **updates** the stored one with `$set` (fields not sent are kept, an explicit `null` clears); it keeps the stored `_id` (a sent `_id` is ignored). Entries without `type` (missing, `null` or `""`) are always inserted. The upserts apply in request order (`bulkWrite`, `ordered: true`): a later entry of the batch with the same key updates the entry an earlier one wrote; on an error the entries before the failing one stay stored. | `server/entries:132-163,198-199,301-319` |
 | v1-entries-053 | Re-posting an entry that was soft-deleted (`isValid:false`) restores it (`$unset isValid`) unless `isValid` is sent. | `server/entries:150-155` |
 | v1-entries-054 | `_id`: 24-hex → stored as ObjectId (only on insert). Non-hex string (e.g. UUID) → dropped, copied to `identifier` when `UUID_HANDLING` is on and `identifier` is empty. `null`, `""`, numbers, other objects → dropped. Extended JSON `{"$oid": "<hex>"}` → that ObjectId. | `server/entries:330-346`, `lib/server/object-id-forms.js:57-69` |
 | v1-entries-055 | Response: **200**, JSON array of the documents as stored, in request order, each with `_id` (the stored record's id when deduplicated), `sysTime`, `utcOffset`, normalised `dateString`, `srvModified`, and `srvCreated` for inserts. Always JSON, regardless of `Accept`. | `server/entries:194-233`, `api/entries:262-271` |
 | v1-entries-056 | A non-string `type` → **500** `Mongo Error`. Database errors → 500 `Mongo Error`. | `server/entries:105-114`, `api/entries:264-267` |
 | v1-entries-057 | Strings are HTML-sanitised before storage ([v1-query-102](query.md#write-payloads)). | `server/entries:104` |
 | v1-entries-058 | `POST /entries/preview` runs the same validation and sanitising and echoes the payload without storing. | `api/entries:300-322,849-853` |
+
+t1scout notes on POST (ADR 0006 §8):
+
+- **KD-17** a batch is stored all or nothing: when one entry fails, none of the request is stored (500). Nightscout's
+  ordered `bulkWrite` keeps the entries before the failing one.
+- **KD-18** `sysTime` is compared as an instant, not as text (v1 always writes the normalised UTC form, so this differs
+  only for imported entries with another spelling). With several stored entries of one key, the oldest is updated, and
+  the answer carries that entry's `_id`; Nightscout may answer the `_id` of an entry it didn't update.
+- **KD-19** `isValid: true` is not kept as a field (validity is the soft-delete state). A merged entry whose unknown
+  fields exceed the `extra` caps (ADR 0006 §7) → 400; Nightscout has no cap. `date: null` (or no `date`) on a merge
+  keeps the stored `date`.
+- **KD-20** an array entry without `date` takes its `date` from `dateString`; Nightscout stores none. With neither →
+  400 naming `date` (Nightscout stores `sysTime` = now).
+- `type: ""` is untyped for dedup (always inserted) but stored as sent: kind `other`, text `""`.
 
 ## DELETE
 
