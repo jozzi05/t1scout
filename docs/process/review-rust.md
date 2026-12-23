@@ -92,6 +92,9 @@ Clippy's `-D warnings` does not cover them.
 - Bound parameters only, never `format!` values into SQL; SQL text may be built only from fixed identifiers and
   integer constants; allow-listed dynamic fields.
 - Varying-length batch statements are cached (persistent) only when the chunk is full.
+- EXPLAIN QUERY PLAN tests run each batch statement as executed (a full chunk) against a populated table, with and
+  without `ANALYZE` statistics. A batched `UPDATE … FROM` names the target's key in an `IN (SELECT … FROM <list>)` so
+  its plan doesn't depend on statistics.
 - SQLite's `length()` counts characters before the first NUL: write non-empty checks as `x <> ''`, not
   `length(x) >= 1`. SQL expressions that must agree with Rust (generated columns, `length()`, GLOB/LIKE, substr)
   must be NUL-safe; their parity test includes an embedded NUL.

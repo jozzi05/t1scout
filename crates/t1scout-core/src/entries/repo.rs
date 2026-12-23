@@ -5,7 +5,6 @@
 
 use std::sync::LazyLock;
 
-use sqlx::query_builder::Separated;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 
@@ -15,25 +14,9 @@ use super::{
 };
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::id::CoreId;
-use crate::number::FiniteF64;
+use crate::row::{BadColumn, Bind, core_id, decode, finite, instant, int, push, real};
 use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
-
-/// A bound value with its SQLite storage class.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Bind<'a> {
-    Int(Option<i64>),
-    Real(Option<f64>),
-    Text(Option<&'a str>),
-}
-
-fn real(v: Option<FiniteF64>) -> Bind<'static> {
-    Bind::Real(v.map(FiniteF64::get))
-}
-
-fn int(v: Option<i64>) -> Bind<'static> {
-    Bind::Int(v)
-}
 
 /// The value columns in table order. Column `i` is mask bit `1 << i` of a patch and bind `5 + i` of a VALUES row.
 fn patch_columns(p: &EntryPatch) -> [(&'static str, Change<Bind<'_>>); 18] {
@@ -135,14 +118,6 @@ pub(super) static SELECT_SQL: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-fn push(row: &mut Separated<'_, Sqlite, &'static str>, bind: Bind<'_>) {
-    match bind {
-        Bind::Int(v) => row.push_bind(v),
-        Bind::Real(v) => row.push_bind(v),
-        Bind::Text(v) => row.push_bind(v.map(str::to_owned)),
-    };
-}
-
 /// Inserts the `Insert` writes, `stamps[i]` belonging to `writes[i]`.
 pub(super) async fn insert(
     conn: &mut SqliteConnection,
@@ -243,24 +218,6 @@ pub(super) async fn get(
     row.map(|row| entry_from_row(&row)).transpose()
 }
 
-fn decode<E: std::error::Error + Send + Sync + 'static>(err: E) -> sqlx::Error {
-    sqlx::Error::Decode(Box::new(err))
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("unexpected stored value in column {0}")]
-struct BadColumn(&'static str);
-
-fn instant(row: &SqliteRow, col: &'static str) -> Result<Option<EpochMillis>, sqlx::Error> {
-    Ok(row.try_get::<Option<i64>, _>(col)?.map(EpochMillis::new))
-}
-
-fn finite(row: &SqliteRow, col: &'static str) -> Result<Option<FiniteF64>, sqlx::Error> {
-    row.try_get::<Option<f64>, _>(col)?
-        .map(|f| FiniteF64::try_from(f).map_err(decode))
-        .transpose()
-}
-
 fn enumerated<T: Copy>(
     row: &SqliteRow,
     col: &'static str,
@@ -272,8 +229,6 @@ fn enumerated<T: Copy>(
 }
 
 fn entry_from_row(row: &SqliteRow) -> Result<Entry, sqlx::Error> {
-    let id: Vec<u8> = row.try_get("id")?;
-    let id = <[u8; 16]>::try_from(id).map_err(|_| decode(BadColumn("id")))?;
     let utc_offset = row
         .try_get::<Option<i64>, _>("utc_offset_min")?
         .map(|m| {
@@ -308,7 +263,7 @@ fn entry_from_row(row: &SqliteRow) -> Result<Entry, sqlx::Error> {
         is_calibration: row.try_get::<Option<bool>, _>("is_calibration")?,
     };
     Ok(Entry {
-        id: CoreId::from_bytes(id),
+        id: core_id(row, "id")?,
         modified_at: instant(row, "modified_at")?,
         server_created_at: instant(row, "server_created_at")?,
         deleted_at: instant(row, "deleted_at")?,

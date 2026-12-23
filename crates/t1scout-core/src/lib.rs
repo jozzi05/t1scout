@@ -7,8 +7,10 @@ pub mod glucose;
 pub mod id;
 pub mod number;
 pub mod query;
+mod row;
 pub mod text;
 pub mod time;
+pub mod treatments;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_db;

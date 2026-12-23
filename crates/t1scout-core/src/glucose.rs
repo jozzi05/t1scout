@@ -86,6 +86,45 @@ impl Glucose {
     }
 }
 
+/// `targetTop`/`targetBottom` in one unit: the Rust side of the target CHECKs. Nightscout v1 targets are mg/dL.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlucoseTargets {
+    unit: GlucoseUnit,
+    top: Option<FiniteF64>,
+    bottom: Option<FiniteF64>,
+}
+
+impl GlucoseTargets {
+    /// `OutOfRange` when both are `None` or a value × 18 isn't finite.
+    pub fn new(
+        unit: GlucoseUnit,
+        top: Option<FiniteF64>,
+        bottom: Option<FiniteF64>,
+    ) -> Result<Self, GlucoseError> {
+        if top.is_none() && bottom.is_none() {
+            return Err(GlucoseError::OutOfRange);
+        }
+        for value in [top, bottom].into_iter().flatten() {
+            if !(value.get() * MGDL_PER_MMOL).is_finite() {
+                return Err(GlucoseError::OutOfRange);
+            }
+        }
+        Ok(Self { unit, top, bottom })
+    }
+
+    pub const fn unit(self) -> GlucoseUnit {
+        self.unit
+    }
+
+    pub const fn top(self) -> Option<FiniteF64> {
+        self.top
+    }
+
+    pub const fn bottom(self) -> Option<FiniteF64> {
+        self.bottom
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +220,23 @@ mod tests {
                 "{s:?}"
             );
         }
+    }
+
+    #[test]
+    fn targets_require_a_value_and_finite_mgdl() {
+        assert_eq!(
+            GlucoseTargets::new(GlucoseUnit::MgDl, None, None),
+            Err(GlucoseError::OutOfRange)
+        );
+        assert_eq!(
+            GlucoseTargets::new(GlucoseUnit::MmolL, Some(finite(1e308)), None),
+            Err(GlucoseError::OutOfRange)
+        );
+        let targets = GlucoseTargets::new(GlucoseUnit::MgDl, Some(finite(80.0)), None)
+            .expect("one bound is enough");
+        assert_eq!(targets.unit(), GlucoseUnit::MgDl);
+        assert_eq!(targets.top().map(FiniteF64::get), Some(80.0));
+        assert_eq!(targets.bottom(), None);
     }
 
     #[test]
