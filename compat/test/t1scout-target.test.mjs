@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fakeSocket, storage } from './fake-socket.mjs';
+import { ACCESS_TOKEN, JWT, SECRET, fakeAuth } from './fake-auth.mjs';
 
 const compat = join(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = join(compat, 'compat.mjs');
@@ -206,4 +208,48 @@ test('compare without --target t1scout ignores markers and fails a marked differ
     server.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+const authCase = {
+  id: 'rt-storage-010', title: 'Create', spec: 'docs/api/realtime.md', socket: storage,
+  auth: { subject: 'compat-phone', roles: ['admin'] },
+  request: { method: 'POST', path: '/api/v3/entries', headers: { Authorization: 'Bearer ${jwt}' }, body: { sgv: 123 } },
+  expect: { status: 201, events: [{ name: 'create' }] },
+  t1scout: { pending: true },
+};
+
+function authTree(t) {
+  const root = mkdtempSync(join(tmpdir(), 'compat-auth-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return { ...writeTree(root, [authCase]), out: join(root, 'out') };
+}
+
+test('record keeps the access token, JWT and API secret out of the recording and the output', async (t) => {
+  const { casesDir, out } = authTree(t);
+  const server = {};
+  const fake = fakeAuth({
+    act: (_req, res) => {
+      server.namespace.emit('create', { colName: 'entries', doc: { sgv: 123, subject: 'compat-phone' } });
+      json(res, 201, { status: 201 });
+    },
+  });
+  Object.assign(server, await fakeSocket(t, fake.handler));
+  server.namespace.on('connection', (peer) => peer.on('subscribe', (_payload, ack) => ack({ success: true })));
+  const result = await runCli(['record', server.url, '--out', out], { COMPAT_CASES: casesDir, COMPAT_API_SECRET: SECRET });
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  const recorded = readFileSync(join(out, 'rt-storage-010.json'), 'utf8');
+  assert.deepEqual(JSON.parse(recorded).events, [{ name: 'create', payload: { colName: 'entries', doc: { sgv: 123, subject: 'compat-phone' } } }]);
+  const sha1 = createHash('sha1').update(SECRET).digest('hex');
+  for (const value of [ACCESS_TOKEN, JWT, SECRET, sha1]) {
+    assert.ok(!(recorded + result.stdout + result.stderr).includes(value));
+  }
+  assert.deepEqual(fake.subjects, []);
+});
+
+test('compare --target t1scout reports pend when the v2 subject API is missing', async (t) => {
+  const { casesDir, recordedDir } = authTree(t);
+  const { url } = await fakeSocket(t, (req, res) => json(res, req.method === 'DELETE' ? 200 : 404, {}));
+  const result = await runCompare(['--target', 't1scout', recordedDir, url], { COMPAT_CASES: casesDir, COMPAT_API_SECRET: SECRET });
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /pend  rt-storage-010\n +auth: list subjects answered 404/);
 });

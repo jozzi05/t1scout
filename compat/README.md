@@ -57,6 +57,7 @@ One JSON file per case under `cases/<api>/<resource>/`, named after its `id`.
 | `compareHeaders` | Response headers compared (default `["content-type"]`). |
 | `normalise.ignoreKeys` | Body keys replaced by `<ignored>` wherever they appear (e.g. opaque error descriptions). |
 | `unknowns` | `U-*` open questions from the spec this case settles or touches. |
+| `socket`, `auth` | Realtime cases only, see [Socket.IO cases](#socketio-cases) and [Auth bootstrap](#auth-bootstrap). |
 | `t1scout` | Optional. Ignored when comparing Nightscout with the recordings. See below. |
 
 The full expectation is the recorded response in `recorded/nightscout-15.0.9/<id>.json`: status, compared
@@ -105,7 +106,35 @@ Recordings add `ack` and `events` to `{status, headers, body}`. Without a reques
 `null`, `{}` and `null`; without a subscription `ack` is `null`. Each event is `{name, payload}`.
 The body, ack and payloads share one ID map, timestamp rules and `normalise.ignoreKeys`.
 Keep credentials out of case files. The harness rejects credential-bearing responses before writing or
-diffing them. Auth bootstrap and the first live recording are separate work; unit tests use a local server.
+diffing them.
+
+#### Auth bootstrap
+
+The pinned Nightscout runs with `AUTH_DEFAULT_ROLES: denied`, and `/storage` accepts only an access token, API v3
+only a JWT ([auth spec](../docs/api/auth.md)). A case asks for both with `auth`:
+
+```json
+"auth": { "subject": "compat-phone", "roles": ["admin"] },
+"request": { "method": "POST", "path": "/api/v3/entries", "headers": { "Authorization": "Bearer ${jwt}" } }
+```
+
+After reset and setup the runner (`lib/auth.mjs`), using the API secret:
+
+1. deletes any subject with that name, then `POST /api/v2/authorization/subjects` `{name, roles}`;
+2. reads the derived `accessToken` from `GET /api/v2/authorization/subjects` (auth-v2-003);
+3. exchanges it at `GET /api/v2/authorization/request/<token>` for a JWT (auth-jwt-001);
+4. adds `accessToken` to the subscribe payload and replaces the literal `Bearer ${jwt}` header, sending
+   the request without `api-secret` (API v3 reads only `Authorization`, auth-v3-002);
+5. deletes the subject again when the case ends.
+
+`auth.subject` is a lower-case name; `auth.roles` lists role names. `Bearer ${jwt}` is the only allowed
+`Authorization` value in a case and needs `auth`. The token and JWT live only in memory: errors name the step
+and status (`auth: JWT request answered 401`), never a body or a URL, and a response containing either value
+is refused like any other credential. Against t1scout, which has no v2 subjects yet, the first step fails and
+a `pending` case reports `pend`.
+
+`rt-storage-010` is the first recorded case: subscribe `/storage` to `entries`, `POST /api/v3/entries`, expect one
+`create` whose `doc` has no `_id`.
 
 ### t1scout markers
 

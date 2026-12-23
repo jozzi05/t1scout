@@ -1,0 +1,30 @@
+{
+  "id": "rt-storage-010",
+  "title": "v3 POST entries emits one create {colName, doc} without _id on /storage",
+  "spec": "docs/api/realtime.md",
+  "unknowns": ["U-rt-1"],
+  "setup": {},
+  "auth": { "subject": "compat-phone", "roles": ["admin"] },
+  "socket": {
+    "namespace": "/storage",
+    "timeoutMs": 5000,
+    "subscribe": { "event": "subscribe", "payload": { "collections": ["entries"] } }
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/v3/entries",
+    "headers": { "Authorization": "Bearer ${jwt}" },
+    "body": {
+      "type": "sgv",
+      "sgv": 123,
+      "direction": "Flat",
+      "device": "synthetic-cgm",
+      "app": "synthetic-uploader",
+      "date": 1768464000000,
+      "utcOffset": 0,
+      "identifier": "5f8b2a7c-0000-4000-8000-000000000001"
+    }
+  },
+  "expect": { "status": 201, "events": [{ "name": "create" }] },
+  "t1scout": { "pending": true }
+}
