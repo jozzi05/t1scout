@@ -3,3 +3,11 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
+# serde_json's `preserve_order` feature (t1scout-nightscout) makes these `swap_remove`, which moves the last key into
+# the removed key's place. Key order must follow the request body (JSON.parse order, ADR 0006 §3 step 1).
+disallowed-methods = [
+    { path = "serde_json::map::Map::remove", reason = "swap_remove under preserve_order reorders keys; use shift_remove" },
+    { path = "serde_json::map::Map::remove_entry", reason = "swap_remove_entry under preserve_order reorders keys; use shift_remove_entry" },
+    { path = "serde_json::map::OccupiedEntry::remove", reason = "swap_remove under preserve_order reorders keys; use shift_remove" },
+    { path = "serde_json::map::OccupiedEntry::remove_entry", reason = "swap_remove_entry under preserve_order reorders keys; use shift_remove_entry" },
+]

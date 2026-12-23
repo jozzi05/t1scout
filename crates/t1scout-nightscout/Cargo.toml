@@ -16,8 +16,17 @@ axum = "0.8"
 bson = { version = "3.1.0", default-features = false, features = ["compat-3-0-0"] }
 # Nightscout dates (ADR 0006 §5): ISO 8601 pieces and civil date checks; no time zone database.
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
-# Cast adapters deserialise Nightscout JSON (ADR 0006 §5).
-serde = "1"
+# Cast adapters deserialise Nightscout JSON (ADR 0006 §5); `derive` for the v1/v3 error bodies.
+serde = { version = "1", features = ["derive"] }
+# Bodies are parsed into a `Value` (ADR 0006 §3 step 1). `float_roundtrip`: doubles parse correctly rounded, like
+# JS JSON.parse (without it ~4% of 17-digit doubles are 1 ULP off). `preserve_order`: keys keep the sent order and
+# a duplicate key keeps its first position, like JSON.parse (N1; profile store order, #129). Cost measured on
+# 1.0.157: `Value` grows from 32 to 72 bytes; a 5 000-entry v1 upload (771 KiB, 40 001 values) peaks at 8 MiB
+# instead of 7; 1 Mi single-key objects peak at 250 MiB instead of 358 (IndexMap beats BTreeMap nodes there).
+# `Map::remove` is `swap_remove` with this feature and reorders keys: clippy.toml bans it, use `shift_remove`.
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+# Field path of a step-5 deserialisation error (ADR 0006 §3 step 5).
+serde_path_to_error = "0.1.20"
 # Same SQLite driver as the core, without REGEXP: this crate runs SQL only on `ns_*` tables.
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
 t1scout-core = { path = "../t1scout-core" }
@@ -27,9 +36,3 @@ tracing = "0.1"
 # v3 identifiers are UUID v5 in Nightscout's namespace (v3-common-052).
 uuid = { version = "1.29.3", default-features = false, features = ["std", "v5"] }
 
-[dev-dependencies]
-serde = { version = "1", features = ["derive"] }
-# `float_roundtrip` makes serde_json parse doubles correctly rounded, matching JS JSON.parse
-# (without it, ~4% of 17-digit doubles are 1 ULP off). Production body parsing (#126) must
-# enable it on a normal serde_json dependency; workspace tests unify it from dev-dependencies.
-serde_json = { version = "1", features = ["float_roundtrip"] }
