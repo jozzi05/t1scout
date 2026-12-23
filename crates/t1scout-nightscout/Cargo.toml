@@ -14,6 +14,8 @@ workspace = true
 axum = "0.8"
 # Nightscout ObjectIds (ADR 0006 §6). Only this crate may depend on bson (deny.toml).
 bson = { version = "3.1.0", default-features = false, features = ["compat-3-0-0"] }
+# Nightscout dates (ADR 0006 §5): ISO 8601 pieces and civil date checks; no time zone database.
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 # Cast adapters deserialise Nightscout JSON (ADR 0006 §5).
 serde = "1"
 # Same SQLite driver as the core, without REGEXP: this crate runs SQL only on `ns_*` tables.
