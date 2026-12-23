@@ -19,6 +19,12 @@ export interface AppShellProps {
   currentNavId?: string;
   colorScheme: ColorSchemePreference;
   onColorSchemeChange: (value: ColorSchemePreference) => void;
+  /**
+   * App-wide connection state only (e.g. an `Alert` while offline), shown first inside `main`.
+   * The `role="status"` region is always rendered, so content inserted later is announced
+   * politely. The content must not announce itself (no `Alert announce`).
+   */
+  status?: ReactNode;
   children: ReactNode;
   'data-testid'?: string;
 }
@@ -72,6 +78,7 @@ export function AppShell({
   currentNavId,
   colorScheme,
   onColorSchemeChange,
+  status,
   children,
   'data-testid': testId = 'app-shell',
 }: AppShellProps) {
@@ -167,6 +174,9 @@ export function AppShell({
           data-testid="app-shell-main"
           className="min-w-0 flex-1 p-4 lg:p-6"
         >
+          <div role="status" data-testid="app-shell-status" className="max-w-5xl not-empty:mb-4">
+            {status}
+          </div>
           <div className="flex max-w-5xl flex-col gap-2">{children}</div>
         </main>
       </div>

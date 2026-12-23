@@ -130,6 +130,8 @@
     "sample": {
       "navTreatments": "Leczenie",
       "shellPageBody": "Tu jest treść strony.",
+      "shellStatusTitle": "Serwer jest niedostępny. Dane nie są aktualne.",
+      "shellStatusBody": "Wyświetlane wartości mogą być nieaktualne.",
       "save": "Zapisz",
       "delete": "Usuń",
       "close": "Zamknij",

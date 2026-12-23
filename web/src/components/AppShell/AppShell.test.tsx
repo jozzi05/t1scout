@@ -3,6 +3,7 @@ import { page, userEvent } from 'vitest/browser';
 
 import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
+import { Alert } from '../Alert/Alert';
 import { Heading } from '../Heading/Heading';
 import { Text } from '../Text/Text';
 import { AppShell, type AppShellProps } from './AppShell';
@@ -273,6 +274,49 @@ test('desktop theme choice sends the selected preference on click and arrow key'
   change.mockClear();
   await shell.theme.pressKey('{ArrowDown}');
   expect(change).toHaveBeenCalledExactlyOnceWith('dark');
+  await expectNoAxeViolations();
+  await screenshot();
+});
+
+test('with-status: the status region comes first in main and holds the alert', async () => {
+  await page.viewport(1280, 800);
+  await renderWithProviders(
+    <AppShell
+      {...props}
+      currentNavId="dashboard"
+      status={
+        <Alert
+          tone="warning"
+          data-testid="app-shell-status-alert"
+          title={en('catalog.sample.shellStatusTitle')}
+        >
+          {en('catalog.sample.shellStatusBody')}
+        </Alert>
+      }
+    />,
+  );
+  const shell = AppShellObject.find();
+  await shell.expectAccessible();
+  await shell.expectStatusRegion();
+  await shell.heading(dashboard.label).expectAccessible();
+  const alert = shell.statusAlert('app-shell-status-alert');
+  await alert.expectAccessible();
+  await alert.expectRole(null);
+  await alert.expectTone('warning');
+  await alert.expectTitle('warning', en('catalog.sample.shellStatusTitle'));
+  await alert.expectBody(en('catalog.sample.shellStatusBody'));
+  await expectNoAxeViolations();
+  await screenshot();
+});
+
+test('without-status: the empty status region is still present', async () => {
+  await page.viewport(1280, 800);
+  await renderWithProviders(<AppShell {...props} currentNavId="dashboard" />);
+  const shell = AppShellObject.find();
+  await shell.expectAccessible();
+  await shell.expectStatusRegion();
+  await shell.expectStatusEmpty();
+  await shell.heading(dashboard.label).expectAccessible();
   await expectNoAxeViolations();
   await screenshot();
 });

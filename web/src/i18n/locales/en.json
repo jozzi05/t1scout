@@ -126,6 +126,8 @@
     "sample": {
       "navTreatments": "Treatments",
       "shellPageBody": "Page content goes here.",
+      "shellStatusTitle": "Server unreachable. Data is not live.",
+      "shellStatusBody": "Values shown may be out of date.",
       "save": "Save",
       "delete": "Delete",
       "close": "Close",
