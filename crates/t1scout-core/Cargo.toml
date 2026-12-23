@@ -14,6 +14,12 @@ workspace = true
 test-support = ["dep:tempfile", "sqlx/migrate", "sqlx/macros"]
 
 [dependencies]
+# User regexes are compiled in Rust before any SQL runs (ADR 0006 §4). Same version sqlx-sqlite's
+# `regexp` feature already pulls in, so the graph stays one `regex` with the same Unicode tables.
+regex = "1.13.2"
+# AST walk that rejects possessive quantifiers and `(?R)`: `regex` accepts both with a different
+# meaning than MongoDB PCRE. Already in the graph as `regex`'s parser; `std` is enough for the AST.
+regex-syntax = { version = "0.8.12", default-features = false, features = ["std"] }
 # `regexp` registers SQLite's REGEXP function on every connection (ADR 0006 §4).
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "regexp"] }
 tempfile = { version = "3.27", optional = true }
