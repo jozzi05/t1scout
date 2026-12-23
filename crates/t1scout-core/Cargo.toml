@@ -9,9 +9,14 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# `test_db` (a migrated temporary database) for the tests of other crates (dev-dependency only, never the binary).
+test-support = ["dep:tempfile", "sqlx/migrate", "sqlx/macros"]
+
 [dependencies]
 # `regexp` registers SQLite's REGEXP function on every connection (ADR 0006 §4).
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "regexp"] }
+tempfile = { version = "3.27", optional = true }
 thiserror = "2"
 # Core row ids are UUID v7 (ADR 0006 §6).
 uuid = { version = "1.29.3", default-features = false, features = ["std", "v7"] }

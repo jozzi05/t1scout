@@ -10,6 +10,11 @@ use uuid::{Builder, Uuid};
 pub struct CoreId(Uuid);
 
 impl CoreId {
+    /// The id stored in a 16-byte `id` column (as read back from the database).
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(Uuid::from_bytes(bytes))
+    }
+
     pub const fn as_uuid(&self) -> &Uuid {
         &self.0
     }

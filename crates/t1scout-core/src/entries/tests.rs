@@ -1,0 +1,578 @@
+use sqlx::SqlitePool;
+
+use super::repo::{
+    PATCH_SQL, SELECT_SQL, insert_binds_per_row, insert_rows_per_chunk, patch_binds_per_row,
+    patch_rows_per_chunk,
+};
+use super::*;
+use crate::db::WRITE_BINDS_PER_STATEMENT;
+use crate::id::IdSource;
+use crate::test_db;
+use crate::text::TextTooLong;
+use crate::time::InstantOutOfRange;
+
+const T: i64 = 1_768_464_000_000;
+const LIMIT: i64 = EpochMillis::HTTP_DATE_LIMIT.get();
+
+fn ids() -> IdSource {
+    IdSource::sequence(T as u64, 1)
+}
+
+fn instant(ms: i64) -> DocInstant {
+    DocInstant::new(ms).expect("instant in range")
+}
+
+fn finite(f: f64) -> Option<FiniteF64> {
+    Some(FiniteF64::try_from(f).expect("finite"))
+}
+
+fn text(s: &str) -> BoundedText<1024> {
+    BoundedText::new(s.to_owned()).expect("short text")
+}
+
+fn values(sgv: f64) -> EntryValues {
+    EntryValues {
+        measured_at: instant(T),
+        utc_offset: None,
+        kind: Some(EntryKind::Sgv),
+        sgv_mgdl: finite(sgv),
+        mbg_mgdl: None,
+        direction: Some(Direction::Flat),
+        trend: None,
+        trend_rate: None,
+        delta: None,
+        noise: None,
+        raw_filtered: None,
+        raw_unfiltered: None,
+        rssi: None,
+        device: Some(text("synthetic-cgm")),
+        cal_slope: None,
+        cal_intercept: None,
+        cal_scale: None,
+        is_calibration: None,
+    }
+}
+
+/// Every column set.
+fn full_values() -> EntryValues {
+    EntryValues {
+        measured_at: instant(T),
+        utc_offset: Some(UtcOffsetMinutes::new(120).expect("offset")),
+        kind: Some(EntryKind::Cal),
+        sgv_mgdl: finite(101.5),
+        mbg_mgdl: finite(99.0),
+        direction: Some(Direction::RateOutOfRange),
+        trend: Some(4),
+        trend_rate: finite(-0.25),
+        delta: finite(1.5),
+        noise: Some(1),
+        raw_filtered: finite(150_000.0),
+        raw_unfiltered: finite(151_000.0),
+        rssi: Some(-60),
+        device: Some(text("synthetic-cgm")),
+        cal_slope: finite(800.0),
+        cal_intercept: finite(30_000.0),
+        cal_scale: finite(1.0),
+        is_calibration: Some(true),
+    }
+}
+
+fn insert(id: CoreId, values: EntryValues) -> EntryWrite {
+    EntryWrite::Insert {
+        id,
+        values,
+        validity: Validity::Valid,
+    }
+}
+
+async fn write_at(
+    pool: &SqlitePool,
+    now: i64,
+    writes: &[EntryWrite],
+) -> Result<Vec<i64>, EntriesError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let result = write(&mut tx, EpochMillis::new(now), writes).await;
+    match result {
+        Ok(stamps) => {
+            tx.commit().await.expect("commit");
+            Ok(stamps.into_iter().map(EpochMillis::get).collect())
+        }
+        Err(err) => {
+            tx.rollback().await.expect("rollback");
+            Err(err)
+        }
+    }
+}
+
+async fn read(pool: &SqlitePool, id: CoreId) -> Option<Entry> {
+    let mut conn = pool.acquire().await.expect("acquire");
+    get(&mut conn, id).await.expect("get")
+}
+
+async fn last(pool: &SqlitePool) -> i64 {
+    sqlx::query_scalar("SELECT last FROM change_clock")
+        .fetch_one(pool)
+        .await
+        .expect("clock row")
+}
+
+#[tokio::test]
+async fn entries_tables_are_strict_with_checks() {
+    let db = test_db::open().await;
+    let strict: i64 =
+        sqlx::query_scalar("SELECT strict FROM pragma_table_list WHERE name = 'entries'")
+            .fetch_one(&db.pool)
+            .await
+            .expect("entries exists");
+    assert_eq!(strict, 1);
+    let insert = "INSERT INTO entries (id, measured_at) VALUES (randomblob(16), 0)";
+    sqlx::query(insert)
+        .execute(&db.pool)
+        .await
+        .expect("a minimal row is valid");
+    for (column, value) in [
+        ("kind", "'SGV'"),
+        ("direction", "'up'"),
+        ("is_calibration", "2"),
+        ("utc_offset_min", "1441"),
+        ("measured_at", "253402207201000"),
+        ("sgv_mgdl", "9e999"),
+        ("device", "printf('%.1025c', 'x')"),
+        ("modified_at", "253402300800000"),
+    ] {
+        let sql = format!("UPDATE entries SET {column} = {value}");
+        let result = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&db.pool)
+            .await;
+        let err = result.expect_err(&format!("{column} = {value} must fail its CHECK"));
+        assert!(
+            err.to_string().contains("CHECK constraint failed"),
+            "{column} = {value}: {err}"
+        );
+    }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn write_stamps_follow_slice_order() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let rows: Vec<CoreId> = (0..3).map(|_| ids.next_id()).collect();
+    let writes: Vec<EntryWrite> = rows.iter().map(|id| insert(*id, full_values())).collect();
+    assert_eq!(
+        write_at(&db.pool, T, &writes).await.expect("write"),
+        vec![T, T + 1, T + 2]
+    );
+    for (i, id) in rows.iter().enumerate() {
+        let entry = read(&db.pool, *id).await.expect("stored");
+        assert_eq!(entry.values, full_values());
+        assert_eq!(entry.modified_at, Some(EpochMillis::new(T + i as i64)));
+    }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn mixed_slice_stamps_by_slice_index() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let (a, b, c) = (ids.next_id(), ids.next_id(), ids.next_id());
+    write_at(&db.pool, T, &[insert(b, values(100.0))])
+        .await
+        .expect("store B");
+    let writes = [
+        insert(a, values(101.0)),
+        EntryWrite::Patch {
+            id: b,
+            patch: EntryPatch {
+                sgv_mgdl: Change::Set(finite(102.0)),
+                ..EntryPatch::default()
+            },
+            validity: Validity::Valid,
+        },
+        insert(c, values(103.0)),
+    ];
+    assert_eq!(
+        write_at(&db.pool, T + 10, &writes).await.expect("mixed"),
+        vec![T + 10, T + 11, T + 12]
+    );
+    assert_eq!(
+        read(&db.pool, a).await.expect("a").modified_at,
+        Some(EpochMillis::new(T + 10))
+    );
+    assert_eq!(
+        read(&db.pool, b).await.expect("b").modified_at,
+        Some(EpochMillis::new(T + 11))
+    );
+    assert_eq!(
+        read(&db.pool, c).await.expect("c").modified_at,
+        Some(EpochMillis::new(T + 12))
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn chunks_cross_boundaries() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let rows: Vec<CoreId> = (0..1000).map(|_| ids.next_id()).collect();
+    let inserts: Vec<EntryWrite> = rows.iter().map(|id| insert(*id, values(100.0))).collect();
+    write_at(&db.pool, T, &inserts).await.expect("inserts");
+    let patches: Vec<EntryWrite> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, id)| EntryWrite::Patch {
+            id: *id,
+            patch: EntryPatch {
+                sgv_mgdl: Change::Set(finite(i as f64)),
+                ..EntryPatch::default()
+            },
+            validity: Validity::Valid,
+        })
+        .collect();
+    write_at(&db.pool, T, &patches).await.expect("patches");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM entries")
+        .fetch_one(&db.pool)
+        .await
+        .expect("count");
+    assert_eq!(count, 1000);
+    for (i, id) in rows.iter().enumerate() {
+        let entry = read(&db.pool, *id).await.expect("stored");
+        assert_eq!(entry.values.sgv_mgdl, finite(i as f64));
+        assert_eq!(
+            entry.modified_at,
+            Some(EpochMillis::new(T + 1000 + i as i64))
+        );
+    }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn patch_of_missing_row_fails() {
+    let db = test_db::open().await;
+    let patch = EntryWrite::Patch {
+        id: ids().next_id(),
+        patch: EntryPatch::default(),
+        validity: Validity::Valid,
+    };
+    let result = write_at(&db.pool, T, &[patch]).await;
+    assert!(matches!(result, Err(EntriesError::Missing)), "{result:?}");
+    assert_eq!(last(&db.pool).await, 0);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn batch_cap_is_checked_before_the_clock() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let writes: Vec<EntryWrite> = (0..=MAX_WRITE_ENTRIES)
+        .map(|_| insert(ids.next_id(), values(100.0)))
+        .collect();
+    let result = write_at(&db.pool, T, &writes).await;
+    assert!(matches!(result, Err(EntriesError::TooMany)), "{result:?}");
+    assert_eq!(last(&db.pool).await, 0);
+    assert_eq!(
+        write_at(&db.pool, T, &[]).await.expect("empty"),
+        Vec::<i64>::new()
+    );
+    assert_eq!(last(&db.pool).await, 0);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn validity_maps_to_deleted_at() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let (a, b) = (ids.next_id(), ids.next_id());
+    let deleted = EntryWrite::Insert {
+        id: a,
+        values: values(100.0),
+        validity: Validity::Deleted,
+    };
+    write_at(&db.pool, T, &[deleted, insert(b, values(100.0))])
+        .await
+        .expect("insert");
+    assert_eq!(
+        read(&db.pool, a).await.expect("a").deleted_at,
+        Some(EpochMillis::new(T))
+    );
+
+    let patch = |id, validity| EntryWrite::Patch {
+        id,
+        patch: EntryPatch::default(),
+        validity,
+    };
+    write_at(
+        &db.pool,
+        T + 10,
+        &[patch(a, Validity::Deleted), patch(b, Validity::Deleted)],
+    )
+    .await
+    .expect("patch deleted");
+    assert_eq!(
+        read(&db.pool, a).await.expect("a").deleted_at,
+        Some(EpochMillis::new(T))
+    );
+    assert_eq!(
+        read(&db.pool, b).await.expect("b").deleted_at,
+        Some(EpochMillis::new(T + 11))
+    );
+
+    write_at(&db.pool, T + 20, &[patch(a, Validity::Valid)])
+        .await
+        .expect("patch valid");
+    assert_eq!(read(&db.pool, a).await.expect("a").deleted_at, None);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn exhausted_clock_is_clock_exhausted() {
+    let db = test_db::open().await;
+    sqlx::query("UPDATE change_clock SET last = ?1")
+        .bind(LIMIT - 1)
+        .execute(&db.pool)
+        .await
+        .expect("set last");
+    let result = write_at(&db.pool, T, &[insert(ids().next_id(), values(100.0))]).await;
+    assert!(
+        matches!(result, Err(EntriesError::ClockExhausted)),
+        "{result:?}"
+    );
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM entries")
+        .fetch_one(&db.pool)
+        .await
+        .expect("count");
+    assert_eq!(rows, 0);
+    db.close().await;
+}
+
+#[test]
+fn kind_and_direction_from_text() {
+    assert_eq!(EntryKind::from_type_text("sgv"), EntryKind::Sgv);
+    assert_eq!(EntryKind::from_type_text("mbg"), EntryKind::Mbg);
+    assert_eq!(EntryKind::from_type_text("cal"), EntryKind::Cal);
+    for other in ["SGV", "", "Sensor", "other"] {
+        assert_eq!(
+            EntryKind::from_type_text(other),
+            EntryKind::Other,
+            "{other:?}"
+        );
+    }
+    for (direction, name) in Direction::ALL {
+        if direction != Direction::Other {
+            assert_eq!(Direction::from_text(name), direction);
+            assert_eq!(direction.as_str(), name);
+        }
+    }
+    for other in ["up", "flat", "other", ""] {
+        assert_eq!(Direction::from_text(other), Direction::Other, "{other:?}");
+    }
+}
+
+#[tokio::test]
+async fn patch_keeps_unsent_columns() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, full_values())])
+        .await
+        .expect("insert");
+    let patch = EntryPatch {
+        sgv_mgdl: Change::Set(finite(140.0)),
+        delta: Change::Set(None),
+        ..EntryPatch::default()
+    };
+    write_at(
+        &db.pool,
+        T + 5,
+        &[EntryWrite::Patch {
+            id,
+            patch,
+            validity: Validity::Valid,
+        }],
+    )
+    .await
+    .expect("patch");
+    let entry = read(&db.pool, id).await.expect("stored");
+    let expected = EntryValues {
+        sgv_mgdl: finite(140.0),
+        delta: None,
+        ..full_values()
+    };
+    assert_eq!(entry.values, expected);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn patch_sets_modified_at_keeps_created() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, values(100.0))])
+        .await
+        .expect("insert");
+    let patch = EntryWrite::Patch {
+        id,
+        patch: EntryPatch::default(),
+        validity: Validity::Valid,
+    };
+    write_at(&db.pool, T + 5, &[patch]).await.expect("patch");
+    let entry = read(&db.pool, id).await.expect("stored");
+    assert_eq!(entry.modified_at, Some(EpochMillis::new(T + 5)));
+    assert_eq!(entry.server_created_at, Some(EpochMillis::new(T)));
+    db.close().await;
+}
+
+#[test]
+fn bounded_types_match_the_checks() {
+    assert!(BoundedText::<1024>::new("x".repeat(1024)).is_ok());
+    let accented = BoundedText::<1024>::new("é".repeat(1024)).expect("1 024 chars in 2 048 bytes");
+    assert_eq!(accented.as_str().len(), 2048);
+    assert_eq!(
+        BoundedText::<1024>::new("x".repeat(1025)),
+        Err(TextTooLong { max: 1024 })
+    );
+    assert_eq!(
+        BoundedText::<1024>::new("é".repeat(1025)),
+        Err(TextTooLong { max: 1024 })
+    );
+    assert!(BoundedText::<1024>::new("\u{0}abc".to_owned()).is_ok());
+
+    assert_eq!(
+        DocInstant::new(DocInstant::MIN).map(|i| i.get().get()),
+        Ok(DocInstant::MIN)
+    );
+    assert_eq!(
+        DocInstant::new(DocInstant::MAX).map(|i| i.get().get()),
+        Ok(DocInstant::MAX)
+    );
+    assert_eq!(DocInstant::new(DocInstant::MIN - 1), Err(InstantOutOfRange));
+    assert_eq!(DocInstant::new(DocInstant::MAX + 1), Err(InstantOutOfRange));
+}
+
+fn bounds_values(measured_at: i64, offset: i16, device: String, real: f64) -> EntryValues {
+    EntryValues {
+        measured_at: instant(measured_at),
+        utc_offset: Some(UtcOffsetMinutes::new(offset).expect("offset")),
+        kind: Some(EntryKind::Sgv),
+        sgv_mgdl: finite(real),
+        mbg_mgdl: finite(real),
+        direction: Some(Direction::Flat),
+        trend: None,
+        trend_rate: finite(real),
+        delta: finite(real),
+        noise: None,
+        raw_filtered: finite(real),
+        raw_unfiltered: finite(real),
+        rssi: None,
+        device: Some(BoundedText::new(device).expect("device")),
+        cal_slope: finite(real),
+        cal_intercept: finite(real),
+        cal_scale: finite(real),
+        is_calibration: None,
+    }
+}
+
+#[tokio::test]
+async fn rust_bounds_are_storable() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let min_id = ids.next_id();
+    let max_id = ids.next_id();
+    let min_values = bounds_values(DocInstant::MIN, -1440, "é".repeat(1024), f64::MAX);
+    let max_values = bounds_values(DocInstant::MAX, 1440, "\u{0}abc".to_owned(), -f64::MAX);
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(min_id, min_values.clone()),
+            insert(max_id, max_values.clone()),
+        ],
+    )
+    .await
+    .expect("bounds are storable");
+    assert_eq!(
+        read(&db.pool, min_id).await.expect("min row").values,
+        min_values
+    );
+    assert_eq!(
+        read(&db.pool, max_id).await.expect("max row").values,
+        max_values
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn write_chunk_stays_below_sqlite_variable_limit() {
+    const SQLITE_MAX_VARIABLE_NUMBER: usize = 32_766;
+    const { assert!(WRITE_BINDS_PER_STATEMENT <= SQLITE_MAX_VARIABLE_NUMBER) };
+    assert_eq!(insert_binds_per_row(), 22);
+    assert_eq!(patch_binds_per_row(), 22);
+    assert_eq!(insert_rows_per_chunk(), 372);
+    assert_eq!(patch_rows_per_chunk(), 372);
+    assert!(insert_rows_per_chunk() * insert_binds_per_row() <= WRITE_BINDS_PER_STATEMENT);
+    assert!(patch_rows_per_chunk() * patch_binds_per_row() <= WRITE_BINDS_PER_STATEMENT);
+
+    // The library guarantee the constant relies on, checked once: the bundled SQLite takes 32 766 binds, not more.
+    let db = test_db::open().await;
+    for (binds, ok) in [
+        (SQLITE_MAX_VARIABLE_NUMBER, true),
+        (SQLITE_MAX_VARIABLE_NUMBER + 1, false),
+    ] {
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT count(*) FROM (");
+        query.push_values(0..binds, |mut row, i| {
+            row.push_bind(i as i64);
+        });
+        query.push(")");
+        let result = query.build().fetch_one(&db.pool).await;
+        assert_eq!(result.is_ok(), ok, "{binds} binds: {result:?}");
+    }
+    db.close().await;
+}
+
+async fn query_plan(pool: &SqlitePool, sql: &str, binds: usize) -> String {
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")));
+    for _ in 0..binds {
+        query = query.bind(Option::<i64>::None);
+    }
+    let rows = query
+        .fetch_all(pool)
+        .await
+        .expect("EXPLAIN QUERY PLAN should run");
+    let details: Vec<String> = rows
+        .iter()
+        .map(|row| sqlx::Row::get(row, "detail"))
+        .collect();
+    details.join("\n")
+}
+
+#[tokio::test]
+async fn explain_query_plans_use_indexes() {
+    let db = test_db::open().await;
+    let get_plan = query_plan(&db.pool, &SELECT_SQL, 1).await;
+    assert!(
+        get_plan.contains("USING INDEX sqlite_autoindex_entries_1 (id=?)"),
+        "{get_plan}"
+    );
+
+    let row = format!("({})", vec!["?"; patch_binds_per_row()].join(", "));
+    let patch_sql = format!(
+        "{}VALUES {row}) AS v WHERE entries.id = v.column1",
+        *PATCH_SQL
+    );
+    let patch_plan = query_plan(&db.pool, &patch_sql, patch_binds_per_row()).await;
+    assert!(
+        patch_plan.contains("sqlite_autoindex_entries_1 (id=?)"),
+        "{patch_plan}"
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn migration_creates_only_used_indexes() {
+    let db = test_db::open().await;
+    let indexes: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_index_list('entries') ORDER BY name")
+            .fetch_all(&db.pool)
+            .await
+            .expect("index list");
+    assert_eq!(indexes, ["sqlite_autoindex_entries_1"]);
+    db.close().await;
+}

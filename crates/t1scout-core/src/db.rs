@@ -10,6 +10,31 @@ const MAX_CONNECTIONS: u32 = 4;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Binds per server-built batch write statement (entries now, later collections too). ADR 0006 §7's 512 caps
+/// client-driven queries; batch writes built by the server use this instead. Measured in the #126 design review
+/// (5 000 entries, 105 000 stored): 512 binds → 81 ms in 375 statements, about 8 000 → 41 ms in 24 statements. It stays
+/// well below SQLite's SQLITE_MAX_VARIABLE_NUMBER (32 766 in the bundled build; test
+/// `write_chunk_stays_below_sqlite_variable_limit`).
+/// Varying-length batch statements are cached only when the chunk is full ([`build_batch_query`]).
+pub const WRITE_BINDS_PER_STATEMENT: usize = 8_192;
+
+/// Whether a batch chunk is full, so its statement may stay in the connection's prepared-statement cache.
+fn batch_chunk_is_full(chunk_len: usize, rows_per_chunk: usize) -> bool {
+    chunk_len == rows_per_chunk
+}
+
+/// Builds a server-side batch statement. A full chunk has one SQL text and stays cached; a partial tail is
+/// prepared once and dropped, so varying chunk lengths don't fill the cache.
+pub fn build_batch_query<'q>(
+    builder: &'q mut sqlx::QueryBuilder<sqlx::Sqlite>,
+    chunk_len: usize,
+    rows_per_chunk: usize,
+) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
+    builder
+        .build()
+        .persistent(batch_chunk_is_full(chunk_len, rows_per_chunk))
+}
+
 /// The connection settings every t1scout database uses, production and tests alike: create if missing, WAL,
 /// `synchronous = NORMAL`, `foreign_keys = ON`, a 5 s busy timeout, and REGEXP. Patterns are compiled and
 /// rejected in Rust before any SQL runs (ADR 0006 §4), so sqlx's "invalid regex" log line never sees user input.
@@ -33,7 +58,15 @@ pub fn sqlite_pool_options() -> SqlitePoolOptions {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::test_db;
+
+    #[test]
+    fn batch_statements_are_cached_only_when_the_chunk_is_full() {
+        assert!(batch_chunk_is_full(372, 372));
+        assert!(!batch_chunk_is_full(371, 372));
+        assert!(!batch_chunk_is_full(1, 372));
+    }
 
     #[tokio::test]
     async fn core_test_db_matches_production_options() {

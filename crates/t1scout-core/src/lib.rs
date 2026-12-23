@@ -2,10 +2,12 @@
 
 pub mod clock;
 pub mod db;
+pub mod entries;
 pub mod glucose;
 pub mod id;
 pub mod number;
+pub mod text;
 pub mod time;
 
-#[cfg(test)]
-mod test_db;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_db;
