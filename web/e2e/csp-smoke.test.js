@@ -3,115 +3,38 @@
 // crates/t1scout/src/ui.rs and the build (no inline scripts or styles, no data: URLs) fit together.
 // Runs with `node --test 'e2e/*.test.js'` via `mise run test:ui:embedded`; not part of `mise run test:web`.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { chromium } from 'playwright';
 
-const BINARY = fileURLToPath(new URL('../../target/release/t1scout', import.meta.url));
-const HOST = '127.0.0.1';
-const STARTUP_TIMEOUT_MS = 15_000;
-const SHUTDOWN_TIMEOUT_MS = 5_000;
+import { startServer } from './server.js';
+
 // Screenshot and server log of a failed page check (not committed; CI uploads them when the job fails).
 const ARTIFACTS_DIR = fileURLToPath(new URL('../test-results/csp-smoke/', import.meta.url));
 
 // Kept equal to CONTENT_SECURITY_POLICY in crates/t1scout/src/ui.rs on purpose: a change there must be seen here.
 const CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; " +
-  "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+  "connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; " +
+  "form-action 'self'; frame-ancestors 'none'";
 
 let server;
-let dataDir;
 let browser;
 let baseUrl;
-let serverLog = '';
-
-/** A port that is free right now (the server binds it a moment later). */
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, HOST, () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitForHealthz() {
-  const deadline = Date.now() + STARTUP_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    if (server.exitCode !== null) {
-      throw new Error(`t1scout exited with code ${server.exitCode}:\n${serverLog}`);
-    }
-    try {
-      const response = await fetch(`${baseUrl}/healthz`);
-      if (response.ok) return;
-    } catch {
-      // Not listening yet.
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error(`t1scout did not answer /healthz within ${STARTUP_TIMEOUT_MS} ms:\n${serverLog}`);
-}
 
 before(async () => {
-  if (!existsSync(BINARY)) {
-    throw new Error(`release binary not found at ${BINARY}: run \`mise run build\` first`);
-  }
-  dataDir = await mkdtemp(join(tmpdir(), 't1scout-csp-'));
-  const port = await freePort();
-  baseUrl = `http://${HOST}:${port}`;
-  server = spawn(BINARY, [], {
-    env: {
-      PATH: process.env.PATH,
-      RUST_LOG: 'warn',
-      T1SCOUT_BIND_ADDRESS: HOST,
-      T1SCOUT_PORT: String(port),
-      T1SCOUT_DATA_DIR: dataDir,
-      // Throwaway keys for this run only.
-      T1SCOUT_PEPPER: randomBytes(32).toString('hex'),
-      T1SCOUT_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
-      T1SCOUT_JWT_KEY: randomBytes(32).toString('hex'),
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  server.once('error', (error) => (serverLog += `${error}\n`));
-  server.stdout.on('data', (chunk) => (serverLog += chunk));
-  server.stderr.on('data', (chunk) => (serverLog += chunk));
-  await waitForHealthz();
+  server = await startServer();
+  baseUrl = server.baseUrl;
   browser = await chromium.launch();
 });
 
 after(async () => {
   await browser?.close();
-  await stopServer();
-  if (dataDir) await rm(dataDir, { recursive: true, force: true });
+  await server?.stop();
 });
-
-/** SIGTERM, then SIGKILL if the server hasn't exited within SHUTDOWN_TIMEOUT_MS. */
-async function stopServer() {
-  if (!server || server.exitCode !== null || server.signalCode !== null) return;
-  const exited = new Promise((resolve) => server.once('exit', resolve));
-  server.kill('SIGTERM');
-  let timer;
-  const timedOut = new Promise((resolve) => {
-    timer = setTimeout(() => resolve('timeout'), SHUTDOWN_TIMEOUT_MS);
-  });
-  const result = await Promise.race([exited, timedOut]);
-  clearTimeout(timer);
-  if (result === 'timeout') {
-    server.kill('SIGKILL');
-    await exited;
-  }
-}
 
 test('the UI is served with the exact Content Security Policy', async () => {
   const response = await fetch(`${baseUrl}/`);
@@ -203,7 +126,7 @@ for (const { path, heading } of [
         await page
           .screenshot({ path: join(ARTIFACTS_DIR, `${name}.png`), fullPage: true })
           .catch(() => {});
-        await writeFile(join(ARTIFACTS_DIR, 'server.log'), serverLog);
+        await writeFile(join(ARTIFACTS_DIR, 'server.log'), server.log());
         throw error;
       }
     } finally {
@@ -273,7 +196,7 @@ test('client-side navigation loads a lazy route chunk without CSP violations or 
       await page
         .screenshot({ path: join(ARTIFACTS_DIR, 'client-nav.png'), fullPage: true })
         .catch(() => {});
-      await writeFile(join(ARTIFACTS_DIR, 'server.log'), serverLog);
+      await writeFile(join(ARTIFACTS_DIR, 'server.log'), server.log());
       throw error;
     }
   } finally {

@@ -69,26 +69,64 @@ async fn root_serves_the_built_index() {
     assert!(text(response).await.contains("<div id=\"root\"></div>"));
 }
 
+fn content_type(response: &Response) -> String {
+    response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Every root-absolute `src`/`href` in index.html (manifest, icons, scripts, styles) is served as a file,
+/// never as the HTML fallback.
 #[tokio::test]
-async fn every_asset_referenced_by_index_is_served() {
+async fn every_file_referenced_by_index_is_served() {
     let html = text(get("/").await).await;
     let referenced: Vec<&str> = attribute_values(&html, "src")
         .into_iter()
         .chain(attribute_values(&html, "href"))
-        .filter(|value| value.starts_with("/assets/"))
+        .filter(|value| value.starts_with('/') && !value.starts_with("//"))
         .collect();
-    assert!(!referenced.is_empty(), "index.html references no assets");
+    assert!(
+        referenced.iter().any(|path| path.starts_with("/assets/")),
+        "index.html references no hashed assets: {referenced:?}"
+    );
+    assert!(
+        referenced.contains(&"/manifest.webmanifest"),
+        "index.html does not link the manifest: {referenced:?}"
+    );
     for path in referenced {
         let response = get(path).await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
-        let content_type = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
+        let content_type = content_type(&response);
+        assert!(!content_type.contains("html"), "{path}: {content_type}");
+    }
+}
+
+#[tokio::test]
+async fn manifest_and_every_icon_it_lists_are_embedded() {
+    let manifest = Dist::get("manifest.webmanifest").expect("manifest.webmanifest is embedded");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&manifest.data).expect("manifest is JSON");
+    let icons = manifest
+        .get("icons")
+        .and_then(serde_json::Value::as_array)
+        .expect("manifest lists icons");
+    assert!(!icons.is_empty(), "manifest lists no icons");
+    for icon in icons {
+        let src = icon
+            .get("src")
+            .and_then(serde_json::Value::as_str)
+            .expect("icon has a src");
+        let name = src.strip_prefix('/').expect("icon src is root-absolute");
+        assert!(Dist::get(name).is_some(), "{src} is not embedded");
+        let response = get(src).await;
+        assert_eq!(response.status(), StatusCode::OK, "{src}");
+        let content_type = content_type(&response);
         assert!(
-            !content_type.starts_with("text/html"),
-            "{path}: {content_type}"
+            content_type == "image/png" || content_type == "image/svg+xml",
+            "{src}: {content_type}"
         );
     }
 }

@@ -47,8 +47,17 @@ dir = "web"
 run = [
   "pnpm install --frozen-lockfile",
   "pnpm exec playwright install chromium",
-  "node --test '*.test.js'",
+  "node --test '*.test.js' 'pwa/*.test.js'",
   "pnpm exec vitest run",
+]
+
+[tasks."icons:web"]
+description = "Regenerate the app icons in web/public/icons/ from web/pwa/*.svg and the theme (commit the result)"
+dir = "web"
+run = [
+  "pnpm install --frozen-lockfile",
+  "pnpm exec playwright install chromium",
+  "node pwa/icons.js",
 ]
 
 [tasks."test:web:docker"]

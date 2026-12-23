@@ -21,8 +21,8 @@ use crate::common::TestEnv;
 struct Fixture;
 
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; \
-font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; \
-frame-ancestors 'none'";
+font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; \
+base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 async fn send(method: Method, uri: &str, headers: &[(header::HeaderName, &str)]) -> Response {
     let env = TestEnv::new().await;
@@ -125,6 +125,32 @@ async fn unhashed_files_revalidate() {
 }
 
 #[tokio::test]
+async fn web_app_manifest_is_served_as_a_manifest_and_revalidates() {
+    let response = get("/manifest.webmanifest").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers().clone();
+    assert_eq!(
+        header(&headers, header::CONTENT_TYPE),
+        Some("application/manifest+json")
+    );
+    assert_eq!(header(&headers, header::CACHE_CONTROL), Some("no-cache"));
+    assert!(header(&headers, header::ETAG).is_some());
+    assert_security_headers(&headers);
+    assert_eq!(body(response).await, fixture("manifest.webmanifest"));
+}
+
+#[tokio::test]
+async fn app_icons_are_served_as_png_and_revalidate() {
+    let response = get("/icons/icon-192.png").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers().clone();
+    assert_eq!(header(&headers, header::CONTENT_TYPE), Some("image/png"));
+    assert_eq!(header(&headers, header::CACHE_CONTROL), Some("no-cache"));
+    assert_security_headers(&headers);
+    assert_eq!(body(response).await, fixture("icons/icon-192.png"));
+}
+
+#[tokio::test]
 async fn client_routes_fall_back_to_index_html() {
     for path in ["/settings/x", "/settings/profile/", "/apiary"] {
         let response = get(path).await;
@@ -198,6 +224,8 @@ async fn reserved_prefixes_and_missing_files_are_404_and_not_stored() {
         "/settings//x",
         "/../index.html",
         "/%2e%2e/index.html",
+        "/manifest.webmanifest/",
+        "/icons/missing.png",
     ] {
         let response = get(path).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
@@ -205,6 +233,11 @@ async fn reserved_prefixes_and_missing_files_are_404_and_not_stored() {
             header(response.headers(), header::CACHE_CONTROL),
             Some("no-store"),
             "{path}"
+        );
+        let content_type = header(response.headers(), header::CONTENT_TYPE);
+        assert!(
+            !content_type.is_some_and(|value| value.contains("html")),
+            "{path}: {content_type:?}"
         );
         assert_security_headers(response.headers());
         assert!(body(response).await.is_empty(), "{path}");

@@ -24,12 +24,17 @@ pub(crate) struct WebDist;
 ///   attributes in markup are not, and there are no inline scripts or `eval`.
 /// - Same-origin websockets (realtime) are covered by `connect-src 'self'`.
 /// - No `upgrade-insecure-requests`: self-hosters run t1scout over plain HTTP on their LAN.
+/// - `worker-src 'self'` and `manifest-src 'self'` (installable PWA) are explicit, with no change in effect:
+///   they would fall back to `script-src` and `default-src`. Spelled out, they keep service workers and the
+///   web app manifest same-origin even if `script-src` or `default-src` change. Never add `blob:` or `data:`
+///   to `worker-src`.
 ///
 /// Loosening it needs a review finding and a note in the frontend ADR; the CSP smoke test
-/// (`web/e2e/csp-smoke.test.js`) proves the built app runs under it.
+/// (`web/e2e/csp-smoke.test.js`) proves the built app runs under it. The literal is mirrored, in the same
+/// directive order, by `CSP` in `tests/ui.rs` and in `web/e2e/csp-smoke.test.js`.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; \
-img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
-form-action 'self'; frame-ancestors 'none'";
+img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; \
+object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /// The UI-only security headers set on every UI response, including 304, 404 and 405.
 /// `X-Content-Type-Options: nosniff` is covered by the router-wide layer in `lib.rs`.
@@ -298,6 +303,17 @@ mod tests {
             ("/", Resolution::Index),
             ("/index.html", Resolution::Asset("index.html")),
             ("/favicon.svg", Resolution::Asset("favicon.svg")),
+            (
+                "/manifest.webmanifest",
+                Resolution::Asset("manifest.webmanifest"),
+            ),
+            (
+                "/icons/icon-192.png",
+                Resolution::Asset("icons/icon-192.png"),
+            ),
+            ("/manifest.webmanifest/", Resolution::NotFound),
+            ("/icons/missing.png", Resolution::NotFound),
+            ("/icons", Resolution::Index),
             (
                 "/assets/app-abc123.js",
                 Resolution::Asset("assets/app-abc123.js"),

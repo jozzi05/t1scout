@@ -275,7 +275,7 @@ export default defineConfig([
     },
   },
   {
-    files: ['*.js', 'e2e/**/*.js'],
+    files: ['*.js', 'e2e/**/*.js', 'pwa/**/*.js'],
     extends: [js.configs.recommended],
     languageOptions: { globals: globals.node },
   },

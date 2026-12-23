@@ -49,7 +49,7 @@ main() {
       trap "mkdir -p test-results && chown -R \"\$HOST_UID:\$HOST_GID\" test-results" EXIT
       pnpm() { npx --yes --cache /root/.cache/npm "pnpm@$PNPM_VERSION" "$@"; }
       pnpm install --frozen-lockfile --store-dir /root/.cache/pnpm-store
-      node --test "*.test.js"
+      node --test "*.test.js" "pwa/*.test.js"
       pnpm exec vitest run "$@"
     ' bash "$@"
 }
