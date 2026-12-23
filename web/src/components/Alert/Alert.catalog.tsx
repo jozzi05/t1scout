@@ -5,7 +5,22 @@ import { useTranslation } from 'react-i18next';
 
 import type { CatalogEntry } from '../../catalog/entry';
 import { Button } from '../Button/Button';
-import { Alert } from './Alert';
+import { Alert, type AlertTone } from './Alert';
+
+const dismissibleSampleKeys = {
+  info: {
+    title: 'catalog.sample.alertInfoTitle',
+    body: 'catalog.sample.alertInfoBody',
+  },
+  warning: {
+    title: 'catalog.sample.alertWarningTitle',
+    body: 'catalog.sample.alertWarningBody',
+  },
+  critical: {
+    title: 'catalog.sample.alertCriticalTitle',
+    body: 'catalog.sample.alertCriticalBody',
+  },
+} as const satisfies Record<AlertTone, { title: string; body: string }>;
 
 function InfoAlertSample() {
   const { t } = useTranslation();
@@ -51,10 +66,11 @@ function WithActionAlertSample() {
   );
 }
 
-function DismissibleAlertSample() {
+function DismissibleAlertSample({ tone }: { tone: AlertTone }) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(true);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const sampleKeys = dismissibleSampleKeys[tone];
 
   useEffect(() => {
     if (!visible) {
@@ -79,13 +95,13 @@ function DismissibleAlertSample() {
 
   return (
     <Alert
-      tone="info"
-      title={t('catalog.sample.alertInfoTitle')}
+      tone={tone}
+      title={t(sampleKeys.title)}
       onDismiss={() => {
         setVisible(false);
       }}
     >
-      {t('catalog.sample.alertInfoBody')}
+      {t(sampleKeys.body)}
     </Alert>
   );
 }
@@ -97,6 +113,8 @@ export default {
     { id: 'warning', render: () => <WarningAlertSample /> },
     { id: 'critical', render: () => <CriticalAlertSample /> },
     { id: 'with-action', render: () => <WithActionAlertSample /> },
-    { id: 'dismissible', render: () => <DismissibleAlertSample /> },
+    { id: 'dismissible', render: () => <DismissibleAlertSample tone="info" /> },
+    { id: 'dismissible-warning', render: () => <DismissibleAlertSample tone="warning" /> },
+    { id: 'dismissible-critical', render: () => <DismissibleAlertSample tone="critical" /> },
   ],
 } satisfies CatalogEntry;

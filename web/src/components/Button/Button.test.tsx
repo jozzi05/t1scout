@@ -44,6 +44,18 @@ describe('Button', () => {
     await screenshot();
   });
 
+  test('quiet-on-tone: renders enabled quiet-on-tone button accessibly', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Button variant="quiet-on-tone">{en('catalog.sample.save')}</Button>,
+    );
+
+    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    await button.expectAccessible();
+    await button.expectEnabled();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
   test('danger: renders enabled danger button accessibly', async () => {
     const { container, locator } = await renderWithProviders(
       <Button variant="danger">{en('catalog.sample.delete')}</Button>,

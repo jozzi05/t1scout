@@ -120,6 +120,60 @@ describe('Alert', () => {
     await screenshot();
   });
 
+  test('renders dismissible warning alert with named dismiss button', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Alert tone="warning" title={en('catalog.sample.alertWarningTitle')} onDismiss={vi.fn()}>
+        {en('catalog.sample.alertWarningBody')}
+      </Alert>,
+    );
+
+    const alert = AlertObject.find(locator);
+    await alert.expectAccessible();
+    await alert.expectRole(null);
+    await alert.expectTone('warning');
+    await alert.expectTitle('warning', en('catalog.sample.alertWarningTitle'));
+    await alert.expectBody(en('catalog.sample.alertWarningBody'));
+    await alert.expectDismissVisible();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('renders dismissible critical alert with named dismiss button', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Alert tone="critical" title={en('catalog.sample.alertCriticalTitle')} onDismiss={vi.fn()}>
+        {en('catalog.sample.alertCriticalBody')}
+      </Alert>,
+    );
+
+    const alert = AlertObject.find(locator);
+    await alert.expectAccessible();
+    await alert.expectRole(null);
+    await alert.expectTone('critical');
+    await alert.expectTitle('critical', en('catalog.sample.alertCriticalTitle'));
+    await alert.expectBody(en('catalog.sample.alertCriticalBody'));
+    await alert.expectDismissVisible();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('focuses the dismiss button of a critical alert with Tab and calls onDismiss once on Enter', async () => {
+    const onDismiss = vi.fn();
+    const { container, locator } = await renderWithProviders(
+      <Alert tone="critical" title={en('catalog.sample.alertCriticalTitle')} onDismiss={onDismiss}>
+        {en('catalog.sample.alertCriticalBody')}
+      </Alert>,
+    );
+
+    const alert = AlertObject.find(locator);
+    await alert.expectDismissVisible();
+    await userEvent.tab();
+    await alert.expectDismissFocused();
+    await expectNoAxeViolations(container);
+    await screenshot();
+    await userEvent.keyboard('{Enter}');
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
   test('sets role status for info when announce is true and exposes text after mount', async () => {
     const { container, locator } = await renderWithProviders(
       <Alert tone="info" announce title={en('catalog.sample.alertInfoTitle')}>

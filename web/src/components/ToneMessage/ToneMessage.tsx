@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { Button } from '../Button/Button';
+import { Button, type ButtonVariant } from '../Button/Button';
 import { Icon } from '../Icon/Icon';
 import { ToneMark, type ToneMarkTone } from '../Marks/ToneMark';
 
@@ -58,12 +58,18 @@ const toneKeys: Record<
 
 const textColumnClasses = 'flex min-w-0 flex-1 flex-col gap-1';
 const actionClasses = 'pt-2';
-const dismissWrapClasses = 'shrink-0 rounded-md bg-surface-raised';
+const dismissVariants: Record<ToneMessageTone, ButtonVariant> = {
+  info: 'quiet',
+  success: 'quiet-on-tone',
+  warning: 'quiet-on-tone',
+  critical: 'quiet-on-tone',
+};
 
 /**
  * Shared inner layout for `Alert` and `Toast`: decorative `ToneMark`, translated screen-reader
  * tone word passed into the parent's title element, optional description and action slots, and
- * an optional icon-only dismiss `Button`.
+ * an optional icon-only dismiss `Button` (`quiet` on `info`, `quiet-on-tone` on `success`,
+ * `warning` and `critical` fills).
  */
 export function ToneMessage({
   testIdPrefix,
@@ -116,11 +122,11 @@ export function ToneMessage({
         </div>
       )}
       {dismiss !== undefined && (
-        <div className={tone === 'info' ? 'shrink-0' : dismissWrapClasses}>
+        <div className="shrink-0">
           <Button
             {...(dismiss.slot !== undefined ? { slot: dismiss.slot } : {})}
             {...(dismiss.onPress !== undefined ? { onPress: dismiss.onPress } : {})}
-            variant="quiet"
+            variant={dismissVariants[tone]}
             aria-label={dismiss.label}
             data-testid={`${testIdPrefix}-dismiss`}
           >
