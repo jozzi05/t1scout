@@ -140,6 +140,7 @@ impl EntriesStore {
             .await
             .map_err(NsEntriesError::Plan)?;
             (docs, merges) = (back_docs, back_merges);
+            // Fails with `Missing` (rolling back) unless every targeted row was updated.
             sql::update_extra(&mut tx, &merged?).await?;
         }
 

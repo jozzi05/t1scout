@@ -1,4 +1,4 @@
-//! SQL for `entries`: chunked INSERT, chunked masked `UPDATE … FROM (VALUES …)`, SELECT by id.
+//! SQL for `entries`: chunked INSERT, chunked masked `UPDATE … FROM` a materialized VALUES list, SELECT by id.
 //!
 //! Column names, bind order and patch mask bits all come from [`patch_columns`], so they can't drift apart. SQL text
 //! is built only from those `'static` names and integer constants; every value is bound.
@@ -91,8 +91,12 @@ static INSERT_SQL: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// Batched patch of unique keys (callers dedupe). `IN (SELECT column1 FROM v)` lets SQLite search
+/// `entries.id` whatever `sqlite_stat1` says. `MATERIALIZED` records that `v` is read twice.
+const PATCH_HEAD: &str = "WITH v AS MATERIALIZED (";
+
 /// `col = CASE WHEN v.column4 & bit THEN v.column<5+i> ELSE entries.col END` per value column.
-pub(super) static PATCH_SQL: LazyLock<String> = LazyLock::new(|| {
+static PATCH_TAIL_SQL: LazyLock<String> = LazyLock::new(|| {
     let set: Vec<String> = VALUE_COLUMNS
         .iter()
         .enumerate()
@@ -105,8 +109,9 @@ pub(super) static PATCH_SQL: LazyLock<String> = LazyLock::new(|| {
         })
         .collect();
     format!(
-        "UPDATE entries SET {}, modified_at = v.column2, \
-         deleted_at = CASE WHEN v.column3 THEN coalesce(entries.deleted_at, v.column2) ELSE NULL END FROM (",
+        ") UPDATE entries SET {}, modified_at = v.column2, \
+         deleted_at = CASE WHEN v.column3 THEN coalesce(entries.deleted_at, v.column2) ELSE NULL END \
+         FROM v WHERE entries.id = v.column1 AND entries.id IN (SELECT column1 FROM v)",
         set.join(", ")
     )
 });
@@ -162,6 +167,27 @@ fn set_value(change: Change<Bind<'_>>) -> Bind<'_> {
     }
 }
 
+pub(super) fn patch_query(chunk: &[(&CoreId, &EntryPatch, Validity, i64)]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(PATCH_HEAD);
+    query.push_values(chunk, |mut row, (id, patch, validity, stamp)| {
+        let columns = patch_columns(patch);
+        let mask = columns
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, change))| matches!(change, Change::Set(_)))
+            .fold(0_i64, |mask, (i, _)| mask | (1 << i));
+        row.push_bind(id.as_bytes().to_vec());
+        row.push_bind(*stamp);
+        row.push_bind(*validity == Validity::Deleted);
+        row.push_bind(mask);
+        for (_, change) in columns {
+            push(&mut row, set_value(change));
+        }
+    });
+    query.push(PATCH_TAIL_SQL.as_str());
+    query
+}
+
 /// Applies the `Patch` writes; returns the rows the UPDATEs matched.
 pub(super) async fn patch(
     conn: &mut SqliteConnection,
@@ -182,23 +208,7 @@ pub(super) async fn patch(
         .collect();
     let mut affected = 0;
     for chunk in rows.chunks(patch_rows_per_chunk()) {
-        let mut query = QueryBuilder::<Sqlite>::new(PATCH_SQL.as_str());
-        query.push_values(chunk, |mut row, (id, patch, validity, stamp)| {
-            let columns = patch_columns(patch);
-            let mask = columns
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, change))| matches!(change, Change::Set(_)))
-                .fold(0_i64, |mask, (i, _)| mask | (1 << i));
-            row.push_bind(id.as_bytes().to_vec());
-            row.push_bind(*stamp);
-            row.push_bind(*validity == Validity::Deleted);
-            row.push_bind(mask);
-            for (_, change) in columns {
-                push(&mut row, set_value(change));
-            }
-        });
-        query.push(") AS v WHERE entries.id = v.column1");
+        let mut query = patch_query(chunk);
         affected += crate::db::build_batch_query(&mut query, chunk.len(), patch_rows_per_chunk())
             .execute(&mut *conn)
             .await?

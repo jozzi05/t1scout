@@ -12,11 +12,12 @@ use sqlx::query_builder::Separated;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use t1scout_core::db::{WRITE_BINDS_PER_STATEMENT, build_batch_query};
-use t1scout_core::entries::Change;
+use t1scout_core::entries::{Change, EntriesError};
 use t1scout_core::id::CoreId;
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis};
 
+use super::NsEntriesError;
 use super::doc::{NsEntryRow, V1EntryDoc};
 use super::plan::{NsPatch, NsWrite, RowExtra, StoredRow};
 
@@ -95,7 +96,11 @@ static INSERT_SQL: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-pub(super) static PATCH_SQL: LazyLock<String> = LazyLock::new(|| {
+/// Batched update of unique keys (callers dedupe). `IN (SELECT column1 FROM v)` lets SQLite search
+/// `ns_entries.entry_id` whatever `sqlite_stat1` says. `MATERIALIZED` records that `v` is read twice.
+const CTE_HEAD: &str = "WITH v AS MATERIALIZED (";
+
+static PATCH_SQL: LazyLock<String> = LazyLock::new(|| {
     let set: Vec<String> = NS_COLUMNS
         .iter()
         .enumerate()
@@ -107,12 +112,15 @@ pub(super) static PATCH_SQL: LazyLock<String> = LazyLock::new(|| {
             )
         })
         .collect();
-    format!("UPDATE ns_entries SET {} FROM (", set.join(", "))
+    format!(
+        ") UPDATE ns_entries SET {} FROM v \
+         WHERE ns_entries.entry_id = v.column1 AND ns_entries.entry_id IN (SELECT column1 FROM v)",
+        set.join(", ")
+    )
 });
 
-pub(super) const PATCH_TAIL: &str = ") AS v WHERE ns_entries.entry_id = v.column1";
-
-pub(super) const EXTRA_UPDATE_SQL: &str = "UPDATE ns_entries SET extra = jsonb(v.column2) FROM (";
+const EXTRA_UPDATE_SQL: &str = ") UPDATE ns_entries SET extra = jsonb(v.column2) FROM v \
+     WHERE ns_entries.entry_id = v.column1 AND ns_entries.entry_id IN (SELECT column1 FROM v)";
 
 /// One row per key, the oldest (smallest UUID v7) of several stored with that key (KD-18). `?1`: `[[ms, type], …]`.
 pub(super) const KEY_LOOKUP_SQL: &str = "SELECT min(n.entry_id) AS entry_id, n.ns_id, n.sys_time_at, n.type_text, \
@@ -201,29 +209,36 @@ pub(super) async fn fetch_extra(
         .collect()
 }
 
+pub(super) fn extra_update_query(chunk: &[(CoreId, String)]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(CTE_HEAD);
+    query.push_values(chunk, |mut row, (id, text)| {
+        row.push_bind(id.as_bytes().to_vec());
+        row.push_bind(text.as_str());
+    });
+    query.push(EXTRA_UPDATE_SQL);
+    query
+}
+
+fn require_all_updated(affected: u64, targeted: usize) -> Result<u64, NsEntriesError> {
+    if usize::try_from(affected).ok() != Some(targeted) {
+        return Err(NsEntriesError::Core(EntriesError::Missing));
+    }
+    Ok(affected)
+}
+
 pub(super) async fn update_extra(
     conn: &mut SqliteConnection,
     merged: &[(CoreId, String)],
-) -> Result<(), sqlx::Error> {
+) -> Result<u64, NsEntriesError> {
     let mut affected = 0_u64;
     for chunk in merged.chunks(EXTRA_ROWS_PER_CHUNK) {
-        let mut query = QueryBuilder::<Sqlite>::new(EXTRA_UPDATE_SQL);
-        query.push_values(chunk, |mut row, (id, text)| {
-            row.push_bind(id.as_bytes().to_vec());
-            row.push_bind(text.as_str());
-        });
-        query.push(PATCH_TAIL);
+        let mut query = extra_update_query(chunk);
         affected += build_batch_query(&mut query, chunk.len(), EXTRA_ROWS_PER_CHUNK)
             .execute(&mut *conn)
             .await?
             .rows_affected();
     }
-    debug_assert_eq!(
-        usize::try_from(affected).ok(),
-        Some(merged.len()),
-        "ns extra update must update every targeted row"
-    );
-    Ok(())
+    require_all_updated(affected, merged.len())
 }
 
 fn push(row: &mut Separated<'_, Sqlite, &'static str>, bind: Change<Bind<'_>>) {
@@ -279,11 +294,30 @@ pub(super) async fn insert_rows(
     Ok(())
 }
 
-/// Applies the masked `$set` of the merged rows.
+pub(super) fn patch_query(chunk: &[(&CoreId, &NsPatch)]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(CTE_HEAD);
+    query.push_values(chunk, |mut row, (entry_id, patch)| {
+        let columns = ns_columns(patch);
+        let mask = columns
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, change))| matches!(change, Change::Set(_)))
+            .fold(0_i64, |mask, (i, _)| mask | (1 << i));
+        row.push_bind(entry_id.as_bytes().to_vec());
+        row.push_bind(mask);
+        for (_, change) in columns {
+            push(&mut row, change);
+        }
+    });
+    query.push(PATCH_SQL.as_str());
+    query
+}
+
+/// Applies the masked `$set` of the merged rows and returns the number of matches.
 pub(super) async fn patch_rows(
     conn: &mut SqliteConnection,
     writes: &[NsWrite],
-) -> Result<(), sqlx::Error> {
+) -> Result<u64, NsEntriesError> {
     let patches: Vec<_> = writes
         .iter()
         .filter_map(|w| match w {
@@ -293,32 +327,13 @@ pub(super) async fn patch_rows(
         .collect();
     let mut affected = 0_u64;
     for chunk in patches.chunks(patch_rows_per_chunk()) {
-        let mut query = QueryBuilder::<Sqlite>::new(PATCH_SQL.as_str());
-        query.push_values(chunk, |mut row, (entry_id, patch)| {
-            let columns = ns_columns(patch);
-            let mask = columns
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, change))| matches!(change, Change::Set(_)))
-                .fold(0_i64, |mask, (i, _)| mask | (1 << i));
-            row.push_bind(entry_id.as_bytes().to_vec());
-            row.push_bind(mask);
-            for (_, change) in columns {
-                push(&mut row, change);
-            }
-        });
-        query.push(PATCH_TAIL);
+        let mut query = patch_query(chunk);
         affected += build_batch_query(&mut query, chunk.len(), patch_rows_per_chunk())
             .execute(&mut *conn)
             .await?
             .rows_affected();
     }
-    debug_assert_eq!(
-        usize::try_from(affected).ok(),
-        Some(patches.len()),
-        "ns patch must update every targeted row"
-    );
-    Ok(())
+    require_all_updated(affected, patches.len())
 }
 
 /// The ns row whose `ns_id_match` is `key`, with its core id.

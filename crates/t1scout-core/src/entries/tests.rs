@@ -1,8 +1,8 @@
 use sqlx::SqlitePool;
 
 use super::repo::{
-    PATCH_SQL, SELECT_SQL, insert_binds_per_row, insert_rows_per_chunk, patch_binds_per_row,
-    patch_rows_per_chunk,
+    SELECT_SQL, insert_binds_per_row, insert_rows_per_chunk, patch, patch_binds_per_row,
+    patch_query, patch_rows_per_chunk,
 };
 use super::*;
 use crate::db::WRITE_BINDS_PER_STATEMENT;
@@ -527,7 +527,8 @@ async fn write_chunk_stays_below_sqlite_variable_limit() {
     db.close().await;
 }
 
-async fn query_plan(pool: &SqlitePool, sql: &str, binds: usize) -> String {
+async fn query_plan(pool: &SqlitePool, sql: impl AsRef<str>, binds: usize) -> String {
+    let sql = sql.as_ref();
     let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")));
     for _ in 0..binds {
         query = query.bind(Option::<i64>::None);
@@ -543,25 +544,158 @@ async fn query_plan(pool: &SqlitePool, sql: &str, binds: usize) -> String {
     details.join("\n")
 }
 
+fn dummy_id(i: usize) -> CoreId {
+    let mut bytes = [0_u8; 16];
+    bytes[8..].copy_from_slice(&u64::try_from(i).expect("small").to_be_bytes());
+    CoreId::from_bytes(bytes)
+}
+
+fn dummy_patch_rows(n: usize) -> (Vec<CoreId>, EntryPatch) {
+    let ids = (0..n).map(dummy_id).collect();
+    let patch = EntryPatch {
+        sgv_mgdl: Change::Set(finite(1.0)),
+        ..EntryPatch::default()
+    };
+    (ids, patch)
+}
+
+fn assert_pk_search(plan: &str) {
+    let search = plan.lines().any(|line| {
+        line.starts_with("SEARCH entries USING ")
+            && line.ends_with("sqlite_autoindex_entries_1 (id=?)")
+    });
+    assert!(search, "{plan}");
+    assert!(
+        !plan.lines().any(|line| line.starts_with("SCAN entries")),
+        "{plan}"
+    );
+}
+
+async fn populate_entries(pool: &SqlitePool, n: i64) {
+    sqlx::query(
+        "INSERT INTO entries (id, measured_at, modified_at, server_created_at, kind, sgv_mgdl, device)
+         WITH RECURSIVE seq(i) AS (
+           SELECT 0
+           UNION ALL
+           SELECT i + 1 FROM seq WHERE i + 1 < ?1
+         )
+         SELECT unhex(printf('%032x', i)), ?2, ?2, ?2, 'sgv', 100.0, 'synthetic-cgm' FROM seq",
+    )
+    .bind(n)
+    .bind(T)
+    .execute(pool)
+    .await
+    .expect("populate entries");
+}
+
+async fn plan_patch_chunk(pool: &SqlitePool, rows: usize) -> String {
+    let (ids, patch_row) = dummy_patch_rows(rows);
+    let chunk: Vec<_> = ids
+        .iter()
+        .map(|id| (id, &patch_row, Validity::Valid, T))
+        .collect();
+    let query = patch_query(&chunk);
+    query_plan(pool, query.sql(), rows * patch_binds_per_row()).await
+}
+
 #[tokio::test]
 async fn explain_query_plans_use_indexes() {
     let db = test_db::open().await;
-    let get_plan = query_plan(&db.pool, &SELECT_SQL, 1).await;
+    let get_plan = query_plan(&db.pool, SELECT_SQL.as_str(), 1).await;
     assert!(
         get_plan.contains("USING INDEX sqlite_autoindex_entries_1 (id=?)"),
         "{get_plan}"
     );
+    db.close().await;
+}
 
-    let row = format!("({})", vec!["?"; patch_binds_per_row()].join(", "));
-    let patch_sql = format!(
-        "{}VALUES {row}) AS v WHERE entries.id = v.column1",
-        *PATCH_SQL
-    );
-    let patch_plan = query_plan(&db.pool, &patch_sql, patch_binds_per_row()).await;
-    assert!(
-        patch_plan.contains("sqlite_autoindex_entries_1 (id=?)"),
-        "{patch_plan}"
-    );
+#[tokio::test]
+async fn patch_plans_pk_search_with_and_without_stats() {
+    let db = test_db::open().await;
+    populate_entries(&db.pool, 2_000).await;
+    let full = patch_rows_per_chunk();
+
+    let before = plan_patch_chunk(&db.pool, full).await;
+    assert_pk_search(&before);
+
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+    let stats: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_stat1 WHERE tbl = 'entries'")
+        .fetch_one(&db.pool)
+        .await
+        .expect("sqlite_stat1");
+    assert!(stats > 0, "ANALYZE should write sqlite_stat1 for entries");
+
+    let after = plan_patch_chunk(&db.pool, full).await;
+    assert_pk_search(&after);
+    let half = plan_patch_chunk(&db.pool, full / 2).await;
+    assert_pk_search(&half);
+    let one = plan_patch_chunk(&db.pool, 1).await;
+    assert_pk_search(&one);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn patch_full_and_partial_chunks_on_analyzed_table() {
+    let db = test_db::open().await;
+    populate_entries(&db.pool, 2_000).await;
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+
+    let stored: Vec<Vec<u8>> = sqlx::query_scalar("SELECT id FROM entries ORDER BY id")
+        .fetch_all(&db.pool)
+        .await
+        .expect("ids");
+    let ids: Vec<CoreId> = stored
+        .into_iter()
+        .map(|bytes| CoreId::from_bytes(<[u8; 16]>::try_from(bytes).expect("16-byte id")))
+        .collect();
+    let full = patch_rows_per_chunk();
+    let partial = 10;
+    let first = 1;
+    let last = first + full + partial - 1;
+    let middle = first + (full + partial) / 2;
+    assert!(last + 1 < ids.len());
+
+    let writes: Vec<EntryWrite> = ids[first..=last]
+        .iter()
+        .enumerate()
+        .map(|(i, id)| EntryWrite::Patch {
+            id: *id,
+            patch: EntryPatch {
+                sgv_mgdl: Change::Set(finite(200.0 + i as f64)),
+                ..EntryPatch::default()
+            },
+            validity: Validity::Valid,
+        })
+        .collect();
+    let stamps: Vec<EpochMillis> = (0..writes.len())
+        .map(|i| EpochMillis::new(T + 1_000 + i64::try_from(i).expect("small")))
+        .collect();
+    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let affected = patch(&mut tx, &writes, &stamps).await.expect("patch");
+    tx.commit().await.expect("commit");
+    assert_eq!(affected, u64::try_from(writes.len()).expect("small"));
+
+    for (offset, idx) in [(0, first), (middle - first, middle), (last - first, last)] {
+        let entry = read(&db.pool, ids[idx]).await.expect("patched");
+        assert_eq!(entry.values.sgv_mgdl, finite(200.0 + offset as f64));
+        assert_eq!(
+            entry.modified_at,
+            Some(EpochMillis::new(
+                T + 1_000 + i64::try_from(offset).expect("small")
+            ))
+        );
+    }
+    for idx in [first - 1, last + 1] {
+        let entry = read(&db.pool, ids[idx]).await.expect("neighbour");
+        assert_eq!(entry.values.sgv_mgdl, finite(100.0));
+        assert_eq!(entry.modified_at, Some(EpochMillis::new(T)));
+    }
     db.close().await;
 }
 

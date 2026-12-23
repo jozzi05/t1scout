@@ -257,7 +257,7 @@ pub struct Entry {
 pub enum EntriesError {
     #[error("more than {MAX_WRITE_ENTRIES} entries in one write")]
     TooMany,
-    /// The UPDATE matched fewer rows than there are `Patch` writes.
+    /// An UPDATE matched fewer rows than it targeted (a `Patch` write or a Nightscout `extra` update).
     #[error("an entry to patch does not exist")]
     Missing,
     #[error("change clock exhausted: stamps must stay below 10000-01-01")]
