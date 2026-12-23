@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,8 +27,10 @@ function freePort() {
 }
 
 /**
- * Starts the release binary and waits for `/healthz`. Returns `{ baseUrl, log(), stop() }`; `stop()` sends
- * SIGTERM, then SIGKILL after SHUTDOWN_TIMEOUT_MS, and removes the data directory.
+ * Starts the release binary and waits for `/healthz`. Returns `{ baseUrl, log(), kill(), stop(), restart() }`;
+ * `kill()` sends SIGTERM, then SIGKILL after SHUTDOWN_TIMEOUT_MS, keeping the port/data directory/keys.
+ * `stop()` calls `kill()` and removes the data directory.
+ * `restart()` calls `kill()` if running, keeps the same port/data directory/keys, and starts again.
  */
 export async function startServer() {
   if (!existsSync(BINARY)) {
@@ -37,48 +39,57 @@ export async function startServer() {
   const dataDir = await mkdtemp(join(tmpdir(), 't1scout-e2e-'));
   const port = await freePort();
   const baseUrl = `http://${HOST}:${port}`;
+  // Throwaway keys for this run only.
+  const keys = {
+    T1SCOUT_PEPPER: randomBytes(32).toString('hex'),
+    T1SCOUT_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
+    T1SCOUT_JWT_KEY: randomBytes(32).toString('hex'),
+  };
   let serverLog = '';
-  const server = spawn(BINARY, [], {
-    env: {
-      PATH: process.env.PATH,
-      RUST_LOG: 'warn',
-      T1SCOUT_BIND_ADDRESS: HOST,
-      T1SCOUT_PORT: String(port),
-      T1SCOUT_DATA_DIR: dataDir,
-      // Throwaway keys for this run only.
-      T1SCOUT_PEPPER: randomBytes(32).toString('hex'),
-      T1SCOUT_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
-      T1SCOUT_JWT_KEY: randomBytes(32).toString('hex'),
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  server.once('error', (error) => (serverLog += `${error}\n`));
-  server.stdout.on('data', (chunk) => (serverLog += chunk));
-  server.stderr.on('data', (chunk) => (serverLog += chunk));
+  let server = null;
 
-  async function stop() {
-    if (server.exitCode === null && server.signalCode === null) {
-      const exited = new Promise((resolve) => server.once('exit', resolve));
-      server.kill('SIGTERM');
-      let timer;
-      const timedOut = new Promise((resolve) => {
-        timer = setTimeout(() => resolve('timeout'), SHUTDOWN_TIMEOUT_MS);
-      });
-      const result = await Promise.race([exited, timedOut]);
-      clearTimeout(timer);
-      if (result === 'timeout') {
-        server.kill('SIGKILL');
-        await exited;
-      }
+  async function stopProcess() {
+    const current = server;
+    server = null;
+    if (!current || current.exitCode !== null || current.signalCode !== null) {
+      return;
     }
-    await rm(dataDir, { recursive: true, force: true });
+    const exited = new Promise((resolve) => current.once('exit', resolve));
+    current.kill('SIGTERM');
+    let timer;
+    const timedOut = new Promise((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), SHUTDOWN_TIMEOUT_MS);
+    });
+    const result = await Promise.race([exited, timedOut]);
+    clearTimeout(timer);
+    if (result === 'timeout') {
+      current.kill('SIGKILL');
+      await exited;
+    }
   }
 
-  try {
+  async function launch() {
+    await mkdir(dataDir, { recursive: true });
+    const child = spawn(BINARY, [], {
+      env: {
+        PATH: process.env.PATH,
+        RUST_LOG: 'warn',
+        T1SCOUT_BIND_ADDRESS: HOST,
+        T1SCOUT_PORT: String(port),
+        T1SCOUT_DATA_DIR: dataDir,
+        ...keys,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    server = child;
+    child.once('error', (error) => (serverLog += `${error}\n`));
+    child.stdout.on('data', (chunk) => (serverLog += chunk));
+    child.stderr.on('data', (chunk) => (serverLog += chunk));
+
     const deadline = Date.now() + STARTUP_TIMEOUT_MS;
     for (;;) {
-      if (server.exitCode !== null) {
-        throw new Error(`t1scout exited with code ${server.exitCode}:\n${serverLog}`);
+      if (child.exitCode !== null) {
+        throw new Error(`t1scout exited with code ${child.exitCode}:\n${serverLog}`);
       }
       try {
         const response = await fetch(`${baseUrl}/healthz`);
@@ -93,10 +104,24 @@ export async function startServer() {
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+  }
+
+  async function stop() {
+    await stopProcess();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+
+  async function restart() {
+    await stopProcess();
+    await launch();
+  }
+
+  try {
+    await launch();
   } catch (error) {
     await stop();
     throw error;
   }
 
-  return { baseUrl, log: () => serverLog, stop };
+  return { baseUrl, log: () => serverLog, kill: stopProcess, stop, restart };
 }

@@ -95,7 +95,20 @@ them, not `/apiary`) to `mise run dev:server`. Vitest never gets this proxy: spe
 - **Installing needs a secure context** (HTTPS, or `localhost`). A plain-HTTP LAN address still serves the UI,
   but browsers won't offer to install it. There's no workaround by design.
 - **Checked in CI:** `web/e2e/pwa.test.js` (`mise run test:ui:embedded`) asks Chromium for installability
-  errors on the release build and expects none.
+  errors on the release build and expects none, verifies Cache Storage matches exact `PRECACHE` with API and
+  `/socket.io` requests bypassing the worker (cache privacy), and verifies `/` and `/reports` load offline
+  from the worker with CSP and the offline banner (offline shell).
+- **Service worker and privacy:** `web/pwa/plugin.ts` emits a hand-written classic script at `dist/sw.js`
+  (inlining `web/pwa/routes.js` and `web/pwa/sw-logic.js`) that precaches the app shell only, keyed by a
+  content-and-path hash (`t1scout-shell-<VERSION>`). There is **no runtime caching**: `cache.put` is banned,
+  and API responses (including auth), `/socket.io`, `/pebble` and `/healthz` must never be stored in Cache
+  Storage. Non-shell requests bypass the worker completely. Client-route navigations fall back to cached
+  `/index.html` on network failure or reverse-proxy `502`/`503`/`504` responses; other HTTP errors pass
+  through.
+- **Offline behaviour:** when `navigator.onLine` is `false` (or on the `offline` event), `AppLayout` renders
+  a warning `Alert` in `AppShell`'s `status` slot stating that data is not live. On data pages, offline with
+  no data shows `Skeleton` or `ErrorState`, **never** `EmptyState` ("No readings"): absent data is not "no
+  data".
 
 ## Testing
 

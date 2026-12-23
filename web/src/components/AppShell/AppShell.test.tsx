@@ -320,3 +320,35 @@ test('without-status: the empty status region is still present', async () => {
   await expectNoAxeViolations();
   await screenshot();
 });
+
+test('status region keeps the same DOM node across a rerender from empty to an Alert', async () => {
+  await page.viewport(1280, 800);
+  const { rerender } = await renderWithProviders(<AppShell {...props} currentNavId="dashboard" />);
+  const shell = AppShellObject.find();
+  await shell.expectStatusRegion();
+  await shell.expectStatusEmpty();
+  const initialNode = await shell.captureStatusNode();
+
+  await rerender(
+    <AppShell
+      {...props}
+      currentNavId="dashboard"
+      status={
+        <Alert
+          tone="warning"
+          data-testid="app-shell-status-alert"
+          title={en('catalog.sample.shellStatusTitle')}
+        >
+          {en('catalog.sample.shellStatusBody')}
+        </Alert>
+      }
+    />,
+  );
+
+  await shell.expectStatusRegion();
+  await shell.expectStatusSameNode(initialNode);
+  const alert = shell.statusAlert('app-shell-status-alert');
+  await alert.expectAccessible();
+  await alert.expectTitle('warning', en('catalog.sample.shellStatusTitle'));
+  await expectNoAxeViolations();
+});

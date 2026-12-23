@@ -130,6 +130,16 @@ export class AppShellObject extends ComponentObject {
     await expect.element(this.statusRoot).toBeEmptyDOMElement();
   }
 
+  // Only for the DOM-identity check.
+  async captureStatusNode(): Promise<Element> {
+    return this.statusRoot.findElement();
+  }
+
+  async expectStatusSameNode(node: Element): Promise<void> {
+    const current = await this.statusRoot.findElement();
+    expect(current).toBe(node);
+  }
+
   async expectSidebar() {
     await expect.element(this.nav).toBeVisible();
     await this.expectPart(this.nav, 'navigation', en('appShell.navLabel'));

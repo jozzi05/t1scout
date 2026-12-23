@@ -81,6 +81,10 @@
   "alert": {
     "dismiss": "Zamknij komunikat"
   },
+  "offline": {
+    "title": "Jesteś offline. Dane nie są aktualne.",
+    "body": "Wyświetlane wartości mogą być nieaktualne, a nowe dane nie wczytają się do czasu przywrócenia połączenia."
+  },
   "toast": {
     "region": "Powiadomienia",
     "dismiss": "Zamknij powiadomienie"
