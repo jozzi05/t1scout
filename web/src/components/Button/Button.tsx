@@ -6,7 +6,7 @@ import {
 } from 'react-aria-components';
 import { useTranslation } from 'react-i18next';
 
-export type ButtonVariant = 'primary' | 'secondary' | 'quiet' | 'danger';
+export type ButtonVariant = 'primary' | 'secondary' | 'quiet' | 'quiet-on-tone' | 'danger';
 
 export type ButtonProps = Omit<AriaButtonProps, 'className' | 'style' | 'children'> & {
   variant?: ButtonVariant;
@@ -24,6 +24,8 @@ const variantClasses: Record<ButtonVariant, string> = {
   secondary:
     'border-transparent bg-secondary text-on-secondary shadow-sm data-hovered:shadow-md data-pressed:shadow-none',
   quiet: 'border-transparent bg-transparent text-primary data-hovered:border-border',
+  'quiet-on-tone':
+    'border-transparent bg-surface-raised text-primary data-hovered:border-border data-focus-visible:outline-2 data-focus-visible:-outline-offset-2 data-focus-visible:outline-focus-ring',
   danger:
     'border-transparent bg-danger text-on-danger shadow-sm data-hovered:shadow-md data-pressed:shadow-none',
 };
@@ -36,6 +38,8 @@ const spinnerClasses =
  * Pending state uses React Aria's `isPending` behaviour and an indeterminate `ProgressBar`.
  * `isPending` does not block form submission: wrap the form in `Form` to drop submits while saving
  * (a single-field form still submits on Enter).
+ * Use `quiet-on-tone` only for icon-only buttons on `warning`, `critical` or `success` fills
+ * (requires `aria-label`); use `quiet` everywhere else.
  */
 export function Button({
   variant = 'primary',

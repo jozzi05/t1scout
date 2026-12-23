@@ -21,6 +21,7 @@ export default {
     { id: 'primary', render: () => <SaveButtonSample variant="primary" /> },
     { id: 'secondary', render: () => <SaveButtonSample variant="secondary" /> },
     { id: 'quiet', render: () => <SaveButtonSample variant="quiet" /> },
+    { id: 'quiet-on-tone', render: () => <SaveButtonSample variant="quiet-on-tone" /> },
     { id: 'danger', render: () => <DeleteButtonSample variant="danger" /> },
     { id: 'disabled', render: () => <SaveButtonSample isDisabled /> },
     { id: 'pending', render: () => <SaveButtonSample isPending /> },
