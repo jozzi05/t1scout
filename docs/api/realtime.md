@@ -29,6 +29,11 @@ Case IDs are `rt-<area>-<NNN>` with areas `proto`, `legacy`, `delta`, `storage`,
 renumbered; gaps leave room. Open questions are `U-rt-<n>` under [Unknowns](#unknowns): settle each by a case
 against the pinned container, never by guessing.
 
+Compatibility cases for these IDs run in the harness ([compat/](../../compat/README.md#socketio-cases)) against the
+pinned container and t1scout. Recorded so far: **rt-storage-010** (`/storage` subscribe to `entries`, v3 `POST`,
+one `create` whose `doc` has no `_id`; also exercises rt-storage-003 and rt-storage-014). It stays pending for
+t1scout until t1scout serves API v2 subjects, API v3 and socket.io.
+
 Examples use generated data only: token `phone-0123456789abcdef`, device `synthetic-cgm`, ids `65a4f0…`.
 
 ## Who uses what
@@ -182,7 +187,9 @@ Examples (generated):
 
 - U-rt-1: Exact field set of `create`/`update` docs per collection on the pinned container, in particular whether
   `PUT`/`PATCH` docs carry `_id` (rt-storage-011/012: the stored document comes from `findOne`, whose
-  normalisation was not traced).
+  normalisation was not traced). Settled for an `entries` `create` by rt-storage-010: `doc` is the client fields,
+  `identifier`, `created_at` (from `date`), `srvModified`, `srvCreated` and `subject`, no `_id`. Still open for other
+  collections and for `update`.
 - U-rt-2: Full serialised form of `plugin` in alarm payloads (only the plugin's own data fields are expected;
   functions are dropped by JSON) and whether `debug` holds anything sensitive beyond thresholds and last SGV.
 - U-rt-3: Whether socket.io 4.8.3 still reads the legacy option keys `log level`, `browser client *`

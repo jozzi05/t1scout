@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { generate } from './generate.mjs';
 import { assertRecordable, normalise } from './compare.mjs';
 import { collectEvents, connectNamespace } from './socket.mjs';
+import { bootstrapAuth, removeSubject, withCredentials } from './auth.mjs';
 
 const COLLECTIONS = ['entries', 'treatments', 'devicestatus'];
 // Delete everything the cases can create; explicit date bounds skip the 4-day default window (v1-query-060).
@@ -68,11 +69,11 @@ async function prepare(request, c) {
   return new Set(COLLECTIONS.flatMap((col) => docs[col].map((d) => String(d._id).toLowerCase())));
 }
 
-function result(c, knownIds, res, realtime = {}) {
+function result(c, knownIds, res, realtime = {}, secrets = []) {
   const headers = res ? Object.fromEntries((c.compareHeaders ?? ['content-type']).map((h) => [h, res.headers.get(h)])) : {};
   const response = normalise({ status: res?.status ?? null, headers, body: res?.body ?? null, ...realtime },
     { knownIds, ignoreKeys: c.normalise?.ignoreKeys });
-  assertRecordable(response);
+  assertRecordable(response, secrets);
   const problems = [];
   if (res && res.status !== c.expect.status) problems.push(`expected status ${c.expect.status}, got ${res.status}`);
   if (response.events) {
@@ -95,14 +96,21 @@ export async function runCase(request, c) {
 export async function runRealtimeCase(request, c, baseUrl) {
   assertThrowawayTarget(baseUrl);
   const knownIds = await prepare(request, c);
-  const collector = collectEvents(c.expect?.events ?? []);
-  const { socket, ack } = await connectNamespace(baseUrl, c.socket, c.id, collector);
+  const credentials = c.auth ? await bootstrapAuth(request, c.auth) : null;
   try {
-    const res = c.request ? await request(c.request) : null;
-    const events = await collector.wait(socket, c.socket.timeoutMs ?? 5000, c.id);
-    return result(c, knownIds, res, { ack, events });
+    const { socket: options, request: act } = credentials ? withCredentials(c, credentials) : c;
+    const collector = collectEvents(c.expect?.events ?? []);
+    const { socket, ack } = await connectNamespace(baseUrl, options, c.id, collector);
+    try {
+      const res = act ? await request(act) : null;
+      const events = await collector.wait(socket, c.socket.timeoutMs ?? 5000, c.id);
+      return result(c, knownIds, res, { ack, events }, credentials ? Object.values(credentials) : []);
+    } finally {
+      socket.offAny(collector.receive);
+      socket.disconnect();
+    }
   } finally {
-    socket.offAny(collector.receive);
-    socket.disconnect();
+    // Leave no subject behind; the next case removes a leftover before creating its own anyway.
+    if (credentials) await removeSubject(request, c.auth.subject).catch(() => {});
   }
 }

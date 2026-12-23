@@ -46,7 +46,26 @@ function validateT1scout(t, problems) {
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const named = (v) => typeof v === 'string' && v.trim() !== '';
 
-function validateSocket({ socket, expect, request }, problems) {
+// `auth` asks the runner for a throwaway v2 subject (compat/lib/auth.mjs); its token and JWT are runtime-only.
+function validateAuth(auth, request, problems) {
+  const usesJwt = Object.values(request?.headers ?? {}).includes('Bearer ${jwt}');
+  if (auth === undefined) {
+    if (usesJwt) problems.push('Bearer ${jwt} requires auth');
+    return;
+  }
+  if (!isObject(auth) || Object.keys(auth).some((k) => !['subject', 'roles'].includes(k))) {
+    problems.push('auth must be {subject, roles}');
+    return;
+  }
+  if (typeof auth.subject !== 'string' || !/^[a-z][a-z0-9-]{0,30}$/.test(auth.subject)) {
+    problems.push('auth.subject must be a lower-case name');
+  }
+  if (!Array.isArray(auth.roles) || !auth.roles.length || !auth.roles.every(named)) {
+    problems.push('auth.roles must be a non-empty array of role names');
+  }
+}
+
+function validateSocket({ socket, expect, request, auth }, problems) {
   if (!isObject(socket)) {
     problems.push('socket must be an object');
     return;
@@ -66,6 +85,7 @@ function validateSocket({ socket, expect, request }, problems) {
         /^api-secret$/i.test(k) || (/^authorization$/i.test(k) && v !== 'Bearer ${jwt}'))) {
     problems.push('realtime credentials must be supplied at runtime');
   }
+  validateAuth(auth, request, problems);
   if (expect?.events !== undefined && (!Array.isArray(expect.events) || !expect.events.every((e) => named(e?.name)))) {
     problems.push('expect.events must be an array of named events');
   }
@@ -82,6 +102,7 @@ export function validateCase(c, fileName) {
   if (!c.title) problems.push('title is required');
   if (realtime) validateSocket(c, problems);
   else if (c.socket !== undefined) problems.push('socket requires an rt case id');
+  else if (c.auth !== undefined) problems.push('auth requires an rt case id');
   if (!realtime || c.request !== undefined || c.expect?.status !== undefined) {
     if (!METHODS.includes(c.request?.method)) problems.push(`request.method must be one of ${METHODS}`);
     if (typeof c.request?.path !== 'string' || !c.request.path.startsWith('/')) problems.push('request.path must start with /');

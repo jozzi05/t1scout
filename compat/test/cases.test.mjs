@@ -31,10 +31,24 @@ test('validateCase rejects rt id that is not rt-<area>-<NNN>', () => {
 test('realtime credentials cannot be literal case fields', () => {
   const subscribe = { event: 'subscribe', payload: { accessToken: 'synthetic' } };
   const request = { method: 'GET', path: '/', headers: { Authorization: 'Bearer ${jwt}' } };
-  const c = { ...realtime, request, expect: { status: 200 } };
+  const c = { ...realtime, auth: { subject: 'compat-phone', roles: ['admin'] }, request, expect: { status: 200 } };
   assert.deepEqual(validateCase(c), []);
   assert.deepEqual(validateCase({ ...c, socket: { ...c.socket, subscribe } }),
     ['realtime credentials must be supplied at runtime']);
+});
+
+test('validateCase checks the runtime auth subject and where it may be used', () => {
+  const request = { method: 'POST', path: '/api/v3/entries', headers: { Authorization: 'Bearer ${jwt}' } };
+  const c = { ...realtime, request, expect: { status: 201 } };
+  assert.deepEqual(validateCase(c), ['Bearer ${jwt} requires auth']);
+  assert.deepEqual(validateCase({ ...c, auth: { subject: 'Compat Phone', roles: [] } }),
+    ['auth.subject must be a lower-case name', 'auth.roles must be a non-empty array of role names']);
+  assert.deepEqual(validateCase({ ...c, auth: { subject: 'compat-phone', roles: ['admin'], token: 'x' } }),
+    ['auth must be {subject, roles}']);
+  assert.deepEqual(validateCase({
+    id: 'v1-entries-001', title: 'x', request: { method: 'GET', path: '/' }, expect: { status: 200 },
+    auth: { subject: 'compat-phone', roles: ['admin'] },
+  }), ['auth requires an rt case id']);
 });
 
 test('validateCase rejects socket.namespace that is not /, /storage, or /alarm', () => {
