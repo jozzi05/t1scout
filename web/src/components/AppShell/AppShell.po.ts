@@ -4,6 +4,7 @@ import { page, type Locator } from 'vitest/browser';
 import { expectHiddenFromAssistiveTech, expectNoAxeViolations } from '../../test/axe';
 import { ComponentObject, type Container } from '../../test/component-object';
 import { en } from '../../test/render';
+import { AlertObject } from '../Alert/Alert.po';
 import { ButtonObject } from '../Button/Button.po';
 import { DialogObject } from '../Dialog/Dialog.po';
 import { HeadingObject } from '../Heading/Heading.po';
@@ -34,6 +35,10 @@ export class AppShellObject extends ComponentObject {
 
   private get main() {
     return this.part('app-shell-main');
+  }
+
+  private get statusRoot() {
+    return this.main.getByTestId('app-shell-status');
   }
 
   private get nav() {
@@ -94,6 +99,10 @@ export class AppShellObject extends ComponentObject {
     return navLink(this.menuRoot.getByTestId('app-shell-menu-nav'), item);
   }
 
+  statusAlert(testId: string) {
+    return AlertObject.find(this.statusRoot, { testId });
+  }
+
   heading(name: string, testId = 'heading') {
     return HeadingObject.find(this.main, { name, level: 1, testId });
   }
@@ -107,6 +116,18 @@ export class AppShellObject extends ComponentObject {
     await this.expectPartText(this.part('app-shell-brand'), en('app.name'));
     await this.expectPart(this.main, 'main');
     await this.skipLink.expectAccessible();
+  }
+
+  /** The status region is a `status` live region and the first thing inside `main`. */
+  async expectStatusRegion() {
+    await this.expectPart(this.statusRoot, 'status');
+    const main = await this.main.findElement();
+    const status = await this.statusRoot.findElement();
+    await expect.poll(() => main.firstElementChild === status).toBe(true);
+  }
+
+  async expectStatusEmpty() {
+    await expect.element(this.statusRoot).toBeEmptyDOMElement();
   }
 
   async expectSidebar() {
