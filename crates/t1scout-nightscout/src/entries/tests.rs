@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use sqlx::{Connection, SqlitePool};
 use t1scout_core::clock::Clock;
 use t1scout_core::db::WRITE_BINDS_PER_STATEMENT;
-use t1scout_core::entries::{Change, Direction, EntryKind, EntryWrite, Validity};
+use t1scout_core::entries::{Change, Direction, EntriesError, EntryKind, EntryWrite, Validity};
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::number::FiniteF64;
 use t1scout_core::test_db::{self, TestDb};
@@ -1827,7 +1827,8 @@ async fn get_by_ns_id_either_case() {
     fx.db.close().await;
 }
 
-async fn query_plan(pool: &SqlitePool, sql: &str, binds: usize) -> String {
+async fn query_plan(pool: &SqlitePool, sql: impl AsRef<str>, binds: usize) -> String {
+    let sql = sql.as_ref();
     let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")));
     for _ in 0..binds {
         query = query.bind(Option::<i64>::None);
@@ -1840,12 +1841,65 @@ async fn query_plan(pool: &SqlitePool, sql: &str, binds: usize) -> String {
     details.join("\n")
 }
 
-fn values_sql(head: &str, binds: usize) -> String {
-    format!(
-        "{head}VALUES ({}){}",
-        vec!["?"; binds].join(", "),
-        sql::PATCH_TAIL
+fn dummy_id(i: usize) -> CoreId {
+    let mut bytes = [0_u8; 16];
+    bytes[8..].copy_from_slice(&u64::try_from(i).expect("small").to_be_bytes());
+    CoreId::from_bytes(bytes)
+}
+
+fn assert_pk_search(plan: &str) {
+    let search = plan.lines().any(|line| {
+        line.starts_with("SEARCH ns_entries USING ")
+            && line.ends_with("sqlite_autoindex_ns_entries_1 (entry_id=?)")
+    });
+    assert!(search, "{plan}");
+    assert!(
+        !plan.lines().any(|line| line.starts_with("SCAN ns_entries")),
+        "{plan}"
+    );
+}
+
+async fn populate_ns_entries(pool: &SqlitePool, n: i64) {
+    sqlx::query(
+        "INSERT INTO entries (id, measured_at, modified_at, server_created_at, kind, sgv_mgdl, device)
+         WITH RECURSIVE seq(i) AS (
+           SELECT 0
+           UNION ALL
+           SELECT i + 1 FROM seq WHERE i + 1 < ?1
+         )
+         SELECT unhex(printf('%032x', i)), ?2, ?2, ?2, 'sgv', 100.0, 'synthetic-cgm' FROM seq",
     )
+    .bind(n)
+    .bind(T)
+    .execute(pool)
+    .await
+    .expect("populate entries");
+    sqlx::query(
+        "INSERT INTO ns_entries (entry_id, ns_id, id_kind, type_text, sys_time_at, app)
+         SELECT id, lower(hex(id)), 1, 'sgv', measured_at, 'synthetic-app' FROM entries",
+    )
+    .execute(pool)
+    .await
+    .expect("populate ns_entries");
+}
+
+async fn plan_ns_patch_chunk(pool: &SqlitePool, rows: usize) -> String {
+    let ids: Vec<CoreId> = (0..rows).map(dummy_id).collect();
+    let patch = NsPatch {
+        app: Change::Set(Some(txt("patched-app"))),
+        ..NsPatch::default()
+    };
+    let chunk: Vec<_> = ids.iter().map(|id| (id, &patch)).collect();
+    let query = sql::patch_query(&chunk);
+    query_plan(pool, query.sql(), rows * sql::patch_binds_per_row()).await
+}
+
+async fn plan_extra_chunk(pool: &SqlitePool, rows: usize) -> String {
+    let chunk: Vec<(CoreId, String)> = (0..rows)
+        .map(|i| (dummy_id(i), r#"{"n":1}"#.to_owned()))
+        .collect();
+    let query = sql::extra_update_query(&chunk);
+    query_plan(pool, query.sql(), rows * sql::EXTRA_BINDS_PER_ROW).await
 }
 
 #[tokio::test]
@@ -1864,22 +1918,240 @@ async fn explain_query_plans_use_indexes() {
             "{plan}"
         );
     }
-    let by_entry = [
-        query_plan(pool, sql::EXTRA_FETCH_SQL, 1).await,
-        query_plan(
-            pool,
-            &values_sql(&sql::PATCH_SQL, sql::patch_binds_per_row()),
-            sql::patch_binds_per_row(),
-        )
-        .await,
-        query_plan(pool, &values_sql(sql::EXTRA_UPDATE_SQL, 2), 2).await,
-    ];
-    for plan in by_entry {
-        assert!(
-            plan.contains("sqlite_autoindex_ns_entries_1 (entry_id=?)"),
-            "{plan}"
-        );
+    let extra = query_plan(pool, sql::EXTRA_FETCH_SQL, 1).await;
+    assert!(
+        extra.contains("sqlite_autoindex_ns_entries_1 (entry_id=?)"),
+        "{extra}"
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn patch_and_extra_update_plan_pk_search_with_and_without_stats() {
+    let fx = fx().await;
+    populate_ns_entries(fx.pool(), 2_000).await;
+    let patch_full = sql::patch_rows_per_chunk();
+    let extra_full = sql::EXTRA_ROWS_PER_CHUNK;
+
+    assert_pk_search(&plan_ns_patch_chunk(fx.pool(), patch_full).await);
+    assert_pk_search(&plan_extra_chunk(fx.pool(), extra_full).await);
+
+    sqlx::query("ANALYZE")
+        .execute(fx.pool())
+        .await
+        .expect("ANALYZE");
+    let stats: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sqlite_stat1 WHERE tbl = 'ns_entries'")
+            .fetch_one(fx.pool())
+            .await
+            .expect("sqlite_stat1");
+    assert!(
+        stats > 0,
+        "ANALYZE should write sqlite_stat1 for ns_entries"
+    );
+
+    assert_pk_search(&plan_ns_patch_chunk(fx.pool(), patch_full).await);
+    assert_pk_search(&plan_extra_chunk(fx.pool(), extra_full).await);
+    assert_pk_search(&plan_ns_patch_chunk(fx.pool(), patch_full / 2).await);
+    assert_pk_search(&plan_extra_chunk(fx.pool(), 1_000).await);
+    assert_pk_search(&plan_ns_patch_chunk(fx.pool(), 1).await);
+    assert_pk_search(&plan_extra_chunk(fx.pool(), 1).await);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn patch_full_and_partial_chunks_on_analyzed_table() {
+    let fx = fx().await;
+    populate_ns_entries(fx.pool(), 2_000).await;
+    sqlx::query("ANALYZE")
+        .execute(fx.pool())
+        .await
+        .expect("ANALYZE");
+
+    let stored: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT entry_id FROM ns_entries ORDER BY entry_id")
+            .fetch_all(fx.pool())
+            .await
+            .expect("ids");
+    let ids: Vec<CoreId> = stored
+        .into_iter()
+        .map(|bytes| CoreId::from_bytes(<[u8; 16]>::try_from(bytes).expect("16-byte id")))
+        .collect();
+    let full = sql::patch_rows_per_chunk();
+    let partial = 10;
+    let first = 1;
+    let last = first + full + partial - 1;
+    let middle = first + (full + partial) / 2;
+    assert!(last + 1 < ids.len());
+
+    let writes: Vec<NsWrite> = ids[first..=last]
+        .iter()
+        .enumerate()
+        .map(|(i, id)| NsWrite::Patch {
+            entry_id: *id,
+            patch: NsPatch {
+                app: Change::Set(Some(txt(&format!("app-{i}")))),
+                ..NsPatch::default()
+            },
+        })
+        .collect();
+    let mut tx = fx
+        .pool()
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .expect("begin");
+    let affected = sql::patch_rows(&mut tx, &writes).await.expect("patch");
+    tx.commit().await.expect("commit");
+    assert_eq!(affected, u64::try_from(writes.len()).expect("small"));
+
+    for (offset, idx) in [(0, first), (middle - first, middle), (last - first, last)] {
+        let app: String = sqlx::query_scalar("SELECT app FROM ns_entries WHERE entry_id = ?1")
+            .bind(ids[idx].as_bytes().to_vec())
+            .fetch_one(fx.pool())
+            .await
+            .expect("patched");
+        assert_eq!(app, format!("app-{offset}"));
     }
+    for idx in [first - 1, last + 1] {
+        let app: String = sqlx::query_scalar("SELECT app FROM ns_entries WHERE entry_id = ?1")
+            .bind(ids[idx].as_bytes().to_vec())
+            .fetch_one(fx.pool())
+            .await
+            .expect("neighbour");
+        assert_eq!(app, "synthetic-app");
+    }
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn extra_partial_chunk_on_analyzed_table() {
+    let fx = fx().await;
+    populate_ns_entries(fx.pool(), 2_000).await;
+    sqlx::query("ANALYZE")
+        .execute(fx.pool())
+        .await
+        .expect("ANALYZE");
+
+    let stored: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT entry_id FROM ns_entries ORDER BY entry_id")
+            .fetch_all(fx.pool())
+            .await
+            .expect("ids");
+    let ids: Vec<CoreId> = stored
+        .into_iter()
+        .map(|bytes| CoreId::from_bytes(<[u8; 16]>::try_from(bytes).expect("16-byte id")))
+        .collect();
+    let partial = 1_000;
+    let first = 1;
+    let last = first + partial - 1;
+    let middle = first + partial / 2;
+    assert!(last + 1 < ids.len());
+
+    let merged: Vec<(CoreId, String)> = ids[first..=last]
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (*id, format!(r#"{{"n":{i}}}"#)))
+        .collect();
+    let mut tx = fx
+        .pool()
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .expect("begin");
+    let affected = sql::update_extra(&mut tx, &merged).await.expect("update");
+    tx.commit().await.expect("commit");
+    assert_eq!(affected, u64::try_from(merged.len()).expect("small"));
+
+    for (offset, idx) in [(0, first), (middle - first, middle), (last - first, last)] {
+        let extra: String =
+            sqlx::query_scalar("SELECT json(extra) FROM ns_entries WHERE entry_id = ?1")
+                .bind(ids[idx].as_bytes().to_vec())
+                .fetch_one(fx.pool())
+                .await
+                .expect("updated");
+        assert_eq!(extra, format!(r#"{{"n":{offset}}}"#));
+    }
+    for idx in [first - 1, last + 1] {
+        let extra: Option<String> =
+            sqlx::query_scalar("SELECT json(extra) FROM ns_entries WHERE entry_id = ?1")
+                .bind(ids[idx].as_bytes().to_vec())
+                .fetch_one(fx.pool())
+                .await
+                .expect("neighbour");
+        assert_eq!(extra, None);
+    }
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn ns_patch_and_extra_of_missing_row_fail() {
+    let fx = fx().await;
+    populate_ns_entries(fx.pool(), 3).await;
+    let stored: Vec<u8> =
+        sqlx::query_scalar("SELECT entry_id FROM ns_entries ORDER BY entry_id LIMIT 1")
+            .fetch_one(fx.pool())
+            .await
+            .expect("id");
+    let present = CoreId::from_bytes(<[u8; 16]>::try_from(stored).expect("16-byte id"));
+    let missing = dummy_id(99);
+    let patch = NsPatch {
+        app: Change::Set(Some(txt("patched-app"))),
+        ..NsPatch::default()
+    };
+    let writes = [
+        NsWrite::Patch {
+            entry_id: present,
+            patch: patch.clone(),
+        },
+        NsWrite::Patch {
+            entry_id: missing,
+            patch,
+        },
+    ];
+
+    let mut tx = fx
+        .pool()
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .expect("begin");
+    let err = sql::patch_rows(&mut tx, &writes)
+        .await
+        .expect_err("missing patch row");
+    assert!(
+        matches!(err, NsEntriesError::Core(EntriesError::Missing)),
+        "{err:?}"
+    );
+    tx.rollback().await.expect("rollback");
+    let app: String = sqlx::query_scalar("SELECT app FROM ns_entries WHERE entry_id = ?1")
+        .bind(present.as_bytes().to_vec())
+        .fetch_one(fx.pool())
+        .await
+        .expect("app");
+    assert_eq!(app, "synthetic-app");
+
+    let merged = [
+        (present, r#"{"n":1}"#.to_owned()),
+        (missing, r#"{"n":2}"#.to_owned()),
+    ];
+    let mut tx = fx
+        .pool()
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .expect("begin");
+    let err = sql::update_extra(&mut tx, &merged)
+        .await
+        .expect_err("missing extra row");
+    assert!(
+        matches!(err, NsEntriesError::Core(EntriesError::Missing)),
+        "{err:?}"
+    );
+    tx.rollback().await.expect("rollback");
+    let extra: Option<String> =
+        sqlx::query_scalar("SELECT json(extra) FROM ns_entries WHERE entry_id = ?1")
+            .bind(present.as_bytes().to_vec())
+            .fetch_one(fx.pool())
+            .await
+            .expect("extra");
+    assert_eq!(extra, None);
     fx.db.close().await;
 }
 

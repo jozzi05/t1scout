@@ -92,9 +92,12 @@ Clippy's `-D warnings` does not cover them.
 - Bound parameters only, never `format!` values into SQL; SQL text may be built only from fixed identifiers and
   integer constants; allow-listed dynamic fields.
 - Varying-length batch statements are cached (persistent) only when the chunk is full.
-- EXPLAIN QUERY PLAN tests run each batch statement as executed (a full chunk) against a populated table, with and
-  without `ANALYZE` statistics. A batched `UPDATE … FROM` names the target's key in an `IN (SELECT … FROM <list>)` so
-  its plan doesn't depend on statistics.
+- EXPLAIN tests plan the statement as executed (a full chunk and a partial chunk well below the table's row count)
+  on a populated table, with and without `ANALYZE` statistics; a batched `UPDATE … FROM <list>` also pins the
+  target's key with `<pk> IN (SELECT … FROM <list>)`. Plan the text the production builder produces, never a copy;
+  assert on prefixes (`SEARCH <t> USING … (<pk>=?)`, no line starting `SCAN <t>`), not exact text.
+- A batched write whose affected-row count must equal the batch checks it in release builds and returns an error; a
+  `debug_assert!` alone lets a partial write commit.
 - SQLite's `length()` counts characters before the first NUL: write non-empty checks as `x <> ''`, not
   `length(x) >= 1`. SQL expressions that must agree with Rust (generated columns, `length()`, GLOB/LIKE, substr)
   must be NUL-safe; their parity test includes an embedded NUL.
@@ -109,7 +112,6 @@ Clippy's `-D warnings` does not cover them.
 - Dynamic SQL (`QueryBuilder::push`) only pushes string literals and `Column` names; every value goes through
   `push_bind`. Filter fields come from the collection's allow-list; anything else answers 400.
 - User regexes are compiled with `regex` in Rust and rejected with a 400 before any SQL runs.
-- A per-request cap on slow per-item work (regex compiles) is charged before the first item's work, not counted afterwards.
 - Keyset keys end in a unique column (the core `id`) and their predicates handle NULLs in the sort's NULL order,
   so ties and NULLs never drop or repeat a row.
 - Large list responses are keyset-paged; no pooled connection is held across client I/O (release it before
