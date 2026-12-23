@@ -107,7 +107,7 @@ Native column names, no Nightscout spelling. The key columns this ADR fixes; the
 | `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `valid_from`; `recorded_at` |
 | `food` (#130) | `name`, `category`, `subcategory`, `portion`, `unit`, `carbs`, `fat`, `protein`, `energy`, `gi`, `hidden`, `hide_after_use`, `position`, `created_at` | `created_at` |
 | `activity` (#132) | `occurred_at`, … | `occurred_at` |
-| `app_settings` (#131) | `app_key`; the app-defined content lives in the Nightscout row's `extra` (settings are app-owned and unsanitised, v3-common-013; only `modified_at` is a date, v3-history-022) | `app_key` |
+| `app_settings` (#131) | core columns (`id`, `modified_at`, `server_created_at`, `deleted_at`); `app_key` TEXT NOT NULL, non-empty, ≤ 1 024 characters: a truthy stored `identifier`, else `_id` as string. The app-defined content lives in the Nightscout row's `extra` (settings are app-owned and unsanitised, v3-common-013; only `modified_at` is a date, v3-history-022). App-settings content is opaque app data the UI renders only as text, never HTML; errors never include identifiers or content. | none yet (`app_key` deferred until a query uses it) |
 
 Every child row that stands for an array element has a `position`; child rows reference their parent with
 `ON DELETE CASCADE`, and every child foreign key is indexed.

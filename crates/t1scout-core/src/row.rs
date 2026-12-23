@@ -1,5 +1,7 @@
 //! Shared row encoding and decoding for core collection tables.
 
+use std::fmt::Write;
+
 use sqlx::Row;
 use sqlx::Sqlite;
 use sqlx::query_builder::Separated;
@@ -65,4 +67,21 @@ pub(crate) fn core_id(row: &SqliteRow, col: &'static str) -> Result<CoreId, sqlx
     let id: Vec<u8> = row.try_get(col)?;
     let id = <[u8; 16]>::try_from(id).map_err(|_| decode(BadColumn(col)))?;
     Ok(CoreId::from_bytes(id))
+}
+
+/// JSON array of lowercase hex core ids, bound as one `json_each` argument.
+pub(crate) fn ids_json(ids: &[CoreId]) -> String {
+    let mut out = String::from("[");
+    for (i, id) in ids.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        for b in id.as_bytes() {
+            let _ = write!(out, "{b:02x}");
+        }
+        out.push('"');
+    }
+    out.push(']');
+    out
 }
