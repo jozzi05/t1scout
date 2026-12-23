@@ -109,6 +109,7 @@ Clippy's `-D warnings` does not cover them.
 - Dynamic SQL (`QueryBuilder::push`) only pushes string literals and `Column` names; every value goes through
   `push_bind`. Filter fields come from the collection's allow-list; anything else answers 400.
 - User regexes are compiled with `regex` in Rust and rejected with a 400 before any SQL runs.
+- A per-request cap on slow per-item work (regex compiles) is charged before the first item's work, not counted afterwards.
 - Keyset keys end in a unique column (the core `id`) and their predicates handle NULLs in the sort's NULL order,
   so ties and NULLs never drop or repeat a row.
 - Large list responses are keyset-paged; no pooled connection is held across client I/O (release it before

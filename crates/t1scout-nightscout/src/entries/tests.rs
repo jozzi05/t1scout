@@ -2,7 +2,7 @@
 //! rules also have a pure `plan_v1` twin named `plan_<test>`.
 
 use bson::oid::ObjectId;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sqlx::{Connection, SqlitePool};
 use t1scout_core::clock::Clock;
 use t1scout_core::db::WRITE_BINDS_PER_STATEMENT;
@@ -14,7 +14,10 @@ use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis};
 
 use super::doc::{NsId, NsIdError, Sent};
-use super::plan::{NsPatch, NsWrite, RowExtra, StoredRow, WritePlan, plan_v1};
+use super::extra::{EXTRA_GROUP_BYTES, extra_groups};
+use super::plan::{
+    ExtraMerge, Incoming, NsPatch, NsWrite, RowExtra, StoredRow, WritePlan, plan_v1,
+};
 use super::*;
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
 use crate::pipeline::parse::parse_body;
@@ -90,6 +93,23 @@ fn sgv(sys: i64, value: f64) -> V1EntryDoc {
         type_text: Sent::Value(txt("sgv")),
         sgv: Sent::Value(num(value)),
         ..doc(sys)
+    }
+}
+
+/// An untyped entry carrying client `_id` `id`.
+fn untyped(id: &str, sys: i64) -> V1EntryDoc {
+    V1EntryDoc {
+        id: Some(oid(id)),
+        ..doc(sys)
+    }
+}
+
+/// An untyped `_id` merge with neither `date` nor `dateString`; v1 sets `sysTime` to `sys` (now).
+fn untyped_without_dates(id: &str, sys: i64) -> V1EntryDoc {
+    V1EntryDoc {
+        date: Sent::Absent,
+        date_string: Sent::Absent,
+        ..untyped(id, sys)
     }
 }
 
@@ -229,13 +249,24 @@ fn hit(entry: u8, ns_id: &str, sys: Option<i64>, ty: Option<&str>) -> StoredRow 
         ns_id: ns_id.to_owned(),
         sys_time_at: sys,
         type_text: ty.map(str::to_owned),
+        extra_len: 0,
     }
 }
 
 fn plan(docs: &[V1EntryDoc], keys: Vec<StoredRow>) -> Result<WritePlan, NsEntriesError> {
+    plan_ids(docs, keys, vec![])
+}
+
+/// [`plan`] with stored rows found by `_id`.
+fn plan_ids(
+    docs: &[V1EntryDoc],
+    keys: Vec<StoredRow>,
+    ids: Vec<StoredRow>,
+) -> Result<WritePlan, NsEntriesError> {
     plan_v1(
         docs,
         keys,
+        ids,
         &IdSource::sequence(T as u64, 1),
         &NsIdSource::sequence(1_768_464_000, 1),
     )
@@ -676,6 +707,149 @@ fn plan_v1_entries_055_results_in_request_order() {
 }
 
 #[tokio::test]
+async fn v1_entries_052_untyped_with_stored_id_merges() {
+    let fx = fx().await;
+    let typed = V1EntryDoc {
+        id: Some(oid(X)),
+        ..sgv(T, 100.0)
+    };
+    fx.ok(T + 1000, vec![typed]).await;
+    sqlx::query("UPDATE entries SET deleted_at = ?1")
+        .bind(T + 1500)
+        .execute(fx.pool())
+        .await
+        .expect("soft delete");
+    let merge = V1EntryDoc {
+        sgv: Sent::Value(num(120.0)),
+        ..untyped(X, T)
+    };
+    let written = fx.ok(T + 2000, vec![merge]).await;
+    assert_eq!(summary(&written), [(X.to_owned(), false, T + 2000, None)]);
+    assert_eq!(fx.rows().await, 1);
+    let row = fx.row(X).await;
+    assert_eq!(row.core.values.sgv_mgdl, Some(num(120.0)));
+    assert_eq!(row.core.values.kind, Some(EntryKind::Sgv));
+    assert_eq!(row.ns.type_text.as_deref(), Some("sgv"));
+    assert_eq!(row.core.server_created_at, stamp(T + 1000));
+    assert_eq!(row.core.deleted_at, None);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_entries_052_untyped_with_stored_id_merges() {
+    let stored = hit(1, X, Some(T), Some("sgv"));
+    let p = plan_ids(&[untyped(X, T)], vec![], vec![stored]).expect("plan");
+    assert_eq!(shape(&p), (vec!["patch"], vec![(0, false)]));
+}
+
+#[tokio::test]
+async fn v1_entries_052_untyped_same_id_twice_in_batch_merges() {
+    let fx = fx().await;
+    let first = V1EntryDoc {
+        sgv: Sent::Value(num(100.0)),
+        ..untyped(X, T)
+    };
+    let second = V1EntryDoc {
+        noise: Sent::Value(1),
+        ..untyped(X, T)
+    };
+    let written = fx.ok(T + 1000, vec![first, second]).await;
+    assert_eq!(
+        summary(&written),
+        [
+            (X.to_owned(), true, T + 1000, Some(T + 1000)),
+            (X.to_owned(), false, T + 1000, None)
+        ]
+    );
+    let row = fx.row(X).await;
+    assert_eq!(row.core.values.sgv_mgdl, Some(num(100.0)));
+    assert_eq!(row.core.values.noise, Some(1));
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_entries_052_untyped_same_id_twice_in_batch_merges() {
+    let p = plan(&[untyped(X, T), untyped(X, T)], vec![]).expect("plan");
+    assert_eq!(shape(&p), (vec!["insert"], vec![(0, true), (0, false)]));
+}
+
+#[tokio::test]
+async fn v1_entries_052_typed_new_key_with_stored_id_is_duplicate() {
+    let fx = fx().await;
+    let k1 = V1EntryDoc {
+        id: Some(oid(X)),
+        ..sgv(T, 100.0)
+    };
+    fx.ok(T + 1000, vec![k1]).await;
+    let k2 = V1EntryDoc {
+        id: Some(oid(X)),
+        ..sgv(T + 5, 100.0)
+    };
+    let err = fx.write(T + 2000, vec![k2]).await.expect_err("duplicate");
+    assert!(matches!(err, NsEntriesError::DuplicateId), "{err:?}");
+    assert_eq!(fx.rows().await, 1);
+    assert_eq!(fx.last().await, T + 1000);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_entries_052_typed_new_key_with_stored_id_is_duplicate() {
+    let k2 = V1EntryDoc {
+        id: Some(oid(X)),
+        ..sgv(T + 5, 100.0)
+    };
+    let stored = hit(1, X, Some(T), Some("sgv"));
+    assert!(matches!(
+        plan_ids(&[k2], vec![], vec![stored]),
+        Err(NsEntriesError::DuplicateId)
+    ));
+    // Inserted earlier in the same request.
+    let first = V1EntryDoc {
+        id: Some(oid(X)),
+        ..sgv(T, 100.0)
+    };
+    let second = V1EntryDoc {
+        id: Some(oid(X)),
+        ..sgv(T + 5, 100.0)
+    };
+    assert!(matches!(
+        plan(&[first, second], vec![]),
+        Err(NsEntriesError::DuplicateId)
+    ));
+}
+
+#[tokio::test]
+async fn v1_entries_052_typed_new_key_with_stored_string_id_is_duplicate() {
+    let fx = fx().await;
+    fx.raw([0x01; 16], X_UPPER, 1, Some(T), Some("sgv")).await;
+    let typed = V1EntryDoc {
+        id: Some(oid(X)),
+        ..sgv(T + 5, 100.0)
+    };
+    let err = fx
+        .write(T + 2000, vec![typed])
+        .await
+        .expect_err("duplicate");
+    assert!(matches!(err, NsEntriesError::DuplicateId), "{err:?}");
+    assert_eq!(fx.rows().await, 1);
+    assert_eq!(fx.last().await, 0);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_entries_052_typed_new_key_with_stored_string_id_is_duplicate() {
+    let typed = V1EntryDoc {
+        id: Some(oid(X)),
+        ..sgv(T + 5, 100.0)
+    };
+    let stored = hit(1, X_UPPER, Some(T), Some("sgv"));
+    assert!(matches!(
+        plan_ids(&[typed], vec![], vec![stored]),
+        Err(NsEntriesError::DuplicateId)
+    ));
+}
+
+#[tokio::test]
 async fn v1_entries_052_in_batch_duplicates_merge_into_stored_row() {
     let fx = fx().await;
     fx.ok(T + 1000, vec![d1()]).await;
@@ -801,6 +975,155 @@ fn plan_v1_entries_merge_with_null_date_keeps_measured_at() {
     assert_eq!(patch.measured_at, t1scout_core::entries::Change::Keep);
 }
 
+/// KD-21: `[untyped {_id X, sysTime T+5}, typed (T+5, sgv), typed (T, sgv)]` against stored A = (X, T, sgv).
+fn rekey_docs() -> Vec<V1EntryDoc> {
+    vec![untyped(X, T + 5), sgv(T + 5, 130.0), sgv(T, 140.0)]
+}
+
+#[test]
+fn v1_entries_052_id_merge_rekeys_within_request() {
+    let a = hit(1, X, Some(T), Some("sgv"));
+    let p = plan_ids(&rekey_docs(), vec![a.clone()], vec![a]).expect("plan");
+    assert_eq!(
+        shape(&p),
+        (
+            vec!["patch", "insert"],
+            vec![(0, false), (0, false), (1, true)]
+        )
+    );
+}
+
+#[tokio::test]
+async fn v1_entries_052_id_merge_rekeys_within_request_stored() {
+    let fx = fx().await;
+    let a = V1EntryDoc {
+        id: Some(oid(X)),
+        ..sgv(T, 100.0)
+    };
+    fx.ok(T + 1000, vec![a]).await;
+    let written = fx.ok(T + 2000, rekey_docs()).await;
+    assert_eq!(
+        summary(&written),
+        [
+            (X.to_owned(), false, T + 2000, None),
+            (X.to_owned(), false, T + 2000, None),
+            (
+                "69689e800000000000000001".to_owned(),
+                true,
+                T + 2001,
+                Some(T + 2001)
+            ),
+        ]
+    );
+    assert_eq!(fx.rows().await, 2);
+    let a = fx.row(X).await;
+    assert_eq!(a.ns.sys_time_at, Some(EpochMillis::new(T + 5)));
+    assert_eq!(a.ns.type_text.as_deref(), Some("sgv"));
+    assert_eq!(a.core.values.sgv_mgdl, Some(num(130.0)));
+    assert_eq!(a.core.modified_at, stamp(T + 2000));
+    let new = fx.row("69689e800000000000000001").await;
+    assert_eq!(new.ns.sys_time_at, Some(EpochMillis::new(T)));
+    assert_eq!(new.ns.type_text.as_deref(), Some("sgv"));
+    assert_eq!(new.core.values.sgv_mgdl, Some(num(140.0)));
+    fx.db.close().await;
+}
+
+/// KD-21: an untyped `_id` merge with neither date nor dateString re-keys the stored row to now; a later typed
+/// document with the old `(sysTime, type)` key is inserted.
+fn untyped_id_merge_without_dates_docs(now: i64) -> Vec<V1EntryDoc> {
+    vec![untyped_without_dates(X, now), sgv(T, 140.0)]
+}
+
+#[tokio::test]
+async fn v1_entries_052_untyped_id_merge_without_dates() {
+    let fx = fx().await;
+    let stored = V1EntryDoc {
+        id: Some(oid(X)),
+        ..sgv(T, 100.0)
+    };
+    fx.ok(T + 1000, vec![stored]).await;
+    let now = T + 2000;
+    let written = fx
+        .write(now, untyped_id_merge_without_dates_docs(now))
+        .await
+        .expect("merge without dates");
+    assert_eq!(
+        summary(&written),
+        [
+            (X.to_owned(), false, now, None),
+            (
+                "69689e800000000000000001".to_owned(),
+                true,
+                now + 1,
+                Some(now + 1)
+            ),
+        ]
+    );
+    assert_eq!(fx.rows().await, 2);
+    let row = fx.row(X).await;
+    assert_eq!(row.core.values.measured_at, at(T));
+    assert_eq!(row.ns.sys_time_at, Some(EpochMillis::new(now)));
+    assert_eq!(row.ns.type_text.as_deref(), Some("sgv"));
+    let inserted = fx.row("69689e800000000000000001").await;
+    assert_eq!(inserted.ns.sys_time_at, Some(EpochMillis::new(T)));
+    assert_eq!(inserted.ns.type_text.as_deref(), Some("sgv"));
+    assert_eq!(inserted.core.values.sgv_mgdl, Some(num(140.0)));
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_entries_052_untyped_id_merge_without_dates() {
+    let now = T + 2000;
+    let stored = hit(1, X, Some(T), Some("sgv"));
+    let p = plan_ids(
+        &untyped_id_merge_without_dates_docs(now),
+        vec![stored.clone()],
+        vec![stored],
+    )
+    .expect("merge without dates");
+    assert_eq!(
+        shape(&p),
+        (vec!["patch", "insert"], vec![(0, false), (1, true)])
+    );
+    let [EntryWrite::Patch { patch, .. }, EntryWrite::Insert { .. }] = p.core.as_slice() else {
+        panic!("patch then insert: {p:?}")
+    };
+    assert_eq!(patch.measured_at, Change::Keep);
+    let [NsWrite::Patch { patch, .. }, NsWrite::Insert { .. }] = p.ns.as_slice() else {
+        panic!("ns patch then insert: {p:?}")
+    };
+    assert_eq!(patch.sys_time_at, Change::Set(Some(at(now))));
+}
+
+#[tokio::test]
+async fn v1_entries_052_untyped_id_merge_type_null_and_empty() {
+    let fx = fx().await;
+    let a = V1EntryDoc {
+        id: Some(oid(X)),
+        ..sgv(T, 100.0)
+    };
+    fx.ok(T + 1000, vec![a]).await;
+    let null = V1EntryDoc {
+        type_text: Sent::Null,
+        ..untyped(X, T)
+    };
+    fx.ok(T + 2000, vec![null]).await;
+    let row = fx.row(X).await;
+    assert_eq!((row.core.values.kind, row.ns.type_text), (None, None));
+    let empty = V1EntryDoc {
+        type_text: Sent::Value(txt("")),
+        ..untyped(X, T)
+    };
+    fx.ok(T + 3000, vec![empty]).await;
+    let row = fx.row(X).await;
+    assert_eq!(
+        (row.core.values.kind, row.ns.type_text.as_deref()),
+        (Some(EntryKind::Other), Some(""))
+    );
+    assert_eq!(fx.rows().await, 1);
+    fx.db.close().await;
+}
+
 #[tokio::test]
 async fn v1_entries_merge_direction_pair() {
     let fx = fx().await;
@@ -855,6 +1178,35 @@ fn plan_v1_entries_merge_direction_pair() {
     );
     assert_eq!(pair(Sent::Null), (Change::Set(None), Change::Set(None)));
     assert_eq!(pair(Sent::Absent), (Change::Keep, Change::Keep));
+}
+
+#[tokio::test]
+async fn v1_entries_052_untyped_object_id_matches_stored_string_id() {
+    let fx = fx().await;
+    fx.raw([0x01; 16], X_UPPER, 1, Some(T), Some("sgv")).await;
+    let merge = V1EntryDoc {
+        sgv: Sent::Value(num(120.0)),
+        ..untyped(X, T)
+    };
+    let written = fx.ok(T + 2000, vec![merge]).await;
+    assert_eq!(
+        summary(&written),
+        [(X_UPPER.to_owned(), false, T + 2000, None)]
+    );
+    assert_eq!(fx.rows().await, 1);
+    let row = fx.row(X).await;
+    assert_eq!(row.core.values.sgv_mgdl, Some(num(120.0)));
+    assert_eq!(row.ns.type_text.as_deref(), Some("sgv"));
+    assert!(!row.ns.object_id);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_entries_052_untyped_object_id_matches_stored_string_id() {
+    let stored = hit(1, X_UPPER, Some(T), Some("sgv"));
+    let p = plan_ids(&[untyped(X, T)], vec![], vec![stored]).expect("plan");
+    assert_eq!(shape(&p), (vec!["patch"], vec![(0, false)]));
+    assert_eq!(p.ns_ids, [X_UPPER]);
 }
 
 // ---- answer ----
@@ -947,22 +1299,178 @@ async fn in_batch_unknown_fields_fold_into_new_row() {
     fx.db.close().await;
 }
 
-#[tokio::test]
-async fn merge_of_unknown_fields_into_stored_row_is_refused() {
-    let fx = fx().await;
-    fx.ok(T + 1000, vec![d1()]).await;
-    let before = (fx.row(D1_ID).await, fx.last().await);
-    let with = V1EntryDoc {
-        extra: extra(json!({"q": 1})),
+/// Stores `stored` under D1's key, then merges `incoming` into it.
+async fn merge_extra(
+    fx: &Fx,
+    stored: Value,
+    incoming: Value,
+) -> Result<Vec<WrittenEntry>, NsEntriesError> {
+    let first = V1EntryDoc {
+        extra: extra(stored),
+        ..d1()
+    };
+    fx.ok(T + 1000, vec![first]).await;
+    let second = V1EntryDoc {
+        extra: extra(incoming),
         ..sgv(T, 101.0)
     };
-    let err = fx.write(T + 2000, vec![with]).await.expect_err("refused");
+    fx.write(T + 2000, vec![second]).await
+}
+
+#[tokio::test]
+async fn merge_sets_top_level_keys_shallowly() {
+    let fx = fx().await;
+    merge_extra(
+        &fx,
+        json!({"a":1,"b":{"x":1},"c":3}),
+        json!({"b":{"y":2},"d":null}),
+    )
+    .await
+    .expect("merge");
+    let text = fx.row(D1_ID).await.ns.extra.expect("extra");
+    assert_eq!(text, r#"{"a":1,"b":{"y":2},"c":3,"d":null}"#);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn merge_without_unknown_fields_keeps_stored_bytes() {
+    let fx = fx().await;
+    let first = V1EntryDoc {
+        extra: parsed_extra(U1_BODY),
+        ..d1()
+    };
+    fx.ok(T + 1000, vec![first]).await;
+    let before = fx.extra_bytes().await;
+    fx.ok(T + 2000, vec![sgv(T, 101.0)]).await;
+    assert_eq!(fx.extra_bytes().await, before);
+    fx.db.close().await;
+}
+
+async fn assert_unchanged_after_failed_merge(fx: &Fx, before: (NsEntry, i64)) {
+    assert_eq!(fx.row(D1_ID).await, before.0);
+    assert_eq!(fx.last().await, before.1);
+}
+
+#[tokio::test]
+async fn merged_extra_over_level_cap_fails() {
+    let fx = fx().await;
+    let first = V1EntryDoc {
+        extra: extra(json!({"a": "x".repeat(100 * 1024)})),
+        ..d1()
+    };
+    fx.ok(T + 1000, vec![first]).await;
+    let before = (fx.row(D1_ID).await, fx.last().await);
+    let second = V1EntryDoc {
+        extra: extra(json!({"b": "y".repeat(40 * 1024)})),
+        ..sgv(T, 101.0)
+    };
+    let err = fx
+        .write(T + 2000, vec![second])
+        .await
+        .expect_err("over the cap");
     assert!(
-        matches!(err, NsEntriesError::ExtraMergeUnsupported { doc: 0 }),
+        matches!(&err, NsEntriesError::Extra { doc: 0, err: ExtraError::LevelTooLarge { level, max: 131_072 } } if level == "the document"),
         "{err:?}"
     );
-    assert_eq!((fx.row(D1_ID).await, fx.last().await), before);
+    assert_unchanged_after_failed_merge(&fx, before).await;
     fx.db.close().await;
+}
+
+#[tokio::test]
+async fn merged_extra_over_key_cap_fails() {
+    let fx = fx().await;
+    let stored: Map<String, Value> = (0..200).map(|i| (format!("s{i}"), json!(i))).collect();
+    let incoming: Map<String, Value> = (0..57).map(|i| (format!("n{i}"), json!(i))).collect();
+    let err = merge_extra(&fx, Value::Object(stored), Value::Object(incoming))
+        .await
+        .expect_err("over the key cap");
+    assert!(
+        matches!(&err, NsEntriesError::Extra { doc: 0, err: ExtraError::TooManyKeys { level, max: 256 } } if level == "the document"),
+        "{err:?}"
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn merge_reads_stored_extra_only_when_incoming_has_extra() {
+    let fx = fx().await;
+    let big = "x".repeat(100 * 1024);
+    let docs = |n: Option<i64>| -> Vec<V1EntryDoc> {
+        (0..20_i64)
+            .map(|i| V1EntryDoc {
+                extra: match n {
+                    None => extra(json!({"big": big})),
+                    Some(k) if i < k => extra(json!({"n": 1})),
+                    Some(_) => extra(json!({})),
+                },
+                ..sgv(T + i, 100.0)
+            })
+            .collect()
+    };
+    fx.ok(T + 1000, docs(None)).await;
+    let before = fx.extra_bytes().await;
+    fx.ok(T + 2000, docs(Some(0))).await;
+    assert_eq!(fx.extra_bytes().await, before);
+    fx.ok(T + 3000, docs(Some(5))).await;
+    let gained = fx
+        .scalar("SELECT count(*) FROM ns_entries WHERE extra ->> '$.n' = 1 AND length(extra ->> '$.big') = 102400")
+        .await;
+    assert_eq!(gained, 5);
+    let after = fx.extra_bytes().await;
+    let same = before.iter().zip(&after).filter(|(b, a)| b == a).count();
+    assert_eq!(same, 15);
+    fx.db.close().await;
+}
+
+fn merge(stored_len: usize, incoming_len: usize) -> ExtraMerge {
+    ExtraMerge {
+        entry_id: CoreId::from_bytes([0; 16]),
+        stored_len,
+        incoming: Incoming::Folded(String::new()),
+        incoming_len,
+        doc: 0,
+    }
+}
+
+#[test]
+fn extra_groups_respect_byte_bound() {
+    const B: usize = EXTRA_GROUP_BYTES;
+    // Deterministic pseudo-random weights, including single merges over the bound.
+    let mut seed = 0x2545_f491_u64;
+    let mut next = |max: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize % max
+    };
+    let mut merges: Vec<ExtraMerge> = (0..2_000)
+        .map(|_| merge(next(B / 64), next(128 * 1024)))
+        .collect();
+    merges.push(merge(B + 1, 0));
+    merges.extend((0..100).map(|_| merge(next(B / 8), 0)));
+    merges.push(merge(10, B));
+    // Tiny stored, large incoming: the incoming bytes alone split the groups.
+    merges.extend((0..1_000).map(|_| merge(1, 128 * 1024)));
+    let groups = extra_groups(&merges, B);
+    let mut covered = 0;
+    for group in &groups {
+        assert_eq!(group.start, covered, "groups are consecutive and in order");
+        covered = group.end;
+        let weight: usize = merges[group.clone()]
+            .iter()
+            .map(|m| m.stored_len + m.incoming_len)
+            .sum();
+        assert!(weight <= B || group.len() == 1, "{group:?} weighs {weight}");
+    }
+    assert_eq!(covered, merges.len(), "every merge in exactly one group");
+    let tail = groups
+        .iter()
+        .filter(|g| g.start >= merges.len() - 1_000)
+        .count();
+    assert!(
+        tail >= 7,
+        "1 000 × 128 KiB incoming needs at least 7 groups of 16 MiB, got {tail}"
+    );
 }
 
 // ---- srvModified / srvCreated ----
@@ -1142,6 +1650,46 @@ async fn ns_full_and_partial_chunks_write_and_only_full_ones_stay_cached() {
     fx.db.close().await;
 }
 
+/// The `extra` update of merged rows: a full chunk stays cached, a partial one doesn't; both write every row.
+#[tokio::test]
+async fn extra_full_and_partial_chunks_write_and_only_full_ones_stay_cached() {
+    let fx = fx().await;
+    let n = sql::EXTRA_ROWS_PER_CHUNK + 1;
+    let docs: Vec<V1EntryDoc> = (0..n)
+        .map(|i| sgv(T + i64::try_from(i).expect("small") * 60_000, 100.0))
+        .collect();
+    let p = plan(&docs, vec![]).expect("plan");
+    let mut tx = fx.pool().begin().await.expect("begin");
+    t1scout_core::entries::write(&mut tx, EpochMillis::new(T), &p.core)
+        .await
+        .expect("core rows");
+    sql::insert_rows(&mut tx, &p.ns, &docs)
+        .await
+        .expect("insert");
+    let merged: Vec<(CoreId, String)> = p
+        .core
+        .iter()
+        .map(|w| match w {
+            EntryWrite::Insert { id, .. } | EntryWrite::Patch { id, .. } => {
+                (*id, r#"{"n":1}"#.to_owned())
+            }
+        })
+        .collect();
+
+    // One full chunk and one partial: one statement more in the cache.
+    let cached = settled_cache_size(&mut tx).await;
+    sql::update_extra(&mut tx, &merged).await.expect("update");
+    assert_eq!(settled_cache_size(&mut tx).await, cached + 1);
+    let updated: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ns_entries WHERE extra ->> '$.n' = 1")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("count");
+    assert_eq!(updated, i64::try_from(n).expect("small"));
+    tx.rollback().await.expect("rollback");
+    fx.db.close().await;
+}
+
 // ---- ids, schema, plans, transactions ----
 
 #[test]
@@ -1154,10 +1702,12 @@ fn ns_write_chunks_stay_below_bind_limit() {
         (sql::patch_binds_per_row(), sql::patch_rows_per_chunk()),
         (14, 585)
     );
+    assert_eq!(sql::EXTRA_ROWS_PER_CHUNK, 4_096);
     assert!(
         sql::insert_binds_per_row() * sql::insert_rows_per_chunk() <= WRITE_BINDS_PER_STATEMENT
     );
     assert!(sql::patch_binds_per_row() * sql::patch_rows_per_chunk() <= WRITE_BINDS_PER_STATEMENT);
+    const { assert!(sql::EXTRA_BINDS_PER_ROW * sql::EXTRA_ROWS_PER_CHUNK <= WRITE_BINDS_PER_STATEMENT) };
 }
 
 #[tokio::test]
@@ -1307,21 +1857,29 @@ async fn explain_query_plans_use_indexes() {
         key.contains("SEARCH n USING INDEX ns_entries_dedup (sys_time_at=? AND type_text=?)"),
         "{key}"
     );
-    let get = query_plan(pool, sql::GET_SQL, 1).await;
-    assert!(
-        get.contains("USING INDEX ns_entries_ns_id (ns_id_match=?)"),
-        "{get}"
-    );
-    let patch = query_plan(
-        pool,
-        &values_sql(&sql::PATCH_SQL, sql::patch_binds_per_row()),
-        sql::patch_binds_per_row(),
-    )
-    .await;
-    assert!(
-        patch.contains("sqlite_autoindex_ns_entries_1 (entry_id=?)"),
-        "{patch}"
-    );
+    for sql in [sql::ID_LOOKUP_SQL, sql::GET_SQL] {
+        let plan = query_plan(pool, sql, 1).await;
+        assert!(
+            plan.contains("USING INDEX ns_entries_ns_id (ns_id_match=?)"),
+            "{plan}"
+        );
+    }
+    let by_entry = [
+        query_plan(pool, sql::EXTRA_FETCH_SQL, 1).await,
+        query_plan(
+            pool,
+            &values_sql(&sql::PATCH_SQL, sql::patch_binds_per_row()),
+            sql::patch_binds_per_row(),
+        )
+        .await,
+        query_plan(pool, &values_sql(sql::EXTRA_UPDATE_SQL, 2), 2).await,
+    ];
+    for plan in by_entry {
+        assert!(
+            plan.contains("sqlite_autoindex_ns_entries_1 (entry_id=?)"),
+            "{plan}"
+        );
+    }
     fx.db.close().await;
 }
 

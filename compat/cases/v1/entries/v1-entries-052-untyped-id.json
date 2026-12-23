@@ -1,0 +1,36 @@
+{
+  "id": "v1-entries-052-untyped-id",
+  "title": "An untyped entry whose _id is stored updates that entry (200, its _id, no srvCreated)",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {
+    "entries": [
+      {
+        "_id": "e1000000120000000000ff02",
+        "type": "sgv",
+        "sgv": 100,
+        "direction": "Flat",
+        "device": "synthetic-cgm",
+        "date": 1768464000000,
+        "dateString": "2026-01-15T08:00:00.000Z"
+      }
+    ]
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/entries",
+    "body": [
+      {
+        "_id": "e1000000120000000000ff02",
+        "sgv": 120,
+        "date": 1768464000000,
+        "dateString": "2026-01-15T08:00:00.000Z"
+      }
+    ]
+  },
+  "expect": {
+    "status": 200
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

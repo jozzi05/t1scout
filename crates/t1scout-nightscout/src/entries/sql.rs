@@ -1,9 +1,10 @@
-//! SQL on `ns_entries`: key lookup, chunked insert and masked patch, get.
+//! SQL on `ns_entries`: key and id lookups, `extra` group fetch and update, chunked insert and masked patch, get.
 //!
-//! The key list goes in as one JSON bind (`json_each`), driven by `CROSS JOIN` so each key is one index search.
-//! Column names, bind order and patch mask bits all come from [`ns_columns`]; SQL text is built only from `'static`
-//! names and integer constants, every value is bound.
+//! Lists go in as one JSON bind (`json_each`), driven by `CROSS JOIN` so each item is one index search. Column names,
+//! bind order and patch mask bits all come from [`ns_columns`]; SQL text is built only from `'static` names and
+//! integer constants, every value is bound.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use serde_json::{Value, json};
@@ -74,6 +75,9 @@ pub(super) fn patch_binds_per_row() -> usize {
     2 + NS_COLUMNS.len()
 }
 
+/// entry_id, merged text.
+pub(super) const EXTRA_BINDS_PER_ROW: usize = 2;
+
 pub(super) fn insert_rows_per_chunk() -> usize {
     WRITE_BINDS_PER_STATEMENT / insert_binds_per_row()
 }
@@ -81,6 +85,8 @@ pub(super) fn insert_rows_per_chunk() -> usize {
 pub(super) fn patch_rows_per_chunk() -> usize {
     WRITE_BINDS_PER_STATEMENT / patch_binds_per_row()
 }
+
+pub(super) const EXTRA_ROWS_PER_CHUNK: usize = WRITE_BINDS_PER_STATEMENT / EXTRA_BINDS_PER_ROW;
 
 static INSERT_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
@@ -106,11 +112,23 @@ pub(super) static PATCH_SQL: LazyLock<String> = LazyLock::new(|| {
 
 pub(super) const PATCH_TAIL: &str = ") AS v WHERE ns_entries.entry_id = v.column1";
 
+pub(super) const EXTRA_UPDATE_SQL: &str = "UPDATE ns_entries SET extra = jsonb(v.column2) FROM (";
+
 /// One row per key, the oldest (smallest UUID v7) of several stored with that key (KD-18). `?1`: `[[ms, type], …]`.
-pub(super) const KEY_LOOKUP_SQL: &str = "SELECT min(n.entry_id) AS entry_id, n.ns_id, n.sys_time_at, n.type_text \
+pub(super) const KEY_LOOKUP_SQL: &str = "SELECT min(n.entry_id) AS entry_id, n.ns_id, n.sys_time_at, n.type_text, \
+     coalesce(length(n.extra), 0) AS extra_len \
      FROM json_each(?1) AS k CROSS JOIN ns_entries AS n \
      ON n.sys_time_at = k.value ->> 0 AND n.type_text = k.value ->> 1 \
      GROUP BY n.sys_time_at, n.type_text";
+
+/// `?1`: `[lowercase hex, …]`.
+pub(super) const ID_LOOKUP_SQL: &str = "SELECT n.entry_id, n.ns_id, n.sys_time_at, n.type_text, \
+     coalesce(length(n.extra), 0) AS extra_len \
+     FROM json_each(?1) AS k CROSS JOIN ns_entries AS n ON n.ns_id_match = k.value";
+
+/// `?1`: `[entry_id hex, …]`.
+pub(super) const EXTRA_FETCH_SQL: &str = "SELECT n.entry_id, json(n.extra) AS extra \
+     FROM json_each(?1) AS k CROSS JOIN ns_entries AS n ON n.entry_id = unhex(k.value)";
 
 pub(super) const GET_SQL: &str = "SELECT entry_id, ns_id, id_kind, identifier, subject, modified_by, app, \
      is_read_only, read_only, readonly, client_id, type_text, sys_time_at, date_string_at, direction_text, \
@@ -127,11 +145,13 @@ fn core_id(row: &SqliteRow, col: &str) -> Result<CoreId, sqlx::Error> {
 }
 
 fn stored_row(row: &SqliteRow) -> Result<StoredRow, sqlx::Error> {
+    let extra_len: i64 = row.try_get("extra_len")?;
     Ok(StoredRow {
         entry_id: core_id(row, "entry_id")?,
         ns_id: row.try_get("ns_id")?,
         sys_time_at: row.try_get("sys_time_at")?,
         type_text: row.try_get("type_text")?,
+        extra_len: usize::try_from(extra_len).unwrap_or(0),
     })
 }
 
@@ -149,6 +169,61 @@ pub(super) async fn lookup_keys(
         .fetch_all(conn)
         .await?;
     rows.iter().map(stored_row).collect()
+}
+
+/// Stored rows whose `ns_id_match` is one of `ids` (lowercase hex).
+pub(super) async fn lookup_ids(
+    conn: &mut SqliteConnection,
+    ids: &[String],
+) -> Result<Vec<StoredRow>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(ID_LOOKUP_SQL)
+        .bind(json!(ids).to_string())
+        .fetch_all(conn)
+        .await?;
+    rows.iter().map(stored_row).collect()
+}
+
+/// The stored `extra` (JSON text) of `ids`.
+pub(super) async fn fetch_extra(
+    conn: &mut SqliteConnection,
+    ids: impl Iterator<Item = CoreId>,
+) -> Result<HashMap<CoreId, Option<String>>, sqlx::Error> {
+    let hex: Vec<String> = ids.map(|id| id.as_uuid().simple().to_string()).collect();
+    let rows = sqlx::query(EXTRA_FETCH_SQL)
+        .bind(json!(hex).to_string())
+        .fetch_all(conn)
+        .await?;
+    rows.iter()
+        .map(|row| Ok((core_id(row, "entry_id")?, row.try_get("extra")?)))
+        .collect()
+}
+
+pub(super) async fn update_extra(
+    conn: &mut SqliteConnection,
+    merged: &[(CoreId, String)],
+) -> Result<(), sqlx::Error> {
+    let mut affected = 0_u64;
+    for chunk in merged.chunks(EXTRA_ROWS_PER_CHUNK) {
+        let mut query = QueryBuilder::<Sqlite>::new(EXTRA_UPDATE_SQL);
+        query.push_values(chunk, |mut row, (id, text)| {
+            row.push_bind(id.as_bytes().to_vec());
+            row.push_bind(text.as_str());
+        });
+        query.push(PATCH_TAIL);
+        affected += build_batch_query(&mut query, chunk.len(), EXTRA_ROWS_PER_CHUNK)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+    }
+    debug_assert_eq!(
+        usize::try_from(affected).ok(),
+        Some(merged.len()),
+        "ns extra update must update every targeted row"
+    );
+    Ok(())
 }
 
 fn push(row: &mut Separated<'_, Sqlite, &'static str>, bind: Change<Bind<'_>>) {

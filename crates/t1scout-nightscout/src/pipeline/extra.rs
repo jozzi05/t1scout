@@ -89,6 +89,11 @@ impl Extra {
     pub(crate) fn as_text(&self) -> Option<&str> {
         self.0.as_deref()
     }
+
+    /// The checked text, moved out (a merged `extra` is written once and dropped).
+    pub(crate) fn into_text(self) -> Option<String> {
+        self.0
+    }
 }
 
 /// Whether `map` or any object nested in it (through objects and arrays) has more than `max` keys. Iterative, with

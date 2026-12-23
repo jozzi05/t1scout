@@ -289,9 +289,13 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 | Text column | 1 024 characters by default; `notes` 16 384; names 256 | per column in the collection issue |
 | Child arrays | profile stores 64; schedule items 288 per kind; `predBGs` 288 | |
 | Filter leaves per request | 32 | Trio uses about 9 |
+| Filter tree nodes per request | 128 | 4 × leaves; stops empty `And`/`Or` floods while allowing 32 `Not`+leaf pairs |
+| Filter tree depth | 8 (the root is depth 1) | qs depth 5 plus the top level |
+| Regex conditions per request | 4 | worst-case compile is a few milliseconds each; charged before compiling |
 | `$in` / `\|` list | 100 items | xDrip4iOS uses 50 |
 | Regex pattern | 256 characters | |
 | Bind parameters per statement | 512 for client-driven queries, checked before building. Server-built batch writes use `WRITE_BINDS_PER_STATEMENT` (8 192, below SQLite's 32 766) | measured on #126: 512 binds per batch write halves its throughput |
+| Sort keys per request | 8 | v3 sort plus 4 tie-breakers is 5 |
 | Query string | 16 KiB | |
 | v1 `count` | **clamped** to 100 000, not rejected | Nightscout Reporter sends 1 000 000; memory stays at one page (§4) |
 | v1 read deadline | 30 s per request | reads may be anonymous |
@@ -381,6 +385,13 @@ touches.
 - **KD-20** a v1 array entry without `date` takes `measured_at` from `dateString`, and reads output it as `date`
   (Nightscout stores no `date`; the POST answer is the posted document in both). With neither, 400 naming `date`
   (Nightscout stores `sysTime` = now: a value of unknown age shown as current).
+- **KD-21** v1 entries `_id` edge cases. An ObjectId `_id` matches a stored 24-hex string id in any case (one id,
+  §2): an untyped entry merges into it, a typed entry that would insert with it answers 500 (duplicate id).
+  Nightscout inserts a second document in both cases (an ObjectId and a string are different `_id`s). Within one
+  request, rows the request already wrote win key matches over stored rows after an `_id` merge changed their
+  `type` or `sysTime`, and a stored row re-keyed that way no longer matches its old key. The key lookup returns only
+  the oldest stored row per key (KD-18), so when that row was re-keyed earlier in the request, a later document with
+  the old key inserts even if a newer stored row still has that key (Nightscout would update the newer row).
 - **KD-25..KD-28, KD-30, KD-31 reserved for #127.**
 - **KD-29** a v1 treatments write of more than 10 000 documents answers 400 `Too many treatments` (v1-query-101
   shape). Nightscout has no such cap. A document with `preBolus` and carbs becomes two core rows, so the core
