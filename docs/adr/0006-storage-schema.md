@@ -376,6 +376,13 @@ touches.
 - **KD-20** a v1 array entry without `date` takes `measured_at` from `dateString`, and reads output it as `date`
   (Nightscout stores no `date`; the POST answer is the posted document in both). With neither, 400 naming `date`
   (Nightscout stores `sysTime` = now: a value of unknown age shown as current).
+- **KD-21** v1 entries `_id` edge cases. An ObjectId `_id` matches a stored 24-hex string id in any case (one id,
+  §2): an untyped entry merges into it, a typed entry that would insert with it answers 500 (duplicate id).
+  Nightscout inserts a second document in both cases (an ObjectId and a string are different `_id`s). Within one
+  request, rows the request already wrote win key matches over stored rows after an `_id` merge changed their
+  `type` or `sysTime`, and a stored row re-keyed that way no longer matches its old key. The key lookup returns only
+  the oldest stored row per key (KD-18), so when that row was re-keyed earlier in the request, a later document with
+  the old key inserts even if a newer stored row still has that key (Nightscout would update the newer row).
 
 ## Alternatives considered
 
