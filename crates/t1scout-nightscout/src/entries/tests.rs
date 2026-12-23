@@ -1077,6 +1077,16 @@ async fn concurrent_writes_of_one_key_make_one_row() {
     fx.db.close().await;
 }
 
+/// The statement cache size once every earlier statement on `conn` has finished.
+///
+/// sqlx-sqlite 0.9 updates the count on its worker thread only after it has sent the results back, so a read right
+/// after a query can miss that query's statement. The worker handles commands in order and a ping only replies, so
+/// once the ping returns, every earlier update is done.
+async fn settled_cache_size(conn: &mut sqlx::SqliteConnection) -> usize {
+    conn.ping().await.expect("ping");
+    conn.cached_statements_size()
+}
+
 /// A full batch chunk stays in the statement cache, a partial one doesn't; both write every row.
 #[tokio::test]
 async fn ns_full_and_partial_chunks_write_and_only_full_ones_stay_cached() {
@@ -1093,11 +1103,11 @@ async fn ns_full_and_partial_chunks_write_and_only_full_ones_stay_cached() {
         .expect("core rows");
 
     // One full insert chunk and one partial: one statement more in the cache.
-    let cached = tx.cached_statements_size();
+    let cached = settled_cache_size(&mut tx).await;
     sql::insert_rows(&mut tx, &p.ns, &docs)
         .await
         .expect("insert");
-    assert_eq!(tx.cached_statements_size(), cached + 1);
+    assert_eq!(settled_cache_size(&mut tx).await, cached + 1);
     let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM ns_entries WHERE type_text = 'sgv'")
         .fetch_one(&mut *tx)
         .await
@@ -1118,9 +1128,9 @@ async fn ns_full_and_partial_chunks_write_and_only_full_ones_stay_cached() {
             },
         })
         .collect();
-    let cached = tx.cached_statements_size();
+    let cached = settled_cache_size(&mut tx).await;
     sql::patch_rows(&mut tx, &patches).await.expect("patch");
-    assert_eq!(tx.cached_statements_size(), cached + 1);
+    assert_eq!(settled_cache_size(&mut tx).await, cached + 1);
     let patched: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM ns_entries WHERE app = 'synthetic-app' AND type_text = 'sgv'",
     )
