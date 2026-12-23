@@ -1,0 +1,31 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": [
+    {
+      "type": "sgv",
+      "sgv": 100,
+      "device": "synthetic-cgm",
+      "date": 1768464000000,
+      "dateString": "2026-01-15T08:00:00.000Z",
+      "utcOffset": 0,
+      "sysTime": "2026-01-15T08:00:00.000Z",
+      "srvModified": "<server-time>",
+      "_id": "<id:1>",
+      "srvCreated": "<server-time>"
+    },
+    {
+      "type": "sgv",
+      "noise": 1,
+      "device": "synthetic-cgm",
+      "date": 1768464000000,
+      "dateString": "2026-01-15T08:00:00.000Z",
+      "utcOffset": 0,
+      "sysTime": "2026-01-15T08:00:00.000Z",
+      "srvModified": "<server-time>",
+      "_id": "<id:1>"
+    }
+  ]
+}

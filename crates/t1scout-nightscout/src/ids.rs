@@ -1,5 +1,6 @@
 //! Nightscout ids: ObjectId `_id`s and v3 identifiers (ADR 0006 §2, §6; v3-common-052).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -57,6 +58,15 @@ impl NsIdSource {
 /// case rules for stored ids belong to the write path.
 pub(crate) fn parse_object_id(s: &str) -> Option<ObjectId> {
     ObjectId::parse_str(s).ok()
+}
+
+/// `ns_entries.ns_id_match` in Rust: lowercase when 24 ASCII hex characters, else unchanged (ADR 0006 §2 "one id").
+pub(crate) fn ns_id_lookup_key(id: &str) -> Cow<'_, str> {
+    if id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Cow::Owned(id.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(id)
+    }
 }
 
 /// UUID v5 of "<device>_<date>" plus "_<eventType>" when eventType is truthy, i.e. non-empty.
