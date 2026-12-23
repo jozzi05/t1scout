@@ -187,9 +187,15 @@ values of props, and template literals in attributes (`` aria-label={`Close`} ``
 
 ### Installable app (PWA)
 
-Added 2026-12-23 (#224). A local Vite plugin (`web/pwa/plugin.ts`) emits the web app manifest at build time,
-and the icons are generated from SVG sources and committed (details in `docs/process/ui.md`). There's no PWA
-dependency.
+Added 2026-12-23 (#224). A local Vite plugin (`web/pwa/plugin.ts`) emits the web app manifest and a
+hand-written classic service worker (`dist/sw.js`, inlining `web/pwa/routes.js` and `web/pwa/sw-logic.js`)
+at build time, and the icons are generated from SVG sources and committed (details in `docs/process/ui.md`).
+There's no PWA dependency.
+
+The service worker precaches the app shell only (`t1scout-shell-<VERSION>`), with no runtime caching:
+`cache.put` is never used, and API responses, auth, `/socket.io`, `/pebble` and `/healthz` bypass the worker
+and are never written to Cache Storage. `registerServiceWorker.ts` registers `/sw.js` with
+`{ scope: '/', updateViaCache: 'none' }` in production secure contexts only.
 
 The Content Security Policy now names `worker-src 'self'` and `manifest-src 'self'`. This changes nothing in
 effect: both would otherwise fall back to `script-src` and `default-src`, which are `'self'`. Spelled out, they keep

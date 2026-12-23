@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { RouterProvider } from 'react-aria-components';
 import { useTranslation } from 'react-i18next';
 
+import { Alert } from '../components/Alert/Alert';
 import { AppShell, type AppShellNavItem } from '../components/AppShell/AppShell';
 import { useColorScheme } from '../theme/colorScheme';
 import {
@@ -14,6 +15,7 @@ import {
   type PageTitleKey,
 } from './links';
 import { RouteErrorContext } from './routeErrorContext';
+import { useOnline } from './useOnline';
 
 type DocumentTitleKey = PageTitleKey | 'notFound.title' | 'routeError.title';
 
@@ -28,6 +30,7 @@ export function AppLayout() {
   const { t, i18n } = useTranslation();
   const [scheme, setScheme] = useColorScheme();
   const [hasRouteError, setHasRouteError] = useState(false);
+  const online = useOnline();
   const router = useRouter();
 
   const navigate = useCallback(
@@ -115,6 +118,13 @@ export function AppLayout() {
             {...(currentNavId !== undefined && { currentNavId })}
             colorScheme={scheme}
             onColorSchemeChange={setScheme}
+            {...(!online && {
+              status: (
+                <Alert tone="warning" data-testid="offline-alert" title={t('offline.title')}>
+                  {t('offline.body')}
+                </Alert>
+              ),
+            })}
           >
             <Outlet />
           </AppShell>

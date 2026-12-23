@@ -151,6 +151,21 @@ async fn app_icons_are_served_as_png_and_revalidate() {
 }
 
 #[tokio::test]
+async fn service_worker_is_served_as_javascript_and_revalidates() {
+    let response = get("/sw.js").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers().clone();
+    assert_eq!(
+        header(&headers, header::CONTENT_TYPE),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert_eq!(header(&headers, header::CACHE_CONTROL), Some("no-cache"));
+    assert!(header(&headers, header::ETAG).is_some());
+    assert_security_headers(&headers);
+    assert_eq!(body(response).await, fixture("sw.js"));
+}
+
+#[tokio::test]
 async fn client_routes_fall_back_to_index_html() {
     for path in ["/settings/x", "/settings/profile/", "/apiary"] {
         let response = get(path).await;
@@ -225,6 +240,7 @@ async fn reserved_prefixes_and_missing_files_are_404_and_not_stored() {
         "/../index.html",
         "/%2e%2e/index.html",
         "/manifest.webmanifest/",
+        "/sw.js/",
         "/icons/missing.png",
     ] {
         let response = get(path).await;

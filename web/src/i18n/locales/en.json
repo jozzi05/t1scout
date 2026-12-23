@@ -81,6 +81,10 @@
   "alert": {
     "dismiss": "Dismiss alert"
   },
+  "offline": {
+    "title": "You're offline. Data is not live.",
+    "body": "Values shown may be out of date, and nothing new loads until the connection is back."
+  },
   "toast": {
     "region": "Notifications",
     "dismiss": "Dismiss notification"

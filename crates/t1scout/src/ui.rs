@@ -303,6 +303,8 @@ mod tests {
             ("/", Resolution::Index),
             ("/index.html", Resolution::Asset("index.html")),
             ("/favicon.svg", Resolution::Asset("favicon.svg")),
+            ("/sw.js", Resolution::Asset("sw.js")),
+            ("/sw.js/", Resolution::NotFound),
             (
                 "/manifest.webmanifest",
                 Resolution::Asset("manifest.webmanifest"),
@@ -381,6 +383,7 @@ mod tests {
             cache_control(Resolution::Asset("favicon.svg")),
             CACHE_REVALIDATE
         );
+        assert_eq!(cache_control(Resolution::Asset("sw.js")), CACHE_REVALIDATE);
         assert_eq!(cache_control(Resolution::Index), CACHE_REVALIDATE);
         assert_eq!(cache_control(Resolution::NotFound), CACHE_NONE);
     }
