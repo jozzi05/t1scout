@@ -33,6 +33,11 @@ The plan names the modules, types, data flow, new crates and tests. Check:
      tick and the audit entry.
    - Per-request database work is O(1) statements for bookkeeping (clock, audit); per-document statements only for
      the documents themselves, batched where the driver allows.
+   - The 512-bind cap (ADR 0006 §7) applies to client-driven queries; server-built batch writes use
+     `WRITE_BINDS_PER_STATEMENT`.
+   - Every SQL `CHECK` is also enforced in Rust before the write (types or the service); a `CHECK` violation is a bug
+     (500), never the 400 path.
+   - Index only what a query in this PR uses; later PRs add their indexes in their own migration.
    - Values that become HTTP headers (dates, ETags) are range-checked before formatting; header formatting never
      panics.
    - Unknown fields go only into `extra`, with the size, depth and key caps of ADR 0006 §7; nothing filters, sorts
@@ -78,12 +83,17 @@ Clippy's `-D warnings` does not cover them.
 **Async**
 - No blocking calls in async code (std file I/O, `std::thread::sleep`, CPU-heavy loops, blocking SQLite): use
   tokio equivalents or `spawn_blocking`.
+- Parsing or validating request bodies larger than a few hundred KiB is CPU-heavy: do it in `spawn_blocking`.
 - No std lock guard held across `.await`; no lock held while calling the database.
 - Spawned tasks are owned and tied to shutdown; their errors are logged.
 - Timeouts on outbound requests and long operations.
 
 **Storage**
-- Bound parameters only, never `format!` SQL; allow-listed dynamic fields.
+- Bound parameters only, never `format!` values into SQL; SQL text may be built only from fixed identifiers and
+  integer constants; allow-listed dynamic fields.
+- Varying-length batch statements are cached (persistent) only when the chunk is full.
+- SQLite's `length()` counts characters before the first NUL: write non-empty checks as `x <> ''`, not
+  `length(x) >= 1`.
 - Transactions for multi-step writes; write transactions on SQLite use `BEGIN IMMEDIATE`.
 - Bookkeeping per write request (clock reservation, audit entry) is a constant number of statements, not one per
   document.

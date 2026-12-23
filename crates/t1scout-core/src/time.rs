@@ -43,6 +43,34 @@ impl UtcOffsetMinutes {
 #[error("UTC offset is outside -1440..=1440 minutes")]
 pub struct OffsetOutOfRange;
 
+/// An instant a document carries (`date`, `sysTime`, `dateString`), inside jiff's range (KD-8): the Rust side of the
+/// document-instant CHECKs. It also keeps every such instant below [`EpochMillis::HTTP_DATE_LIMIT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DocInstant(EpochMillis);
+
+impl DocInstant {
+    /// -9999-01-02T01:59:59Z.
+    pub const MIN: i64 = -377_705_023_201_000;
+    /// 9999-12-30T22:00:00.999Z.
+    pub const MAX: i64 = 253_402_207_200_999;
+
+    pub fn new(ms: i64) -> Result<Self, InstantOutOfRange> {
+        if (Self::MIN..=Self::MAX).contains(&ms) {
+            Ok(Self(EpochMillis::new(ms)))
+        } else {
+            Err(InstantOutOfRange)
+        }
+    }
+
+    pub const fn get(self) -> EpochMillis {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
+#[error("instant is outside the supported range")]
+pub struct InstantOutOfRange;
+
 #[cfg(test)]
 mod tests {
     use super::*;

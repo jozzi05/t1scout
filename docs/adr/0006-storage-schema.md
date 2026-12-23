@@ -91,8 +91,9 @@ with its type, nullability, `CHECK` and the API fields it maps from.
 | `server_created_at` | first server write | `srvCreated` |
 | `deleted_at` | soft delete | `isValid` = `deleted_at IS NULL` |
 
-Every core table is indexed on `modified_at` and on its collection instant. v3 `DELETE` soft-deletes; a hard delete
-(v1 `DELETE`, v3 `permanent=true`) removes the row and cascades. Both are audited.
+Every core table is indexed on `modified_at` and on its collection instant. Each index is created by the first
+PR whose query uses it, with its `EXPLAIN QUERY PLAN` test (migrations are immutable). v3 `DELETE` soft-deletes; a
+hard delete (v1 `DELETE`, v3 `permanent=true`) removes the row and cascades. Both are audited.
 
 #### Core collection tables
 
@@ -100,7 +101,7 @@ Native column names, no Nightscout spelling. The key columns this ADR fixes; the
 
 | Table | Key columns | Indexes |
 |---|---|---|
-| `entries` (#126) | `measured_at` (`date`), `kind` (sgv, mbg, cal, other; NULL = untyped, v1-entries-011), `glucose_mgdl` REAL, `direction` (known spellings; anything else is `other` with the original text kept, never 400), `trend`, `noise`, raw values, `rssi`, `device` | `measured_at`; `kind, measured_at` |
+| `entries` (#126) | `measured_at` (`date`), `kind` (sgv, mbg, cal, other; NULL = untyped, v1-entries-011), `sgv_mgdl` and `mbg_mgdl` REAL (one column per documented field: a row can carry both after a `$set` merge, and `find[sgv]`/`find[mbg]` map one to one), `direction` (known spellings; anything else is `other` with the original text kept, never 400), `trend`, `noise`, raw values, `rssi`, `device` | `measured_at`; `kind, measured_at` |
 | `treatments` (#127) | `occurred_at` (`created_at`), `event_type` (free text, may be missing, v1-treatments-030), `insulin`, `carbs`, `fat`, `protein`, `duration_min`, `rate`, `percent`, `absolute` (all REAL), `notes`, `author` (`enteredBy`), `glucose` + unit + source, targets + unit, `profile_name` | `occurred_at`; `event_type, occurred_at` |
 | `devicestatus` (#128) | `recorded_at` (`created_at`), `device`; one optional child row each for `uploader`, `pump`, `loop`, `openaps`, present exactly when the object was | `recorded_at` |
 | `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `valid_from`; `recorded_at` |
@@ -254,10 +255,10 @@ targets, raw values) are REAL; INTEGER only where Nightscout says integer. **A h
 
 - **Clock.** The change cursor (`modified_at`, Nightscout `srvModified`) comes from a single-row clock table ticked
   inside the write transaction: `max(now, last + 1)`. It is strictly increasing even when the wall clock goes
-  backwards, gives **each document its own stamp**, also inside a batch (so v3 history keeps a strict order within
-  a 5 000-entry POST), and after an import continues above the largest imported `srvModified` (mig-doc-007). A
-  write request reserves the stamps of all its documents in **one statement** (a block `max(now, last + 1) ..=
-  max(now, last + 1) + n − 1`), not one statement per document. Stamps stay below 10000-01-01 (v3 history sends
+  backwards, gives **each written row its own stamp**, also inside a batch (so v3 history keeps a strict order within
+  a 5 000-entry POST; documents of one request that update one row share its stamp), and after an import continues
+  above the largest imported `srvModified` (mig-doc-007). A write request reserves the stamps of all its rows in
+  **one statement** (a block `max(now, last + 1) ..= max(now, last + 1) + n − 1`), not one statement per row. Stamps stay below 10000-01-01 (v3 history sends
   them as HTTP dates); exhausting the clock is a write error (500), never a wrap or clamp, and the import must keep
   imported `srvModified` below the same limit.
 - **Ids.** Core ids are UUID v7. Nightscout ObjectIds come from the `bson` crate; v3 identifiers are UUID v5 in
@@ -284,7 +285,7 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 | Filter leaves per request | 32 | Trio uses about 9 |
 | `$in` / `\|` list | 100 items | xDrip4iOS uses 50 |
 | Regex pattern | 256 characters | |
-| Bind parameters per statement | 512, checked before building | |
+| Bind parameters per statement | 512 for client-driven queries, checked before building. Server-built batch writes use `WRITE_BINDS_PER_STATEMENT` (8 192, below SQLite's 32 766) | measured on #126: 512 binds per batch write halves its throughput |
 | Query string | 16 KiB | |
 | v1 `count` | **clamped** to 100 000, not rejected | Nightscout Reporter sends 1 000 000; memory stays at one page (§4) |
 | v1 read deadline | 30 s per request | reads may be anonymous |

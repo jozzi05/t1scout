@@ -58,10 +58,6 @@ impl Clock {
 /// Why [`tick`] failed. Callers map every variant to an internal server error (500), never to 404 or 400: the write
 /// failed, not the request.
 #[derive(Debug, thiserror::Error)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first caller is the entries service (#126)")
-)]
 pub(crate) enum TickError {
     /// The block would reach [`EpochMillis::HTTP_DATE_LIMIT`]; `last` is unchanged.
     #[error("change clock exhausted: stamps must stay below 10000-01-01")]
@@ -80,7 +76,10 @@ pub(crate) struct Stamps {
 
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "first caller is the entries service (#126)")
+    expect(
+        dead_code,
+        reason = "the block bounds are read by the clock tests only"
+    )
 )]
 impl Stamps {
     fn new(first: EpochMillis, count: NonZeroU32) -> Self {
@@ -104,7 +103,7 @@ impl Stamps {
         self.count
     }
 
-    /// The stamps in increasing order, one per document.
+    /// The stamps in increasing order, one per written row.
     pub(crate) fn iter(self) -> StampsIter {
         StampsIter {
             first: self.first.get(),
@@ -146,8 +145,9 @@ impl Iterator for StampsIter {
 impl ExactSizeIterator for StampsIter {}
 
 /// Reserves `n` consecutive change stamps for one write request: `max(now, last + 1) ..= max(now, last + 1) + n - 1`.
-/// Call it once per request, with `n` = the number of documents written, inside the caller's `BEGIN IMMEDIATE`
-/// transaction, so the block commits or rolls back with the documents.
+/// Call it once per request, with `n` = the number of rows written (documents of one request that
+/// update one row share its stamp), inside the caller's `BEGIN IMMEDIATE` transaction, so the block commits or rolls
+/// back with the rows.
 ///
 /// Stamps are unique and strictly increasing across calls, and consecutive within a block. Readers rely only on
 /// that order (v3-history-011): gaps between blocks, and reserved stamps a caller leaves unused, are allowed.
@@ -156,17 +156,13 @@ impl ExactSizeIterator for StampsIter {}
 /// each block ends at most `n - 1` ms after `max(now, last + 1)`, and back-to-back blocks add up (the drift is about
 /// the stamps reserved minus the milliseconds elapsed), shrinking again as the wall clock catches up. Ahead is the
 /// safe direction for clients polling with `lastModified`: they may get a row again, never miss one. Since the
-/// cursor never goes back, `n` must be the real document count.
+/// cursor never goes back, `n` must be the real row count.
 ///
 /// `n` is never 0: an empty request writes nothing and never reaches `tick`. The per-request document cap is checked
 /// earlier with a 400; a document count that then fails to convert to `NonZeroU32` is a bug (500).
 ///
 /// When the block would reach [`EpochMillis::HTTP_DATE_LIMIT`] (a wall clock or cursor near year 10000) this returns
 /// [`TickError::Exhausted`] and leaves `last` unchanged.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first caller is the entries service (#126)")
-)]
 pub(crate) async fn tick(
     conn: &mut SqliteConnection,
     now: EpochMillis,
