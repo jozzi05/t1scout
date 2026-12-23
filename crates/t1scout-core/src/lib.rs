@@ -2,6 +2,7 @@
 
 pub mod clock;
 pub mod db;
+pub mod devicestatus;
 pub mod entries;
 pub mod glucose;
 pub mod id;
