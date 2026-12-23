@@ -162,13 +162,6 @@
     outline-offset: 0.125rem;
   }
 
-  /* Windows High Contrast and other forced-colour modes: use the system's colours for focus. */
-  @media (forced-colors: active) {
-    :focus-visible {
-      outline-color: Highlight;
-    }
-  }
-
   /* The user asked for less motion: no animations or smooth scrolling. */
   @media (prefers-reduced-motion: reduce) {
     *,
@@ -179,5 +172,14 @@
       transition-duration: 0.01ms !important;
       scroll-behavior: auto !important;
     }
+  }
+}
+
+/* Windows High Contrast and other forced-colour modes: use the system's colours for focus.
+ * Unlayered so this rule beats layered utilities such as `outline-on-primary`. */
+@media (forced-colors: active) {
+  :focus-visible,
+  [data-focus-visible] {
+    outline-color: Highlight;
   }
 }

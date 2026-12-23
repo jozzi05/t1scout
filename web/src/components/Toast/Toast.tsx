@@ -17,7 +17,7 @@ const AUTO_CLOSE_MS = 6000;
 const MAX_VISIBLE_TOASTS = 3;
 
 const regionClasses =
-  'fixed inset-x-4 bottom-4 z-50 flex flex-col gap-2 outline-none sm:inset-x-auto sm:end-4 sm:w-full sm:max-w-sm';
+  'fixed inset-x-4 bottom-4 z-50 flex flex-col gap-2 outline-none sm:inset-x-auto sm:end-4 sm:w-full sm:max-w-sm data-focus-visible:outline-solid data-focus-visible:outline-2 data-focus-visible:outline-offset-2 data-focus-visible:outline-focus-ring';
 
 const toastBaseClasses = 'flex w-full items-start gap-3 rounded-md p-4 shadow-md outline-none';
 
@@ -26,6 +26,16 @@ const toastToneClasses: Record<ToastTone, string> = {
   success: 'border border-transparent bg-success text-on-success forced-colors:border-border',
   warning: 'border border-transparent bg-warning text-on-warning forced-colors:border-border',
   critical: 'border border-transparent bg-danger text-on-danger forced-colors:border-border',
+};
+
+const toastFocusClasses: Record<ToastTone, string> = {
+  info: 'data-focus-visible:outline-solid data-focus-visible:outline-2 data-focus-visible:-outline-offset-4 data-focus-visible:outline-focus-ring',
+  success:
+    'data-focus-visible:outline-solid data-focus-visible:outline-2 data-focus-visible:-outline-offset-4 data-focus-visible:outline-on-success',
+  warning:
+    'data-focus-visible:outline-solid data-focus-visible:outline-2 data-focus-visible:-outline-offset-4 data-focus-visible:outline-on-warning',
+  critical:
+    'data-focus-visible:outline-solid data-focus-visible:outline-2 data-focus-visible:-outline-offset-4 data-focus-visible:outline-on-danger',
 };
 
 const descriptionClasses = 'text-sm';
@@ -90,7 +100,7 @@ export function ToastProvider({ children }: ToastProviderProps) {
               <AriaToast
                 toast={toast}
                 data-testid="toast"
-                className={`${toastBaseClasses} ${toastToneClasses[tone]}`}
+                className={`${toastBaseClasses} ${toastToneClasses[tone]} ${toastFocusClasses[tone]}`}
               >
                 <ToneMessage
                   testIdPrefix="toast"

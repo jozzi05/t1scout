@@ -82,6 +82,25 @@ function ToastTriggersFixture() {
   );
 }
 
+function ToastCriticalTriggerFixture() {
+  const toast = useToast();
+  return (
+    <Button
+      variant="danger"
+      data-testid="toast-trigger-critical"
+      onPress={() => {
+        toast.show({
+          tone: 'critical',
+          title: en('catalog.sample.toastCriticalTitle'),
+          description: en('catalog.sample.toastCriticalDescription'),
+        });
+      }}
+    >
+      {en('catalog.sample.toastCriticalTrigger')}
+    </Button>
+  );
+}
+
 function BareConsumer() {
   useToast();
   return null;
@@ -328,6 +347,32 @@ describe('Toast', () => {
     await region.expectAbsent();
     await infoTrigger.expectFocused();
     await expectNoAxeViolations();
+  });
+
+  test('F6 focuses the region and Tab focuses a critical toast', async () => {
+    await renderWithProviders(
+      <PageFixture>
+        <ToastCriticalTriggerFixture />
+      </PageFixture>,
+    );
+
+    const region = ToastRegionObject.find(page);
+    const criticalTrigger = ButtonObject.find(page, {
+      testId: 'toast-trigger-critical',
+      name: en('catalog.sample.toastCriticalTrigger'),
+    });
+
+    await criticalTrigger.press();
+    await region.expectCount(1);
+    await userEvent.keyboard('{F6}');
+    await region.expectFocused();
+    await screenshot();
+    await userEvent.tab();
+    await region.toast(0).expectFocused();
+    await region.toast(0).expectAccessible();
+    await region.toast(0).expectTitle('critical', en('catalog.sample.toastCriticalTitle'));
+    await expectNoAxeViolations();
+    await screenshot();
   });
 
   test('showing 4 toasts displays newest 3 and restores the first when one closes', async () => {
