@@ -116,7 +116,7 @@ what is specific to v3.
 |---|---|---|
 | v3-common-050 | `identifier` is the public key of a document. A stored document without one (written through v1) is presented with `identifier` = its `_id` as a string. `_id` is **never returned**. | `storage/mongoCollection/utils.js:10-16`, `storage/mongoCollection/find.js:17-23` |
 | v3-common-051 | Addressing by `{identifier}` (read, PUT, PATCH, DELETE) matches a document whose `identifier` equals it, or whose `_id` equals it: a 24-hex identifier matches the ObjectId and the string forms, any other string matches a string `_id` exactly. When several match, the one with an `identifier` wins, then the larger `_id` (ObjectId before string). | `storage/mongoCollection/utils.js:105-124`, `storage/mongoCollection/find.js:33-43`, `storage/mongoCollection/modify.js:38-44` |
-| v3-common-052 | When a POST/PUT body has no truthy `identifier`, the server computes one: UUID v5 of `<device>_<date>`, plus `_<eventType>` when `eventType` is truthy, with namespace = the 16 ASCII bytes `NightscoutRocks!` (`4e696768-7473-636f-7574-526f636b7321`). `date` is the normalised epoch ms; a missing `device` is the text `undefined`. A client-sent identifier is kept even when it differs from the computed one (only logged). | `shared/operationTools.js:6,97-126` |
+| v3-common-052 | When a POST/PUT body has no truthy `identifier`, the server computes one: UUID v5 of `<device>_<date>`, plus `_<eventType>` when `eventType` is truthy, with namespace = the 16 ASCII bytes `NightscoutRocks!` (`4e696768-7473-636f-7574-526f636b7321`). `date` is the normalised epoch ms; a missing `device` is the text `undefined`, a `null` one the text `null`. The identifier is computed after the write purifier and date normalisation (v3-common-060), from the normalised `date`. A client-sent identifier is kept even when it differs from the computed one (only logged). | `shared/operationTools.js:6,97-126`, `generic/create/operation.js:35-37`, `generic/update/operation.js:32-34` |
 | v3-common-053 | `srvModified` and `srvCreated` (epoch ms) are owned by the server. Every v3 write takes `srvModified` from one process-wide clock that never repeats or goes backwards (`max(now, last + 1)`), shared with the v1 and websocket writers. Insert: both = that value. Replace (PUT, dedup POST): new `srvModified`, `srvCreated` kept from the stored document (or = `srvModified` if it had none). PATCH and soft DELETE: new `srvModified` only. | `lib/server/srv-dates.js:23-31,53-58`, `generic/create/insert.js:25-29`, `generic/update/replace.js:29-33`, `generic/patch/operation.js:77-80`, `generic/delete/operation.js:81` |
 | v3-common-054 | Search and read (not history) fill in a missing `srvModified` from the collection's fallback date (`entries`: `date`; `devicestatus`, `food`, `profile`, `treatments`: `created_at`; `settings`: none) and a missing `srvCreated` with that value. This happens in the response only. | `generic/collection.js:107-130`, `generic/setup.js:13-31,38-98`, `generic/search/operation.js:46`, `generic/read/operation.js:38` |
 | v3-common-055 | Insert and replace set `subject` to the authenticated subject's name; PATCH and soft DELETE set `modifiedBy`. Without a subject (security off) neither is set. | `generic/create/insert.js:31-33`, `generic/update/replace.js:35-37`, `generic/patch/operation.js:82-84`, `generic/delete/operation.js:83-85` |
@@ -127,9 +127,24 @@ what is specific to v3.
 | ID | Behaviour | Source |
 |---|---|---|
 | v3-common-060 | POST and PUT (not PATCH) normalise dates before validation: the first parsable value of `date`, then `created_at` (only `date` when `API3_CREATED_AT_FALLBACK_ENABLED` is off) becomes `date` (epoch ms). `utcOffset` is set from it if the client sent none. `created_at` is **overwritten** with the UTC ISO form `YYYY-MM-DDTHH:mm:ss.SSSZ` in every collection, entries included (or deleted when the fallback is off). | `generic/collection.js:176-200` |
-| v3-common-061 | Date parsing: a numeric string is a number; a number below 946 684 800 000 (2000-01-01) is read as Unix **seconds**; still below → unparsable. Strings: ISO 8601 keeping its offset, else RFC 2822; before 2000 → unparsable. Falsy values (`0`, `""`) are unparsable. | `shared/dateTools.js:24-73`, `const.json:49` |
+| v3-common-061 | Date parsing: a numeric string is a number; a number beyond ±8.64e15 (outside JavaScript `Date`) is unparsable; a fractional number is truncated to whole ms **before** the seconds rule (`1768464000.5` → `1768464000000`); a number below 946 684 800 000 (2000-01-01) is read as Unix **seconds**; still below → unparsable. Strings: ISO 8601 keeping its offset, else RFC 2822; before 2000 → unparsable. Falsy values (`0`, `""`) are unparsable. | `shared/dateTools.js:24-73`, `const.json:49`; moment 2.30.1 `create/from-string.js`, `create/from-anything.js`, `moment/moment.js:9-10` |
 | v3-common-062 | `utcOffset` derived from an ISO string is that string's offset in minutes; derived from a number it is the server's local offset (moment local mode). | `generic/collection.js:187-189`, `shared/dateTools.js:43-59` |
 | v3-common-063 | Validation, in this order, on POST, PUT and (only for fields present) PATCH: `date` must be a number **>** 946 684 800 000 → else 400 `Bad or missing date field`; `utcOffset` a number in −1440…1440 → else `Bad or missing utcOffset field`; `app` a string with a non-space character → else `Bad or missing app field`. POST and PUT-insert first check `identifier` is a non-blank string → else `Bad or missing identifier field`. | `shared/operationTools.js:56-89`, `generic/create/validate.js:15-24`, `const.json:49-51` |
+
+Known differences (t1scout), each described in [ADR 0006 §8](../../adr/0006-storage-schema.md#8-known-differences-from-nightscout):
+
+- **KD-4** a `date` or `created_at` value that is an array answers 400 (Nightscout uses the first parseable item).
+- **KD-5** date forms moment reads that answer 400: ISO `T24:00:00`, week dates, ordinal dates, year-month, a space
+  before `Z`, more than 9 fraction digits; RFC 2822 years with 3 digits or 4 digits below 1000.
+- **KD-6** UTC offsets beyond ±24:00 or with minutes above 59 (ISO and RFC 2822) answer 400.
+- **KD-7** ISO with lowercase `t`/`z`, and second `60` (read as 59), are accepted.
+- **KD-8** instants outside −9999-01-02T01:59:59Z … 9999-12-30T22:00:00.999Z answer 400, including millisecond
+  values just below 2000 (`946684799999` × 1 000).
+- **KD-9** `utcOffset` with a fraction or outside i64 answers 400 (`utcOffset: 90.5` passes v3-common-063 in
+  Nightscout).
+
+The unit tests of the date casts pin these rows; compatibility cases for the ones that need a v3 POST (fractional
+seconds, `946684800000`, `[T]`, a `null` device, `utcOffset: 90.5`) ship with the v3 write endpoints (#126).
 
 ### Side effects
 

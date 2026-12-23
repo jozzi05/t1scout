@@ -3,6 +3,7 @@
 //! Expected results follow Nightscout (`Number()` for coerced numbers, the spec IDs), then the known
 //! differences in ADR 0006 §8. `null` is stored as absent.
 
+mod instant;
 mod number;
 mod units;
 
@@ -11,6 +12,8 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 
+#[cfg(test)]
+use instant::{Instant, V3Instant};
 #[cfg(test)]
 use number::{Integer, Real};
 #[cfg(test)]
@@ -287,6 +290,16 @@ pub(crate) mod tests {
             self == other
         }
     }
+    impl CastEq for Instant {
+        fn cast_eq(&self, other: &Self) -> bool {
+            self == other
+        }
+    }
+    impl CastEq for V3Instant {
+        fn cast_eq(&self, other: &Self) -> bool {
+            self == other
+        }
+    }
 
     fn all_cast_messages() -> Vec<String> {
         [
@@ -412,19 +425,29 @@ pub(crate) mod tests {
         assert_echo_free::<Bool>(&inputs[1..]);
         assert_echo_free::<Text<5>>(&inputs);
         assert_echo_free::<NsUnits>(&inputs);
+        assert_echo_free::<Instant>(&inputs);
+        assert_echo_free::<V3Instant>(&inputs);
     }
 
     #[test]
     fn option_absent_and_null_are_none() {
-        #[derive(Deserialize)]
-        struct Wrap {
-            #[serde(default)]
-            x: Option<Real>,
+        fn assert_none<T>()
+        where
+            T: for<'de> Deserialize<'de>,
+        {
+            #[derive(Deserialize)]
+            struct Wrap<T> {
+                #[serde(default = "Option::default")]
+                x: Option<T>,
+            }
+            let absent: Wrap<T> = serde_json::from_str("{}").expect("empty object");
+            let null: Wrap<T> = serde_json::from_str("{\"x\":null}").expect("null field");
+            assert!(absent.x.is_none());
+            assert!(null.x.is_none());
         }
-        let absent: Wrap = serde_json::from_str("{}").expect("empty object");
-        let null: Wrap = serde_json::from_str("{\"x\":null}").expect("null field");
-        assert!(absent.x.is_none());
-        assert!(null.x.is_none());
+        assert_none::<Real>();
+        assert_none::<Instant>();
+        assert_none::<V3Instant>();
     }
 
     #[test]
@@ -455,5 +478,7 @@ pub(crate) mod tests {
         assert_null::<Bool>(CastError::NotABoolean);
         assert_null::<Text<5>>(CastError::NotText);
         assert_null::<NsUnits>(CastError::UnknownUnit);
+        assert_null::<Instant>(CastError::NotADate);
+        assert_null::<V3Instant>(CastError::NotADate);
     }
 }

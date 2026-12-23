@@ -297,7 +297,8 @@ touches.
   with milliseconds).
 - A v1 write with an unparsable `created_at` answers 400 (Nightscout stores "now"). A missing one is still "now".
 - Numeric strings where JavaScript `Number()` differs: `"0x10"`, `"0b11"`, `"0o7"` and `"Infinity"` are rejected,
-  and `""` or whitespace is never read as `0` (where §3 doesn't drop the field, `""` answers 400).
+  `"1e400"` (which `Number()` reads as Infinity) is rejected, and `""` or whitespace is never read as `0` (where §3
+  doesn't drop the field, `""` answers 400).
 - An explicit `null` on a modelled field is stored as absent. Output rules still emit `null` where Nightscout
   always does (v1 treatments always carry `carbs` and `insulin`, v1-treatments-007).
 - `dateString`, `created_at` and (on `/api/v1/profiles` only) `startDate` filters compare instants, not strings
@@ -310,6 +311,28 @@ touches.
 - Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500.
 - The pages of a large v1 read are not one snapshot: a write between pages may show up.
 - The §7 caps: body size, v1 `count` clamp, JSON depth 32 instead of 1024, `extra` size.
+- **KD-1** v1 dates (`created_at` of treatments and devicestatus): a numeric string at or after `946684800000`
+  (2000-01-01, after truncation toward zero) is read as epoch ms; a smaller one answers 400. Nightscout v1 reads
+  numeric strings with moment: `"2026"`/`"20260115"` as an ISO date, `"120"` through `Date()` as year 120,
+  `"1768464000000"` not at all (stores now). Product decision, pending the maintainer's answer on #125 (the
+  alternative, reading every numeric string as epoch ms, stores a different instant than Nightscout for `"2026"`,
+  `"20260115"` and `"120"`).
+- **KD-2** v1 dates: strings only JavaScript `Date()` reads (`"Thu Jan 15 2026 08:00:00 GMT+0000"`,
+  `"2026/01/15 08:00"`) and ASP.NET `"/Date(1768464000000)/"` answer 400.
+- **KD-3** v1 dates: booleans, arrays and objects answer 400 (Nightscout: now, or a date built from the array or
+  object).
+- **KD-4** v3: a `date` or `created_at` value that is an array answers 400 (Nightscout uses the first parseable
+  item). The `date` → `created_at` fallback itself (v3-common-060) works as in Nightscout.
+- **KD-5** date forms moment reads that answer 400: ISO `T24:00:00`, week dates (`2026-W03-4`), ordinal dates
+  (`2026-015`), year-month (`2026-01`), a space before `Z`, more than 9 fraction digits; RFC 2822 years with 3 digits
+  or 4 digits below 1000 (`Jan 026`, `Jan 0026`; moment reads both as 2026).
+- **KD-6** UTC offsets beyond ±24:00 or with minutes above 59 (ISO and RFC 2822) answer 400. In v3 such an offset
+  already fails v3-common-063 unless the client also sends `utcOffset`.
+- **KD-7** accepted though moment rejects them (v3; in v1 `Date()` also takes lowercase): ISO with lowercase `t`/`z`,
+  second `60` (read as 59).
+- **KD-8** instants outside jiff's range (−9999-01-02T01:59:59Z … 9999-12-30T22:00:00.999Z, epoch ms
+  −377 705 023 201 000 … 253 402 207 200 999) answer 400; JavaScript reaches ±8.64e15 ms (year 275 760). In v3 this
+  includes millisecond values just below 2000 (`946684799999` × 1 000).
 - **KD-9** fields stored as INTEGER (e.g. `utcOffset`) reject fractions and values outside i64; Nightscout stores
   any number. Applies to v1 and v3 (v3 `utcOffset: 90.5` passes Nightscout's v3-common-063 and answers 400 here).
 
