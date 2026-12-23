@@ -102,7 +102,7 @@ Native column names, no Nightscout spelling. The key columns this ADR fixes; the
 | Table | Key columns | Indexes |
 |---|---|---|
 | `entries` (#126) | `measured_at` (`date`), `kind` (sgv, mbg, cal, other; NULL = untyped, v1-entries-011), `sgv_mgdl` and `mbg_mgdl` REAL (one column per documented field: a row can carry both after a `$set` merge, and `find[sgv]`/`find[mbg]` map one to one), `direction` (known spellings; anything else is `other` with the original text kept, never 400), `trend`, `noise`, raw values, `rssi`, `device` | `measured_at`; `kind, measured_at` |
-| `treatments` (#127) | `occurred_at` (`created_at`), `event_type` (free text, may be missing, v1-treatments-030), `insulin`, `carbs`, `fat`, `protein`, `duration_min`, `rate`, `percent`, `absolute` (all REAL), `notes`, `author` (`enteredBy`), `glucose` + unit + source, targets + unit, `profile_name` | `occurred_at`; `event_type, occurred_at` |
+| `treatments` (#127) | `occurred_at` (`created_at`), `utc_offset_min`, `event_type` (free text, may be missing, v1-treatments-030; ≤ 1 024), `insulin`, `carbs`, `fat`, `protein`, `duration_min`, `rate`, `percent`, `absolute`, `relative` (all REAL), `notes` (≤ 16 384), `author` (`enteredBy`, ≤ 1 024), `glucose` + `glucose_unit` + `glucose_source`, `target_top` / `target_bottom` + `target_unit`, `profile_name` (≤ 256) | `event_type, occurred_at, id` (the `occurred_at` index arrives with the first treatments query) |
 | `devicestatus` (#128) | `recorded_at` (`created_at`), `device`; one optional child row each for `uploader`, `pump`, `loop`, `openaps`, present exactly when the object was | `recorded_at` |
 | `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `valid_from`; `recorded_at` |
 | `food` (#130) | `name`, `category`, `subcategory`, `portion`, `unit`, `carbs`, `fat`, `protein`, `energy`, `gi`, `hidden`, `hide_after_use`, `position`, `created_at` | `created_at` |
@@ -239,16 +239,21 @@ targets, raw values) are REAL; INTEGER only where Nightscout says integer. **A h
 **Units:**
 
 - Entries are always mg/dL (Nightscout entries are mg/dL; backlog decision 2).
-- Treatment `glucose` and targets, and profile `sens`, `target_low`, `target_high` are stored **in the unit they
-  were sent in**, with the unit beside them, and converted (factor 18) where they are read, through one glucose
-  type. Converting on write would change values: `(x·18)/18 ≠ x` in floating point for thousands of three-decimal
+- Treatment `glucose`, and profile `sens`, `target_low`, `target_high` are stored **in the unit they were sent
+  in**, with the unit beside them, and converted (factor 18) where they are read, through one glucose type.
+  Converting on write would change values: `(x·18)/18 ≠ x` in floating point for thousands of three-decimal
   values. `basal` (U/h) and `carbratio` (g/U) are never converted. This matches mig-doc-030.
+- Treatment targets (`targetTop`, `targetBottom`) are stored with their own `target_unit`. Nightscout stores
+  targets in mg/dL by convention, whatever the site units. t1scout pins v1 and import targets to mg/dL. A v3
+  document that sends mmol/L targets with its own `units` keeps that unit: this v3 rule is **provisional**, to be
+  checked against the AAPS NSClientV3 source (the temporary-target model and its `units` field) before the treatments v3 API ships.
+  Output echoes a target as stored, together with its `units`.
 - **A missing unit is pinned when the value is written**, never resolved when it is read; otherwise changing the
-  site's display units would silently change stored values by a factor of 18. At write time: a treatment's own
-  `units`, else the site's display units at that moment; a profile store's `units`, else the profile's, else the
-  site's. A `CHECK` makes a glucose value without a unit impossible. The Nightscout row remembers that `units` was
-  absent, so output still omits it. Import uses the **source** site's display units. There is no silent mg/dL
-  default anywhere.
+  site's display units would silently change stored values by a factor of 18. At write time: a treatment's
+  `glucose` uses the document's own `units`, else the site's display units at that moment; a profile store's
+  `units`, else the profile's, else the site's. A `CHECK` makes a glucose value without a unit impossible. The
+  Nightscout row remembers that `units` was absent, so output still omits it. Import uses the **source** site's
+  display units. There is no silent mg/dL default anywhere.
 - Unit spellings (`mmol`, `mmol/L`, `mg/dl`, `mg/dL`, v1-status-032) parse to one enumeration; a non-canonical
   spelling is kept in the Nightscout row so output round-trips.
 
@@ -274,7 +279,7 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 |---|---|---|
 | Request body | 16 MiB after decompression (Nightscout, also after decompression: 50 MB entries/treatments, 1 MB elsewhere, v1-query-100) | Juggluco's 5 000 entries ≈ 1.7 MB; over the limit gets the API's body-limit answer |
 | JSON values per request body | 1 048 576 (objects, arrays and scalars at any depth), counted while parsing | bounds the parsed body's memory (≈ 250 MiB worst case) before the per-document caps; a full 16 MiB body of entries is ≈ 800 000 values |
-| Documents per write array | 10 000 for entries, devicestatus and food with v1-query-101's body; treatments and profile bounded by the body only | as Nightscout; Juggluco sends up to 5 000 and retries forever on non-200 |
+| Documents per write array | 10 000 for entries, treatments, devicestatus and food with v1-query-101's body; profile bounded by the body only | as Nightscout for entries, devicestatus and food; t1scout also caps treatments (KD-29); Juggluco sends up to 5 000 and retries forever on non-200 |
 | `extra` per level | 128 KiB serialised; 256 keys per object, at any depth | bounded unknown data |
 | `extra` per document | 512 KiB (all levels together) | |
 | `extra` for `settings` | 1 MiB per document and per level; 4 096 keys per object | app settings (AAPS `aaps`, `aaps-state`) live almost entirely in `extra`; the client survey records no sizes, so #131 checks these caps against real AAPS documents |
@@ -376,6 +381,10 @@ touches.
 - **KD-20** a v1 array entry without `date` takes `measured_at` from `dateString`, and reads output it as `date`
   (Nightscout stores no `date`; the POST answer is the posted document in both). With neither, 400 naming `date`
   (Nightscout stores `sysTime` = now: a value of unknown age shown as current).
+- **KD-25..KD-28, KD-30, KD-31 reserved for #127.**
+- **KD-29** a v1 treatments write of more than 10 000 documents answers 400 `Too many treatments` (v1-query-101
+  shape). Nightscout has no such cap. A document with `preBolus` and carbs becomes two core rows, so the core
+  write cap is 20 000 rows.
 
 ## Alternatives considered
 

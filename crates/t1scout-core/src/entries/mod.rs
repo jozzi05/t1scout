@@ -16,6 +16,8 @@ use crate::number::FiniteF64;
 use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 
+pub use crate::row::Validity;
+
 /// Documents per write request (ADR 0006 §7). Checked here too, so a caller bug can't move the clock far ahead.
 pub const MAX_WRITE_ENTRIES: usize = 10_000;
 
@@ -219,12 +221,6 @@ impl EntryPatch {
             is_calibration: Change::Set(values.is_calibration),
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Validity {
-    Valid,
-    Deleted,
 }
 
 /// One row written by a request. Ids are disjoint within a request (the caller folds duplicates).
