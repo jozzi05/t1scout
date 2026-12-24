@@ -122,9 +122,18 @@ tables. Each holds what only Nightscout needs:
   ids to lowercase and is **unique**: an ObjectId and a 24-hex string with the same hex in any case are one id, as
   Nightscout matches them (v1-query-070, v3-common-051, mig-id-002), so a delete by id hits one row. Non-string ids
   are not stored (mig-id-003). This answers U-mig-6.
-- **`identifier` is not unique**: duplicates are possible through v1 (mig-id-007). Addressing by identifier uses
-  the v3-common-051 order: a stored identifier first, ObjectId before string, then the larger id. This answers
-  U-mig-7.
+- **`identifier` is not unique**: duplicates are possible through v1 (mig-id-007). **Read and DELETE** address by
+  identifier with Nightscout `filterForOne`: `identifier` equals the path, or `_id` equals it in any form, whatever
+  the stored identifier. **PUT, PATCH and POST dedup** use `identifyingFilter`: `identifier` equals the path, or
+  `identifier` does not exist and `_id` equals it. When several match, sort `{identifier:-1, _id:-1}`: the largest
+  stored identifier wins (byte order, absent/null last), then the larger `_id` (ObjectId before string). This
+  answers U-mig-7.
+- **`ns_app_settings`** (#131) is 1:1 with `app_settings` (`ON DELETE CASCADE`). It holds `ns_id` / `id_kind` /
+  `ns_id_match`, `identifier` (NULL = absent and JSON `null`; `""` is stored as sent), `subject`, `modifiedBy`,
+  `app`, the read-only flags and `extra`. Indexes: unique `ns_id_match`, and `identifier`. PUT lookup reads
+  `extra -> '$.date'`, `'$.utcOffset'`, `'$.eventType'`, `'$.device'`, `'$.app'`, `'$.subject'` and
+  `'$.modifiedBy'` for the immutable check; it does not load the whole `extra` document. When the `app` /
+  `subject` / `modifiedBy` column is NULL, the matching `extra` path is the stored value (KD-63).
 - **Nightscout-only fields clients filter or deduplicate on** are typed, indexed columns: client ids (`uuid`, `id`,
   `syncIdentifier`, `NSCLIENT_ID`), pump ids, `profilePlugin`, `isAnnouncement`, the treatment `date`, the entry
   `dateString` instant and `sysTime`, the entry `type` as sent whenever one was sent (the dedup key, also for
@@ -284,7 +293,7 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 | Documents per write array | 10 000 for entries, treatments, profile, activity, devicestatus and food with v1-query-101's body (`Too many activity records` for activity) | as Nightscout for entries, activity, devicestatus and food; t1scout also caps treatments (KD-29) and profile (KD-50); Juggluco sends up to 5 000 and retries forever on non-200. Nightscout has no profile document cap; JSON-values cap 1 048 576 allows about 350 000 schedule items and about 1 s of writer lock (review measurement); no extra total-row cap at single-user scale. Pipeline answers 400 before core |
 | `extra` per level | 128 KiB serialised; 256 keys per object, at any depth | bounded unknown data |
 | `extra` per document | 512 KiB (all levels together) | |
-| `extra` for `settings` | 1 MiB per document and per level; 4 096 keys per object | app settings (AAPS `aaps`, `aaps-state`) live almost entirely in `extra`; the client survey records no sizes, so #131 checks these caps against real AAPS documents |
+| `extra` for `settings` | 1 MiB per document and per level; 4 096 keys per object | app settings (AAPS `aaps`, `aaps-state`) live almost entirely in `extra`; #131 checks these caps against synthetic fixtures of the public AAPS source shapes (`aaps`, `aaps-state`, pairing offer) |
 | JSON depth per document | 32 (Nightscout: 1024, v1-query-102) | checked while parsing, so serde_json's own limit (128) is never reached |
 | Objects / properties per document | 10 240 / 51 200 (v1-query-102) | Nightscout answers 500; t1scout 400 |
 | Markup-bearing text per document | 64 KiB (v1-query-102) | as above |
@@ -434,6 +443,22 @@ touches.
 - **KD-50** a profile write of more than 10 000 documents answers 400. Nightscout has no such cap. The JSON-values
   cap of 1 048 576 allows about 350 000 schedule items and about 1 s of writer lock (review measurement); there is
   no extra total-row cap at single-user scale. The pipeline answers 400 before core.
+- **KD-60** a v3 replace ignores a body `_id` different from the stored one (U-doc-1 Mongo 500 is not reproduced).
+- **KD-61** PUT `_id` fallback matches a row whose stored identifier is SQL NULL, including a source JSON `null`
+  (Nightscout `identifyingFilter` requires the field not to exist). PUT of a lowercase path against an
+  identifier-less uppercase 24-hex string `_id` finds the row (`ns_id_match`, one id) and answers 400 `Immutable`
+  on `identifier`; Nightscout would not match that string `_id` and would insert.
+- **KD-62** a v3 settings PUT body `_id` that is not a non-empty string of at most 1 024 characters answers 400.
+  `_id: null` is treated as absent and gets a generated ObjectId. Nightscout v3 insert stores a client `_id` as
+  given (`generic/create/insert.js:35`, `storage/mongoCollection/modify.js:14`): a number, boolean, `""` or
+  object `_id` is stored as sent (an array or a `$`-key object answers 500 `Database error`); `_id: null` makes
+  the driver generate an ObjectId. On replace, any different `_id` answers 500 (U-doc-1). Dropping a non-string
+  `_id` and storing a generated one is v1 only (`dropEmptyId` in `lib/server/entries.js:331`,
+  `treatments.js:448`; nothing under `lib/api3` calls it).
+- **KD-63** a v3 settings PUT field whose JSON type does not match the column (`app`, `subject` or `modifiedBy`
+  not a string; `isReadOnly`, `readOnly` or `readonly` not a boolean) is kept in `extra` under its key and the
+  column is NULL. JSON `null` is stored as absent. A JSON `null` in `app` / `subject` / `modifiedBy` / flags is
+  read back as absent (Nightscout returns `null`).
 - **KD-70** activity fields kept as typed columns reject values Nightscout would store (wrong type, `"n/a"` on
   `bpm`, unparsable `created_at`). API answers 400; import skips and reports the document (mig-doc-010). Nightscout
   stores activity without a schema.
