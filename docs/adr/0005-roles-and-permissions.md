@@ -82,6 +82,10 @@ form is the `resource:action` string (`Permission::as_str` / `from_stored`, exac
   a client, or **"added during migration"** (D4).
 - Every change to a role, a role's permissions or an assignment records an audit entry (ADR 0003).
 
+Implementation: assignment origin is stored as `t1scout`, `client` or `migration` (the same tokens as
+role origin). Assignments in this schema are token-only; user assignments are a later table. The
+migration that creates the tables inserts no roles.
+
 ### 3. Role templates
 
 `R` read, `C` create, `U` update, `D` delete, `L` list. "Clients" are the surveyed clients each template is

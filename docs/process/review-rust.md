@@ -121,6 +121,10 @@ Clippy's `-D warnings` does not cover them.
 - The binary embeds the workspace-root `migrations/` once with `sqlx::migrate!("../../migrations")`.
   Every crate that embeds it sets `cargo:rerun-if-changed=../../migrations` in `build.rs`.
   Migrations are additive and never edited after merge.
+- Tables referenced by foreign keys can't be rebuilt safely in a migration (PRAGMA foreign_keys does nothing inside
+  sqlx's migration transaction, and DROP TABLE fires ON DELETE actions on children). Design parent tables so later
+  changes are nullable or defaulted ADD COLUMNs or new child tables; a CHECK change on a parent is a design-review
+  blocker.
 - Files the server creates in the data directory are owner-only (`0700` dirs, `0600` files).
 - Indexes for the queries clients run constantly; timestamps in UTC with millisecond precision as Nightscout does.
 - Dynamic SQL (`QueryBuilder::push`) only pushes string literals and `Column` names; every value goes through
