@@ -52,8 +52,10 @@ Not a permission: **receiving alarms** (the `/alarm` socket, alarm banners) need
 report shows data, so it needs read on the data it shows (see the Reports viewer template). Both avoid a
 permission that would silently overlap data permissions.
 
-The last six resources (`site-settings` … `import`) are **t1scout-only**: no Nightscout string grants them (see
-§4), so they can only be given in the t1scout UI.
+Four resources are **t1scout-only**: `site-settings`, `users`, `audit-log` and `import`. No Nightscout string
+grants them (see §4), so they can only be given in the t1scout UI. `tokens` and `roles` are not t1scout-only: the
+Nightscout `admin:api:subjects` and `admin:api:roles` strings map to them (§4), so the API secret and migrated
+`legacy-admin` tokens can still manage device tokens such as AAPS clients.
 
 Implementation: `t1scout_core::auth::Permission` is this closed list, declared in the table order above
 (within a resource: `read`, `list`, `create`, `update`, `delete`, `ack`; `import` uses `run`). The stored
