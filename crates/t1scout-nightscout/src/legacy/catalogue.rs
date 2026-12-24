@@ -24,6 +24,7 @@ pub enum Flag {
     V2AuthorizationRequest,
     V2Properties,
     ApiSecretHeader,
+    ApiSecretQuery,
     WatchPebble,
 }
 
@@ -219,6 +220,16 @@ const API_SECRET_HEADER: FlagInfo = FlagInfo {
     data: &[Data::Credentials],
 };
 
+const API_SECRET_QUERY: FlagInfo = FlagInfo {
+    id: "api-secret.query",
+    group: Group::ApiSecret,
+    default: false,
+    routes: &[],
+    clients: &["gluroo"],
+    replacement: Replacement::DeviceToken,
+    data: &[Data::Credentials],
+};
+
 const WATCH_PEBBLE: FlagInfo = FlagInfo {
     id: "watch.pebble",
     group: Group::Watch,
@@ -265,12 +276,13 @@ impl Group {
 }
 
 impl Flag {
-    pub const ALL: [Flag; 6] = [
+    pub const ALL: [Flag; 7] = [
         Self::V1EntriesRead,
         Self::V1EntriesWrite,
         Self::V2AuthorizationRequest,
         Self::V2Properties,
         Self::ApiSecretHeader,
+        Self::ApiSecretQuery,
         Self::WatchPebble,
     ];
 
@@ -281,6 +293,7 @@ impl Flag {
             Self::V2AuthorizationRequest => &V2_AUTHORIZATION_REQUEST,
             Self::V2Properties => &V2_PROPERTIES,
             Self::ApiSecretHeader => &API_SECRET_HEADER,
+            Self::ApiSecretQuery => &API_SECRET_QUERY,
             Self::WatchPebble => &WATCH_PEBBLE,
         }
     }
@@ -296,7 +309,8 @@ impl Flag {
             Self::V2AuthorizationRequest => 2,
             Self::V2Properties => 3,
             Self::ApiSecretHeader => 4,
-            Self::WatchPebble => 5,
+            Self::ApiSecretQuery => 5,
+            Self::WatchPebble => 6,
         }
     }
 }
@@ -393,6 +407,7 @@ mod tests {
         assert!(!Flag::V2AuthorizationRequest.info().default);
         assert!(!Flag::V2Properties.info().default);
         assert!(!Flag::ApiSecretHeader.info().default);
+        assert!(!Flag::ApiSecretQuery.info().default);
         assert!(!Flag::WatchPebble.info().default);
         for switch in Switch::all() {
             assert!(!switch.default(), "{} should be off", switch.id());
@@ -404,7 +419,7 @@ mod tests {
         let mut seen = HashSet::new();
         for flag in Flag::ALL {
             let info = flag.info();
-            if flag != Flag::ApiSecretHeader {
+            if flag != Flag::ApiSecretHeader && flag != Flag::ApiSecretQuery {
                 assert!(
                     !info.routes.is_empty(),
                     "{} should declare at least one route",
@@ -492,6 +507,7 @@ mod tests {
             Flag::V2AuthorizationRequest => true,
             Flag::V2Properties => true,
             Flag::ApiSecretHeader => true,
+            Flag::ApiSecretQuery => true,
             Flag::WatchPebble => true,
         }
     }

@@ -22,6 +22,12 @@ LEFT JOIN token_role_assignments ra ON ra.token_id = t.id
 LEFT JOIN role_permissions rp ON rp.role_id = ra.role_id
 WHERE t.id = ?1";
 
+/// Production `permissions_of_role` statement. Bound `?1` is the role id.
+pub(super) const PERMISSIONS_OF_ROLE_SQL: &str = "SELECT rp.permission
+FROM roles r
+LEFT JOIN role_permissions rp ON rp.role_id = r.id
+WHERE r.id = ?1";
+
 const INSERT_PERMISSIONS_SQL: &str = "INSERT INTO role_permissions (role_id, permission)
 SELECT ?1, value FROM json_each(?2)";
 
@@ -336,4 +342,28 @@ pub(super) async fn permissions_of_token(
         set = set.with(permission_from_stored(&stored)?);
     }
     Ok(set)
+}
+
+pub(super) async fn permissions_of_role(
+    conn: &mut SqliteConnection,
+    role_id: CoreId,
+) -> Result<Option<PermissionSet>, AccessModelError> {
+    let rows = sqlx::query(PERMISSIONS_OF_ROLE_SQL)
+        .bind(id_blob(role_id))
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(AccessModelError::Db)?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let mut set = PermissionSet::empty();
+    for row in rows {
+        let stored: Option<String> = row.try_get("permission").map_err(AccessModelError::Db)?;
+        // NULL: the role grants nothing.
+        let Some(stored) = stored else {
+            continue;
+        };
+        set = set.with(permission_from_stored(&stored)?);
+    }
+    Ok(Some(set))
 }

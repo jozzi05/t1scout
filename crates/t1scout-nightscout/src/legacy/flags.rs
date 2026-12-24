@@ -301,6 +301,7 @@ mod tests {
             );
         }
         assert!(!snapshot.is_served(Flag::ApiSecretHeader));
+        assert!(!snapshot.is_served(Flag::ApiSecretQuery));
         assert!(
             Flag::ALL.into_iter().all(|flag| !snapshot.is_served(flag)),
             "no flag is served while the token-exchange default is off"
