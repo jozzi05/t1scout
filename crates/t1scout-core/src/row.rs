@@ -69,7 +69,7 @@ pub(crate) fn core_id(row: &SqliteRow, col: &'static str) -> Result<CoreId, sqlx
     Ok(CoreId::from_bytes(id))
 }
 
-/// JSON array of lowercase hex ids for `json_each` lookups and child inserts.
+/// JSON array of lowercase hex ids for a `json_each` bind (`get_many`, delete-by-id, child inserts).
 pub(crate) fn ids_json(ids: &[CoreId]) -> String {
     let mut out = String::from("[");
     for (i, id) in ids.iter().enumerate() {

@@ -101,7 +101,10 @@ Clippy's `-D warnings` does not cover them.
 - EXPLAIN tests plan the statement as executed (a full chunk and a partial chunk well below the table's row count)
   on a populated table, with and without `ANALYZE` statistics; a batched `UPDATE … FROM <list>` also pins the
   target's key with `<pk> IN (SELECT … FROM <list>)`. Plan the text the production builder produces, never a copy;
-  assert on prefixes (`SEARCH <t> USING … (<pk>=?)`, no line starting `SCAN <t>`), not exact text.
+  assert on prefixes, not exact text. Point and set lookups: `SEARCH <t> …` only. Ordered top-N reads
+  (`ORDER BY … LIMIT`): `SCAN <t> USING [COVERING] INDEX <the intended index>` is allowed only when every
+  WHERE term is served by that index (equality prefix or the partial-index predicate), so the scan stops after N rows;
+  no `USE TEMP B-TREE FOR ORDER BY`.
 - A batched write whose affected-row count must equal the batch checks it in release builds and returns an error; a
   `debug_assert!` alone lets a partial write commit.
 - One-column presence and child tables (`parent_id` primary key, no other columns) are `STRICT, WITHOUT ROWID`, so the

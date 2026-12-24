@@ -104,7 +104,7 @@ Native column names, no Nightscout spelling. The key columns this ADR fixes; the
 | `entries` (#126) | `measured_at` (`date`), `kind` (sgv, mbg, cal, other; NULL = untyped, v1-entries-011), `sgv_mgdl` and `mbg_mgdl` REAL (one column per documented field: a row can carry both after a `$set` merge, and `find[sgv]`/`find[mbg]` map one to one), `direction` (known spellings; anything else is `other` with the original text kept, never 400), `trend`, `noise`, raw values, `rssi`, `device` | `measured_at`; `kind, measured_at` |
 | `treatments` (#127) | `occurred_at` (`created_at`), `utc_offset_min`, `event_type` (free text, may be missing, v1-treatments-030; ≤ 1 024), `insulin`, `carbs`, `fat`, `protein`, `duration_min`, `rate`, `percent`, `absolute`, `relative` (all REAL), `notes` (≤ 16 384), `author` (`enteredBy`, ≤ 1 024), `glucose` + `glucose_unit` + `glucose_source`, `target_top` / `target_bottom` + `target_unit`, `profile_name` (≤ 256) | `event_type, occurred_at, id` (the `occurred_at` index arrives with the first treatments query) |
 | `devicestatus` (#128) | `recorded_at` (`created_at`), `utc_offset_min`, `device` (≤ 1 024); child tables `devicestatus_uploader`, `devicestatus_pump`, `devicestatus_loop`, `devicestatus_openaps`, each `STRICT, WITHOUT ROWID` with `parent_id` primary key, present exactly when that subtree object was stored. Nested documented fields are not modelled in core yet; where they live is an open question on #128. | none until the query slice |
-| `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `valid_from`; `recorded_at` |
+| `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `valid_from`; `recorded_at`. #129a creates `profile_visible_valid_from` only (`valid_from`, `id` WHERE `deleted_at IS NULL`); `recorded_at` and `modified_at` arrive with the first query that uses them |
 | `food` (#130) | `name`, `category`, `subcategory`, `portion`, `unit`, `carbs`, `fat`, `protein`, `energy`, `gi`, `hidden`, `hide_after_use`, `position`, `created_at` | `created_at` |
 | `activity` (#132) | `occurred_at`, … | `occurred_at` |
 | `app_settings` (#131) | `app_key`; the app-defined content lives in the Nightscout row's `extra` (settings are app-owned and unsanitised, v3-common-013; only `modified_at` is a date, v3-history-022) | `app_key` |
@@ -281,7 +281,7 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 |---|---|---|
 | Request body | 16 MiB after decompression (Nightscout, also after decompression: 50 MB entries/treatments, 1 MB elsewhere, v1-query-100) | Juggluco's 5 000 entries ≈ 1.7 MB; over the limit gets the API's body-limit answer |
 | JSON values per request body | 1 048 576 (objects, arrays and scalars at any depth), counted while parsing | bounds the parsed body's memory (≈ 250 MiB worst case) before the per-document caps; a full 16 MiB body of entries is ≈ 800 000 values |
-| Documents per write array | 10 000 for entries, treatments, devicestatus and food with v1-query-101's body; profile bounded by the body only | as Nightscout for entries, devicestatus and food; t1scout also caps treatments (KD-29); Juggluco sends up to 5 000 and retries forever on non-200 |
+| Documents per write array | 10 000 for entries, treatments, profile, devicestatus and food with v1-query-101's body | as Nightscout for entries, devicestatus and food; t1scout also caps treatments (KD-29) and profile (KD-50); Juggluco sends up to 5 000 and retries forever on non-200. Nightscout has no profile document cap; JSON-values cap 1 048 576 allows about 350 000 schedule items and about 1 s of writer lock (review measurement); no extra total-row cap at single-user scale. Pipeline answers 400 before core |
 | `extra` per level | 128 KiB serialised; 256 keys per object, at any depth | bounded unknown data |
 | `extra` per document | 512 KiB (all levels together) | |
 | `extra` for `settings` | 1 MiB per document and per level; 4 096 keys per object | app settings (AAPS `aaps`, `aaps-state`) live almost entirely in `extra`; the client survey records no sizes, so #131 checks these caps against real AAPS documents |
@@ -431,6 +431,9 @@ touches.
   rejects it (`sysTime` null). KD-1 was written for v1 `created_at`; this row applies the same product rule to
   entries `dateString`.
 - **KD-37 unused.**
+- **KD-50** a profile write of more than 10 000 documents answers 400. Nightscout has no such cap. The JSON-values
+  cap of 1 048 576 allows about 350 000 schedule items and about 1 s of writer lock (review measurement); there is
+  no extra total-row cap at single-user scale. The pipeline answers 400 before core.
 
 ## Alternatives considered
 

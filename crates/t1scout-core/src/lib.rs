@@ -8,6 +8,7 @@ pub mod entries;
 pub mod glucose;
 pub mod id;
 pub mod number;
+pub mod profile;
 pub mod query;
 mod row;
 pub mod text;
