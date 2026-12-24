@@ -183,3 +183,12 @@
     outline-color: Highlight;
   }
 }
+
+/* Canvas charts read their colours from probes (components/EChart/theme.ts). In forced-colour modes every
+ * token becomes CanvasText; the chart's primary line and slider window take the system highlight instead. */
+@media (forced-colors: active) {
+  [data-chart-probe='primary'] {
+    forced-color-adjust: none;
+    color: Highlight;
+  }
+}

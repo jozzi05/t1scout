@@ -155,6 +155,10 @@ dependencies and tests. Check:
    (treatments) sit outside the glucose scale. When point spacing is smaller than the mark size, use a line or
    thinned marks. Under `forced-colors: active`, every hidden legend or key graphic maps to system colours (colour
    set on an HTML wrapper or via an explicit rule; an `<svg>` with its own colour class is not forced).
+   Canvas charts (Apache ECharts) take their colours, font and motion from the shared theme resolver
+   (`components/EChart/theme.ts`) and redraw when the scheme or contrast changes; sizes come from one constant;
+   options carry no HTML strings (tooltips are DOM nodes with token classes, as `style-src 'self'` blocks inline
+   styles); dense lines use `minmax` sampling over the visible window so a short low is never sampled away.
 
 ## Code review (before merge)
 
@@ -178,6 +182,8 @@ For data graphics, also check:
 - Geometry comes from SVG attributes, not CSS sizes on nested `<svg>`, and non-glucose markers (treatments) stay
   outside the glucose scale.
 - Dense series switch to a line or thinned marks when point spacing is smaller than the mark size.
+- Canvas charts: colours, font and reduced motion from the shared theme resolver, sizes from one constant, no HTML
+  strings in options, `minmax` sampling over the visible window, and a browser test under the exact CSP.
 - Open plot screenshots at 100 % zoom. Under `forced-colors: active` with a light colour scheme (emulation with a
   dark scheme does not force colours), every hidden legend or key graphic maps to system colours (colour on an HTML
   wrapper or an explicit rule; an `<svg>` with its own colour class is not forced). The PR body states the
