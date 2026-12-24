@@ -23,7 +23,7 @@ Abbreviations: `create/` = `lib/api3/generic/create/`, `read/`, `update/`, `patc
 | ID | Behaviour | Source |
 |---|---|---|
 | v3-doc-010 | Demands `api:{col}:create` (a caller with only `update` gets 403 `Missing permission api:{col}:create`), validates again, sets `srvModified` = `srvCreated` and `subject`, stores the document. | `create/insert.js:20-35` |
-| v3-doc-011 | The document is stored **as sent** apart from the server fields: unknown fields are kept, and a client `_id` is stored as given; a 24-hex string `_id` stays a **string** (v1 would turn it into an ObjectId). The `_id` is not returned and does not address the document; `identifier` does. | `create/insert.js:35`, `modify.js:12-22`, `storage/mongoCollection/index.js:37` |
+| v3-doc-011 | The document is stored **as sent** apart from the server fields: unknown fields are kept, and a client `_id` is stored as given; a 24-hex string `_id` stays a **string** (v1 would turn it into an ObjectId). The `_id` is not returned and does not address the document; `identifier` does. KD-62: t1scout answers 400 when a settings PUT body `_id` is not a non-empty string of at most 1 024 characters (`_id: null` is treated as absent and gets a generated ObjectId). | `create/insert.js:35`, `modify.js:12-22`, `storage/mongoCollection/index.js:37` |
 | v3-doc-012 | Response **201** `{"status":201,"identifier":"<id>","lastModified":<srvModified>}`, headers `Last-Modified: <HTTP date of srvModified>` and `Location: /api/v3/{col}/<identifier>`. | `create/insert.js:40-48`, `shared/operationTools.js:10-26` |
 | v3-doc-013 | A client `_id` that is already used by another document makes MongoDB refuse the insert → 500 `Database error` (MongoDB duplicate-key behaviour, see U-doc-1). | `create/operation.js:71-75` |
 
@@ -53,7 +53,7 @@ Abbreviations: `create/` = `lib/api3/generic/create/`, `read/`, `update/`, `patc
 |---|---|---|
 | v3-doc-040 | Body check (400) and permission pre-check: neither `create` nor `update` → 403 `Missing permission api:{col}:update`. | `update/operation.js:19-30` |
 | v3-doc-041 | Sanitise and normalise dates as POST; the identifier in the path then **overwrites** any `identifier` in the body (no error when they differ). | `update/operation.js:32-47` |
-| v3-doc-042 | Lookup by the path identifier only (v3-common-051); no fallback dedup. | `update/operation.js:36-39` |
+| v3-doc-042 | Lookup by the path identifier only, using the PUT / PATCH / POST dedup filter of v3-common-051 (`identifyingFilter`: `_id` fallback only when `identifier` does not exist); no fallback dedup. Tie-break: sort `{identifier:-1, _id:-1}` as in v3-common-051. KD-61: t1scout stores JSON `null` identifier as absent, so PUT `_id` fallback matches that row. | `update/operation.js:36-39` |
 | v3-doc-043 | **Upsert**: not found → insert as in v3-doc-010…012: needs `api:{col}:create`, the body must pass create validation (`date` or `created_at`, `app`), answer **201**. The `Location` header repeats the identifier: `/api/v3/{col}/{identifier}/{identifier}`. | `update/operation.js:49-54`, `create/insert.js:41` |
 | v3-doc-044 | Found but soft-deleted → **410** `{"status":410}` (no upsert; POST revives, PUT does not). | `update/operation.js:62-64` |
 | v3-doc-045 | `If-Unmodified-Since`: stored `srvModified` (or fallback) truncated to seconds **>** header → **412** `{"status":412}`. | `update/operation.js:66-72` |
@@ -151,7 +151,7 @@ Location: /api/v3/settings/synthetic-settings/synthetic-settings
 - U-doc-1: MongoDB behaviour assumed, not in Nightscout code: an insert with an `_id` already in use fails
   (v3-doc-013), and a replacement whose body carries an `_id` different from the stored one (Juggluco sends `_id`
   with every document; dedup onto a v1 record with another `_id`) fails with an immutable-`_id` error → 500
-  `Database error`. Confirm both by case.
+  `Database error`. Confirm both by case. t1scout does not reproduce the replace half (KD-60).
 - U-doc-2: How `created_at` values written by v1 (treatments, devicestatus, food, profile) are spelled, which
   decides whether fallback dedup (v3-doc-005) ever matches them. Compare against v1 storage in the pinned
   container.
@@ -159,3 +159,6 @@ Location: /api/v3/settings/synthetic-settings/synthetic-settings
   result not traced.
 - U-doc-4: PUT/PATCH with `If-Unmodified-Since` on a stored document that has neither `srvModified` nor a
   fallback date (possible only in `settings` written outside v3): `floorSeconds(undefined)` throws → expected 500.
+- Compat backlog (runs when v3 GET/PUT/DELETE settings routes exist, #149 / #150): both identifier filters.
+  GET/DELETE find a row by `_id` when the stored identifier is `""` or another value; PUT does not. Tie-break
+  `{identifier:-1, _id:-1}`.
