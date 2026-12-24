@@ -1,0 +1,35 @@
+{
+  "id": "v1-treatments-027-id",
+  "title": "A treatment with the same ObjectId _id replaces the stored row",
+  "spec": "docs/api/v1/treatments.md",
+  "setup": {
+    "treatments": [
+      {
+        "_id": "65a4f0000000000000000001",
+        "eventType": "Correction Bolus",
+        "created_at": "2026-01-15T08:00:00.000Z",
+        "insulin": 1,
+        "enteredBy": "synthetic-tester",
+        "notes": "first"
+      }
+    ]
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/treatments",
+    "body": {
+      "_id": "65a4f0000000000000000001",
+      "eventType": "Correction Bolus",
+      "created_at": "2026-01-15T08:05:00.000Z",
+      "insulin": 1.5,
+      "enteredBy": "synthetic-tester",
+      "notes": "retry"
+    }
+  },
+  "expect": {
+    "status": 200
+  },
+  "t1scout": {
+    "pending": true
+  }
+}
