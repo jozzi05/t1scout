@@ -30,7 +30,9 @@ The plan names the modules, types, data flow, new crates and tests. Check:
      `ns_*` tables; repositories stay private to the core.
    - Storage integrity: `STRICT` tables, real column types with `CHECK`s, foreign keys with `ON DELETE CASCADE`
      for child and `ns_*` rows, and one `BEGIN IMMEDIATE` transaction for the core row, its `ns_*` rows, the clock
-     tick and the audit entry.
+     tick and the audit entry. A delete-by-filter commits chunks of at most `MAX_DELETE_ROWS` (5 000), each in
+     its own transaction with one audit entry for that chunk's count; partial progress matches MongoDB
+     `deleteMany`.
    - Per-request database work is O(1) statements for bookkeeping (clock, audit); per-document statements only for
      the documents themselves, batched where the driver allows.
    - The 512-bind cap (ADR 0006 §7) applies to client-driven queries; server-built batch writes use

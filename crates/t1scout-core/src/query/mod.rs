@@ -1,8 +1,8 @@
 //! Query filter model: allow-listed columns, typed values, caps, validation, SQL execution.
 //!
-//! Parsers call [`Query::validate`] (and [`Pattern::new`]) before any database work. [`search`]
-//! and [`count`] validate again, then run one non-persistent statement under a progress-handler
-//! deadline.
+//! Parsers call [`Query::validate`] / [`PageQuery::validate`] (and [`Pattern::new`]) before any
+//! database work. [`search`], [`search_page`] and [`count`] validate again, then run one
+//! non-persistent statement under a progress-handler deadline.
 
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use sqlx::SqliteConnection;
 
 mod column;
 mod filter;
+mod page;
 pub(crate) mod sql;
 mod table;
 
@@ -18,6 +19,7 @@ pub mod test_support;
 
 pub use column::{Column, ColumnDef, Field, FieldMap, Shape, ValueType};
 pub use filter::{CmpOp, Dir, Filter, Pattern, Query, RegexBudget, SortKey, Value, Visibility};
+pub use page::{Cursor, KeyValue, Page, PageQuery};
 pub use table::{FieldOf, Join, NoColumn, NoExt, NoRow, QueryExtension, RowOf, Table};
 
 /// Filter leaves per request (ADR 0006 §7; Trio uses about 9).
@@ -39,6 +41,11 @@ pub const MAX_FILTER_DEPTH: usize = 8;
 pub const MAX_SORT_KEYS: usize = 8;
 /// v3 `limit` upper bound (v3-search-040).
 pub const MAX_LIMIT: u32 = 1_000;
+/// Rows deleted by one [`delete_where`] call. Nightscout cleanup DELETE (v1-entries-071/072) can
+/// match 100k+ rows; an unbounded statement would hit the 10 s budget, roll back, and hold the
+/// writer (`busy_timeout` 5 s). The collection service loops until a chunk returns fewer than
+/// `max_rows`.
+pub(crate) const MAX_DELETE_ROWS: u32 = 5_000;
 /// Default per-statement deadline (ADR 0006 §7). SQLite invokes the progress handler between VM
 /// opcodes, so a single long opcode (e.g. `SorterSort` of a large temp B-tree) can overshoot the
 /// budget by that opcode's time; acceptable at single-user scale.
@@ -78,10 +85,12 @@ pub enum InvalidQuery {
     TooManySortKeys,
     #[error("limit must be between 1 and {MAX_LIMIT}")]
     Limit,
+    #[error("delete chunk must be between 1 and {MAX_DELETE_ROWS}")]
+    DeleteRows,
 }
 
-/// Search, count and deadline failures. Invalid queries map to 400; timeout and database errors
-/// map to 500.
+/// Search, count and deadline failures. Invalid queries map to 400; timeout, cursor mismatch and
+/// database errors map to 500.
 #[derive(Debug, thiserror::Error)]
 pub enum QueryError {
     #[error(transparent)]
@@ -90,6 +99,8 @@ pub enum QueryError {
     Timeout,
     #[error("query failed")]
     Db(#[source] sqlx::Error),
+    #[error("query failed")]
+    Cursor,
 }
 
 /// Runs `q` as one `SELECT` and returns matching rows, core plus extension.
@@ -109,6 +120,75 @@ pub async fn count<X: QueryExtension>(
     budget: Duration,
 ) -> Result<u64, QueryError> {
     sql::count_rows::<X>(conn, filter, visibility, budget).await
+}
+
+/// Reads one keyset page. Validates `q`, then runs one non-persistent `SELECT` under `budget`.
+///
+/// Fetches `limit + 1` rows, returns at most `limit`, and sets `next` only when the extra row
+/// exists. The cursor is built from the last **returned** row (index `limit - 1`), never from the
+/// extra row.
+///
+/// When `after` is `Some` and `after.keys.len() != q.sort.len()`, or a cursor cell's [`KeyValue`]
+/// variant does not match the sort column's [`ColumnDef::ty`] (NULL only on a nullable column),
+/// returns [`QueryError::Cursor`] and runs no SQL.
+///
+/// **Range prefix.** When the leading sort key is `NOT NULL` ([`ColumnDef::nullable`] is
+/// `false`; never [`Field::Ext`], which forces `nullable: true`), page 2+ adds `k1 >= ?` (ASC)
+/// or `k1 <= ?` (DESC) so SQLite searches the sort index (`SEARCH … (measured_at<?)`). A
+/// nullable leading key omits that prefix: the lexicographic `OR` still returns every remaining
+/// row exactly once, and the plan may use `MULTI-INDEX OR` plus a temp B-tree. Measured on 196k
+/// rows, page size 1000: nullable leading key 5.8 s vs `NOT NULL` key with prefix 1.44 s.
+/// Current collection leading keys (`measured_at`, `occurred_at`, `recorded_at`, `created_at`,
+/// `valid_from`) are `NOT NULL`.
+///
+/// Pages acquired on separate connections are separate WAL snapshots.
+///
+/// [`ColumnDef::nullable`]: crate::query::ColumnDef::nullable
+/// [`ColumnDef::ty`]: crate::query::ColumnDef::ty
+/// [`Field::Ext`]: crate::query::Field::Ext
+pub async fn search_page<X: QueryExtension>(
+    conn: &mut SqliteConnection,
+    q: &PageQuery<FieldOf<X>>,
+    after: Option<&Cursor>,
+    budget: Duration,
+) -> Result<Page<RowOf<X>>, QueryError> {
+    sql::search_page_rows::<X>(conn, q, after, budget).await
+}
+
+/// Deletes at most `max_rows` core rows matching `filter`, including soft-deleted rows
+/// (`v1-query-091`, `v1-entries-072`). Cascades to child and `ns_*` rows (`ON DELETE CASCADE`).
+/// Returns the deleted [`crate::id::CoreId`]s sorted ascending (`deletedCount` of one chunk =
+/// `ids.len()`).
+///
+/// Runs **inside the caller's** `BEGIN IMMEDIATE` transaction and never commits. `max_rows`
+/// outside `1..=MAX_DELETE_ROWS` is [`InvalidQuery::DeleteRows`]. Filter validation (including
+/// the extra `LIMIT` bind) runs before SQL.
+///
+/// A full delete of a large match set is **not atomic**: the service commits each chunk,
+/// matching MongoDB `deleteMany` partial progress.
+///
+/// A filter not served by an index rescans the table per chunk (O(chunks × N)); accepted at
+/// single-user scale.
+///
+/// **Interrupt / autocommit.** `SQLITE_INTERRUPT` (`QueryError::Timeout`) inside an explicit
+/// transaction may roll back the whole transaction and leave the connection in autocommit while
+/// sqlx still holds a `Transaction`. The same may happen for any [`QueryError::Db`] that SQLite
+/// treats as a fatal statement error in that transaction. On any error the caller drops the
+/// `Transaction` (`rollback()` is `Ok`). A failure audit, if any, is written in a **new**
+/// `BEGIN IMMEDIATE` transaction. A statement run on the same connection after the interrupt,
+/// still through the stale `Transaction`, would autocommit; dropping the transaction is
+/// required.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "called by the entries delete service (#126.4)")
+)]
+pub(crate) async fn delete_where<X: QueryExtension>(
+    conn: &mut SqliteConnection,
+    filter: &Filter<FieldOf<X>>,
+    max_rows: u32,
+    budget: Duration,
+) -> Result<Vec<crate::id::CoreId>, QueryError> {
+    sql::delete_where_rows::<X>(conn, filter, max_rows, budget).await
 }
 
 #[cfg(test)]
