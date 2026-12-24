@@ -3,6 +3,11 @@
 Spike for #302. Follows the review of the hand-built SVG chart on #296. The chart component itself stays #192.
 Checked and measured on 2026-12-22.
 
+Updated 2026-12-24: the first round did not test interaction, so a follow-up spike measured zoom, pan, pinch,
+tooltips and range sliders ([Interactivity follow-up](#interactivity-follow-up)). The maintainer then chose
+**Apache ECharts** ([Decision](#decision-apache-echarts-maintainer-2026-12-24)). The first-round comparison and
+recommendation below are kept unchanged as history.
+
 ## Goal
 
 Pick an open-source charting library for the glucose chart instead of a hand-built SVG chart. The comparison
@@ -390,7 +395,136 @@ for very large data sets, and that visx is the low-level option for full control
   [discussion #4662](https://github.com/recharts/recharts/discussions/4662) (VoiceOver and keyboard navigation)
 - ECharts accessibility: [handbook, Web Accessibility](https://echarts.apache.org/handbook/en/best-practices/aria)
 
-## Recommendation
+## Interactivity follow-up
+
+The first round measured first renders only. The glucose chart also has to zoom and pan through 14 days, so a
+second spike tested interaction for three candidates: **Apache ECharts 6.1.0** (canvas, tree-shaken
+`echarts/core`), **uPlot 1.6.32** and **Recharts 3.11.3**. It lives on the branch `spike/302-chart-interaction`,
+which is not meant to be merged:
+
+- [`web/spike/RESULTS.md`](https://github.com/jozzi05/t1scout/blob/spike/302-chart-interaction/web/spike/RESULTS.md):
+  full results, method and fairness notes;
+- [`web/spike/measurements.json`](https://github.com/jozzi05/t1scout/blob/spike/302-chart-interaction/web/spike/measurements.json)
+  (every run) and [`web/spike/measure.mjs`](https://github.com/jozzi05/t1scout/blob/spike/302-chart-interaction/web/spike/measure.mjs)
+  (the script);
+- [`web/spike/screenshots/`](https://github.com/jozzi05/t1scout/tree/spike/302-chart-interaction/web/spike/screenshots):
+  all three libraries side by side, desktop and phone, light and dark.
+
+### What was tested
+
+- **Same data:** generated only (seeded), 14 days × 5 min = 4032 readings, all loaded, starting at the latest 24 h.
+- **Gestures:** drag pan, wheel zoom (desktop), two-finger pinch and one-finger pan (phone), a range slider
+  (window drag and grip resize), hover and tap tooltips, and 3 h / 24 h / 14 d presets.
+- **Recharts:** zoom and pan exist on its main branch but in no published version, so it was tested with its
+  built-in Brush plus the same custom gesture code as uPlot.
+- **Profiles:** desktop (1280 × 900, no throttling) and a phone stand-in (Playwright's Pixel 7 profile with 4× CPU
+  throttling), in headless Chromium with software rendering.
+- **Numbers:** medians of 5 runs per scenario. Each gesture is 60 input moves over 1 s. "Dropped" counts missed
+  60 Hz frames during that second.
+- **Styles:** a clean style and a "fancy" one (glow, range-coloured fading area, pulsing latest reading, frosted
+  tooltip, animated transitions).
+
+### Measured
+
+Clean style:
+
+| Measure | Profile | ECharts | uPlot | Recharts |
+|---|---|---|---|---|
+| Pan: dropped frames (window updates/s) | desktop | 0 (51) | 0 (51) | 0 (51) |
+| | phone, 4× CPU | 26 (20) | 0 (46) | 37 (11) |
+| Zoom (wheel / pinch): dropped frames | desktop | 0 | 0 | 0 |
+| | phone, 4× CPU | 42 | 7 | 34 |
+| Range slider, window drag: dropped frames | desktop | 0 | 0 | 1 |
+| | phone, 4× CPU | 19 | 7 | 26 |
+| Range slider, grip drag: dropped frames | phone, 4× CPU | 16 | 12 | 22 |
+| Tooltip latency, median | desktop | 15.3 ms | 14.3 ms | 28.7 ms |
+| | phone, 4× CPU | 43.4 ms | 24.9 ms | 48.8 ms |
+| Tap, input to next paint, median | phone, 4× CPU | 56 ms | 32 ms | 40 ms |
+| Added gzip (lazy chunk, slider and both styles included) | | 192.8 kB | 27.5 kB | 125.5 kB |
+
+- **On desktop all three hold 60 fps** in every gesture. The differences are on the throttled phone: ECharts' slow
+  frames took 50 ms in pan and 67 ms in pinch (p95), and it showed 20 window updates per second in pan against
+  uPlot's 46. uPlot stayed close to 60 fps. Recharts was slowest because every frame re-renders the SVG through
+  React.
+- **CSP:** every page ran under the exact policy from `crates/t1scout/src/ui.rs` through all gestures, sliders,
+  tooltips, themes and both styles: 0 violations and 0 failed requests in all three libraries. Tooltips used our
+  own content with classes only. An HTML tooltip with a `style` attribute would be blocked.
+- **Gesture correctness:** every run moved the window by the same amount in all three libraries, and the page
+  never scrolled or zoomed during a gesture.
+- **The fancy style is expensive everywhere on the phone** (for example ECharts pan 26 → 60 dropped frames, uPlot
+  0 → 30), and on desktop ECharts and Recharts started dropping frames in zoom and slider drags. It also breaks
+  several data graphics rules (colour-only range encoding, tooltip contrast that depends on the background).
+  The fancy ECharts style also did not look right. **The fancy style is not adopted.**
+
+Built in or ours:
+
+| | ECharts 6.1 | uPlot 1.6 | Recharts 3.11.3 |
+|---|---|---|---|
+| Wheel zoom, drag pan, pinch | built in (dataZoom inside) | custom (about 120 lines) | custom (same code) |
+| Range slider with overview | built in (dataZoom slider) | custom (about 180 lines plus 80 lines of CSS) | Brush built in |
+| Tooltip | built in; content from our formatter | data built in, box custom | built in, our content component |
+| Target band, threshold lines | built in (markArea, markLine) | custom draw hooks | built in |
+| Down-sampling | LTTB built in | not needed | none |
+| Animations | built in, off under reduced motion | custom easing for presets only | partly |
+| Slider keyboard or screen reader access | none | none | none |
+
+### Not measured
+
+- Real phones, Safari / iOS and Firefox. CPU throttling in headless Chromium without a GPU stands in for a phone.
+  A real GPU favours the canvas libraries (ECharts, uPlot) more than this setup does.
+- Trackpad pinch, smooth-scroll wheels, momentum or fling on touch, and desktop under CPU throttling.
+- Memory use.
+- Keyboard and screen reader behaviour: read from the libraries' docs and the rendered DOM, not tested with a
+  screen reader.
+- The overview slider described in the decision below (overview grid coloured by range, slider laid over it):
+  not built in ECharts in the spike. The spike's ECharts slider used the built-in data shadow.
+
+The spike's own write-up recommended uPlot, for its phone frame rate and size, with ECharts as the fallback when
+built-ins matter more.
+
+![Clean style, desktop light: ECharts, uPlot and Recharts](https://raw.githubusercontent.com/jozzi05/t1scout/spike/302-chart-interaction/web/spike/screenshots/clean-desktop-light.png)
+
+## Decision: Apache ECharts (maintainer, 2026-12-24)
+
+**Apache ECharts** for all charts in the app: one library, not a mix. ADR 0004 records it in its own PR.
+
+Why:
+
+1. **The range slider is built in.** dataZoom gives a slider with an overview, grips, a move bar and start/end
+   labels, plus wheel, drag and pinch on the plot, with no gesture code of ours.
+2. **Interaction and animation are built in.** Tooltips, presets through `dispatchAction`, the target band and
+   threshold lines, LTTB down-sampling and animations are configuration, not code we maintain.
+3. **It is configuration only.** A plain JavaScript library driven by one option object, from a healthy Apache
+   project with many contributors.
+
+Accepted costs and how each is handled:
+
+- **Bundle size** (192.8 kB gzip measured with the slider): ECharts is imported through `echarts/core` with only
+  the charts and components used, and only from the chart page, which is lazy-loaded. It is not in the first
+  page load.
+- **Canvas colours:** the canvas can't read CSS variables. Colours are resolved from the theme tokens in
+  JavaScript at runtime, and the chart is redrawn when the colour scheme, theme or contrast setting changes.
+- **Accessibility:** the canvas is `aria-hidden`. Our text summary and data table carry the data, as the
+  [data graphics rules](../process/review-frontend.md) require. Marks keep shape plus colour. Presets and
+  earlier/later steps are catalog buttons, because the slider can't be reached by keyboard or screen reader.
+- **CSP:** the tooltip always uses our formatter, which builds the content without inline styles. ECharts'
+  default HTML tooltip content is not used.
+- **No forced colours:** canvas pixels ignore `forced-colors`. The text summary and table follow it; the chart
+  itself does not. This is a known limitation.
+- **Phone frame rate:** on the throttled phone profile, 26 dropped frames in a one-second pan and 42 in a pinch,
+  against uPlot's 0 and 7. Accepted. Only the clean style is used, with no effects that cost frame time during
+  gestures, and animations are off under `prefers-reduced-motion`.
+
+**Overview slider look.** The uPlot slider from the spike (an overview line coloured by range with a
+time-in-range strip under it) is the target look, built mostly with ECharts configuration: a second, small grid
+at the bottom that draws the whole period, coloured by range through `visualMap` pieces at the thresholds, with
+the dataZoom slider laid over that grid (its own data shadow and background off). The time-in-range strip is a
+series in the same grid, coloured the same way. Range colour there is colour only, so the text summary carries
+time in range. This is built and checked in #192.
+
+## First-round recommendation (superseded)
+
+Kept as written on 2026-12-22. Superseded by the decision above.
 
 **Recharts**, with **visx** as the runner-up. The maintainer decides; ADR 0004 is updated in its own PR
 afterwards.
