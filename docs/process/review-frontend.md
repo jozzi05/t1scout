@@ -102,6 +102,8 @@ spec, it goes through the object:
   `static find(container: Container = page, { testId = '...', ... })`, so callers can target a specific instance.
 - Content rendered in a portal (popover, listbox, menu) is looked up at `page` level by a test id derived from
   the component's root id, never by a fixed id.
+- A state that shows portalled content (open Select listbox, Dialog, Toast) calls `expectNoAxeViolations()` on the
+  whole document (or on the portal root); `container` misses the portal.
 - To prove a disabled or pending control fires no action on click, Playwright's actionability check would time
   out on a normal click; expose a dedicated forced-press helper (e.g. `pressIgnoringState()` calling
   `click({ force: true })`) on the component object instead of calling `{ force: true }` inline in specs.
