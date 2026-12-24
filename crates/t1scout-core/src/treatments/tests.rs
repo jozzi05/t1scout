@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use sqlx::SqlitePool;
 
 use super::repo::{
@@ -7,6 +9,7 @@ use super::repo::{
     replace_rows_per_chunk, soft_delete_binds_per_row, soft_delete_rows_per_chunk,
 };
 use super::*;
+use crate::clock::TickError;
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::glucose::{Glucose, GlucoseTargets, GlucoseUnit};
 use crate::id::IdSource;
@@ -515,6 +518,15 @@ async fn exhausted_clock_is_clock_exhausted() {
     );
     assert_eq!(count(&db.pool).await, 0);
     db.close().await;
+}
+
+#[test]
+fn tick_too_many_maps_to_too_many() {
+    let n = NonZeroU32::new(20_001).expect("non-zero");
+    assert!(matches!(
+        TreatmentsError::from(TickError::TooMany { n }),
+        TreatmentsError::TooMany
+    ));
 }
 
 #[tokio::test]

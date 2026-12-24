@@ -24,6 +24,7 @@ pub use crate::row::Validity;
 /// 10 000. Checked here too, so a caller bug can't move the change clock far ahead. The pipeline answers a larger
 /// body with 400 before it gets here (KD-29).
 pub const MAX_WRITE_TREATMENTS: usize = 20_000;
+const _: () = assert!(MAX_WRITE_TREATMENTS <= crate::clock::MAX_STAMPS_PER_TICK as usize);
 
 /// Every modelled column except bookkeeping: a full row (insert, replace, read).
 #[derive(Debug, Clone, PartialEq)]
@@ -121,6 +122,7 @@ impl From<TickError> for TreatmentsError {
     fn from(err: TickError) -> Self {
         match err {
             TickError::Exhausted => Self::ClockExhausted,
+            TickError::TooMany { .. } => Self::TooMany,
             TickError::Db(err) => Self::Db(err),
         }
     }

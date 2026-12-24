@@ -20,6 +20,7 @@ pub use crate::row::Validity;
 
 /// Documents per write request (ADR 0006 §7). Checked here too, so a caller bug can't move the clock far ahead.
 pub const MAX_WRITE_ENTRIES: usize = 10_000;
+const _: () = assert!(MAX_WRITE_ENTRIES <= crate::clock::MAX_STAMPS_PER_TICK as usize);
 
 /// The entry `type` (`kind` column). Any text other than the three standard spellings is `Other`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -270,6 +271,7 @@ impl From<TickError> for EntriesError {
     fn from(err: TickError) -> Self {
         match err {
             TickError::Exhausted => Self::ClockExhausted,
+            TickError::TooMany { .. } => Self::TooMany,
             TickError::Db(err) => Self::Db(err),
         }
     }

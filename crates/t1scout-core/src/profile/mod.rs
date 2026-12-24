@@ -29,6 +29,7 @@ pub use crate::row::Validity;
 /// Documents per write request (ADR 0006 §7, KD-50). Checked here too, so a caller bug can't move the change clock
 /// far ahead. The pipeline answers a larger body with 400 before it gets here (KD-50).
 pub const MAX_WRITE_PROFILES: usize = 10_000;
+const _: () = assert!(MAX_WRITE_PROFILES <= crate::clock::MAX_STAMPS_PER_TICK as usize);
 
 /// Stores per profile (ADR 0006 §7). Checked before the tick.
 pub const MAX_STORES_PER_PROFILE: usize = 64;
@@ -167,6 +168,7 @@ impl From<TickError> for ProfileError {
     fn from(err: TickError) -> Self {
         match err {
             TickError::Exhausted => Self::ClockExhausted,
+            TickError::TooMany { .. } => Self::TooMany,
             TickError::Db(err) => Self::Db(err),
         }
     }

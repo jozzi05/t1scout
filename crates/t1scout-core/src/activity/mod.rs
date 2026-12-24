@@ -22,6 +22,7 @@ pub use crate::row::Validity;
 /// Documents per write request (ADR 0006 §7). Nightscout already caps activity at 10 000. Checked here too, so a
 /// caller bug can't move the change clock far ahead. The pipeline answers a larger body with 400 before it gets here.
 pub const MAX_WRITE_ACTIVITY: usize = 10_000;
+const _: () = assert!(MAX_WRITE_ACTIVITY <= crate::clock::MAX_STAMPS_PER_TICK as usize);
 
 /// Every modelled column except bookkeeping: a full row (insert, replace, read).
 #[derive(Debug, Clone, PartialEq)]
@@ -93,6 +94,7 @@ impl From<TickError> for ActivityError {
     fn from(err: TickError) -> Self {
         match err {
             TickError::Exhausted => Self::ClockExhausted,
+            TickError::TooMany { .. } => Self::TooMany,
             TickError::Db(err) => Self::Db(err),
         }
     }
