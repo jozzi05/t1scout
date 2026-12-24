@@ -12,8 +12,9 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 
+pub(crate) use instant::Instant;
 #[cfg(test)]
-use instant::{Instant, V3Instant};
+use instant::V3Instant;
 #[cfg(test)]
 pub(crate) use number::{Integer, Real};
 #[cfg(test)]

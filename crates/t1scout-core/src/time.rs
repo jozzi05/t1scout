@@ -26,6 +26,8 @@ pub struct UtcOffsetMinutes(i16);
 
 impl UtcOffsetMinutes {
     pub const MAX_ABS: i16 = 1440;
+    /// Offset 0. Always in range, so callers that need UTC do not go through [`Self::new`].
+    pub const UTC: Self = Self(0);
 
     pub fn new(minutes: i16) -> Result<Self, OffsetOutOfRange> {
         if minutes.unsigned_abs() > Self::MAX_ABS.unsigned_abs() {
@@ -91,6 +93,7 @@ mod tests {
             Ok(-1440)
         );
         assert_eq!(UtcOffsetMinutes::new(0).map(UtcOffsetMinutes::get), Ok(0));
+        assert_eq!(UtcOffsetMinutes::UTC.get(), 0);
         assert_eq!(
             UtcOffsetMinutes::new(1440).map(UtcOffsetMinutes::get),
             Ok(1440)

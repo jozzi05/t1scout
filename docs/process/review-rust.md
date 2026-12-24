@@ -46,6 +46,7 @@ The plan names the modules, types, data flow, new crates and tests. Check:
      never from what a library happens to do.
    - A value whose meaning depends on a mutable setting (e.g. a glucose value without `units`) is pinned when it is
      written, never resolved when it is read.
+   - Building blocks ahead of their caller: `expect(dead_code)` does not cover unused re-exports.
 3. **Dependencies:** each new crate justified, maintained, at its **latest stable version** (an older one only with a
    written reason next to it), licence allowed by `deny.toml`, minimal features
    (`default-features = false` where sensible).
