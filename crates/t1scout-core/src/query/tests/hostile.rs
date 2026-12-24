@@ -129,6 +129,53 @@ async fn h5_table_contract() {
     db.close().await;
 }
 
+struct NullableMeasuredAtTable;
+
+impl crate::query::Table for NullableMeasuredAtTable {
+    const TABLE: &'static str = "broken_items";
+    const FROM: &'static str = "broken_items i";
+    const ID: &'static str = "i.id";
+    const DELETED_AT: &'static str = "i.deleted_at";
+
+    fn select() -> &'static str {
+        "id, deleted_at, measured_at"
+    }
+
+    fn columns() -> &'static [Self::Column] {
+        &[FixtureColumn::MeasuredAt]
+    }
+
+    type Column = FixtureColumn;
+    type Row = crate::query::NoRow;
+}
+
+#[tokio::test]
+async fn h6_table_contract_passes_on_fixture() {
+    let db = open_empty().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    install_schema(&mut conn).await;
+    assert_table_contract::<FixtureTable>(&mut conn, &FIXTURE_FIELDS).await;
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "nullable: false")]
+async fn h6_table_contract_rejects_nullable_schema_column() {
+    let db = open_empty().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    sqlx::raw_sql(
+        "CREATE TABLE broken_items (id BLOB PRIMARY KEY, deleted_at INTEGER, measured_at INTEGER) STRICT;",
+    )
+    .execute(&mut *conn)
+    .await
+    .expect("broken schema");
+    let fields = crate::query::FieldMap::<FixtureColumn>::new(&[]);
+    assert_table_contract::<NullableMeasuredAtTable>(&mut conn, &fields).await;
+    drop(conn);
+    db.close().await;
+}
+
 #[test]
 fn h1b_field_map_names_unique_via_test_support() {
     assert_field_map_names_unique(&FIXTURE_FIELDS);

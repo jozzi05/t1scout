@@ -489,8 +489,122 @@ pub async fn insert_many(conn: &mut SqliteConnection, n: usize) {
     insert_many_device(conn, n, "bulk").await;
 }
 
-/// Inserts `n` generated rows in one statement. Ids are 16-byte values distinct from the
-/// seven fixture rows (`IdSource::sequence` starts at 1).
+/// Inserts one live `sgv` fixture row. Used by paging tests that mutate the table between pages.
+pub async fn insert_live(
+    conn: &mut SqliteConnection,
+    id: CoreId,
+    measured_at: i64,
+    device: Option<&str>,
+    ext: Option<(&str, Option<&str>)>,
+) {
+    insert_item(
+        conn,
+        id,
+        measured_at,
+        Some("sgv"),
+        Some(100.0),
+        Some(1),
+        device,
+        Some(0),
+        None,
+    )
+    .await;
+    if let Some((ext_id, client_id)) = ext {
+        insert_ext(conn, id, ext_id, client_id, Some(measured_at)).await;
+    }
+}
+
+struct TiedRow {
+    measured_at: i64,
+    device: Option<&'static str>,
+    ext: Option<(&'static str, Option<&'static str>)>,
+}
+
+/// Fourteen live rows with heavy `device` ties (NULL ×4, `a` ×4, `a\0b` ×3, three distinct
+/// devices) and repeated `measured_at`. One row has no `fixture_ext` row.
+pub async fn insert_tied_rows(conn: &mut SqliteConnection) -> Vec<CoreId> {
+    let source = IdSource::sequence(T as u64, 8);
+    let specs = [
+        TiedRow {
+            measured_at: T + 10,
+            device: None,
+            ext: Some(("t8", Some("c8"))),
+        },
+        TiedRow {
+            measured_at: T + 10,
+            device: None,
+            ext: Some(("t9", Some("c9"))),
+        },
+        TiedRow {
+            measured_at: T + 11,
+            device: None,
+            ext: Some(("t10", Some("c10"))),
+        },
+        TiedRow {
+            measured_at: T + 12,
+            device: None,
+            ext: None,
+        },
+        TiedRow {
+            measured_at: T + 10,
+            device: Some("a"),
+            ext: Some(("t12", Some("c12"))),
+        },
+        TiedRow {
+            measured_at: T + 11,
+            device: Some("a"),
+            ext: Some(("t13", Some("c13"))),
+        },
+        TiedRow {
+            measured_at: T + 12,
+            device: Some("a"),
+            ext: Some(("t14", Some("c14"))),
+        },
+        TiedRow {
+            measured_at: T + 13,
+            device: Some("a"),
+            ext: Some(("t15", Some("c15"))),
+        },
+        TiedRow {
+            measured_at: T + 10,
+            device: Some("a\0b"),
+            ext: Some(("t16", Some("c16"))),
+        },
+        TiedRow {
+            measured_at: T + 11,
+            device: Some("a\0b"),
+            ext: Some(("t17", Some("c17"))),
+        },
+        TiedRow {
+            measured_at: T + 12,
+            device: Some("a\0b"),
+            ext: Some(("t18", Some("c18"))),
+        },
+        TiedRow {
+            measured_at: T + 14,
+            device: Some("z1"),
+            ext: Some(("t19", Some("c19"))),
+        },
+        TiedRow {
+            measured_at: T + 15,
+            device: Some("z2"),
+            ext: Some(("t20", Some("c20"))),
+        },
+        TiedRow {
+            measured_at: T + 16,
+            device: Some("z3"),
+            ext: Some(("t21", Some("c21"))),
+        },
+    ];
+    let mut ids = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let id = source.next_id();
+        insert_live(conn, id, spec.measured_at, spec.device, spec.ext).await;
+        ids.push(id);
+    }
+    ids
+}
+
 pub async fn insert_many_device(conn: &mut SqliteConnection, n: usize, device: &str) {
     if n == 0 {
         return;

@@ -57,14 +57,22 @@ fn from_alias<'a>(from: &'a str, table: &str) -> Option<&'a str> {
 }
 
 async fn table_columns(conn: &mut SqliteConnection, table: &str) -> HashSet<String> {
+    table_xinfo(conn, table)
+        .await
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+}
+
+async fn table_xinfo(conn: &mut SqliteConnection, table: &str) -> Vec<(String, i64)> {
     assert!(is_table_name(table), "table name {table}");
-    let sql = format!("SELECT name FROM pragma_table_info('{table}')");
+    let sql = format!("SELECT name, \"notnull\" FROM pragma_table_xinfo('{table}')");
     let rows = sqlx::query(AssertSqlSafe(sql))
         .fetch_all(&mut *conn)
         .await
-        .unwrap_or_else(|err| panic!("pragma_table_info({table}): {err}"));
+        .unwrap_or_else(|err| panic!("pragma_table_xinfo({table}): {err}"));
     rows.iter()
-        .map(|row| row.get::<String, _>("name"))
+        .map(|row| (row.get::<String, _>("name"), row.get::<i64, _>("notnull")))
         .collect()
 }
 
@@ -90,7 +98,8 @@ pub async fn assert_table_contract<T: Table>(
     assert_eq!(id_alias, alias, "ID alias");
     assert_eq!(del_alias, alias, "DELETED_AT alias");
 
-    let cols = table_columns(conn, T::TABLE).await;
+    let xinfo = table_xinfo(conn, T::TABLE).await;
+    let cols: HashSet<String> = xinfo.iter().map(|(name, _)| name.clone()).collect();
     assert!(cols.contains(id_col), "ID column {id_col} missing");
     assert!(
         cols.contains(del_col),
@@ -109,6 +118,17 @@ pub async fn assert_table_contract<T: Table>(
                     "column {name} missing from {}",
                     T::TABLE
                 );
+                if !def.nullable {
+                    let notnull = xinfo
+                        .iter()
+                        .find(|(col_name, _)| col_name == name)
+                        .map(|(_, flag)| *flag)
+                        .unwrap_or(0);
+                    assert_eq!(
+                        notnull, 1,
+                        "Plain column {name} has nullable: false but pragma_table_xinfo.notnull is {notnull}"
+                    );
+                }
             }
             Shape::Presence => {
                 let sql = format!("SELECT 1 FROM {} WHERE {}", T::FROM, def.sql);
@@ -160,11 +180,19 @@ pub fn assert_select_columns_unique<X: QueryExtension>(ext_prefix: &str) {
             !name.starts_with(ext_prefix),
             "core select name {name} must not use the {ext_prefix} prefix"
         );
+        assert!(
+            !name.starts_with("q_"),
+            "core select name {name} must not start with q_"
+        );
     }
     for name in &ext {
         assert!(
             name.starts_with(ext_prefix),
             "extension select name {name} must be {ext_prefix}-prefixed"
+        );
+        assert!(
+            !name.starts_with("q_"),
+            "extension select name {name} must not start with q_"
         );
     }
     let mut seen = HashSet::new();

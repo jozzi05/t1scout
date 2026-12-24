@@ -305,7 +305,7 @@ fn count_leaf(leaves: &mut usize) -> Result<(), InvalidQuery> {
     }
 }
 
-fn check_plain<C: Column>(col: C) -> Result<(), InvalidQuery> {
+pub(super) fn check_plain<C: Column>(col: C) -> Result<(), InvalidQuery> {
     if col.def().shape == Shape::Presence {
         Err(InvalidQuery::Operator)
     } else {

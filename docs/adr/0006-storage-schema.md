@@ -69,9 +69,13 @@ v15.0.9.
   that drops the `ns_*` tables.
 - **Transactions.** Core services work on the caller's connection and never commit a transaction they didn't open.
   A Nightscout write opens one `BEGIN IMMEDIATE` transaction, calls the core service (core row, clock tick, audit
-  entry), writes its `ns_*` rows and commits: all or nothing.
-- **Audit granularity:** one audit entry per write request (a 5 000-entry POST or a delete-by-filter is one entry
-  with collection, operation and count), never one per document. The change feed (#133) carries per-document events.
+  entry), writes its `ns_*` rows and commits: all or nothing. A delete-by-filter commits chunks of at most
+  `MAX_DELETE_ROWS` (5 000) matching rows; each chunk is its own `BEGIN IMMEDIATE` transaction with one audit
+  entry whose count is that chunk's deleted rows. Partial progress is visible if a later chunk fails, as with
+  MongoDB `deleteMany`.
+- **Audit granularity:** one audit entry per write request (a 5 000-entry POST is one entry with collection,
+  operation and count), never one per document. A delete-by-filter writes one audit entry per chunk with that
+  chunk's count. The change feed (#133) carries per-document events.
 - **The change cursor and soft delete live in the core**, because sync, the change feed, realtime and migration
   re-runs need them, and v3 history must report deletions.
 
@@ -219,8 +223,11 @@ Nightscout normalisation rules (each has a test in the issue that owns its colle
   enum and its row type. The core's search, count and delete-by-filter are generic over the extension; the core
   alone uses an empty one. Children and companions are loaded once per page with a single bound list of the page's
   ids (`json_each`), never one query per row.
-- **Delete-by-filter** (v1 `DELETE`, used by Trio and xDrip4iOS) deletes the matching core rows inside the caller's
-  transaction, cascades to `ns_*` and child rows, and writes one audit entry.
+- **Delete-by-filter** (v1 `DELETE`, used by Trio and xDrip4iOS) deletes matching core rows in chunks of at most
+  `MAX_DELETE_ROWS` (5 000). Each chunk runs inside its own caller `BEGIN IMMEDIATE` transaction, cascades to
+  `ns_*` and child rows, and writes one audit entry with that chunk's count. A full delete of a large match set
+  is not atomic: committed chunks stay deleted if a later chunk fails, matching MongoDB `deleteMany` partial
+  progress.
 - **Regular expressions** use SQLite `REGEXP` backed by the `regex` crate (linear time). The parser compiles every
   pattern in Rust **before** any SQL runs: invalid or JavaScript-only syntax (lookaround, backreferences) answers
   400 with the spec'd body. `/pattern/i` becomes `(?i)`; other flags answer 400.
@@ -318,6 +325,7 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 | Regex pattern | 256 characters | |
 | Bind parameters per statement | 512 for client-driven queries, checked before building. Server-built batch writes use `WRITE_BINDS_PER_STATEMENT` (8 192, below SQLite's 32 766) | measured on #126: 512 binds per batch write halves its throughput |
 | Sort keys per request | 8 | v3 sort plus 4 tie-breakers is 5 |
+| Delete chunk | 5 000 rows (`MAX_DELETE_ROWS`) | Nightscout cleanup DELETE can match 100k+ rows; an unbounded statement would hit the 10 s budget and hold the writer |
 | Statement deadline | 10 s per statement | progress handler; a single long opcode may overshoot |
 | Query string | 16 KiB | |
 | v1 `count` | **clamped** to 100 000, not rejected | Nightscout Reporter sends 1 000 000; memory stays at one page (§4) |
