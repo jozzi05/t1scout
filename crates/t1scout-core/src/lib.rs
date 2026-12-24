@@ -1,5 +1,6 @@
 //! t1scout's own data model and services.
 
+pub mod auth;
 pub mod clock;
 pub mod db;
 pub mod entries;

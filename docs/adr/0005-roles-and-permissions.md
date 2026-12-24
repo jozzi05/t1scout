@@ -55,6 +55,11 @@ permission that would silently overlap data permissions.
 The last six resources (`site-settings` … `import`) are **t1scout-only**: no Nightscout string grants them (see
 §4), so they can only be given in the t1scout UI.
 
+Implementation: `t1scout_core::auth::Permission` is this closed list, declared in the table order above
+(within a resource: `read`, `list`, `create`, `update`, `delete`, `ack`; `import` uses `run`). The stored
+form is the `resource:action` string (`Permission::as_str` / `from_stored`, exact match). A
+`PermissionSet` is a `u64` bitset with one bit per permission.
+
 ### 2. Roles, subjects and the absence of defaults
 
 - A **role** is a named set of permissions. Role names are unique.
@@ -89,6 +94,9 @@ meant for; the last column is what they need, with the survey as source.
 | **Caregiver** | Follower + `treatments` C + `alarms` ack | Nightguard with care entries | Nightguard posts temp targets, carbs and site changes ([nightguard.md](../api/clients/nightguard.md)). |
 | **Watch** | `entries` R, `status` R | GlucoDataHandler (display only), Glance, cgm-pebble, Garmin xDrip+/Nightscout face, NightWear, ZightScout, Home Assistant | Glucose and units only ([garmin-xdrip-watchface.md](../api/clients/garmin-xdrip-watchface.md), [nightwear.md](../api/clients/nightwear.md), [zightscout.md](../api/clients/zightscout.md), [home-assistant.md](../api/clients/home-assistant.md), [glance.md](../api/clients/glance.md), [pebble-watchfaces.md](../api/clients/pebble-watchfaces.md)). `/pebble` and `properties` extras that need more are left out (§6). ZightScout's write test then gets 401, which it shows as "read-only token (safe)". |
 | **Reports viewer** | `entries`, `treatments`, `devicestatus`, `profile`, `activity` R; `status` R | Nightscout Reporter; t1scout's own reports | Reporter reads these five collections and `status.json` ([nightscout-reporter.md](../api/clients/nightscout-reporter.md)). |
+
+Implementation: `t1scout_core::auth::Template` compiles these seven presets. Creating a role from a template
+copies `Template::permissions()`; later template edits do not rewrite roles.
 
 Not templates, because the client creates its own role: AAPS client phones get the `aaps-client` role AAPS makes
 through the v2 API (§5). urchin sends no credential at all, so it only works with public read
