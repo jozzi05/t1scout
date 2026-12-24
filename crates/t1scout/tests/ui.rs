@@ -14,7 +14,7 @@ use http_body_util::BodyExt;
 use rust_embed::RustEmbed;
 use tower::ServiceExt;
 
-use crate::common::TestEnv;
+use crate::common::{TestEnv, with_connect_info};
 
 #[derive(RustEmbed)]
 #[folder = "tests/fixtures/ui"]
@@ -31,7 +31,9 @@ async fn send(method: Method, uri: &str, headers: &[(header::HeaderName, &str)])
         request = request.header(name, *value);
     }
     env.router_with_ui(t1scout::ui::router::<Fixture>())
-        .oneshot(request.body(Body::empty()).expect("request should build"))
+        .oneshot(with_connect_info(
+            request.body(Body::empty()).expect("request should build"),
+        ))
         .await
         .expect("router should respond")
 }

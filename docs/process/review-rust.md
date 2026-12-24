@@ -155,6 +155,10 @@ Clippy's `-D warnings` does not cover them.
 - Permission check per route. Unknown Nightscout fields preserved only where Nightscout preserves them, with a cap.
 - Request spans record method, matched path and request id, never query strings (clients send `?token=` and
   `?secret=`) or headers.
+- `axum::serve` arms no hyper timer; header read and keep-alive timeouts need our own serve loop with a timer,
+  tested over TCP.
+- Client IP: from the peer address, or from `X-Forwarded-For` only behind configured trusted proxies; never
+  from `Forwarded` or `X-Real-IP`; IPv4-mapped addresses canonicalised.
 
 **Types and logging**
 - Newtypes or enums where they prevent mistakes (mg/dL vs mmol/L, epoch ms vs s, ids); minimal `pub`; no `unsafe`.

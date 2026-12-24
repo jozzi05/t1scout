@@ -8,19 +8,19 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tower::ServiceExt;
 
-use crate::common::TestEnv;
+use crate::common::{TestEnv, with_connect_info};
 
 #[tokio::test]
 async fn healthz_router_returns_ok_json() {
     let env = TestEnv::new().await;
     let response = env
         .router()
-        .oneshot(
+        .oneshot(with_connect_info(
             Request::builder()
                 .uri("/healthz")
                 .body(Body::empty())
                 .expect("request should build"),
-        )
+        ))
         .await
         .expect("router should respond");
 
@@ -54,7 +54,7 @@ async fn server_serves_healthz_and_shuts_down_gracefully() {
     let state = env.state();
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let server_task = tokio::spawn(async move {
-        t1scout::serve(listener, state, async {
+        t1scout::serve(listener, t1scout::router(state), async {
             let _ = shutdown_rx.await;
         })
         .await

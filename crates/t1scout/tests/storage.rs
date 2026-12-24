@@ -4,6 +4,8 @@
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
 )]
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 
@@ -18,6 +20,8 @@ use tower::ServiceExt;
 use t1scout::AppState;
 use t1scout::config::DATABASE_FILE_NAME;
 use t1scout::store::{Store, StoreError};
+
+use crate::common::with_connect_info;
 
 async fn raw_connection(path: &Path) -> SqliteConnection {
     let options = SqliteConnectOptions::new().filename(path);
@@ -304,12 +308,12 @@ async fn healthz_returns_200_when_healthy_and_503_after_close() {
         .expect("legacy flags should load");
 
     let ok_response = t1scout::router(state.clone())
-        .oneshot(
+        .oneshot(with_connect_info(
             Request::builder()
                 .uri("/healthz")
                 .body(Body::empty())
                 .expect("request should build"),
-        )
+        ))
         .await
         .expect("router should respond");
 
@@ -342,12 +346,12 @@ async fn healthz_returns_200_when_healthy_and_503_after_close() {
     store.close().await;
 
     let fail_response = t1scout::router(state)
-        .oneshot(
+        .oneshot(with_connect_info(
             Request::builder()
                 .uri("/healthz")
                 .body(Body::empty())
                 .expect("request should build"),
-        )
+        ))
         .await
         .expect("router should respond");
 

@@ -8,6 +8,7 @@ use clap::parser::ValueSource;
 use clap::{Arg, Command, CommandFactory, FromArgMatches};
 use secrecy::SecretString;
 
+use crate::client_ip::TrustedProxies;
 use crate::keys::KeyInput;
 pub use crate::keys::{ENV_ENCRYPTION_KEY, ENV_JWT_KEY, ENV_PEPPER};
 
@@ -15,6 +16,10 @@ pub const ENV_BIND_ADDRESS: &str = "T1SCOUT_BIND_ADDRESS";
 pub const ENV_PORT: &str = "T1SCOUT_PORT";
 pub const ENV_DATA_DIR: &str = "T1SCOUT_DATA_DIR";
 pub const ENV_DATABASE_PATH: &str = "T1SCOUT_DATABASE_PATH";
+pub const ENV_TRUSTED_PROXIES: &str = "T1SCOUT_TRUSTED_PROXIES";
+
+/// Header-read and idle keep-alive timeout armed by the serve loop.
+pub const HEADER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub const DEFAULT_BIND_ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 pub const DEFAULT_PORT: u16 = 1337;
@@ -74,6 +79,15 @@ pub struct Config {
         value_parser = non_empty_path,
     )]
     database_path: Option<PathBuf>,
+
+    /// Comma-separated trusted reverse-proxy addresses or CIDRs. Empty means forwarding headers are ignored.
+    #[arg(
+        long = "trusted-proxies",
+        env = ENV_TRUSTED_PROXIES,
+        value_name = ENV_TRUSTED_PROXIES,
+        default_value = "",
+    )]
+    pub trusted_proxies: TrustedProxies,
 
     /// Pepper: HMAC-SHA256 key for stored credentials. Required, 64 hex characters (`openssl rand -hex 32`).
     /// Environment only.
@@ -217,6 +231,8 @@ mod tests {
         assert_eq!(cfg.port, 1337);
         assert_eq!(cfg.data_dir, PathBuf::from("data"));
         assert_eq!(cfg.database_path(), PathBuf::from("data/t1scout.sqlite"));
+        assert!(cfg.trusted_proxies.is_empty());
+        assert_eq!(HEADER_READ_TIMEOUT, std::time::Duration::from_secs(10));
         assert_eq!(
             cfg.socket_addr(),
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1337)
@@ -389,6 +405,28 @@ mod tests {
     }
 
     #[test]
+    fn trusted_proxies_accept_plain_ip_and_cidr() {
+        let cfg = parse(&["--trusted-proxies", "192.0.2.10,192.0.2.0/24"]).expect("parse");
+        assert!(
+            cfg.trusted_proxies
+                .contains("192.0.2.10".parse().expect("addr"))
+        );
+        assert!(
+            cfg.trusted_proxies
+                .contains("192.0.2.200".parse().expect("addr"))
+        );
+    }
+
+    #[test]
+    fn trusted_proxies_reject_invalid_token() {
+        let msg = parse(&["--trusted-proxies", "not-a-cidr"])
+            .expect_err("invalid")
+            .to_string();
+        assert!(msg.contains(ENV_TRUSTED_PROXIES), "{msg}");
+        assert!(msg.contains("not-a-cidr"), "{msg}");
+    }
+
+    #[test]
     fn clap_command_is_valid() {
         Config::command().debug_assert();
     }
@@ -401,6 +439,7 @@ mod tests {
             ENV_PORT,
             ENV_DATA_DIR,
             ENV_DATABASE_PATH,
+            ENV_TRUSTED_PROXIES,
             ENV_PEPPER,
             ENV_ENCRYPTION_KEY,
             ENV_JWT_KEY,

@@ -138,6 +138,7 @@ invalid, t1scout names the variable (never the value) and exits before opening t
 | `T1SCOUT_PORT` | `1337` | TCP port the server listens on. |
 | `T1SCOUT_DATA_DIR` | `/data` | Directory for persistent data. |
 | `T1SCOUT_DATABASE_PATH` | `$T1SCOUT_DATA_DIR/t1scout.sqlite` | Override for the SQLite database file path. |
+| `T1SCOUT_TRUSTED_PROXIES` | empty (off) | Comma-separated IPv4/IPv6 addresses or CIDRs of reverse proxies. Empty means `X-Forwarded-For` is ignored and the client IP is the TCP peer. Set this to the address the server sees when a proxy sits in front: `127.0.0.1` for a local proxy talking to the binary, or the Docker bridge gateway (for example `172.17.0.1`) when Compose publishes `127.0.0.1:1337`. Only `X-Forwarded-For` is read. |
 | `T1SCOUT_PEPPER` | none, required | Pepper: 64 hex characters. See [Keys](#keys). |
 | `T1SCOUT_ENCRYPTION_KEY` | none, required | Encryption key: 64 hex characters. See [Keys](#keys). |
 | `T1SCOUT_JWT_KEY` | none, required | JWT signing key: 64 hex characters. See [Keys](#keys). |
