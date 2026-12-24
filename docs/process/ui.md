@@ -139,6 +139,8 @@ How specs are written (details in ADR 0004):
   user-visible text into a spec.
 - Call `screenshot()` after rendering each state. The pictures (`web/test-results/screenshots/`) are for the
   author and reviewers to look at; they are not committed or compared. A failed CI run uploads them.
+- A state that shows portalled content (open Select listbox, Dialog, Toast) calls `expectNoAxeViolations()` on the
+  whole document (or on the portal root); `container` misses the portal.
 - A viewport size set in one test carries over to later tests in the same file, so each test that cares about
   viewport sets its own.
 

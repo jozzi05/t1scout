@@ -180,7 +180,7 @@ describe('Select', () => {
       disabled: true,
       selected: false,
     });
-    await expectNoAxeViolations(container);
+    await expectNoAxeViolations();
     await screenshot();
 
     await select.pressOptionIgnoringState('3h');
@@ -302,7 +302,7 @@ describe('Select', () => {
 
   test('open: opens listbox named by label with selected option marked', async () => {
     const label = en('catalog.sample.selectLabel');
-    const { container, locator } = await renderWithProviders(
+    const { locator } = await renderWithProviders(
       <Select label={label} items={rangeItems()} defaultValue="6h" />,
     );
 
@@ -321,14 +321,14 @@ describe('Select', () => {
       name: en('catalog.sample.selectRangeHours', { count: 1 }),
       selected: false,
     });
-    await expectNoAxeViolations(container);
+    await expectNoAxeViolations();
     await screenshot();
   });
 
   test('open-long-option: wraps long option in open listbox without horizontal overflow', async () => {
     const label = en('catalog.sample.selectLabel');
     const longLabel = en('catalog.sample.selectLongOption');
-    const { container, locator } = await renderWithProviders(
+    const { locator } = await renderWithProviders(
       <Select label={label} items={longRangeItems()} defaultValue="long" />,
     );
 
@@ -336,7 +336,7 @@ describe('Select', () => {
     await select.open();
     await select.expectOpen(label);
     await select.expectOptionAccessible('long', { name: longLabel, selected: true });
-    await expectNoAxeViolations(container);
+    await expectNoAxeViolations();
     await screenshot();
   });
 
