@@ -112,6 +112,14 @@ Native column names, no Nightscout spelling. The key columns this ADR fixes; the
 Every child row that stands for an array element has a `position`; child rows reference their parent with
 `ON DELETE CASCADE`, and every child foreign key is indexed.
 
+#### Core tables that are not collections
+
+`roles`, `role_permissions`, `tokens` and `token_role_assignments` (#140) are core tables. They are not
+Nightscout collections: no `modified_at` and no change clock; their Nightscout `_id` round-trips later
+in `ns_tokens` / `ns_roles` (1:1 on the core id), not in a core column. Parent tables `tokens` and
+`roles` are not rebuilt. Later work is additive: #146 stores secrets in child table `token_secrets`;
+`revoked_at` and `expires_at` are nullable `ADD COLUMN`s; #167 adds `user_role_assignments`.
+
 #### Nightscout tables (`ns_*`)
 
 One `ns_<table>` per core table, **1:1**, keyed by the core row's id with `ON DELETE CASCADE`. No polymorphic
