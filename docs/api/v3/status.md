@@ -40,7 +40,8 @@ Authorization: Bearer <jwt for a subject with the admin role>
 
 ## Unknowns
 
-- U-status-1: The wildcard matching in v3-status-012 is `shiro-trie` behaviour (dependency, not read): confirm by
-  case that `*:*:read` matches `api:undefined:read` and `api:entries:*` does not.
+- U-status-1: Library matching is the cited npm `shiro-trie@0.4.10` tarball (auth-perm-001…003). Remaining
+  unknown: record a container case that v3-status-012 still holds (`*:*:read` yields `r` on every listed
+  collection; a collection-specific grant yields `{}`).
 - U-status-2: Collection order of `apiPermissions` follows the order collections were registered
   (`generic/setup.js:38-98`: devicestatus, entries, food, profile, settings, treatments); confirm by case.

@@ -20,9 +20,9 @@ All citations are `path:line` in `nightscout/cgm-remote-monitor` at **v15.0.9**
 | `alarmSocket` | `lib/api3/alarmSocket.js` |
 | `storageSocket` | `lib/api3/storageSocket.js` |
 
-Permission matching is done by the `shiro-trie` library (`package-lock.json`: 0.4.10). Its citations are
-`shiro-trie:<line>` in `entrecode/shiro-trie` at `9aee943867b7a21387ead57f819f4c3599d1b90d`, the head whose
-`package.json` says 0.4.10 (the repository has no 0.4.10 tag; see U-auth-1).
+Permission matching is done by npm `shiro-trie@0.4.10`, the package Nightscout 15.0.9 installs
+(`package-lock.json:9695-9697`). Citations `shiro-trie:<line>` mean `index.js` in that tarball
+(integrity `sha512-W9uKR/lYlyBko88K5lcm8/zpmDLjS7HZsWB+cyhLLsqg+Wdr3sQIwVvDGtmZ/F63rkRjaQkHGTBDYGWQR50UQw==`).
 
 Behaviour IDs are `auth-<area>-<NNN>`, stable and never renumbered, like the v1 IDs. Open questions are
 `U-auth-<n>` under [Unknowns](#unknowns); each must be settled by a case against the pinned container.
@@ -106,10 +106,11 @@ Subjects and roles live in MongoDB collections `auth_subjects` and `auth_roles` 
 | auth-role-003 | `AUTH_DEFAULT_ROLES` (setting `authDefaultRoles`, default `readable`) is a **list** split on comma, space or colon. | `lib/settings.js:39`, `lib/authorization/defaultroles.js:12-14`, `auth:19` |
 | auth-role-004 | Deprecated `TREATMENTS_AUTH=off` appends ` careportal` to the default roles. | `lib/server/env.js:206-209` |
 | auth-role-005 | Boot notices: default roles containing `readable` → "Nightscout readable by world"; `readable` + `careportal` → "…open to treatment entry". | `lib/server/bootevent.js:21-35,182-185` |
-| auth-perm-001 | Permission strings are Shiro-style `domain:resource:action`, matched by `shiro-trie`. A granted string covers everything below it (`api:entries` grants `api:entries:read`); `*` in a granted string matches any one part. | `shiro-trie:20-28,35-87,89-119` |
-| auth-perm-002 | A checked string containing commas (`api:treatments:create,update,delete`) requires **every** expansion. | `shiro-trie:274-291` |
-| auth-perm-003 | A checked string containing `*` (`*:*:read`, `api:*:read`) only matches grants that have `*` in that position. `api:entries:read` alone does **not** satisfy `*:*:read` or `api:*:read`. | `shiro-trie:98-118` |
+| auth-perm-001 | Permission strings are Shiro-style `domain:resource:action`, matched by `shiro-trie`. A granted string covers everything below it (`api:entries` grants `api:entries:read`); `*` in a granted string matches any one part. | `shiro-trie:21-22,45-48,60-71,216-226` |
+| auth-perm-002 | A checked string containing commas (`api:treatments:create,update,delete`) requires **every** expansion. | `shiro-trie:142-159,242-246` |
+| auth-perm-003 | A checked string containing `*` (`*:*:read`, `api:*:read`) only matches grants that have `*` in that position. `api:entries:read` alone does **not** satisfy `*:*:read` or `api:*:read`. | `shiro-trie:63-71` |
 | auth-perm-004 | A credential that fails to resolve gets **no** permissions at all, not the defaults: a wrong secret on a world-readable site is refused (401) where no secret would be served. | `auth:217-227,286-294` |
+| auth-perm-005 | A checked string containing commas requires every expansion **within one role's trie**. Across roles, `checkMultiple` ORs whole `check()` results; each role is one trie. | `shiro-trie:242-246`, `auth:123-129`, `auth/storage:328-336` |
 
 ### Permission strings checked
 
@@ -259,7 +260,8 @@ the [decisions](#decisions) below.
 | Secret slot also accepts an access token or its SHA-1 | auth-secret-010, auth-token-005 | **Keep**, matching only the exact token or exact SHA-1 hex of it. Prefix matching (16–40 hex) is not reproduced. | A client that sends a truncated hash would fail; none surveyed does (U-auth-2). |
 | Access tokens derived from `API_SECRET` + subject `_id`; not stored; change when the secret changes; served by `GET /subjects` | auth-token-002…005, auth-v2-003 | **Change:** new tokens are random, stored as keyed hashes, individually revocable (ADR). Token format `<name>-<16+ hex>` kept so clients that parse or validate it keep working. Existing tokens are re-derived at import and kept as legacy (D2). `GET /subjects` serves `accessToken` only for migrated tokens and tokens created through the v2 API (D3). | None on migration; legacy tokens expire after 90 days (D1). |
 | Tokens also get the default roles | auth-token-007, auth-v3-006 | **Change:** t1scout has no default roles; a credential has exactly its roles. Migration adds the source site's default roles to every migrated subject explicitly (D4). | None on migration (D4). |
-| Roles and Shiro permission strings, built-in roles | auth-role-001…002, auth-perm-001…003 | **Keep at the edge only:** the v2 admin API and migration accept and return these strings with their matching semantics (including comma = all, `*` per part), translated to and from t1scout's explicit permission model and never stored ([ADR 0005](../adr/0005-roles-and-permissions.md)). | None. |
+| Roles and Shiro permission strings, built-in roles | auth-role-001…002, auth-perm-001…003,005 | **Keep at the edge only:** the v2 admin API and migration accept and return these strings with their matching semantics (including comma = all, `*` per part), translated to and from t1scout's explicit permission model and never stored ([ADR 0005](../adr/0005-roles-and-permissions.md)). | None. |
+| Comma check whose expansions sit on two roles | auth-perm-005 | **Change:** t1scout presents the caller's union as one list, so the check passes. Nightscout ORs per-role `check()` results, so the check fails. | `GET /api/v2/authorization/debug/check/{permission}` only. Endpoint authorization uses explicit permissions. |
 | `AUTH_DEFAULT_ROLES=readable` (world-readable) | auth-role-003…005, auth-perm-004 | **Change:** default is `denied`; public read is opt-in (ADR). | xDrip+ followers without a secret, Nightscout web viewers and other anonymous readers get 401 until the user enables public read or gives them a token. |
 | `TREATMENTS_AUTH=off` adds `careportal` | auth-role-004 | **Change:** not supported; anonymous writes are never possible. | None surveyed. |
 | Bad credential → no permissions (not defaults) | auth-perm-004 | **Keep**. | None. |
@@ -317,8 +319,7 @@ legacy credentials are always visible in the UI and easy to replace.
 
 ## Unknowns
 
-- U-auth-1: `shiro-trie` 0.4.10 has no git tag; the cited head has `package.json` 0.4.10 but may differ from the
-  npm tarball. Verify the permission-matching cases (auth-perm-001…003) against the pinned container.
+- U-auth-1: Endpoint-level container cases for auth-perm-001…003 and auth-perm-005 still to record.
 - U-auth-2: Does any client send a truncated SHA-1 of an access token, or a token with a different name prefix
   (both match in Nightscout, auth-token-005)? Not seen in the surveyed clients.
 - U-auth-3 (settled by D3): What `GET /api/v2/authorization/subjects` should return for `accessToken` in t1scout, and whether

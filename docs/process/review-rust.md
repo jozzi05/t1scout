@@ -25,6 +25,7 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - One error type per module, converted to HTTP in one place (`IntoResponse`).
    - Small public surface; no trait with a single implementation; no configuration nobody asked for.
    - The Nightscout behaviour in [docs/api/](../api/) is covered, including its quirks.
+   - When Nightscout's behaviour comes from a dependency, cite the exact artefact the pinned Nightscout installs (npm tarball version and integrity), not a repository head.
    - Layering as in [ADR 0006](../adr/0006-storage-schema.md) §1: `t1scout-core` never depends on
      `t1scout-nightscout`; the Nightscout layer reaches core tables only through core services and runs SQL only on
      `ns_*` tables; repositories stay private to the core.
