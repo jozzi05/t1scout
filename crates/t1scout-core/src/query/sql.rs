@@ -387,7 +387,7 @@ pub(super) async fn count_rows<X: QueryExtension>(
 }
 
 #[cfg(test)]
-pub(super) async fn explain_search<X: QueryExtension>(
+pub(crate) async fn explain_search<X: QueryExtension>(
     conn: &mut SqliteConnection,
     q: &Query<FieldOf<X>>,
 ) -> String {

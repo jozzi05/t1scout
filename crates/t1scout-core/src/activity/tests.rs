@@ -11,6 +11,14 @@ use super::*;
 use crate::db;
 use crate::entries::{self, EntryValues, EntryWrite};
 use crate::id::IdSource;
+use crate::query::sql::explain_search;
+use crate::query::test_support::{
+    assert_field_map_names_unique, assert_select_columns_unique, assert_table_contract,
+};
+use crate::query::{
+    CmpOp, DEFAULT_STATEMENT_BUDGET, Field, FieldMap, Filter, NoExt, Query, SortKey, Table, Value,
+    Visibility,
+};
 use crate::test_db;
 use crate::time::EpochMillis;
 use crate::treatments::{self, TreatmentValues, TreatmentWrite};
@@ -573,16 +581,19 @@ async fn strict_checks_and_rust_types_reject_bad_values() {
     db.close().await;
 }
 
-/// 13. After migrate: only `sqlite_autoindex_activity_1`.
+/// 7. After full migrate: `sqlite_autoindex_activity_1` and `activity_occurred_at_id`.
 #[tokio::test]
-async fn migration_creates_only_the_pk_autoindex() {
+async fn migration_creates_pk_and_occurred_at_index() {
     let db = test_db::open().await;
     let indexes: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_index_list('activity') ORDER BY name")
             .fetch_all(&db.pool)
             .await
             .expect("index list");
-    assert_eq!(indexes, ["sqlite_autoindex_activity_1"]);
+    assert_eq!(
+        indexes,
+        ["activity_occurred_at_id", "sqlite_autoindex_activity_1"]
+    );
     db.close().await;
 }
 
@@ -833,5 +844,396 @@ async fn write_10000_inserts_and_replaces_timing() {
 
     eprintln!("10 000 inserts: {insert_ms:.1} ms; 10 000 replaces: {replace_ms:.1} ms");
     assert_eq!(count(&db.pool).await, MAX_WRITE_ACTIVITY as i64);
+    db.close().await;
+}
+
+type ActivityField = Field<ActivityColumn, crate::query::NoColumn>;
+
+const ACTIVITY_FIELD_NAMES: &[(&str, ActivityColumn)] = &[
+    ("occurred_at", ActivityColumn::OccurredAt),
+    ("kind", ActivityColumn::Kind),
+    ("bpm", ActivityColumn::Bpm),
+    ("steps", ActivityColumn::Steps),
+    ("accuracy", ActivityColumn::Accuracy),
+    ("heartrate", ActivityColumn::Heartrate),
+    ("author", ActivityColumn::Author),
+    ("deleted_at", ActivityColumn::DeletedAt),
+];
+
+const ACTIVITY_FIELDS: FieldMap<ActivityColumn> = FieldMap::new(ACTIVITY_FIELD_NAMES);
+
+const MINUTE_MS: i64 = 60_000;
+const DAY_MS: i64 = 86_400_000;
+const PLAN_ROWS: usize = 20_000;
+
+fn default_sort() -> Vec<SortKey<ActivityField>> {
+    vec![SortKey {
+        col: Field::Core(DEFAULT_SORT.col),
+        dir: DEFAULT_SORT.dir,
+    }]
+}
+
+fn occurred_at_range(from: i64, to: i64) -> Filter<ActivityField> {
+    Filter::And(vec![
+        Filter::Cmp {
+            col: Field::Core(ActivityColumn::OccurredAt),
+            op: CmpOp::Gte,
+            value: Value::Instant(EpochMillis::new(from)),
+        },
+        Filter::Cmp {
+            col: Field::Core(ActivityColumn::OccurredAt),
+            op: CmpOp::Lte,
+            value: Value::Instant(EpochMillis::new(to)),
+        },
+    ])
+}
+
+fn search_query(filter: Filter<ActivityField>, visibility: Visibility) -> Query<ActivityField> {
+    Query {
+        filter,
+        visibility,
+        sort: default_sort(),
+        limit: 10,
+        skip: 0,
+    }
+}
+
+async fn search_rows(pool: &SqlitePool, q: &Query<ActivityField>) -> Vec<Activity> {
+    let mut conn = pool.acquire().await.expect("acquire");
+    crate::query::search::<NoExt<ActivityTable>>(&mut conn, q, DEFAULT_STATEMENT_BUDGET)
+        .await
+        .expect("search")
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect()
+}
+
+async fn count_rows(
+    pool: &SqlitePool,
+    filter: &Filter<ActivityField>,
+    visibility: Visibility,
+) -> u64 {
+    let mut conn = pool.acquire().await.expect("acquire");
+    crate::query::count::<NoExt<ActivityTable>>(
+        &mut conn,
+        filter,
+        visibility,
+        DEFAULT_STATEMENT_BUDGET,
+    )
+    .await
+    .expect("count")
+}
+
+async fn plan_search(pool: &SqlitePool, q: &Query<ActivityField>) -> String {
+    let mut conn = pool.acquire().await.expect("acquire");
+    explain_search::<NoExt<ActivityTable>>(&mut conn, q).await
+}
+
+fn assert_occurred_at_search(plan: &str) {
+    assert!(
+        plan.contains("SEARCH a USING INDEX activity_occurred_at_id (occurred_at>"),
+        "{plan}"
+    );
+    assert!(
+        plan.lines().all(|line| {
+            let trimmed = line.trim();
+            !trimmed.starts_with("SCAN a") || trimmed.contains("USING INDEX")
+        }),
+        "{plan}"
+    );
+    assert!(!plan.contains("USE TEMP B-TREE"), "{plan}");
+}
+
+async fn seed_plan_table(pool: &SqlitePool) {
+    sqlx::query(
+        "INSERT INTO activity (id, modified_at, server_created_at, deleted_at, occurred_at, kind, bpm)
+         SELECT unhex(printf('%032x', x + 1)), ?1, ?1,
+                CASE WHEN x % 50 = 0 THEN ?1 ELSE NULL END,
+                ?1 + x * ?2,
+                CASE WHEN x % 10 = 0 THEN 'steps-total' ELSE 'hr-bpm' END,
+                72.0
+         FROM (
+           WITH RECURSIVE seq(x) AS (
+             SELECT 0
+             UNION ALL
+             SELECT x + 1 FROM seq WHERE x + 1 < ?3
+           )
+           SELECT x FROM seq
+         )",
+    )
+    .bind(T)
+    .bind(MINUTE_MS)
+    .bind(i64::try_from(PLAN_ROWS).expect("plan rows"))
+    .execute(pool)
+    .await
+    .expect("seed plan table");
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM activity")
+        .fetch_one(pool)
+        .await
+        .expect("plan row count");
+    assert_eq!(n, i64::try_from(PLAN_ROWS).expect("plan rows"));
+    const {
+        assert!(PLAN_ROWS >= 10 * 1_440);
+    }
+}
+
+fn reporter_range_query(visibility: Visibility) -> Query<ActivityField> {
+    search_query(occurred_at_range(T, T + DAY_MS - 1), visibility)
+}
+
+/// 1. Range + default order with ties: rows `T`, `T+60s`, `T+120s` (two ids), `T+180s`. Bounds
+/// `[T+60s, T+120s]` give later-id `T+120s`, earlier-id `T+120s`, `T+60s`. `T` and `T+180s` are absent.
+#[tokio::test]
+async fn search_range_default_order_breaks_ties_by_id() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let at_t = ids.next_id();
+    let at_60 = ids.next_id();
+    let at_120_early = ids.next_id();
+    let at_120_late = ids.next_id();
+    let at_180 = ids.next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(at_t, vals(T)),
+            insert(at_60, vals(T + MINUTE_MS)),
+            insert(at_120_early, vals(T + 2 * MINUTE_MS)),
+            insert(at_120_late, vals(T + 2 * MINUTE_MS)),
+            insert(at_180, vals(T + 3 * MINUTE_MS)),
+        ],
+    )
+    .await
+    .expect("insert");
+    let got = search_rows(
+        &db.pool,
+        &search_query(
+            occurred_at_range(T + MINUTE_MS, T + 2 * MINUTE_MS),
+            Visibility::All,
+        ),
+    )
+    .await;
+    assert_eq!(
+        got.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![at_120_late, at_120_early, at_60]
+    );
+    db.close().await;
+}
+
+/// 2. `limit=1` gives the newest in range. `skip=1`, `limit=1` gives the next.
+#[tokio::test]
+async fn search_limit_and_skip() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let at_t = ids.next_id();
+    let at_60 = ids.next_id();
+    let at_120 = ids.next_id();
+    let at_180 = ids.next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(at_t, vals(T)),
+            insert(at_60, vals(T + MINUTE_MS)),
+            insert(at_120, vals(T + 2 * MINUTE_MS)),
+            insert(at_180, vals(T + 3 * MINUTE_MS)),
+        ],
+    )
+    .await
+    .expect("insert");
+    let range = occurred_at_range(T, T + 3 * MINUTE_MS);
+    let mut newest = search_query(range.clone(), Visibility::All);
+    newest.limit = 1;
+    let got = search_rows(&db.pool, &newest).await;
+    assert_eq!(
+        got.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![at_180]
+    );
+
+    let mut next = search_query(range, Visibility::All);
+    next.limit = 1;
+    next.skip = 1;
+    let got = search_rows(&db.pool, &next).await;
+    assert_eq!(
+        got.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![at_120]
+    );
+    db.close().await;
+}
+
+/// 3. Kind filter + range returns only the matching kind. Values round-trip.
+#[tokio::test]
+async fn search_kind_filter_round_trips_values() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let hr_a = ids.next_id();
+    let steps = ids.next_id();
+    let hr_b = ids.next_id();
+    let mut steps_vals = vals(T + MINUTE_MS);
+    steps_vals.kind = Some(text1024("steps-total"));
+    steps_vals.bpm = finite(81.0);
+    steps_vals.steps = finite(1200.0);
+    steps_vals.accuracy = finite(0.9);
+    steps_vals.heartrate = finite(80.0);
+    steps_vals.author = Some(text1024("synthetic-tester"));
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(hr_a, hr_vals(T, 72.0)),
+            insert(steps, steps_vals.clone()),
+            insert(hr_b, hr_vals(T + 2 * MINUTE_MS, 74.0)),
+        ],
+    )
+    .await
+    .expect("insert");
+    let filter = Filter::And(vec![
+        occurred_at_range(T, T + 2 * MINUTE_MS),
+        Filter::Cmp {
+            col: Field::Core(ActivityColumn::Kind),
+            op: CmpOp::Eq,
+            value: Value::Text("steps-total".into()),
+        },
+    ]);
+    let got = search_rows(&db.pool, &search_query(filter, Visibility::All)).await;
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].id, steps);
+    assert_eq!(got[0].values, steps_vals);
+    db.close().await;
+}
+
+/// 4. `Live` omits the soft-deleted row, `All` returns both, `get_many` returns it. `query::count`
+/// `Live` = 1, `All` = 2.
+#[tokio::test]
+async fn search_live_hides_deleted_all_and_count() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let live = ids.next_id();
+    let deleted = ids.next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(live, vals(T)),
+            ActivityWrite::Insert {
+                id: deleted,
+                values: vals(T + MINUTE_MS),
+                validity: Validity::Deleted,
+            },
+        ],
+    )
+    .await
+    .expect("insert");
+    let filter = occurred_at_range(T, T + MINUTE_MS);
+    let live_rows = search_rows(&db.pool, &search_query(filter.clone(), Visibility::Live)).await;
+    assert_eq!(
+        live_rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![live]
+    );
+    let all_rows = search_rows(&db.pool, &search_query(filter.clone(), Visibility::All)).await;
+    assert_eq!(
+        all_rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![deleted, live]
+    );
+    let stored = get_ids(&db.pool, &[deleted]).await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].id, deleted);
+    assert!(stored[0].deleted_at.is_some());
+    assert_eq!(count_rows(&db.pool, &filter, Visibility::Live).await, 1);
+    assert_eq!(count_rows(&db.pool, &filter, Visibility::All).await, 2);
+    db.close().await;
+}
+
+/// 5. Table contract with the test-local native map; select names unique; every `ActivityColumn` is
+/// in `columns()` and in the map.
+#[tokio::test]
+async fn activity_table_contract() {
+    let db = test_db::open().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    assert_table_contract::<ActivityTable>(&mut conn, &ACTIVITY_FIELDS).await;
+    drop(conn);
+    assert_select_columns_unique::<NoExt<ActivityTable>>("ext_");
+    assert_field_map_names_unique(&ACTIVITY_FIELDS);
+    for col in ActivityTable::columns() {
+        assert!(
+            ACTIVITY_FIELD_NAMES.iter().any(|(_, mapped)| mapped == col),
+            "{col:?} missing from the native map"
+        );
+    }
+    assert_eq!(ActivityTable::columns().len(), ACTIVITY_FIELD_NAMES.len());
+    db.close().await;
+}
+
+/// 6. EXPLAIN via `explain_search` on ≥10× the range (20 000 rows, 1-day range), with and without
+/// `ANALYZE`, for `Live` and `All`.
+#[tokio::test]
+async fn explain_reporter_range_uses_occurred_at_index() {
+    let db = test_db::open().await;
+    seed_plan_table(&db.pool).await;
+    assert_occurred_at_search(
+        &plan_search(&db.pool, &reporter_range_query(Visibility::Live)).await,
+    );
+    assert_occurred_at_search(&plan_search(&db.pool, &reporter_range_query(Visibility::All)).await);
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+    assert_occurred_at_search(
+        &plan_search(&db.pool, &reporter_range_query(Visibility::Live)).await,
+    );
+    assert_occurred_at_search(&plan_search(&db.pool, &reporter_range_query(Visibility::All)).await);
+    db.close().await;
+}
+
+/// 8. Range + kind EXPLAIN: same prefix as test 6 (`kind` applied on the range).
+#[tokio::test]
+async fn explain_kind_and_range_uses_occurred_at_index() {
+    let db = test_db::open().await;
+    seed_plan_table(&db.pool).await;
+    let query = search_query(
+        Filter::And(vec![
+            occurred_at_range(T, T + DAY_MS - 1),
+            Filter::Cmp {
+                col: Field::Core(ActivityColumn::Kind),
+                op: CmpOp::Eq,
+                value: Value::Text("steps-total".into()),
+            },
+        ]),
+        Visibility::Live,
+    );
+    assert_occurred_at_search(&plan_search(&db.pool, &query).await);
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+    assert_occurred_at_search(&plan_search(&db.pool, &query).await);
+    db.close().await;
+}
+
+/// 9. `FromRow` equals `get_many` for one row with every modelled column set.
+#[tokio::test]
+async fn search_from_row_matches_get_many() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    let values = ActivityValues {
+        occurred_at: instant(T),
+        kind: Some(text1024("hr-bpm")),
+        bpm: finite(72.0),
+        steps: finite(100.0),
+        accuracy: finite(0.95),
+        heartrate: finite(71.0),
+        author: Some(text1024("synthetic-tester")),
+    };
+    write_at(&db.pool, T, &[insert(id, values)])
+        .await
+        .expect("insert");
+    let stored = get_ids(&db.pool, &[id]).await;
+    let found = search_rows(
+        &db.pool,
+        &search_query(occurred_at_range(T, T), Visibility::All),
+    )
+    .await;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0], stored[0]);
     db.close().await;
 }
