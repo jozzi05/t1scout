@@ -1,7 +1,7 @@
 # ADR 0004: Frontend stack
 
 - Status: accepted (2026-12-19, PR #73)
-- Date: 2026-12-12 (revised 2026-12-19)
+- Date: 2026-12-12 (revised 2026-12-19, 2026-12-24)
 
 ## Context
 
@@ -35,6 +35,7 @@ stable version; an older one needs a written reason here.
 | Routing | **TanStack Router** (`@tanstack/react-router`) | yes | MIT; actively maintained with frequent stable releases (10 stable releases between 2026-09-16 and 2026-12-05, installed at `^1.171.0`). Type-safe code-based routes and search params (report ranges and filters live in the URL); file-free code routes fit our size and strict CSP. Initial JS delta vs `origin/staging` (`467.71 kB` min / `146.42 kB` gzip → `551.56 kB` min / `175.25 kB` gzip): `+83.85 kB` min / `+28.83 kB` gzip (includes `@tanstack/router-core`, `@tanstack/history`, `@tanstack/react-store`, `@tanstack/store` and eager fallbacks; SSR-only transitive packages `seroval`, `seroval-plugins`, `isbot` and `cookie-es` tree-shake out completely); CSS unchanged (`35.41 kB` / `6.96 kB` gzip); lazy route chunks `0.21–0.28 kB` gzip each. |
 | Data fetching | **TanStack Query** | yes | Caching, refetch and loading/error states without effects; pairs with the mocked typed API client in page tests. |
 | API client | **openapi-fetch** + **openapi-typescript** (dev) | yes | Typed same-origin HTTP client and generated `paths`/`components` types from `docs/api/openapi.json`; `openapi-react-query` is not used because it discards the HTTP status on errors. |
+| Charts | **Apache ECharts** (`echarts`, tree-shaken via `echarts/core`, canvas renderer) | no: first chart (#192) | Added 2026-12-24 (#302). Zoom, pan, pinch and a range slider with an overview (dataZoom) are built in, set by configuration rather than our code. Apache-2.0; an Apache project with regular commits and many contributors. Passes the strict CSP when the tooltip uses our formatter (measured). About 190 kB gzip with the slider and `visualMap` (measured), so it is loaded only by the lazy route chunks that draw a chart, never the entry chunk. See "Charts" below and `docs/spikes/chart-library-comparison.md`. |
 
 ### TypeScript 7 and 6
 
@@ -113,6 +114,54 @@ Enforced, not just agreed:
 `Icon` owns size (`xs`/`sm` → `size-3`/`size-4`), sets `aria-hidden="true"` itself, uses `currentColor`, and
 keeps a 2 px stroke at every size (stroke width set per size in `Icon.tsx`). Features pass `Icon` (or a catalog
 component that uses it). Lint bans `lucide-react` imports outside `Icon.tsx`.
+
+### Charts
+
+Added 2026-12-24 (#302). Every chart uses Apache ECharts: one library, not a mix. The comparison and the
+interaction measurements behind the choice are in `docs/spikes/chart-library-comparison.md`.
+
+- **One thin wrapper, domain props.** Catalog chart components (for example the glucose chart) take typed domain
+  data (readings, range, unit, thresholds), not ECharts options. Options are built only in the chart's catalog
+  folder, by pure functions with unit tests, and lint bans `echarts` imports anywhere else (like `lucide-react`).
+  The wrapper calls `init` on mount, `setOption` on change, `resize` from a `ResizeObserver` and `dispose` on
+  unmount, and is safe under StrictMode's double mount. It registers only the charts and components in use with
+  `echarts.use()`, with the canvas renderer.
+- **Not in the first load.** ECharts is loaded only by the lazy route chunks that draw a chart, never by the
+  entry chunk. The text summary and table do not wait for it.
+- **Colours from theme tokens.** The canvas can't read CSS variables, so the wrapper resolves each token from the
+  chart's own element (so `data-color-scheme` and `data-theme` apply) to an `rgba()` value; ECharts parsing
+  `oklch()` or `color-mix()` itself is untested. It redraws when `data-color-scheme` or `data-theme` changes and
+  on `matchMedia` changes for `prefers-color-scheme`, `prefers-contrast` and `forced-colors`. No colour literals
+  in chart options.
+- **Hidden from assistive technology.** The wrapper's container (ECharts' root, holding the canvas and the
+  tooltip) is `aria-hidden` with nothing focusable inside, and the ECharts `aria` component is not used. The
+  chart is backed by our text summary and data table, as the data graphics rules in
+  `docs/process/review-frontend.md` require.
+- **Range state and gestures.** The visible range lives in the URL: the wrapper applies it with
+  `dispatchAction({ type: 'dataZoom' })` and writes `datazoom` events back, and data updates keep the window.
+  The slider and drag gestures have no keyboard or screen reader access, so the same range controls (presets,
+  earlier, later) are catalog buttons, which are also the single-pointer alternative to dragging.
+- **Shape plus colour.** Marks differ by symbol as well as colour (▼ below, ● in range, ▲ above), at least
+  10 CSS px, with strokes of at least 1.5 px. Treatment markers sit outside the glucose scale.
+- **No reading hidden by thinning.** Dense views draw a line. Down-sampling, if any, uses `sampling: 'minmax'`,
+  which keeps every local low and high; never `'lttb'` or `'average'`, so the plot always agrees with the table.
+- **Our text, our units.** Axis labels and tooltip text come from our formatters only: i18next strings, `Intl`
+  date formats in the active locale, and the glucose formatter for mg/dL and mmol/L. No ECharts locale or
+  default label format is shown.
+- **Reduced motion.** Under `prefers-reduced-motion` the wrapper sets `animation: false`,
+  `animationDurationUpdate: 0` and `tooltip.transitionDuration: 0`, and follows changes to the setting. No effect
+  series (ripples).
+- **No inline styles, no HTML strings.** `tooltip.formatter` is always a function returning an element built with
+  `textContent` and token classes; string templates and HTML strings are not used. ECharts' default tooltip
+  content is HTML with `style` attributes, which the CSP blocks. The tooltip stays inside the chart's container.
+  `toolbox` and the ECharts legend are not used: a legend is a catalog component.
+- **Forced colours: known limitation.** The browser does not force canvas pixels. Under `forced-colors: active`
+  the wrapper resolves system colours (`CanvasText`, `Canvas`, `GrayText`) instead of the tokens, and range is
+  still told by shape. The text summary and data table follow forced colours natively.
+- **Tests.** Option builders get unit tests (symbol per range, minimum sizes, no colour literals, sampling,
+  reduced motion, forced colours). Component tests check behaviour only: the hidden container, summary and table
+  against the fixture, range buttons and the URL, dispose on unmount. No canvas pixels are read. The CSP smoke
+  test opens a chart with a tooltip shown.
 
 ### Accessibility
 
@@ -205,6 +254,11 @@ same directive order, in `crates/t1scout/tests/ui.rs` and `web/e2e/csp-smoke.tes
 
 ## Alternatives considered
 
+- **Other chart libraries (#302):** Recharts, visx, uPlot, Chart.js, Nivo and Observable Plot were compared.
+  uPlot was smaller (27.5 kB gzip) and kept a higher frame rate on a throttled phone, but zoom, pan, the range
+  slider and animations would all be our code. Recharts has no zoom or pan in a released version and was slowest
+  in gestures. Observable Plot fails the CSP. Rejected for ECharts' built-in interaction; details in
+  `docs/spikes/chart-library-comparison.md`.
 - **`vite-plugin-pwa` / Workbox for the manifest and service worker:** the usual choice, but Workbox brings
   ~100+ transitive packages, its Vite 8 support is unverified, and we'd use none of its caching strategies.
   Rejected for a small local plugin and a hand-written worker.
