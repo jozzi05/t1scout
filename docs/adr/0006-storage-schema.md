@@ -101,11 +101,11 @@ Native column names, no Nightscout spelling. The key columns this ADR fixes; the
 
 | Table | Key columns | Indexes |
 |---|---|---|
-| `entries` (#126) | `measured_at` (`date`), `kind` (sgv, mbg, cal, other; NULL = untyped, v1-entries-011), `sgv_mgdl` and `mbg_mgdl` REAL (one column per documented field: a row can carry both after a `$set` merge, and `find[sgv]`/`find[mbg]` map one to one), `direction` (known spellings; anything else is `other` with the original text kept, never 400), `trend`, `noise`, raw values, `rssi`, `device` | `measured_at`; `kind, measured_at` |
-| `treatments` (#127) | `occurred_at` (`created_at`), `utc_offset_min`, `event_type` (free text, may be missing, v1-treatments-030; ≤ 1 024), `insulin`, `carbs`, `fat`, `protein`, `duration_min`, `rate`, `percent`, `absolute`, `relative` (all REAL), `notes` (≤ 16 384), `author` (`enteredBy`, ≤ 1 024), `glucose` + `glucose_unit` + `glucose_source`, `target_top` / `target_bottom` + `target_unit`, `profile_name` (≤ 256) | `event_type, occurred_at, id` (the `occurred_at` index arrives with the first treatments query) |
+| `entries` (#126) | `measured_at` (`date`), `kind` (sgv, mbg, cal, other; NULL = untyped, v1-entries-011), `sgv_mgdl` and `mbg_mgdl` REAL (one column per documented field: a row can carry both after a `$set` merge, and `find[sgv]`/`find[mbg]` map one to one), `direction` (known spellings; anything else is `other` with the original text kept, never 400), `trend`, `noise`, raw values, `rssi`, `device` | `(measured_at, id)`; `(kind, measured_at, id)` |
+| `treatments` (#127) | `occurred_at` (`created_at`), `utc_offset_min`, `event_type` (free text, may be missing, v1-treatments-030; ≤ 1 024), `insulin`, `carbs`, `fat`, `protein`, `duration_min`, `rate`, `percent`, `absolute`, `relative` (all REAL), `notes` (≤ 16 384), `author` (`enteredBy`, ≤ 1 024), `glucose` + `glucose_unit` + `glucose_source`, `target_top` / `target_bottom` + `target_unit`, `profile_name` (≤ 256) | `(event_type, occurred_at, id)` (the `(occurred_at, id)` index arrives with the first treatments query) |
 | `devicestatus` (#128) | `recorded_at` (`created_at`), `utc_offset_min`, `device` (≤ 1 024); child tables `devicestatus_uploader`, `devicestatus_pump`, `devicestatus_loop`, `devicestatus_openaps`, each `STRICT, WITHOUT ROWID` with `parent_id` primary key, present exactly when that subtree object was stored. Nested documented fields are not modelled in core yet; where they live is an open question on #128. | none until the query slice |
-| `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `valid_from`; `recorded_at`. #129a creates `profile_visible_valid_from` only (`valid_from`, `id` WHERE `deleted_at IS NULL`); `recorded_at` and `modified_at` arrive with the first query that uses them |
-| `food` (#130) | `name`, `category`, `subcategory`, `portion`, `unit`, `carbs`, `fat`, `protein`, `energy`, `gi`, `hidden`, `hide_after_use`, `position`, `created_at` | `created_at` |
+| `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `(valid_from, id)`; `(recorded_at, id)`. #129a creates `profile_visible_valid_from` only (`valid_from`, `id` WHERE `deleted_at IS NULL`); `recorded_at` and `modified_at` arrive with the first query that uses them |
+| `food` (#130) | `name`, `category`, `subcategory`, `portion`, `unit`, `carbs`, `fat`, `protein`, `energy`, `gi`, `hidden`, `hide_after_use`, `position`, `created_at` | `(created_at, id)` |
 | `activity` (#132) | `occurred_at` (`created_at`), `kind` (`type`, free text, ≤ 1 024), `bpm`, `steps`, `accuracy`, `heartrate` (all REAL), `author` (`enteredBy`, ≤ 1 024). POST-equivalent replace by core id (Nightscout `replaceOne` by `_id`). Default v1 read is expected to return `isValid: false` (Nightscout `list` does not hide them; unverified, no recorded case); core search supports `Live` and `All`. `deleted_at` stores `isValid: false`; no activity `soft_delete`. v1 `DELETE` (hard) is core delete-by-filter owned by #134. Index `(occurred_at, id)` arrives with the first activity query. | PK autoindex until the first activity query |
 | `app_settings` (#131) | core columns (`id`, `modified_at`, `server_created_at`, `deleted_at`); `app_key` TEXT NOT NULL, non-empty, ≤ 1 024 characters: a truthy stored `identifier`, else `_id` as string. The app-defined content lives in the Nightscout row's `extra` (settings are app-owned and unsanitised, v3-common-013; only `modified_at` is a date, v3-history-022). App-settings content is opaque app data the UI renders only as text, never HTML; errors never include identifiers or content. | none yet (`app_key` deferred until a query uses it) |
 
@@ -193,7 +193,10 @@ Nightscout normalisation rules (each has a test in the issue that owns its colle
   collection's field enum. SQL is built with `sqlx::QueryBuilder`: **values are always bound; only string literals
   and `Column` names (an enum whose names are `'static` strings) are ever pushed as SQL text.** Fields of child
   tables are rendered as fixed `EXISTS (…)` predicates, so Nightscout's `loop.failureReason $not $exists` also
-  matches documents without `loop`, as in MongoDB.
+  matches documents without `loop`, as in MongoDB. Client-driven query statements are not cached
+  (`.persistent(false)`). Each statement runs under a progress-handler deadline, and the pool's
+  `after_release` removes that handler so a dropped future cannot leave it on a reused connection.
+  Sort indexes end in `id`.
 - **Extension for Nightscout columns.** The Nightscout crate adds its columns to core queries through one
   extension per collection: a fixed `LEFT JOIN` of the 1:1 `ns_*` table, its prefixed `SELECT` columns, its field
   enum and its row type. The core's search, count and delete-by-filter are generic over the extension; the core
@@ -298,6 +301,7 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 | Regex pattern | 256 characters | |
 | Bind parameters per statement | 512 for client-driven queries, checked before building. Server-built batch writes use `WRITE_BINDS_PER_STATEMENT` (8 192, below SQLite's 32 766) | measured on #126: 512 binds per batch write halves its throughput |
 | Sort keys per request | 8 | v3 sort plus 4 tie-breakers is 5 |
+| Statement deadline | 10 s per statement | progress handler; a single long opcode may overshoot |
 | Query string | 16 KiB | |
 | v1 `count` | **clamped** to 100 000, not rejected | Nightscout Reporter sends 1 000 000; memory stays at one page (§4) |
 | v1 read deadline | 30 s per request | reads may be anonymous |
@@ -394,6 +398,18 @@ touches.
   `type` or `sysTime`, and a stored row re-keyed that way no longer matches its old key. The key lookup returns only
   the oldest stored row per key (KD-18), so when that row was re-keyed earlier in the request, a later document with
   the old key inserts even if a newer stored row still has that key (Nightscout would update the newer row).
+- **KD-22** Regular expressions run on the `regex` crate (linear time). Syntax it lacks (lookaround, backreferences,
+  possessive and atomic groups, `\Q…\E`, recursion, `\cX`, a bare `{`) answers 400 before SQL runs. Constructs
+  `regex` accepts with a different meaning than MongoDB PCRE (possessive quantifiers such as `a*+`, `(?R)`) are
+  rejected too. A pattern whose compiled size exceeds 1 MiB gets a 400 (`\w{20}` ok, `\w{24}` rejected).
+  Nightscout hands `$regex`/`re` to MongoDB (`v1-query-041`, `v3-search-011`), where an invalid pattern is a 500
+  (`U-search-2`). `\d \w \s \b` are Unicode-aware and `$` matches only at the end of the text (MongoDB PCRE: ASCII
+  classes; `$` also before a final newline).
+- **KD-23** `$regex`/`re` on a non-text field (numbers, instants, booleans) answers 400 (`InvalidQuery::Operator`).
+  MongoDB matches only strings, so Nightscout returns no documents for numbers and matches ISO strings where dates
+  are stored as strings.
+- **KD-24** `$exists: true` does not match a field sent as `null`, because `null` is stored as absent (§8).
+  `$ne`, `$nin` and `$not` match documents without the field, as in MongoDB.
 - **KD-25** `UUID_HANDLING` is always on (Nightscout's default). t1scout has no switch. Any non-empty string `_id`
   that is not 24 hex characters becomes `identifier`, rule 1 also matches a string `_id` equal to the identifier,
   and `find[_id]=<UUID>` matches `identifier`.

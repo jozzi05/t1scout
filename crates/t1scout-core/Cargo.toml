@@ -24,6 +24,8 @@ regex-syntax = { version = "0.8.12", default-features = false, features = ["std"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "regexp"] }
 tempfile = { version = "3.27", optional = true }
 thiserror = "2"
+# One `tracing::warn!` when a statement hits its deadline. Already used by the other crates.
+tracing = "0.1.45"
 # Core row ids are UUID v7 (ADR 0006 §6).
 uuid = { version = "1.29.3", default-features = false, features = ["std", "v7"] }
 
@@ -31,4 +33,4 @@ uuid = { version = "1.29.3", default-features = false, features = ["std", "v7"] 
 # Tests embed the workspace migrations with `sqlx::migrate!`.
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "regexp", "migrate", "macros"] }
 tempfile = "3.27"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

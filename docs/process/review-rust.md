@@ -96,6 +96,8 @@ Clippy's `-D warnings` does not cover them.
 - No std lock guard held across `.await`; no lock held while calling the database.
 - Spawned tasks are owned and tied to shutdown; their errors are logged.
 - Timeouts on outbound requests and long operations.
+- State set on a pooled connection for one call (progress handler, hooks, pragmas) is reset in the pool's
+  `after_release`, because a dropped future skips in-function cleanup.
 
 **Storage**
 - Bound parameters only, never `format!` values into SQL; SQL text may be built only from fixed identifiers and
@@ -126,6 +128,9 @@ Clippy's `-D warnings` does not cover them.
 - Dynamic SQL (`QueryBuilder::push`) only pushes string literals and `Column` names; every value goes through
   `push_bind`. Filter fields come from the collection's allow-list; anything else answers 400.
 - User regexes are compiled with `regex` in Rust and rejected with a 400 before any SQL runs.
+- Constructs the `regex` crate accepts with a different meaning than MongoDB's PCRE (possessive quantifiers, `(?R)`) are rejected too, and the reject list is tested.
+- A per-request cap on slow per-item work (regex compiles) is charged before the first item's work, not counted afterwards.
+- Statements built from client filters are not persistent (`.persistent(false)`) and run under a progress-handler deadline.
 - Keyset keys end in a unique column (the core `id`) and their predicates handle NULLs in the sort's NULL order,
   so ties and NULLs never drop or repeat a row.
 - Large list responses are keyset-paged; no pooled connection is held across client I/O (release it before
