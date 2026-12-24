@@ -4,9 +4,9 @@ Spike for #302. Follows the review of the hand-built SVG chart on #296. The char
 Checked and measured on 2026-12-22.
 
 Updated 2026-12-24: the first round did not test interaction, so a follow-up spike measured zoom, pan, pinch,
-tooltips and range sliders ([Interactivity follow-up](#interactivity-follow-up)). The maintainer then chose
-**Apache ECharts** ([Decision](#decision-apache-echarts-maintainer-2026-12-24)). The first-round comparison and
-recommendation below are kept unchanged as history.
+tooltips and range sliders ([Interactivity follow-up](#interactivity-follow-up)). The maintainer chose
+**uPlot** ([Decision](#decision-uplot-maintainer-2026-12-24)), after first picking Apache ECharts. The
+first-round comparison and recommendation below are kept unchanged as history.
 
 ## Goal
 
@@ -454,7 +454,8 @@ Clean style:
 - **The fancy style is expensive everywhere on the phone** (for example ECharts pan 26 → 60 dropped frames, uPlot
   0 → 30), and on desktop ECharts and Recharts started dropping frames in zoom and slider drags. It also breaks
   several data graphics rules (colour-only range encoding, tooltip contrast that depends on the background).
-  The fancy ECharts style also did not look right. **The fancy style is not adopted.**
+  The fancy ECharts style also did not look right. **The full fancy style is not adopted**; the decision below
+  keeps a cheap subset.
 
 Built in or ours:
 
@@ -476,51 +477,65 @@ Built in or ours:
 - Memory use.
 - Keyboard and screen reader behaviour: read from the libraries' docs and the rendered DOM, not tested with a
   screen reader.
-- The overview slider described in the decision below (overview grid coloured by range, slider laid over it):
-  not built in ECharts in the spike. The spike's ECharts slider used the built-in data shadow.
 
 The spike's own write-up recommended uPlot, for its phone frame rate and size, with ECharts as the fallback when
 built-ins matter more.
 
 ![Clean style, desktop light: ECharts, uPlot and Recharts](https://raw.githubusercontent.com/jozzi05/t1scout/spike/302-chart-interaction/web/spike/screenshots/clean-desktop-light.png)
 
-## Decision: Apache ECharts (maintainer, 2026-12-24)
+## Decision: uPlot (maintainer, 2026-12-24)
 
-**Apache ECharts** for all charts in the app: one library, not a mix. ADR 0004 records it in its own PR.
+**uPlot** for all charts in the app: one library, not a mix. ADR 0004 records it in its own PR.
+
+ECharts was chosen first, the same day, for its built-in slider and animations. It was reversed after trying
+both spike pages again by hand: uPlot's pan, zoom and animations felt smoother, especially on a phone.
 
 Why:
 
-1. **The range slider is built in.** dataZoom gives a slider with an overview, grips, a move bar and start/end
-   labels, plus wheel, drag and pinch on the plot, with no gesture code of ours.
-2. **Interaction and animation are built in.** Tooltips, presets through `dispatchAction`, the target band and
-   threshold lines, LTTB down-sampling and animations are configuration, not code we maintain.
-3. **It is configuration only.** A plain JavaScript library driven by one option object, from a healthy Apache
-   project with many contributors.
+1. **Smoothness on a phone.** On the throttled phone profile uPlot held 60 fps in pan (0 dropped frames, 46
+   window updates per second) and nearly in pinch (7 dropped), where ECharts dropped 26 and 42 frames (about 34
+   and 18 fps, with 20 window updates per second in pan). Its tooltip was faster too (24.9 ms against
+   43.4 ms). Hands-on, the difference matches the numbers.
+2. **Size.** About 27 kB gzip with the slider and styles, against about 193 kB for ECharts.
+3. **The overview slider.** The spike's uPlot slider (an overview coloured by range, with a time-in-range strip
+   under it) is the look the maintainer wants, and it already exists as prototype code.
 
 Accepted costs and how each is handled:
 
-- **Bundle size** (192.8 kB gzip measured with the slider): ECharts is imported through `echarts/core` with only
-  the charts and components used, and only from the chart page, which is lazy-loaded. It is not in the first
-  page load.
-- **Canvas colours:** the canvas can't read CSS variables. Colours are resolved from the theme tokens in
+- **Our own gesture and slider code.** Wheel zoom, drag pan and pinch are about 120 lines; the overview slider
+  is about 210 lines (180 without comments) plus about 80 lines of CSS. Both are adapted from uPlot's official
+  demos (`zoom-wheel`, `zoom-touch`, `zoom-ranger` and `zoom-ranger-grips`). In #192 they stay small, live in the
+  chart's catalog folder and get tests. The built-in alternative (ECharts' dataZoom) is the one that was too
+  slow on the phone.
+- **One maintainer, no release in 21 months** (last 1.6.32, 2025-03; commits continue). The library is small
+  and has no runtime dependencies, so it can be forked and kept by us if it stops being maintained.
+- **Canvas colours.** The canvas can't read CSS variables. Colours are resolved from the theme tokens in
   JavaScript at runtime, and the chart is redrawn when the colour scheme, theme or contrast setting changes.
-- **Accessibility:** the canvas is `aria-hidden`. Our text summary and data table carry the data, as the
-  [data graphics rules](../process/review-frontend.md) require. Marks keep shape plus colour. Presets and
-  earlier/later steps are catalog buttons, because the slider can't be reached by keyboard or screen reader.
-- **CSP:** the tooltip always uses our formatter, which builds the content without inline styles. ECharts'
-  default HTML tooltip content is not used.
-- **No forced colours:** canvas pixels ignore `forced-colors`. The text summary and table follow it; the chart
-  itself does not. This is a known limitation.
-- **Phone frame rate:** on the throttled phone profile, 26 dropped frames in a one-second pan and 42 in a pinch,
-  against uPlot's 0 and 7. Accepted. Only the clean style is used, with no effects that cost frame time during
-  gestures, and animations are off under `prefers-reduced-motion`.
+- **No forced colours.** Canvas pixels ignore `forced-colors`. Under `forced-colors: active` the chart draws
+  with system colours (`CanvasText`, `Canvas`, `GrayText`) instead of the tokens, and range is still told by
+  shape. The text summary and table follow forced colours natively.
+- **No built-in accessibility.** The chart is `aria-hidden`. Our text summary and data table carry the data, as
+  the [data graphics rules](../process/review-frontend.md) require. Marks keep shape plus colour. Presets and
+  earlier/later steps are catalog buttons, because neither the slider nor the gestures can be reached by
+  keyboard or screen reader (true of every library tested).
+- **No built-in tooltip box, band or threshold lines.** uPlot gives the data under the cursor; the tooltip box
+  and the draw hooks for the band, threshold lines and shaped marks are ours, built with classes and
+  `textContent` only, so the CSP stays unchanged (measured: 0 violations).
 
-**Overview slider look.** The uPlot slider from the spike (an overview line coloured by range with a
-time-in-range strip under it) is the target look, built mostly with ECharts configuration: a second, small grid
-at the bottom that draws the whole period, coloured by range through `visualMap` pieces at the thresholds, with
-the dataZoom slider laid over that grid (its own data shadow and background off). The time-in-range strip is a
-series in the same grid, coloured the same way. Range colour there is colour only, so the text summary carries
-time in range. This is built and checked in #192.
+**Style.** The clean style, plus a cheap subset of the spike's fancy style:
+
+- the overview time-in-range strip and the range-coloured slider;
+- the line coloured by range;
+- night shading and a "now" line;
+- a dot on the latest reading that pulses briefly (at most three times) when a new reading arrives, as a CSS
+  overlay rather than canvas drawing;
+- animated jumps between presets (a short easing, cancelled by any input).
+
+The pulse and the preset animation are off under `prefers-reduced-motion`. Range colour on the line, the strip
+and the overview is colour only, so the band, dashed thresholds, shaped marks at 3 h and the text summary carry
+range and time in range. The expensive effects are left out: glow, the blurred (frosted) tooltip, the gradient
+area fill and the smoothed (spline) line. They cost the most phone frame time and lower contrast. Details of the
+look are refined later, in #192 and after.
 
 ## First-round recommendation (superseded)
 
