@@ -276,6 +276,30 @@ describe('Select', () => {
     await screenshot();
   });
 
+  test('keyboard-focused-option: moves focus to 6 hours without selecting it while 3 hours stays selected', async () => {
+    const label = en('catalog.sample.selectLabel');
+    const { locator } = await renderWithProviders(
+      <Select label={label} items={rangeItems()} defaultValue="3h" />,
+    );
+
+    const select = SelectObject.find(locator, { label });
+    await select.focusWithKeyboard();
+    await select.pressKey('{ArrowDown}');
+    await select.expectOpen(label);
+    await select.pressKey('{ArrowDown}');
+    await select.expectOptionFocused('6h');
+    await select.expectOptionAccessible('6h', {
+      name: en('catalog.sample.selectRangeHours', { count: 6 }),
+      selected: false,
+    });
+    await select.expectOptionAccessible('3h', {
+      name: en('catalog.sample.selectRangeHours', { count: 3 }),
+      selected: true,
+    });
+    await expectNoAxeViolations();
+    await screenshot();
+  });
+
   test('open: opens listbox named by label with selected option marked', async () => {
     const label = en('catalog.sample.selectLabel');
     const { container, locator } = await renderWithProviders(

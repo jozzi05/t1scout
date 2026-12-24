@@ -7,6 +7,11 @@
 pub(crate) mod cast;
 #[cfg_attr(
     not(test),
+    expect(dead_code, reason = "first used by the Nightscout stores")
+)]
+pub(crate) mod doc;
+#[cfg_attr(
+    not(test),
     expect(dead_code, reason = "first used by the v1 entries routes (#126)")
 )]
 pub(crate) mod entries;
@@ -20,6 +25,11 @@ pub(crate) mod ids;
     expect(dead_code, reason = "first used by the v3/legacy write paths (#126)")
 )]
 pub(crate) mod pipeline;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v1 treatments routes")
+)]
+pub(crate) mod treatments;
 
 pub mod legacy;
 pub mod v3 {}

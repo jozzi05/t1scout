@@ -8,6 +8,7 @@ mod doc;
 mod extra;
 mod plan;
 mod sql;
+mod v1_norm;
 
 use std::collections::HashSet;
 

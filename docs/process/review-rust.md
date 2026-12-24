@@ -38,6 +38,11 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - Every SQL `CHECK` is also enforced in Rust before the write (types or the service); a `CHECK` violation is a bug
      (500), never the 400 path.
    - Index only what a query in this PR uses; later PRs add their indexes in their own migration.
+   - When several storage PRs are in flight, each PR takes the next free migration number on staging when it is
+     published, renames the file on rebase (and again if another migration merges first), and never reserves a number
+     ahead. sqlx applies pending versions in numeric order; a reserved high number would apply later-merged lower
+     numbers after it on some databases and before it on others.
+   - One-column presence and child tables (`parent_id` primary key, no other columns) are `STRICT, WITHOUT ROWID`, so the primary key is the only b-tree.
    - Values that become HTTP headers (dates, ETags) are range-checked before formatting; header formatting never
      panics.
    - Unknown fields go only into `extra`, with the size, depth and key caps of ADR 0006 §7; nothing filters, sorts
@@ -46,6 +51,7 @@ The plan names the modules, types, data flow, new crates and tests. Check:
      never from what a library happens to do.
    - A value whose meaning depends on a mutable setting (e.g. a glucose value without `units`) is pinned when it is
      written, never resolved when it is read.
+   - Building blocks ahead of their caller: `expect(dead_code)` does not cover unused re-exports.
 3. **Dependencies:** each new crate justified, maintained, at its **latest stable version** (an older one only with a
    written reason next to it), licence allowed by `deny.toml`, minimal features
    (`default-features = false` where sensible).
@@ -101,6 +107,8 @@ Clippy's `-D warnings` does not cover them.
   no `USE TEMP B-TREE FOR ORDER BY`.
 - A batched write whose affected-row count must equal the batch checks it in release builds and returns an error; a
   `debug_assert!` alone lets a partial write commit.
+- One-column presence and child tables (`parent_id` primary key, no other columns) are `STRICT, WITHOUT ROWID`, so the
+  primary key is the only b-tree.
 - SQLite's `length()` counts characters before the first NUL: write non-empty checks as `x <> ''`, not
   `length(x) >= 1`. SQL expressions that must agree with Rust (generated columns, `length()`, GLOB/LIKE, substr)
   must be NUL-safe; their parity test includes an embedded NUL.

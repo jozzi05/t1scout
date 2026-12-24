@@ -82,6 +82,17 @@ const GLUCOSE = [
   'glucose-urgent-high',
 ];
 
+/** [ring, fill] pairs the UI draws for keyboard focus, checked at NON_TEXT (3:1). */
+const FOCUS_RINGS = [
+  ['on-primary', 'primary'],
+  ['on-secondary', 'secondary'],
+  ['on-danger', 'danger'],
+  ['on-warning', 'warning'],
+  ['on-success', 'success'],
+  ['focus-ring', 'surface-raised'],
+  ['focus-ring', 'surface'],
+];
+
 /** [foreground, background, minimum ratio] */
 const PAIRS = [
   ...['surface', 'surface-raised'].flatMap((bg) => [
@@ -98,6 +109,7 @@ const PAIRS = [
     role,
     TEXT,
   ]),
+  ...FOCUS_RINGS.map(([ring, fill]) => [ring, fill, NON_TEXT]),
 ];
 
 const [[, defaultBlock], ...overrideBlocks] = colorBlocks(css);

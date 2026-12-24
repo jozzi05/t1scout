@@ -1,0 +1,88 @@
+//! Shared Nightscout document pieces: a field as the client sent it, and a stored `_id`.
+
+use t1scout_core::text::{BoundedText, TextTooLong};
+
+use crate::ids::parse_object_id;
+
+/// A field as the client sent it: needed for `$set` (a `null` clears) and for echoing the posted document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Sent<T> {
+    #[default]
+    Absent,
+    Null,
+    Value(T),
+}
+
+impl<T> Sent<T> {
+    pub(crate) fn value(&self) -> Option<&T> {
+        match self {
+            Self::Value(v) => Some(v),
+            Self::Absent | Self::Null => None,
+        }
+    }
+}
+
+/// A Nightscout `_id` as stored: an ObjectId as lowercase hex (`id_kind` 0), anything else as sent (`id_kind` 1).
+/// The Rust side of the `ns_*` `ns_id` and `id_kind` CHECKs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NsId {
+    text: String,
+    object_id: bool,
+}
+
+impl NsId {
+    pub(crate) fn object(id: bson::oid::ObjectId) -> Self {
+        Self {
+            text: id.to_hex(),
+            object_id: true,
+        }
+    }
+
+    /// A string `_id` (v3, imports): non-empty and at most 1 024 characters. A leading NUL is fine: the CHECK is
+    /// `ns_id <> ''`, not `length(ns_id) >= 1` (SQLite's `length()` stops at a NUL).
+    pub(crate) fn text(text: String) -> Result<Self, NsIdError> {
+        if text.is_empty() {
+            return Err(NsIdError::Empty);
+        }
+        let text = BoundedText::<1024>::new(text).map_err(NsIdError::TooLong)?;
+        Ok(Self {
+            text: text.as_str().to_owned(),
+            object_id: false,
+        })
+    }
+
+    /// Decode a stored `ns_id` + `id_kind`. A bad stored value is a decode error (`Db`, 500).
+    pub(crate) fn stored(text: String, id_kind: i64) -> Result<Self, NsIdError> {
+        match id_kind {
+            0 => {
+                let Some(oid) = parse_object_id(&text) else {
+                    return Err(NsIdError::BadStored);
+                };
+                if oid.to_hex() != text {
+                    return Err(NsIdError::BadStored);
+                }
+                Ok(Self::object(oid))
+            }
+            1 => Self::text(text).map_err(|_| NsIdError::BadStored),
+            _ => Err(NsIdError::BadStored),
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn id_kind(&self) -> i64 {
+        if self.object_id { 0 } else { 1 }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum NsIdError {
+    #[error("an _id must not be empty")]
+    Empty,
+    #[error(transparent)]
+    TooLong(TextTooLong),
+    #[error("stored _id is not a valid Nightscout id")]
+    BadStored,
+}
