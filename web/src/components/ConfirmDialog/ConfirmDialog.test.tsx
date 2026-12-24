@@ -97,7 +97,7 @@ describe('ConfirmDialog', () => {
     const title = en('catalog.sample.confirmDefaultTitle');
     const message = en('catalog.sample.confirmDefaultMessage');
     const confirmLabel = en('catalog.sample.confirmDefaultLabel');
-    const customCancelLabel = en('catalog.sample.close');
+    const customCancelLabel = en('common.action.close');
     const onConfirm = vi.fn();
 
     const { locator, rerender } = await renderWithProviders(

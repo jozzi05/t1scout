@@ -21,7 +21,7 @@ describe('Form', () => {
   test('default: renders form with enabled submit accessibly', async () => {
     const formLabel = en('catalog.sample.formLabel');
     const fieldLabel = en('catalog.sample.textFieldLabel');
-    const saveLabel = en('catalog.sample.save');
+    const saveLabel = en('common.action.save');
     const { container, locator } = await renderWithProviders(
       <Form aria-label={formLabel} onSubmit={() => {}}>
         <TextField label={fieldLabel} />
@@ -43,7 +43,7 @@ describe('Form', () => {
   test('pending: renders form with pending submit accessibly', async () => {
     const formLabel = en('catalog.sample.formPendingLabel');
     const fieldLabel = en('catalog.sample.textFieldLabel');
-    const saveLabel = en('catalog.sample.save');
+    const saveLabel = en('common.action.save');
     const { container, locator } = await renderWithProviders(
       <Form aria-label={formLabel} isPending onSubmit={() => {}}>
         <TextField label={fieldLabel} />
@@ -73,7 +73,7 @@ describe('Form', () => {
 
     const formLabel = en('catalog.sample.formLabel');
     const fieldLabel = en('catalog.sample.textFieldLabel');
-    const saveLabel = en('catalog.sample.save');
+    const saveLabel = en('common.action.save');
     const { locator } = await renderWithProviders(
       <Form aria-label={formLabel} isPending onSubmit={onSubmit}>
         <TextField name="displayName" label={fieldLabel} />
@@ -109,7 +109,7 @@ describe('Form', () => {
 
     const formLabel = en('catalog.sample.formLabel');
     const fieldLabel = en('catalog.sample.textFieldLabel');
-    const saveLabel = en('catalog.sample.save');
+    const saveLabel = en('common.action.save');
     const { locator } = await renderWithProviders(
       <Form aria-label={formLabel} onSubmit={onSubmit}>
         <TextField name="displayName" label={fieldLabel} />
@@ -136,7 +136,7 @@ describe('Form', () => {
     const onSubmit = vi.fn();
     const formLabel = en('catalog.sample.formLabel');
     const fieldLabel = en('catalog.sample.textFieldLabel');
-    const saveLabel = en('catalog.sample.save');
+    const saveLabel = en('common.action.save');
     const screen = await renderWithProviders(
       <Form aria-label={formLabel} isPending onSubmit={onSubmit}>
         <TextField name="displayName" label={fieldLabel} />
@@ -167,7 +167,7 @@ describe('Form', () => {
     const onSubmit = vi.fn(() => first.promise);
     const formLabel = en('catalog.sample.formLabel');
     const fieldLabel = en('catalog.sample.textFieldLabel');
-    const saveLabel = en('catalog.sample.save');
+    const saveLabel = en('common.action.save');
     const { locator } = await renderWithProviders(
       <Form aria-label={formLabel} onSubmit={onSubmit}>
         <TextField name="displayName" label={fieldLabel} />
@@ -201,7 +201,7 @@ describe('Form', () => {
       .mockResolvedValueOnce(undefined);
     const formLabel = en('catalog.sample.formLabel');
     const fieldLabel = en('catalog.sample.textFieldLabel');
-    const saveLabel = en('catalog.sample.save');
+    const saveLabel = en('common.action.save');
     const { locator } = await renderWithProviders(
       <Form aria-label={formLabel} onSubmit={onSubmit}>
         <TextField name="displayName" label={fieldLabel} />
@@ -227,7 +227,7 @@ describe('Form', () => {
     const onSubmit = vi.fn();
     const formLabel = en('catalog.sample.formLabel');
     const fieldLabel = en('catalog.sample.textFieldRequiredLabel');
-    const saveLabel = en('catalog.sample.save');
+    const saveLabel = en('common.action.save');
     const { locator } = await renderWithProviders(
       <Form aria-label={formLabel} onSubmit={onSubmit}>
         <TextField name="email" label={fieldLabel} isRequired />
@@ -251,7 +251,7 @@ describe('Form', () => {
     const { container, locator } = await renderWithProviders(
       <Form aria-label={formLabel} validationErrors={{ email: serverError }} onSubmit={() => {}}>
         <TextField name="email" label={fieldLabel} />
-        <Button type="submit">{en('catalog.sample.save')}</Button>
+        <Button type="submit">{en('common.action.save')}</Button>
       </Form>,
     );
 
@@ -264,7 +264,7 @@ describe('Form', () => {
   });
 
   test('unnamed form is verified through its submit button', async () => {
-    const saveLabel = en('catalog.sample.save');
+    const saveLabel = en('common.action.save');
     const { locator } = await renderWithProviders(
       <Form onSubmit={() => {}}>
         <TextField name="displayName" label={en('catalog.sample.textFieldLabel')} />

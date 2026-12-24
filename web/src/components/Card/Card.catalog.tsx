@@ -23,7 +23,7 @@ function CardSample(props: Omit<CardProps, 'children' | 'heading'> & { heading?:
 
 function SaveAction() {
   const { t } = useTranslation();
-  return <Button>{t('catalog.sample.save')}</Button>;
+  return <Button>{t('common.action.save')}</Button>;
 }
 
 export default {

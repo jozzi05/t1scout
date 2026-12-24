@@ -125,12 +125,12 @@ describe('TextField', () => {
     const { container, locator } = await renderWithProviders(
       <form onSubmit={onSubmit}>
         <TextField label={label} isRequired />
-        <Button type="submit">{en('catalog.sample.save')}</Button>
+        <Button type="submit">{en('common.action.save')}</Button>
       </form>,
     );
 
     const field = TextFieldObject.find(locator, { label });
-    const submit = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    const submit = ButtonObject.find(locator, { name: en('common.action.save') });
     await field.expectRequired();
 
     await submit.press();
@@ -194,10 +194,10 @@ describe('TextField', () => {
     await screen.rerender(
       <form onSubmit={onSubmit}>
         <TextField label={label} isRequired errorMessage={customError} />
-        <Button type="submit">{en('catalog.sample.save')}</Button>
+        <Button type="submit">{en('common.action.save')}</Button>
       </form>,
     );
-    const submit = ButtonObject.find(screen.locator, { name: en('catalog.sample.save') });
+    const submit = ButtonObject.find(screen.locator, { name: en('common.action.save') });
     await submit.press();
     expect(onSubmit).not.toHaveBeenCalled();
     await field.expectInvalid(true);
@@ -223,7 +223,7 @@ describe('TextField', () => {
     const label = en('catalog.sample.textFieldLabel');
     const screen = await renderWithProviders(
       <div>
-        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="before-button">{en('common.action.close')}</Button>
         <TextField label={label} isDisabled defaultValue="Alex" />
       </div>,
     );
@@ -238,7 +238,7 @@ describe('TextField', () => {
 
     await screen.rerender(
       <div>
-        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="before-button">{en('common.action.close')}</Button>
         <TextField label={label} isReadOnly defaultValue="Alex" />
       </div>,
     );

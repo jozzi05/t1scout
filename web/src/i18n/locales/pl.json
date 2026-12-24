@@ -65,18 +65,23 @@
   "skeleton": {
     "loading": "Wczytywanie…"
   },
+  "common": {
+    "action": {
+      "save": "Zapisz",
+      "cancel": "Anuluj",
+      "close": "Zamknij",
+      "delete": "Usuń",
+      "retry": "Spróbuj ponownie"
+    },
+    "tone": {
+      "info": "Informacja:",
+      "success": "Sukces:",
+      "warning": "Ostrzeżenie:",
+      "critical": "Krytyczne:"
+    }
+  },
   "errorState": {
-    "title": "Nie udało się wczytać danych",
-    "retry": "Spróbuj ponownie"
-  },
-  "dialog": {
-    "cancel": "Anuluj"
-  },
-  "tone": {
-    "info": "Informacja:",
-    "success": "Sukces:",
-    "warning": "Ostrzeżenie:",
-    "critical": "Krytyczne:"
+    "title": "Nie udało się wczytać danych"
   },
   "alert": {
     "dismiss": "Zamknij komunikat"
@@ -136,9 +141,6 @@
       "shellPageBody": "Tu jest treść strony.",
       "shellStatusTitle": "Serwer jest niedostępny. Dane nie są aktualne.",
       "shellStatusBody": "Wyświetlane wartości mogą być nieaktualne.",
-      "save": "Zapisz",
-      "delete": "Usuń",
-      "close": "Zamknij",
       "tabsLabel": "Okres raportu",
       "tabDay": "Dzień",
       "tabDayBody": "Podsumowanie glukozy za wybrany dzień.",
@@ -290,8 +292,6 @@
   },
   "pill": {
     "tone": {
-      "success": "Sukces:",
-      "warning": "Ostrzeżenie:",
       "danger": "Błąd:"
     }
   },

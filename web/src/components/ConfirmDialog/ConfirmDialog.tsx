@@ -52,7 +52,7 @@ export function ConfirmDialog({
             data-testid="confirm-dialog-cancel"
             onPress={close}
           >
-            {cancelLabel ?? t('dialog.cancel')}
+            {cancelLabel ?? t('common.action.cancel')}
           </Button>
           <Button
             variant={tone === 'danger' ? 'danger' : 'primary'}

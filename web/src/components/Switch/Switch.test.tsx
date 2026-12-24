@@ -39,7 +39,7 @@ describe('Switch', () => {
     const label = en('catalog.sample.switchLabel');
     const { container, locator } = await renderWithProviders(
       <div>
-        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="before-button">{en('common.action.close')}</Button>
         <Switch label={label} isDisabled onChange={onChange} />
       </div>,
     );
@@ -67,7 +67,7 @@ describe('Switch', () => {
     const label = en('catalog.sample.switchLabel');
     const { container, locator } = await renderWithProviders(
       <div>
-        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="before-button">{en('common.action.close')}</Button>
         <Switch label={label} isDisabled defaultSelected onChange={onChange} />
       </div>,
     );

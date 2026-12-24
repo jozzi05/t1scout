@@ -35,7 +35,7 @@ function ControlledDisclosure({
           setIsExpanded(!isExpanded);
         }}
       >
-        {en('catalog.sample.save')}
+        {en('common.action.save')}
       </Button>
     </main>
   );
@@ -171,7 +171,7 @@ describe('Disclosure', () => {
 
     const parentExpand = ButtonObject.find(controlledLocator, {
       testId: 'parent-expand',
-      name: en('catalog.sample.save'),
+      name: en('common.action.save'),
     });
     await parentExpand.expectAccessible();
     await parentExpand.press();

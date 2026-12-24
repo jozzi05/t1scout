@@ -34,7 +34,7 @@ function DialogSample({
         isDismissable={isDismissable}
         actions={({ close }) => (
           <Button variant="secondary" data-testid="dialog-close" onPress={close}>
-            {t('catalog.sample.close')}
+            {t('common.action.close')}
           </Button>
         )}
       >
