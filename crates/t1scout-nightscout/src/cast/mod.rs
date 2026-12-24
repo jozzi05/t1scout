@@ -81,7 +81,7 @@ impl CastError {
 
 /// ECMAScript StrWhiteSpaceChar (ECMA-262 §7.1.4.1): `char::is_whitespace` minus U+0085, plus U+FEFF. Also the set of
 /// JavaScript's regex `\s`, so it serves moment's `^\s*`.
-fn is_js_whitespace(c: char) -> bool {
+pub(crate) fn is_js_whitespace(c: char) -> bool {
     (c.is_whitespace() && c != '\u{0085}') || c == '\u{FEFF}'
 }
 
