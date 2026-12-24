@@ -653,7 +653,7 @@ async fn apply_sql(pool: &SqlitePool, sql: &str) {
         .expect("migration sql");
 }
 
-/// 15. Apply migrations through treatments, insert one treatment and one entry, apply `0007_activity.sql`: both
+/// 15. Apply migrations through app settings, insert one treatment and one entry, apply `0011_activity.sql`: both
 /// old rows still present, `activity` empty and writable.
 #[tokio::test]
 async fn activity_migration_keeps_existing_rows() {
@@ -670,6 +670,10 @@ async fn activity_migration_keeps_existing_rows() {
         include_str!("../../../../migrations/0004_entries.sql"),
         include_str!("../../../../migrations/0005_ns_entries.sql"),
         include_str!("../../../../migrations/0006_treatments.sql"),
+        include_str!("../../../../migrations/0007_devicestatus.sql"),
+        include_str!("../../../../migrations/0008_ns_treatments.sql"),
+        include_str!("../../../../migrations/0009_profile.sql"),
+        include_str!("../../../../migrations/0010_app_settings.sql"),
     ] {
         apply_sql(&pool, sql).await;
     }
@@ -742,7 +746,7 @@ async fn activity_migration_keeps_existing_rows() {
 
     apply_sql(
         &pool,
-        include_str!("../../../../migrations/0007_activity.sql"),
+        include_str!("../../../../migrations/0011_activity.sql"),
     )
     .await;
 

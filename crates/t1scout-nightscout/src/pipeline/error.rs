@@ -4,6 +4,7 @@
 //! under `store`), so they are capped at [`MAX_ERROR_TEXT`] chars; #126 logs a `PipelineError` only at `debug`, with
 //! `{:?}`.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use axum::http::StatusCode;
@@ -32,6 +33,13 @@ pub(crate) enum PipelineError {
     Extra { doc: Option<usize>, err: ExtraError },
     #[error("bad value in {path}: {reason}")]
     Field { path: FieldPath, reason: Reason },
+    /// v1-query-101: more than [`super::MAX_V1_WRITE_DOCUMENTS`] documents. `what` is the collection label
+    /// (`entries`, `devicestatus records`, `food records`, `treatments`).
+    #[error("too many {what}")]
+    TooManyDocuments { what: &'static str },
+    /// v1-query-101: the body is neither one object nor an array of objects.
+    #[error("invalid {what} payload")]
+    InvalidPayload { what: &'static str },
 }
 
 fn cap_prefix(doc: Option<usize>) -> String {
@@ -82,7 +90,7 @@ impl fmt::Display for Reason {
 
 impl Reason {
     /// From the message of the error a `Value` deserializer gave (no position is added there).
-    fn from_message(msg: &str) -> Reason {
+    pub(crate) fn from_message(msg: &str) -> Reason {
         if let Some(err) = CastError::from_message(msg) {
             return Reason::Cast(err);
         }
@@ -150,12 +158,34 @@ impl PipelineError {
                     },
                 },
             ),
-            // v1-query-110.
-            _ => (
+            PipelineError::TooManyDocuments { what } => (
                 StatusCode::BAD_REQUEST,
                 V1ErrorBody::Status {
                     status: StatusCode::BAD_REQUEST.as_u16(),
-                    message: "Bad Request",
+                    message: Cow::Owned(format!("Too many {what}")),
+                    description: format!(
+                        "Maximum records per request: {}",
+                        super::MAX_V1_WRITE_DOCUMENTS
+                    ),
+                },
+            ),
+            PipelineError::InvalidPayload { what } => (
+                StatusCode::BAD_REQUEST,
+                V1ErrorBody::Status {
+                    status: StatusCode::BAD_REQUEST.as_u16(),
+                    message: Cow::Owned(format!("Invalid {what} payload")),
+                    description: "Expected an object or array of objects".to_owned(),
+                },
+            ),
+            // v1-query-110.
+            PipelineError::BodyTooComplex
+            | PipelineError::Cap { .. }
+            | PipelineError::Extra { .. }
+            | PipelineError::Field { .. } => (
+                StatusCode::BAD_REQUEST,
+                V1ErrorBody::Status {
+                    status: StatusCode::BAD_REQUEST.as_u16(),
+                    message: Cow::Borrowed("Bad Request"),
                     description: self.to_string(),
                 },
             ),
@@ -181,7 +211,10 @@ impl PipelineError {
             }
             .to_string(),
             PipelineError::Extra { err, .. } => err.to_string(),
-            PipelineError::BodyTooComplex | PipelineError::Field { .. } => self.to_string(),
+            PipelineError::BodyTooComplex
+            | PipelineError::Field { .. }
+            | PipelineError::TooManyDocuments { .. }
+            | PipelineError::InvalidPayload { .. } => self.to_string(),
         };
         (
             StatusCode::BAD_REQUEST,
@@ -199,7 +232,7 @@ pub(crate) enum V1ErrorBody {
     /// v1-query-110.
     Status {
         status: u16,
-        message: &'static str,
+        message: Cow<'static, str>,
         description: String,
     },
     /// v1-query-104.
@@ -634,5 +667,69 @@ mod tests {
                 json!({"status":400,"message":"Bad Request","description":"document [2]: unknown fields in loop exceed 131072 bytes"})
             )
         );
+    }
+
+    #[test]
+    fn a72_too_many_documents_v1_body() {
+        let err = PipelineError::TooManyDocuments { what: "entries" };
+        let (status, body) = err.v1_body();
+        assert_eq!(status.as_u16(), 400);
+        let text = serde_json::to_string(&body).expect("json");
+        assert_eq!(
+            text,
+            r#"{"status":400,"message":"Too many entries","description":"Maximum records per request: 10000"}"#
+        );
+    }
+
+    #[test]
+    fn a73_invalid_payload_v1_body() {
+        let err = PipelineError::InvalidPayload { what: "entries" };
+        assert_eq!(
+            v1_json(&err),
+            (
+                400,
+                json!({"status":400,"message":"Invalid entries payload","description":"Expected an object or array of objects"})
+            )
+        );
+    }
+
+    #[test]
+    fn a74_field_error_keeps_bad_request_message() {
+        let err = PipelineError::Field {
+            path: FieldPath::At("sgv".to_owned()),
+            reason: Reason::Cast(CastError::NotANumber),
+        };
+        let (status, body) = err.v1_body();
+        assert_eq!(status.as_u16(), 400);
+        let text = serde_json::to_string(&body).expect("json");
+        assert_eq!(
+            text,
+            r#"{"status":400,"message":"Bad Request","description":"bad value in field sgv: expected a number"}"#
+        );
+    }
+
+    #[test]
+    fn a75_too_many_documents_v3_body() {
+        let err = PipelineError::TooManyDocuments { what: "entries" };
+        assert_eq!(err.to_string(), "too many entries");
+        assert_eq!(
+            v3_json(&err),
+            (400, json!({"status":400,"message":"too many entries"}))
+        );
+        assert!(!err.to_string().contains('['));
+    }
+
+    #[test]
+    fn a76_invalid_payload_v3_body() {
+        let err = PipelineError::InvalidPayload { what: "entries" };
+        assert_eq!(err.to_string(), "invalid entries payload");
+        assert_eq!(
+            v3_json(&err),
+            (
+                400,
+                json!({"status":400,"message":"invalid entries payload"})
+            )
+        );
+        assert!(!err.to_string().contains('['));
     }
 }

@@ -20,14 +20,14 @@ const baseClasses =
 
 const variantClasses: Record<ButtonVariant, string> = {
   primary:
-    'border-transparent bg-primary text-on-primary shadow-sm data-hovered:shadow-md data-pressed:shadow-none',
+    'border-transparent bg-primary text-on-primary shadow-sm data-hovered:shadow-md data-pressed:shadow-none data-focus-visible:outline-2 data-focus-visible:-outline-offset-4 data-focus-visible:outline-on-primary',
   secondary:
-    'border-transparent bg-secondary text-on-secondary shadow-sm data-hovered:shadow-md data-pressed:shadow-none',
+    'border-transparent bg-secondary text-on-secondary shadow-sm data-hovered:shadow-md data-pressed:shadow-none data-focus-visible:outline-2 data-focus-visible:-outline-offset-4 data-focus-visible:outline-on-secondary',
   quiet: 'border-transparent bg-transparent text-primary data-hovered:border-border',
   'quiet-on-tone':
-    'border-transparent bg-surface-raised text-primary data-hovered:border-border data-focus-visible:outline-2 data-focus-visible:-outline-offset-2 data-focus-visible:outline-focus-ring',
+    'border-transparent bg-surface-raised text-primary data-hovered:border-border data-focus-visible:outline-2 data-focus-visible:-outline-offset-4 data-focus-visible:outline-focus-ring',
   danger:
-    'border-transparent bg-danger text-on-danger shadow-sm data-hovered:shadow-md data-pressed:shadow-none',
+    'border-transparent bg-danger text-on-danger shadow-sm data-hovered:shadow-md data-pressed:shadow-none data-focus-visible:outline-2 data-focus-visible:-outline-offset-4 data-focus-visible:outline-on-danger',
 };
 
 const spinnerClasses =

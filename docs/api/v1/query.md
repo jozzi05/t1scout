@@ -134,6 +134,14 @@ KD-10…KD-16). `[i]` is the document's index in an array body; a single-object 
 | `extra` caps (ADR §7) | **400** `…,"description":"document [2]: unknown fields in loop exceed 131072 bytes"}` |
 | A modelled field that can't be cast | **400** `…,"description":"bad value in field [0].sgv: expected a number"}`; `bad value in field [3]: invalid value` when array element 3 isn't an object (treatments and profile, which skip v1-query-101's check), `bad value in field [0]: required field <name> is missing` for a field the DTO requires |
 
+These notes apply once POST `/api/v1/entries` is served by t1scout:
+
+| Error | Answer |
+|---|---|
+| More than 10 000 entries (v1-query-101) | **400** `{"status":400,"message":"Too many entries","description":"Maximum records per request: 10000"}` |
+| Body that is neither one object nor an array of objects (v1-query-101) | **400** `{"status":400,"message":"Invalid entries payload","description":"Expected an object or array of objects"}` |
+| Unparsable or out-of-range entries `date` / `dateString` (KD-32, KD-8) | **400** `…,"description":"bad value in field dateString: expected a date"}` (array: `[i].dateString`) |
+
 ## Errors and status codes (common)
 
 | ID | Behaviour | Source |
