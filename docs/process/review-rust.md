@@ -109,7 +109,8 @@ Clippy's `-D warnings` does not cover them.
   assert on prefixes, not exact text. Point and set lookups: `SEARCH <t> …` only. Ordered top-N reads
   (`ORDER BY … LIMIT`): `SCAN <t> USING [COVERING] INDEX <the intended index>` is allowed only when every
   WHERE term is served by that index (equality prefix or the partial-index predicate), so the scan stops after N rows;
-  no `USE TEMP B-TREE FOR ORDER BY`.
+  no `USE TEMP B-TREE FOR ORDER BY`. `USE TEMP B-TREE FOR ORDER BY` is allowed only when the sorted input is bounded
+  by an equality SEARCH on one key value (a tie set) and the plan states the bound.
 - A batched write whose affected-row count must equal the batch checks it in release builds and returns an error; a
   `debug_assert!` alone lets a partial write commit.
 - One-column presence and child tables (`parent_id` primary key, no other columns) are `STRICT, WITHOUT ROWID`, so the

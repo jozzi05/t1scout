@@ -2,8 +2,8 @@ use sqlx::SqlitePool;
 
 use super::repo::{
     build_get_many_query, build_load_schedules_query, build_load_stores_query,
-    build_schedule_insert_query, build_store_insert_query, current_sql, schedule_rows_per_chunk,
-    store_rows_per_chunk,
+    build_schedule_insert_query, build_store_insert_query, current_sql, newest_ids_sql,
+    schedule_rows_per_chunk, store_rows_per_chunk,
 };
 use super::*;
 use crate::glucose::{Glucose, GlucoseUnit};
@@ -1105,5 +1105,108 @@ async fn b11_store_unit_mismatch() {
     assert_eq!(child_count(&db.pool, "profile_store").await, 0);
     assert_eq!(child_count(&db.pool, "profile_schedule").await, 0);
     assert_eq!(last(&db.pool).await, 0);
+    db.close().await;
+}
+
+async fn newest(pool: &SqlitePool) -> Vec<CoreId> {
+    let mut conn = pool.acquire().await.expect("acquire");
+    newest_ids(&mut conn).await.expect("newest_ids")
+}
+
+#[tokio::test]
+async fn newest_ids_empty_table_is_empty() {
+    let db = test_db::open().await;
+    assert!(newest(&db.pool).await.is_empty());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn newest_ids_returns_the_newest_valid_from_tie_set() {
+    let db = test_db::open().await;
+    let ids = id_source();
+    let older = ids.next_id();
+    let a = ids.next_id();
+    let b = ids.next_id();
+    let mut older_vals = vals();
+    older_vals.valid_from = Some(instant(T));
+    let mut tie = vals();
+    tie.valid_from = Some(instant(T + DAY_MS));
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(older, older_vals),
+            insert(a, tie.clone()),
+            insert(b, tie),
+        ],
+    )
+    .await
+    .expect("write");
+    let mut got = newest(&db.pool).await;
+    got.sort();
+    let mut expect = vec![a, b];
+    expect.sort();
+    assert_eq!(got, expect);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn newest_ids_skips_deleted_and_keeps_the_null_group() {
+    let db = test_db::open().await;
+    let ids = id_source();
+    let deleted_newest = ids.next_id();
+    let visible_null = ids.next_id();
+    let mut newest_vals = vals();
+    newest_vals.valid_from = Some(instant(T + DAY_MS));
+    let mut null_vals = vals();
+    null_vals.valid_from = None;
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert_deleted(deleted_newest, newest_vals),
+            insert(visible_null, null_vals),
+        ],
+    )
+    .await
+    .expect("write");
+    assert_eq!(newest(&db.pool).await, vec![visible_null]);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn newest_ids_explain_uses_visible_valid_from_index() {
+    let db = test_db::open().await;
+    seed_explain_rows(&db.pool, 2_048).await;
+    let plan = query_plan_sql(&db.pool, newest_ids_sql()).await;
+    assert!(
+        plan.lines().any(|line| {
+            line.contains("SEARCH profile USING")
+                && line.contains("profile_visible_valid_from")
+                && line.contains("(valid_from=?)")
+        }),
+        "{plan}"
+    );
+    assert!(
+        plan.lines().any(|line| {
+            line.contains("SCAN profile USING") && line.contains("profile_visible_valid_from")
+        }),
+        "{plan}"
+    );
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+    let plan = query_plan_sql(&db.pool, newest_ids_sql()).await;
+    assert!(
+        plan.lines().any(|line| {
+            line.contains("SEARCH profile USING")
+                && line.contains("profile_visible_valid_from")
+                && line.contains("(valid_from=?)")
+        }),
+        "{plan}"
+    );
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
     db.close().await;
 }

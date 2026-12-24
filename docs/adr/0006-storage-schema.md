@@ -130,6 +130,9 @@ tables. Each holds what only Nightscout needs:
   ids to lowercase and is **unique**: an ObjectId and a 24-hex string with the same hex in any case are one id, as
   Nightscout matches them (v1-query-070, v3-common-051, mig-id-002), so a delete by id hits one row. Non-string ids
   are not stored (mig-id-003). This answers U-mig-6.
+- **`ns_profile`** (#129) is 1:1 with `profile` (`ON DELETE CASCADE`). It holds `ns_id` / `id_kind` /
+  `ns_id_match`, `identifier` (not unique; no identifier index in this slice), `subject`, `modifiedBy`, `app`, the
+  read-only flags, `units_text` (`units` as sent; NULL = absent) and `extra`. Index: unique `ns_id_match` only.
 - **`identifier` is not unique**: duplicates are possible through v1 (mig-id-007). **Read and DELETE** address by
   identifier with Nightscout `filterForOne`: `identifier` equals the path, or `_id` equals it in any form, whatever
   the stored identifier. **PUT, PATCH and POST dedup** use `identifyingFilter`: `identifier` equals the path, or

@@ -26,12 +26,12 @@ Auth details: [auth.md](../auth.md). All responses are JSON regardless of suffix
 |---|---|---|
 | v1-profile-001 | `GET /profile` returns profile documents newest first by `startDate` desc, then `_id` desc; **no `find`**, no date window. Default `count` 10. | `api/profile:58-63`, `server/profile:13,134-147` |
 | v1-profile-002 | `GET /profile` ignores read errors: the body is `null` with status 200. | `api/profile:60-62`, `lib/storage/run-with-callback.js` (callback `(err, null)`) |
-| v1-profile-003 | `GET /profile/current` returns **one object** (not an array): the first by `startDate` desc, `_id` desc; `null` if none. Read error → 500 `Internal Server Error`. | `api/profile:66-77`, `server/profile:196-200` |
+| v1-profile-003 | `GET /profile/current` returns **one object** (not an array): the first by `startDate` desc, `_id` desc; `null` if none. Read error → 500 `Internal Server Error`. Storage (#129) implements this order as core `profile::newest_ids` plus a Nightscout tie rank on `ns_profile` (`id_kind ASC`, `ns_id DESC`); core `current` stays the 129a primitive (`valid_from DESC`, core `id DESC`). | `api/profile:66-77`, `server/profile:196-200` |
 | v1-profile-004 | `GET /profiles` supports `find`; default `count` 10; sort `startDate` desc, `_id` desc, or `sort[f]=1` (asc) / anything else (desc). | `api/profile:31-55`, `server/profile:149-193` |
 | v1-profile-005 | `GET /profiles` without a `startDate`/`dateString`/`_id` constraint only returns profiles with `startDate >= <ISO now − 4 days>` (string comparison), so a plain `/profiles` usually returns `[]` for long-lived profiles. | `server/profile:153-157`, `lib/server/query.js:121-139` |
 | v1-profile-006 | `GET /profiles` errors: refused operator → 400; anything else → 500 `{"status":500,"message":"Unable to read profiles"}`. | `api/profile:45-49` |
 | v1-profile-007 | `find` values are not given the legacy numeric `date`/`sgv` reading; typed fields: `isValid` and `loopSettings.*` booleans/numbers, `utcOffset`, `srvCreated`, `srvModified`. | `server/profile:151-157`, `lib/server/query-coercion.json` (`profile`) |
-| v1-profile-008 | Soft-deleted profiles (`isValid:false`) are hidden from all three reads. | `server/profile:145,176,198` |
+| v1-profile-008 | Soft-deleted profiles (`isValid:false`) are hidden from all three reads. Storage (#129) skips them in Nightscout `current`. | `server/profile:145,176,198` |
 
 ## POST `/profile`
 
@@ -40,7 +40,7 @@ Auth details: [auth.md](../auth.md). All responses are JSON regardless of suffix
 | v1-profile-020 | Body: one object or an array (NightscoutKit sends arrays). No size check. | `api/profile:94-99` |
 | v1-profile-021 | `_id` (if present, not null) must be 24-hex, else **400** `Invalid _id format` (`Must be 24-character hex string or omit for auto-generation. Got: <value>`). | `api/profile:101-106` |
 | v1-profile-022 | Missing `created_at` → now (UTC ISO). `startDate` must be a string, finite number, date or null, else **500** `Mongo Error`. `startDate` is stored as sent (not normalised). | `server/profile:52-65,259-268` |
-| v1-profile-023 | **Plain insert, no dedup**: re-posting a document with an `_id` that exists fails the request with **500** `Mongo Error` (duplicate key); without `_id` every POST adds a new profile document. | `server/profile:67-79` (`insertMany`) |
+| v1-profile-023 | **Plain insert, no dedup**: re-posting a document with an `_id` that exists fails the request with **500** `Mongo Error` (duplicate key); without `_id` every POST adds a new profile document. Storage (#129) rejects a duplicate `_id` (including a soft-deleted row, and 24-hex of either case) before the clock tick. | `server/profile:67-79` (`insertMany`) |
 | v1-profile-024 | Response **200**: JSON array of the inserted documents with `_id`, `created_at`, `srvModified`, `srvCreated`. | `server/profile:73-80`, `api/profile:113-122` |
 
 ## PUT `/profile`
