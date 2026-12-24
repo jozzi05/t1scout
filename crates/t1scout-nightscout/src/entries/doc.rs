@@ -1,6 +1,8 @@
 //! The v1 entry as the write path hands it to the store, the ids it is stored under, and what a write answers.
 
 use bson::oid::ObjectId;
+use serde::Deserialize;
+use serde::Deserializer;
 use t1scout_core::entries::{Change, Entry};
 use t1scout_core::id::CoreId;
 use t1scout_core::number::FiniteF64;
@@ -20,6 +22,21 @@ impl<T: Clone> Sent<T> {
             Self::Absent => {}
             Self::Null => *into = Change::Set(None),
             Self::Value(v) => *into = Change::Set(Some(v.clone())),
+        }
+    }
+}
+
+/// JSON `null` → `Null`, any other value → `Value(T::deserialize)`, missing field → `Absent` via
+/// `#[serde(default)]` on the DTO field. Every `Sent` DTO field MUST carry `#[serde(default)]`;
+/// without it a missing key deserialises as `Null`, not `Absent`. Implemented as
+/// `Option::<T>::deserialize` mapped to `Null`/`Value`. No hand-written visitor. `T` is a cast
+/// adapter (`Real`, `Integer`, `Bool`, `Text<MAX>`). `date` / `dateString` are not DTO fields, so
+/// `T` is never `Instant`.
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Sent<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Option::<T>::deserialize(deserializer)? {
+            None => Ok(Self::Null),
+            Some(value) => Ok(Self::Value(value)),
         }
     }
 }
@@ -119,4 +136,56 @@ pub(crate) struct NsEntryRow {
 pub(crate) struct NsEntry {
     pub(crate) core: Entry,
     pub(crate) ns: NsEntryRow,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::Deserialize;
+    use serde_json::{Map, Value, json};
+
+    use super::Sent;
+    use crate::cast::Real;
+
+    /// DTO shape: missing → `Absent` via `#[serde(default)]`; unknown keys land in `extra`.
+    #[derive(Debug, Deserialize)]
+    struct Wrap {
+        #[serde(default)]
+        f: Sent<Real>,
+        #[serde(flatten)]
+        extra: Map<String, Value>,
+    }
+
+    fn wrap(value: Value) -> Wrap {
+        Wrap::deserialize(&value).expect("wrap")
+    }
+
+    #[test]
+    fn a68_sent_real_missing_is_absent() {
+        let got = wrap(json!({}));
+        assert_eq!(got.f, Sent::Absent);
+        assert!(got.extra.is_empty());
+    }
+
+    #[test]
+    fn a69_sent_real_null_is_null() {
+        let got = wrap(json!({"f": null}));
+        assert_eq!(got.f, Sent::Null);
+    }
+
+    #[test]
+    fn a70_sent_real_number_is_value() {
+        let got = wrap(json!({"f": 120}));
+        let Sent::Value(real) = got.f else {
+            panic!("expected Value, got {:?}", got.f);
+        };
+        assert_eq!(real.0.get(), 120.0);
+    }
+
+    #[test]
+    fn a71_sent_real_text_keeps_cast_error() {
+        let err = Wrap::deserialize(&json!({"f": "x"})).expect_err("text is not a number");
+        let message = err.to_string();
+        assert_eq!(message, "expected a number");
+        assert!(!message.contains("\"x\""), "{message}");
+    }
 }

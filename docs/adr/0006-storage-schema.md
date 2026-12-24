@@ -103,7 +103,7 @@ Native column names, no Nightscout spelling. The key columns this ADR fixes; the
 |---|---|---|
 | `entries` (#126) | `measured_at` (`date`), `kind` (sgv, mbg, cal, other; NULL = untyped, v1-entries-011), `sgv_mgdl` and `mbg_mgdl` REAL (one column per documented field: a row can carry both after a `$set` merge, and `find[sgv]`/`find[mbg]` map one to one), `direction` (known spellings; anything else is `other` with the original text kept, never 400), `trend`, `noise`, raw values, `rssi`, `device` | `measured_at`; `kind, measured_at` |
 | `treatments` (#127) | `occurred_at` (`created_at`), `utc_offset_min`, `event_type` (free text, may be missing, v1-treatments-030; ≤ 1 024), `insulin`, `carbs`, `fat`, `protein`, `duration_min`, `rate`, `percent`, `absolute`, `relative` (all REAL), `notes` (≤ 16 384), `author` (`enteredBy`, ≤ 1 024), `glucose` + `glucose_unit` + `glucose_source`, `target_top` / `target_bottom` + `target_unit`, `profile_name` (≤ 256) | `event_type, occurred_at, id` (the `occurred_at` index arrives with the first treatments query) |
-| `devicestatus` (#128) | `recorded_at` (`created_at`), `device`; one optional child row each for `uploader`, `pump`, `loop`, `openaps`, present exactly when the object was | `recorded_at` |
+| `devicestatus` (#128) | `recorded_at` (`created_at`), `utc_offset_min`, `device` (≤ 1 024); child tables `devicestatus_uploader`, `devicestatus_pump`, `devicestatus_loop`, `devicestatus_openaps`, each `STRICT, WITHOUT ROWID` with `parent_id` primary key, present exactly when that subtree object was stored. Nested documented fields are not modelled in core yet; where they live is an open question on #128. | none until the query slice |
 | `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `valid_from`; `recorded_at` |
 | `food` (#130) | `name`, `category`, `subcategory`, `portion`, `unit`, `carbs`, `fat`, `protein`, `energy`, `gi`, `hidden`, `hide_after_use`, `position`, `created_at` | `created_at` |
 | `activity` (#132) | `occurred_at`, … | `occurred_at` |
@@ -342,10 +342,10 @@ touches.
   `"1768464000000"` not at all (stores now). Product decision, pending the maintainer's answer on #125 (the
   alternative, reading every numeric string as epoch ms, stores a different instant than Nightscout for `"2026"`,
   `"20260115"` and `"120"`).
-- **KD-2** v1 dates: strings only JavaScript `Date()` reads (`"Thu Jan 15 2026 08:00:00 GMT+0000"`,
-  `"2026/01/15 08:00"`) and ASP.NET `"/Date(1768464000000)/"` answer 400.
-- **KD-3** v1 dates: booleans, arrays and objects answer 400 (Nightscout: now, or a date built from the array or
-  object).
+- **KD-2** v1 dates, including entries `date` and `dateString`: strings only JavaScript `Date()` reads
+  (`"Thu Jan 15 2026 08:00:00 GMT+0000"`, `"2026/01/15 08:00"`) and ASP.NET `"/Date(1768464000000)/"` answer 400.
+- **KD-3** v1 dates, including entries `date` and `dateString`: booleans, arrays and objects answer 400 (Nightscout:
+  now, or a date built from the array or object).
 - **KD-4** v3: a `date` or `created_at` value that is an array answers 400 (Nightscout uses the first parseable
   item). The `date` → `created_at` fallback itself (v3-common-060) works as in Nightscout.
 - **KD-5** date forms moment reads that answer 400: ISO `T24:00:00`, week dates (`2026-W03-4`), ordinal dates
@@ -411,6 +411,26 @@ touches.
 - **KD-30** In-request carry: t1scout carries `srvCreated` and `identifier` from the planned state of a row written
   earlier in the same request. Upstream carries from the pre-request stored state.
 - **KD-31 reserved for #127.**
+- **KD-32** an unparsable v1 entry `date` or `dateString` answers 400 naming that field. Nightscout writes
+  `sysTime` null / `utcOffset` NaN and does not fall back from a truthy bad `dateString` to `date`. With KD-17 one
+  bad document fails the whole batch; Juggluco retries a non-200 forever (§7).
+- **KD-33** v1 entry `date` is cast with `Instant` to epoch ms (numbers, numeric strings per KD-1, ISO, RFC 2822).
+  The stored value and the later POST answer are a number. Nightscout stores `date` as sent, including strings.
+  Fractional ms are truncated (Instant / TimeClip). A sent `mills` is stored and echoed but reads order by `date`
+  (Nightscout v1 GET sorts by `mills` when present, else `date`; nothing sorts on `extra`).
+- **KD-34** a non-string v1 entry `type` answers 400 naming `type` (Nightscout 500, v1-entries-056). Nightscout
+  purifies and type-checks every document before any date work, so in a batch the index of the first reported
+  error can differ from Nightscout's.
+- **KD-35** v1 entry `date` / `dateString` `""` and JS-falsy numbers (`0`, `-0`, `0.0`) are treated as absent for
+  the `sysTime` choice and stored as absent (omitted). Detection is on the JSON value before any cast. Nightscout
+  skips `""` and `0` for `sysTime` (falsy) and echoes them as sent. A truthy fraction such as `0.4` is not falsy
+  and casts to instant 0. `date: 0` with a `dateString` fills `measured_at` from `dateString` (KD-20); `date: 0`
+  with no `dateString` on insert answers `MissingDate` (KD-20); a merge keeps `measured_at` (KD-19). `false` stays
+  a 400 (KD-3); no client sends it.
+- **KD-36** a numeric-string v1 entry `dateString` is read as epoch ms (`Instant` / KD-1). Nightscout `parseZone`
+  rejects it (`sysTime` null). KD-1 was written for v1 `created_at`; this row applies the same product rule to
+  entries `dateString`.
+- **KD-37 unused.**
 
 ## Alternatives considered
 
