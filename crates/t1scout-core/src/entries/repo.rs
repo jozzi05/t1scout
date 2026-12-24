@@ -14,7 +14,7 @@ use super::{
 };
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::id::CoreId;
-use crate::row::{BadColumn, Bind, core_id, decode, finite, instant, int, push, real};
+use crate::row::{BadColumn, Bind, core_id, decode, finite, ids_json, instant, int, push, real};
 use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 
@@ -82,6 +82,15 @@ pub(super) fn insert_rows_per_chunk() -> usize {
 
 pub(super) fn patch_rows_per_chunk() -> usize {
     WRITE_BINDS_PER_STATEMENT / patch_binds_per_row()
+}
+
+/// Soft-delete row: id, stamp.
+pub(super) fn soft_delete_binds_per_row() -> usize {
+    2
+}
+
+pub(super) fn soft_delete_rows_per_chunk() -> usize {
+    WRITE_BINDS_PER_STATEMENT / soft_delete_binds_per_row()
 }
 
 static INSERT_SQL: LazyLock<String> = LazyLock::new(|| {
@@ -215,6 +224,63 @@ pub(super) async fn patch(
             .rows_affected();
     }
     Ok(affected)
+}
+
+type SoftDeleteRow = (CoreId, i64);
+
+/// Builds one soft-delete chunk: CTE + `id IN (SELECT column1 FROM v)`. Production and EXPLAIN tests share this.
+pub(super) fn build_soft_delete_query(chunk: &[SoftDeleteRow]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new("WITH v AS MATERIALIZED (");
+    query.push_values(chunk, |mut row, (id, stamp)| {
+        row.push_bind(id.as_bytes().to_vec());
+        row.push_bind(*stamp);
+    });
+    query.push(
+        ") UPDATE entries SET modified_at = v.column2, \
+         deleted_at = coalesce(entries.deleted_at, v.column2) \
+         FROM v WHERE entries.id = v.column1 AND entries.id IN (SELECT column1 FROM v)",
+    );
+    query
+}
+
+/// Builds the `delete` statement. Production and EXPLAIN tests share this.
+pub(super) fn build_delete_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "DELETE FROM entries WHERE id IN (SELECT unhex(value) FROM json_each(",
+    );
+    query.push_bind(ids_json(ids));
+    query.push("))");
+    query
+}
+
+pub(super) async fn soft_delete(
+    conn: &mut SqliteConnection,
+    ids: &[CoreId],
+    stamps: &[EpochMillis],
+) -> Result<u64, sqlx::Error> {
+    let rows: Vec<SoftDeleteRow> = ids
+        .iter()
+        .zip(stamps)
+        .map(|(id, stamp)| (*id, stamp.get()))
+        .collect();
+    let mut affected = 0;
+    for chunk in rows.chunks(soft_delete_rows_per_chunk()) {
+        let mut query = build_soft_delete_query(chunk);
+        affected +=
+            crate::db::build_batch_query(&mut query, chunk.len(), soft_delete_rows_per_chunk())
+                .execute(&mut *conn)
+                .await?
+                .rows_affected();
+    }
+    Ok(affected)
+}
+
+pub(super) async fn delete(
+    conn: &mut SqliteConnection,
+    ids: &[CoreId],
+) -> Result<u64, sqlx::Error> {
+    let mut query = build_delete_query(ids);
+    Ok(query.build().execute(conn).await?.rows_affected())
 }
 
 pub(super) async fn get(

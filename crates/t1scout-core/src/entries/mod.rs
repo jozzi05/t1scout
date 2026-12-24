@@ -257,7 +257,8 @@ pub struct Entry {
 pub enum EntriesError {
     #[error("more than {MAX_WRITE_ENTRIES} entries in one write")]
     TooMany,
-    /// An UPDATE matched fewer rows than it targeted (a `Patch` write or a Nightscout `extra` update).
+    /// An UPDATE matched fewer rows than it targeted (a `Patch` write, a soft delete, or a Nightscout `extra` /
+    /// `modified_by` update).
     #[error("an entry to patch does not exist")]
     Missing,
     #[error("change clock exhausted: stamps must stay below 10000-01-01")]
@@ -282,6 +283,12 @@ fn patch_ids_are_unique(writes: &[EntryWrite]) -> bool {
         EntryWrite::Patch { id, .. } => seen.insert(*id),
         EntryWrite::Insert { .. } => true,
     })
+}
+
+#[cfg(debug_assertions)]
+fn ids_are_unique(ids: &[CoreId]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    ids.iter().all(|id| seen.insert(*id))
 }
 
 /// Writes `writes` in the caller's open `BEGIN IMMEDIATE` transaction; never commits. One clock tick for all rows:
@@ -329,6 +336,57 @@ pub async fn write(
 /// One row by core id, soft-deleted included (callers decide, v1-entries-041 / v3-doc-031). A primary key lookup.
 pub async fn get(conn: &mut SqliteConnection, id: CoreId) -> Result<Option<Entry>, EntriesError> {
     repo::get(conn, id).await.map_err(EntriesError::Db)
+}
+
+/// Soft delete (v3-doc-061): one tick; `modified_at = stamp`, `deleted_at = coalesce(deleted_at, stamp)`. Distinct
+/// ids; any unknown id → `Missing`. Returns the stamps in `ids` order. Empty → `Ok(vec![])` with no SQL. More than
+/// [`MAX_WRITE_ENTRIES`] → `TooMany` before the tick.
+///
+/// If #329 merges first, this takes `warner: &DriftWarner` after `now`, matching `write`. Whichever of #329 and
+/// this change merges second adapts. `delete` has no tick and stays warner-free.
+pub async fn soft_delete(
+    conn: &mut SqliteConnection,
+    now: EpochMillis,
+    ids: &[CoreId],
+) -> Result<Vec<EpochMillis>, EntriesError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    if ids.len() > MAX_WRITE_ENTRIES {
+        return Err(EntriesError::TooMany);
+    }
+    #[cfg(debug_assertions)]
+    debug_assert!(
+        ids_are_unique(ids),
+        "soft_delete ids must be unique within a call"
+    );
+    let n = u32::try_from(ids.len())
+        .ok()
+        .and_then(NonZeroU32::new)
+        .ok_or(EntriesError::TooMany)?;
+    let stamps: Vec<EpochMillis> = tick(conn, now, n).await?.iter().collect();
+    // #161: one audit entry per request (collection, operation, count) in this transaction.
+    let affected = repo::soft_delete(conn, ids, &stamps)
+        .await
+        .map_err(EntriesError::Db)?;
+    if usize::try_from(affected).ok() != Some(ids.len()) {
+        return Err(EntriesError::Missing);
+    }
+    Ok(stamps)
+}
+
+/// Hard delete (v1 DELETE, v3 permanent): removes the rows (`ns_entries` cascades). Returns the count; no tick.
+/// Empty → `0` with no SQL. Unknown ids skipped (count may be `< ids.len()`). More than [`MAX_WRITE_ENTRIES`] →
+/// `TooMany` with no SQL.
+pub async fn delete(conn: &mut SqliteConnection, ids: &[CoreId]) -> Result<u64, EntriesError> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    if ids.len() > MAX_WRITE_ENTRIES {
+        return Err(EntriesError::TooMany);
+    }
+    // #161: one audit entry per request (collection, operation, count) in this transaction.
+    repo::delete(conn, ids).await.map_err(EntriesError::Db)
 }
 
 #[cfg(test)]

@@ -136,6 +136,8 @@ These notes apply once POST `/api/v1/entries` is served by t1scout:
 | v1-entries-072 | `DELETE /entries?find[...]` deletes everything matching (`type` is not forced). Soft-deleted records are included. | `api/entries:896,553-572` |
 | v1-entries-073 | Response `200 {"acknowledged":true,"deletedCount":N,"n":N}`. Refused query → 400. | `api/entries:563-571`, `lib/api/shared/delete-status.js:3-18` |
 
+t1scout notes on DELETE by `_id`: a 24-hex id in either case matches the stored ObjectId or string form (one id, ADR 0006 §2). The delete does not match by `identifier`, does not check read-only flags, and includes already soft-deleted rows. An unknown id still answers `deletedCount` 0.
+
 ## Auxiliary read endpoints
 
 These are debugging/report helpers. Whether t1scout needs them depends on the client survey.
