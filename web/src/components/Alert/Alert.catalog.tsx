@@ -49,19 +49,20 @@ function CriticalAlertSample() {
   );
 }
 
-function WithActionAlertSample() {
+function WithActionAlertSample({ tone }: { tone: AlertTone }) {
   const { t } = useTranslation();
+  const sampleKeys = dismissibleSampleKeys[tone];
   return (
     <Alert
-      tone="warning"
-      title={t('catalog.sample.alertWarningTitle')}
+      tone={tone}
+      title={t(sampleKeys.title)}
       action={
         <Button variant="secondary" data-testid="alert-sample-action">
           {t('catalog.sample.alertActionLabel')}
         </Button>
       }
     >
-      {t('catalog.sample.alertWarningBody')}
+      {t(sampleKeys.body)}
     </Alert>
   );
 }
@@ -112,7 +113,8 @@ export default {
     { id: 'info', render: () => <InfoAlertSample /> },
     { id: 'warning', render: () => <WarningAlertSample /> },
     { id: 'critical', render: () => <CriticalAlertSample /> },
-    { id: 'with-action', render: () => <WithActionAlertSample /> },
+    { id: 'with-action', render: () => <WithActionAlertSample tone="warning" /> },
+    { id: 'with-action-critical', render: () => <WithActionAlertSample tone="critical" /> },
     { id: 'dismissible', render: () => <DismissibleAlertSample tone="info" /> },
     { id: 'dismissible-warning', render: () => <DismissibleAlertSample tone="warning" /> },
     { id: 'dismissible-critical', render: () => <DismissibleAlertSample tone="critical" /> },

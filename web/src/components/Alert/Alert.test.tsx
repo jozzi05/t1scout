@@ -102,6 +102,34 @@ describe('Alert', () => {
     await screenshot();
   });
 
+  test('renders critical alert with action, focuses the action with Tab', async () => {
+    const { container, locator } = await renderWithProviders(
+      <Alert
+        tone="critical"
+        title={en('catalog.sample.alertCriticalTitle')}
+        action={
+          <Button variant="secondary" data-testid="alert-sample-action">
+            {en('catalog.sample.alertActionLabel')}
+          </Button>
+        }
+      >
+        {en('catalog.sample.alertCriticalBody')}
+      </Alert>,
+    );
+
+    const alert = AlertObject.find(locator);
+    await alert.expectAccessible();
+    await alert.expectTone('critical');
+    await alert.expectTitle('critical', en('catalog.sample.alertCriticalTitle'));
+    await alert.expectBody(en('catalog.sample.alertCriticalBody'));
+    await userEvent.tab();
+    await alert
+      .action('alert-sample-action', en('catalog.sample.alertActionLabel'))
+      .expectFocused();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
   test('renders dismissible info alert with named dismiss button', async () => {
     const { container, locator } = await renderWithProviders(
       <Alert tone="info" title={en('catalog.sample.alertInfoTitle')} onDismiss={vi.fn()}>

@@ -116,12 +116,3 @@ pub const FIXTURE_FIELD_NAMES: &[(&str, FixtureColumn)] = &[
 ];
 
 pub const FIXTURE_FIELDS: FieldMap<FixtureColumn> = FieldMap::new(FIXTURE_FIELD_NAMES);
-
-/// API names for the fixture extension columns.
-pub const FIXTURE_EXT_FIELD_NAMES: &[(&str, FixtureExtColumn)] = &[
-    ("ext_id", FixtureExtColumn::ExtId),
-    ("client_id", FixtureExtColumn::ClientId),
-    ("date_string", FixtureExtColumn::DateStringAt),
-];
-
-pub const FIXTURE_EXT_FIELDS: FieldMap<FixtureExtColumn> = FieldMap::new(FIXTURE_EXT_FIELD_NAMES);

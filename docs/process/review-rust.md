@@ -38,6 +38,11 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - Every SQL `CHECK` is also enforced in Rust before the write (types or the service); a `CHECK` violation is a bug
      (500), never the 400 path.
    - Index only what a query in this PR uses; later PRs add their indexes in their own migration.
+   - When several storage PRs are in flight, each PR takes the next free migration number on staging when it is
+     published, renames the file on rebase (and again if another migration merges first), and never reserves a number
+     ahead. sqlx applies pending versions in numeric order; a reserved high number would apply later-merged lower
+     numbers after it on some databases and before it on others.
+   - One-column presence and child tables (`parent_id` primary key, no other columns) are `STRICT, WITHOUT ROWID`, so the primary key is the only b-tree.
    - Values that become HTTP headers (dates, ETags) are range-checked before formatting; header formatting never
      panics.
    - Unknown fields go only into `extra`, with the size, depth and key caps of ADR 0006 §7; nothing filters, sorts
@@ -46,6 +51,10 @@ The plan names the modules, types, data flow, new crates and tests. Check:
      never from what a library happens to do.
    - A value whose meaning depends on a mutable setting (e.g. a glucose value without `units`) is pinned when it is
      written, never resolved when it is read.
+   - For a collection Nightscout stores without a schema, each typed column names the client, compat dataset row or
+     spec case that reads, writes or filters it; everything else goes to `extra`, and the type rejection is a listed
+     known difference.
+   - Building blocks ahead of their caller: `expect(dead_code)` does not cover unused re-exports.
 3. **Dependencies:** each new crate justified, maintained, at its **latest stable version** (an older one only with a
    written reason next to it), licence allowed by `deny.toml`, minimal features
    (`default-features = false` where sensible).
@@ -87,8 +96,6 @@ Clippy's `-D warnings` does not cover them.
 - No std lock guard held across `.await`; no lock held while calling the database.
 - Spawned tasks are owned and tied to shutdown; their errors are logged.
 - Timeouts on outbound requests and long operations.
-- State set on a pooled connection for one call (progress handler, hooks, pragmas) is reset in the pool's
-  `after_release`, because a dropped future skips in-function cleanup.
 
 **Storage**
 - Bound parameters only, never `format!` values into SQL; SQL text may be built only from fixed identifiers and
@@ -97,9 +104,14 @@ Clippy's `-D warnings` does not cover them.
 - EXPLAIN tests plan the statement as executed (a full chunk and a partial chunk well below the table's row count)
   on a populated table, with and without `ANALYZE` statistics; a batched `UPDATE … FROM <list>` also pins the
   target's key with `<pk> IN (SELECT … FROM <list>)`. Plan the text the production builder produces, never a copy;
-  assert on prefixes (`SEARCH <t> USING … (<pk>=?)`, no line starting `SCAN <t>`), not exact text.
+  assert on prefixes, not exact text. Point and set lookups: `SEARCH <t> …` only. Ordered top-N reads
+  (`ORDER BY … LIMIT`): `SCAN <t> USING [COVERING] INDEX <the intended index>` is allowed only when every
+  WHERE term is served by that index (equality prefix or the partial-index predicate), so the scan stops after N rows;
+  no `USE TEMP B-TREE FOR ORDER BY`.
 - A batched write whose affected-row count must equal the batch checks it in release builds and returns an error; a
   `debug_assert!` alone lets a partial write commit.
+- One-column presence and child tables (`parent_id` primary key, no other columns) are `STRICT, WITHOUT ROWID`, so the
+  primary key is the only b-tree.
 - SQLite's `length()` counts characters before the first NUL: write non-empty checks as `x <> ''`, not
   `length(x) >= 1`. SQL expressions that must agree with Rust (generated columns, `length()`, GLOB/LIKE, substr)
   must be NUL-safe; their parity test includes an embedded NUL.
@@ -114,9 +126,6 @@ Clippy's `-D warnings` does not cover them.
 - Dynamic SQL (`QueryBuilder::push`) only pushes string literals and `Column` names; every value goes through
   `push_bind`. Filter fields come from the collection's allow-list; anything else answers 400.
 - User regexes are compiled with `regex` in Rust and rejected with a 400 before any SQL runs.
-- Constructs the `regex` crate accepts with a different meaning than MongoDB's PCRE (possessive quantifiers, `(?R)`) are rejected too, and the reject list is tested.
-- A per-request cap on slow per-item work (regex compiles) is charged before the first item's work, not counted afterwards.
-- Statements built from client filters are not persistent (`.persistent(false)`) and run under a progress-handler deadline.
 - Keyset keys end in a unique column (the core `id`) and their predicates handle NULLs in the sort's NULL order,
   so ties and NULLs never drop or repeat a row.
 - Large list responses are keyset-paged; no pooled connection is held across client I/O (release it before

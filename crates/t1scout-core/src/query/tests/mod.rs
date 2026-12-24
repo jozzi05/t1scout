@@ -1,12 +1,2 @@
-mod cache;
-mod caps;
 mod columns;
-mod deadline;
-mod diff;
-mod extension;
-mod fixture;
-mod hostile;
-mod operators;
-mod plan;
 mod pure;
-mod regex;

@@ -74,9 +74,4 @@ impl<F: Copy> FieldMap<F> {
             .map(|(_, field)| *field)
             .ok_or(InvalidQuery::UnknownField)
     }
-
-    /// API names in declaration order. Used by contract checks that names are unique.
-    pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.0.iter().map(|(n, _)| *n)
-    }
 }
