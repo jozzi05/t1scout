@@ -50,10 +50,20 @@ pub fn sqlite_connect_options(path: &Path) -> SqliteConnectOptions {
 }
 
 /// Pool size and acquire timeout.
+///
+/// A dropped query future skips in-function cleanup, so the progress handler is removed here
+/// before the connection is reused. `lock_handle` queues behind an abandoned statement: the old
+/// deadline still interrupts that statement, then this callback clears the handler.
 pub fn sqlite_pool_options() -> SqlitePoolOptions {
     SqlitePoolOptions::new()
         .max_connections(MAX_CONNECTIONS)
         .acquire_timeout(ACQUIRE_TIMEOUT)
+        .after_release(|conn, _| {
+            Box::pin(async move {
+                conn.lock_handle().await?.remove_progress_handler();
+                Ok(true)
+            })
+        })
 }
 
 #[cfg(test)]
