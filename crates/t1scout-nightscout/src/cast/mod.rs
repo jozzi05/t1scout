@@ -15,7 +15,6 @@ use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 pub(crate) use instant::Instant;
 #[cfg(test)]
 use instant::V3Instant;
-#[cfg(test)]
 pub(crate) use number::{Integer, Real};
 #[cfg(test)]
 use units::NsUnits;
