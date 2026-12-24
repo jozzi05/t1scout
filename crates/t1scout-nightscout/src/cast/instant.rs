@@ -35,10 +35,10 @@ pub(crate) struct ParsedInstant {
     pub offset: Option<UtcOffsetMinutes>,
 }
 
-/// Nightscout v1 date rules (`moment(x).isValid() ? moment.parseZone(x) : moment()`). For the v1 `created_at` of
-/// treatments (`treatments.js:499`) and devicestatus (`devicestatus.js:110`) only. Entries `date`/`dateString` (#126)
-/// and the treatment `eventTime` (`new Date(eventTime)`, #127) follow other Nightscout code; those issues define
-/// their own rules and KD rows.
+/// Nightscout v1 date rules (`moment(x).isValid() ? moment.parseZone(x) : moment()`). Used for the v1 `created_at`
+/// of treatments (`treatments.js:499`) and devicestatus (`devicestatus.js:110`), and for v1 entries `date` and
+/// `dateString` (#126). The treatment `eventTime` (`new Date(eventTime)`, #127) follows other Nightscout code; that
+/// issue defines its own rules and KD rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Instant(pub ParsedInstant);
 

@@ -1,12 +1,15 @@
 //! t1scout's own data model and services.
 
 pub mod app_settings;
+pub mod auth;
 pub mod clock;
 pub mod db;
+pub mod devicestatus;
 pub mod entries;
 pub mod glucose;
 pub mod id;
 pub mod number;
+pub mod profile;
 pub mod query;
 mod row;
 pub mod text;

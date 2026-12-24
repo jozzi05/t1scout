@@ -50,6 +50,13 @@ and screen-reader users. Accessibility is a requirement of every change, not a l
   usable at 200% zoom and 320 px width). A transparent border or a background-only indicator changes in forced
   colours; check selected/active cues with DevTools forced-colors emulation.
 - Contrast meets WCAG 2.2 AA in every theme (4.5:1 text, 3:1 large text and UI parts, focus indicators included).
+- A focus ring drawn on a coloured fill has at least 3:1 against that fill (WCAG 2.2 AA, both colour
+  schemes). Prefer an inset ring on the control’s own fill, as with `quiet-on-tone`, when the outer
+  `focus-ring` would sit on a `warning`, `danger` or `success` fill. The ring is inset far enough that
+  the fill shows on both sides (e.g. `-outline-offset-4`) so it contrasts with the fill and does not
+  merge with what is behind the control. `theme.test.js` checks every ring/fill pair the UI draws. An
+  element with `outline-none` that shows a ring on `data-focus-visible:` also sets
+  `data-focus-visible:outline-solid`.
 - Tests prove it: role, accessible name and ARIA state asserted on every element a test uses, keyboard
   interaction tests, and an automated accessibility check (axe) on every component state and page. Lint includes the
   JSX accessibility rules.
@@ -125,7 +132,8 @@ dependencies and tests. Check:
    place (`crates/t1scout/src/ui.rs`); loosening it is a reviewed decision.
 4. **Accessibility and medical display** (see "Accessible from day one"): React Aria for interactive behaviour;
    keyboard use and visible focus;
-   labels and accessible names; WCAG AA contrast in both themes; low and high never signalled by colour alone;
+   labels and accessible names; WCAG AA contrast in both themes; focus indicator contrasts with the fill
+   it is drawn on; low and high never signalled by colour alone;
    units always shown and converted by the shared formatter; numeric entry never silently changes a typed value
    (no clamping, rounding or grouping on commit); error messages say how to fix the input (WCAG 3.3.3: expected
    format, range or step with unit), and server-side validation messages reach the field; stale data visibly marked;

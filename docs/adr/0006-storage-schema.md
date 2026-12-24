@@ -103,8 +103,8 @@ Native column names, no Nightscout spelling. The key columns this ADR fixes; the
 |---|---|---|
 | `entries` (#126) | `measured_at` (`date`), `kind` (sgv, mbg, cal, other; NULL = untyped, v1-entries-011), `sgv_mgdl` and `mbg_mgdl` REAL (one column per documented field: a row can carry both after a `$set` merge, and `find[sgv]`/`find[mbg]` map one to one), `direction` (known spellings; anything else is `other` with the original text kept, never 400), `trend`, `noise`, raw values, `rssi`, `device` | `measured_at`; `kind, measured_at` |
 | `treatments` (#127) | `occurred_at` (`created_at`), `utc_offset_min`, `event_type` (free text, may be missing, v1-treatments-030; ≤ 1 024), `insulin`, `carbs`, `fat`, `protein`, `duration_min`, `rate`, `percent`, `absolute`, `relative` (all REAL), `notes` (≤ 16 384), `author` (`enteredBy`, ≤ 1 024), `glucose` + `glucose_unit` + `glucose_source`, `target_top` / `target_bottom` + `target_unit`, `profile_name` (≤ 256) | `event_type, occurred_at, id` (the `occurred_at` index arrives with the first treatments query) |
-| `devicestatus` (#128) | `recorded_at` (`created_at`), `device`; one optional child row each for `uploader`, `pump`, `loop`, `openaps`, present exactly when the object was | `recorded_at` |
-| `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `valid_from`; `recorded_at` |
+| `devicestatus` (#128) | `recorded_at` (`created_at`), `utc_offset_min`, `device` (≤ 1 024); child tables `devicestatus_uploader`, `devicestatus_pump`, `devicestatus_loop`, `devicestatus_openaps`, each `STRICT, WITHOUT ROWID` with `parent_id` primary key, present exactly when that subtree object was stored. Nested documented fields are not modelled in core yet; where they live is an open question on #128. | none until the query slice |
+| `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `valid_from`; `recorded_at`. #129a creates `profile_visible_valid_from` only (`valid_from`, `id` WHERE `deleted_at IS NULL`); `recorded_at` and `modified_at` arrive with the first query that uses them |
 | `food` (#130) | `name`, `category`, `subcategory`, `portion`, `unit`, `carbs`, `fat`, `protein`, `energy`, `gi`, `hidden`, `hide_after_use`, `position`, `created_at` | `created_at` |
 | `activity` (#132) | `occurred_at`, … | `occurred_at` |
 | `app_settings` (#131) | core columns (`id`, `modified_at`, `server_created_at`, `deleted_at`); `app_key` TEXT NOT NULL, non-empty, ≤ 1 024 characters: a truthy stored `identifier`, else `_id` as string. The app-defined content lives in the Nightscout row's `extra` (settings are app-owned and unsanitised, v3-common-013; only `modified_at` is a date, v3-history-022). App-settings content is opaque app data the UI renders only as text, never HTML; errors never include identifiers or content. | none yet (`app_key` deferred until a query uses it) |
@@ -129,8 +129,10 @@ tables. Each holds what only Nightscout needs:
   `syncIdentifier`, `NSCLIENT_ID`), pump ids, `profilePlugin`, `isAnnouncement`, the treatment `date`, the entry
   `dateString` instant and `sysTime`, the entry `type` as sent whenever one was sent (the dedup key, also for
   `sgv`/`mbg`/`cal`; the core `kind` is derived from it by one function), top-level `uploaderBattery`, and every
-  deduplication key (v1-entries-052, v1-treatments-027, v3-doc-004). Each lookup has an `EXPLAIN QUERY PLAN` test.
-  Plus `subject`, `modifiedBy`, `app` and the read-only flags.
+  deduplication key (v1-entries-052, v1-treatments-027, v3-doc-004). Dedup keys made of core fields are looked up
+  through the core service. Treatment `ns_treatments.client_ids_numeric` records which of the four client ids were
+  stored as JSON numbers (import); a set bit with a NULL id column is rejected by CHECK. Each lookup has an
+  `EXPLAIN QUERY PLAN` test. Plus `subject`, `modifiedBy`, `app` and the read-only flags.
 - **Companion rows at every modelled level.** Each modelled object level that can carry unknown keys (a profile
   store, a schedule item, each devicestatus subtree) has an optional companion `ns_*` row with its own `extra`.
   Unmodelled subtrees go into the nearest modelled level's `extra` (e.g. `openaps.suggested`).
@@ -279,7 +281,7 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 |---|---|---|
 | Request body | 16 MiB after decompression (Nightscout, also after decompression: 50 MB entries/treatments, 1 MB elsewhere, v1-query-100) | Juggluco's 5 000 entries ≈ 1.7 MB; over the limit gets the API's body-limit answer |
 | JSON values per request body | 1 048 576 (objects, arrays and scalars at any depth), counted while parsing | bounds the parsed body's memory (≈ 250 MiB worst case) before the per-document caps; a full 16 MiB body of entries is ≈ 800 000 values |
-| Documents per write array | 10 000 for entries, treatments, devicestatus and food with v1-query-101's body; profile bounded by the body only | as Nightscout for entries, devicestatus and food; t1scout also caps treatments (KD-29); Juggluco sends up to 5 000 and retries forever on non-200 |
+| Documents per write array | 10 000 for entries, treatments, profile, devicestatus and food with v1-query-101's body | as Nightscout for entries, devicestatus and food; t1scout also caps treatments (KD-29) and profile (KD-50); Juggluco sends up to 5 000 and retries forever on non-200. Nightscout has no profile document cap; JSON-values cap 1 048 576 allows about 350 000 schedule items and about 1 s of writer lock (review measurement); no extra total-row cap at single-user scale. Pipeline answers 400 before core |
 | `extra` per level | 128 KiB serialised; 256 keys per object, at any depth | bounded unknown data |
 | `extra` per document | 512 KiB (all levels together) | |
 | `extra` for `settings` | 1 MiB per document and per level; 4 096 keys per object | app settings (AAPS `aaps`, `aaps-state`) live almost entirely in `extra`; the client survey records no sizes, so #131 checks these caps against real AAPS documents |
@@ -340,10 +342,10 @@ touches.
   `"1768464000000"` not at all (stores now). Product decision, pending the maintainer's answer on #125 (the
   alternative, reading every numeric string as epoch ms, stores a different instant than Nightscout for `"2026"`,
   `"20260115"` and `"120"`).
-- **KD-2** v1 dates: strings only JavaScript `Date()` reads (`"Thu Jan 15 2026 08:00:00 GMT+0000"`,
-  `"2026/01/15 08:00"`) and ASP.NET `"/Date(1768464000000)/"` answer 400.
-- **KD-3** v1 dates: booleans, arrays and objects answer 400 (Nightscout: now, or a date built from the array or
-  object).
+- **KD-2** v1 dates, including entries `date` and `dateString`: strings only JavaScript `Date()` reads
+  (`"Thu Jan 15 2026 08:00:00 GMT+0000"`, `"2026/01/15 08:00"`) and ASP.NET `"/Date(1768464000000)/"` answer 400.
+- **KD-3** v1 dates, including entries `date` and `dateString`: booleans, arrays and objects answer 400 (Nightscout:
+  now, or a date built from the array or object).
 - **KD-4** v3: a `date` or `created_at` value that is an array answers 400 (Nightscout uses the first parseable
   item). The `date` → `created_at` fallback itself (v3-common-060) works as in Nightscout.
 - **KD-5** date forms moment reads that answer 400: ISO `T24:00:00`, week dates (`2026-W03-4`), ordinal dates
@@ -380,7 +382,7 @@ touches.
 - **KD-18** v1 entries dedup compares `sysTime` as an instant, not as text (differs only for imported documents with
   another spelling). Of several stored entries with one key, the oldest (smallest core id) is updated and answered;
   Nightscout updates the first in natural order but may answer the `_id` of the last one `find` returns.
-- **KD-19** `isValid: true` is not kept as a field (validity is `deleted_at`). A `$set` merge whose resulting `extra`
+- **KD-19** `isValid: true` is not kept as a field (validity is `deleted_at`; this also applies to treatments). A `$set` merge whose resulting `extra`
   exceeds a §7 cap answers 400 (Nightscout has no cap). `date: null` or no `date` on a merge keeps `measured_at`.
 - **KD-20** a v1 array entry without `date` takes `measured_at` from `dateString`, and reads output it as `date`
   (Nightscout stores no `date`; the POST answer is the posted document in both). With neither, 400 naming `date`
@@ -392,10 +394,46 @@ touches.
   `type` or `sysTime`, and a stored row re-keyed that way no longer matches its old key. The key lookup returns only
   the oldest stored row per key (KD-18), so when that row was re-keyed earlier in the request, a later document with
   the old key inserts even if a newer stored row still has that key (Nightscout would update the newer row).
-- **KD-25..KD-28, KD-30, KD-31 reserved for #127.**
+- **KD-25** `UUID_HANDLING` is always on (Nightscout's default). t1scout has no switch. Any non-empty string `_id`
+  that is not 24 hex characters becomes `identifier`, rule 1 also matches a string `_id` equal to the identifier,
+  and `find[_id]=<UUID>` matches `identifier`.
+- **KD-26** Of several stored treatments that match one upsert key, the oldest (smallest core id) is replaced;
+  Nightscout replaces the first in natural order.
+- **KD-27** A v1 treatments write is all or nothing. Upstream's ordered `bulkWrite` keeps the documents before a
+  failing one. The preBolus path also keeps the documents before the failing one and never writes those after it;
+  the failing document's main row may stay when only its companion failed.
+- **KD-28** An ObjectId `_id` (rule 2) replaces a stored string-form `_id` of any hex case in place, keeping the
+  row's identity, and stores the id as ObjectId. Upstream inserts a new ObjectId document and deletes only the
+  lowercase and the as-sent spellings of the string form.
 - **KD-29** a v1 treatments write of more than 10 000 documents answers 400 `Too many treatments` (v1-query-101
   shape). Nightscout has no such cap. A document with `preBolus` and carbs becomes two core rows, so the core
   write cap is 20 000 rows.
+- **KD-30** In-request carry: t1scout carries `srvCreated` and `identifier` from the planned state of a row written
+  earlier in the same request. Upstream carries from the pre-request stored state.
+- **KD-31 reserved for #127.**
+- **KD-32** an unparsable v1 entry `date` or `dateString` answers 400 naming that field. Nightscout writes
+  `sysTime` null / `utcOffset` NaN and does not fall back from a truthy bad `dateString` to `date`. With KD-17 one
+  bad document fails the whole batch; Juggluco retries a non-200 forever (§7).
+- **KD-33** v1 entry `date` is cast with `Instant` to epoch ms (numbers, numeric strings per KD-1, ISO, RFC 2822).
+  The stored value and the later POST answer are a number. Nightscout stores `date` as sent, including strings.
+  Fractional ms are truncated (Instant / TimeClip). A sent `mills` is stored and echoed but reads order by `date`
+  (Nightscout v1 GET sorts by `mills` when present, else `date`; nothing sorts on `extra`).
+- **KD-34** a non-string v1 entry `type` answers 400 naming `type` (Nightscout 500, v1-entries-056). Nightscout
+  purifies and type-checks every document before any date work, so in a batch the index of the first reported
+  error can differ from Nightscout's.
+- **KD-35** v1 entry `date` / `dateString` `""` and JS-falsy numbers (`0`, `-0`, `0.0`) are treated as absent for
+  the `sysTime` choice and stored as absent (omitted). Detection is on the JSON value before any cast. Nightscout
+  skips `""` and `0` for `sysTime` (falsy) and echoes them as sent. A truthy fraction such as `0.4` is not falsy
+  and casts to instant 0. `date: 0` with a `dateString` fills `measured_at` from `dateString` (KD-20); `date: 0`
+  with no `dateString` on insert answers `MissingDate` (KD-20); a merge keeps `measured_at` (KD-19). `false` stays
+  a 400 (KD-3); no client sends it.
+- **KD-36** a numeric-string v1 entry `dateString` is read as epoch ms (`Instant` / KD-1). Nightscout `parseZone`
+  rejects it (`sysTime` null). KD-1 was written for v1 `created_at`; this row applies the same product rule to
+  entries `dateString`.
+- **KD-37 unused.**
+- **KD-50** a profile write of more than 10 000 documents answers 400. Nightscout has no such cap. The JSON-values
+  cap of 1 048 576 allows about 350 000 schedule items and about 1 s of writer lock (review measurement); there is
+  no extra total-row cap at single-user scale. The pipeline answers 400 before core.
 
 ## Alternatives considered
 
