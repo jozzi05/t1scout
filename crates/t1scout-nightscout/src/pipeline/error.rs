@@ -410,6 +410,10 @@ mod tests {
             CastError::NotText,
             CastError::TooLong { max: 1024 },
             CastError::UnknownUnit,
+            CastError::TooManyStores,
+            CastError::TooManyScheduleItems,
+            CastError::BadTime,
+            CastError::GlucoseOutOfRange,
         ];
         for sample in &samples {
             match sample {
@@ -421,7 +425,11 @@ mod tests {
                 | CastError::NotABoolean
                 | CastError::NotText
                 | CastError::TooLong { .. }
-                | CastError::UnknownUnit => {}
+                | CastError::UnknownUnit
+                | CastError::TooManyStores
+                | CastError::TooManyScheduleItems
+                | CastError::BadTime
+                | CastError::GlucoseOutOfRange => {}
             }
         }
         samples.to_vec()
@@ -432,7 +440,7 @@ mod tests {
         let all = every_cast_error();
         assert_eq!(
             all.len(),
-            9,
+            13,
             "add new CastError variants to every_cast_error"
         );
         for err in all {

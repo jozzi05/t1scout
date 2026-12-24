@@ -1,4 +1,4 @@
-//! Nightscout profile store tests (#129c-1). One behaviour per test. Synthetic ids and payloads only.
+//! Nightscout profile store tests (#129). One behaviour per test. Synthetic ids and payloads only.
 
 use bson::oid::ObjectId;
 use serde_json::json;
@@ -537,6 +537,7 @@ fn assert_load_plan(plan: &str) {
         }),
         "{plan}"
     );
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
 }
 
 async fn assert_c12_plans(fx: &Fx) {

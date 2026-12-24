@@ -1,0 +1,1009 @@
+//! Nightscout profile translation tests (#129). One behaviour per test. Synthetic ids and payloads only.
+
+use std::collections::HashSet;
+
+use serde_json::{Value, json};
+use sqlx::SqlitePool;
+use t1scout_core::clock::Clock;
+use t1scout_core::glucose::GlucoseUnit;
+use t1scout_core::id::IdSource;
+use t1scout_core::profile::Validity;
+use t1scout_core::test_db::{self, TestDb};
+use t1scout_core::time::{DocInstant, EpochMillis};
+
+use super::translate::{
+    ImportSkipReason, ProfileTranslateCtx, ProfileTranslateError, translate_import,
+    translate_import_batch, translate_posted, translate_posted_batch,
+};
+use super::*;
+use crate::cast::CastError;
+use crate::ids::NsIdSource;
+use crate::pipeline::error::{FieldPath, MAX_ERROR_TEXT, PipelineError, Reason, cap_text};
+use crate::pipeline::extra::EXTRA_LIMITS;
+
+const T: i64 = 1_768_464_000_000;
+const AAAA: &str = "aaaaaaaaaaaaaaaaaaaaaaaa";
+const BBBB: &str = "bbbbbbbbbbbbbbbbbbbbbbbb";
+const CCCC: &str = "cccccccccccccccccccccccc";
+const AAAA_UPPER: &str = "AAAAAAAAAAAAAAAAAAAAAAAA";
+
+fn instant(ms: i64) -> DocInstant {
+    DocInstant::new(ms).expect("instant in range")
+}
+
+fn ctx() -> ProfileTranslateCtx {
+    ProfileTranslateCtx {
+        now: instant(T),
+        site_units: GlucoseUnit::MmolL,
+    }
+}
+
+fn ctx_mgdl() -> ProfileTranslateCtx {
+    ProfileTranslateCtx {
+        now: instant(T),
+        site_units: GlucoseUnit::MgDl,
+    }
+}
+
+fn profile_p() -> Value {
+    json!({
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-15T08:00:00.000Z",
+        "created_at": "2026-01-15T08:00:00.000Z",
+        "units": "mmol",
+        "store": {
+            "Synthetic": {
+                "dia": 5,
+                "timezone": "UTC",
+                "units": "mmol",
+                "basal": [{"time": "00:00", "value": 0.8, "timeAsSeconds": 0}],
+                "carbratio": [{"time": "00:00", "value": 10, "timeAsSeconds": 0}],
+                "sens": [{"time": "00:00", "value": 2.5, "timeAsSeconds": 0}],
+                "target_low": [{"time": "00:00", "value": 5, "timeAsSeconds": 0}],
+                "target_high": [{"time": "00:00", "value": 7, "timeAsSeconds": 0}]
+            }
+        }
+    })
+}
+
+fn with_basal(item: Value) -> Value {
+    let mut doc = profile_p();
+    doc["store"]["Synthetic"]["basal"] = json!([item]);
+    doc
+}
+
+fn posted(doc: Value) -> NsProfileWrite {
+    translate_posted(doc, &ctx(), None).expect("translate")
+}
+
+fn posted_err(doc: Value) -> ProfileTranslateError {
+    translate_posted(doc, &ctx(), None).expect_err("translate error")
+}
+
+fn field_at(err: &ProfileTranslateError) -> &str {
+    match err {
+        ProfileTranslateError::Pipeline(PipelineError::Field {
+            path: FieldPath::At(path),
+            ..
+        }) => path,
+        other => panic!("expected field path, got {other:?}"),
+    }
+}
+
+fn field_reason(err: &ProfileTranslateError) -> &Reason {
+    match err {
+        ProfileTranslateError::Pipeline(PipelineError::Field { reason, .. }) => reason,
+        other => panic!("expected field, got {other:?}"),
+    }
+}
+
+fn v1_status_desc(err: &ProfileTranslateError) -> (u16, String) {
+    let (status, body) = err.v1_body();
+    let value = serde_json::to_value(body).expect("json");
+    let desc = value
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    (status.as_u16(), desc)
+}
+
+fn basal_seconds(write: &NsProfileWrite) -> u32 {
+    write.values.stores[0].schedules.basal[0].seconds.get()
+}
+
+fn import_id(doc: &mut Value, id: &str) {
+    doc["_id"] = json!(id);
+}
+
+struct Fx {
+    db: TestDb,
+    store: NsProfileStore,
+    clock: Clock,
+}
+
+async fn fx() -> Fx {
+    let db = test_db::open().await;
+    let clock = Clock::fixed(EpochMillis::new(T));
+    let store = NsProfileStore::new(
+        db.pool.clone(),
+        clock.clone(),
+        IdSource::sequence(T as u64, 1),
+        NsIdSource::sequence(1_768_464_000, 1),
+    );
+    Fx { db, store, clock }
+}
+
+impl Fx {
+    fn pool(&self) -> &SqlitePool {
+        &self.db.pool
+    }
+
+    async fn write(&self, writes: Vec<NsProfileWrite>) -> Vec<NsProfileWritten> {
+        self.clock.set(EpochMillis::new(T));
+        self.store.write(writes).await.expect("write")
+    }
+
+    async fn close(self) {
+        self.db.close().await;
+    }
+}
+
+async fn last(pool: &SqlitePool) -> i64 {
+    sqlx::query_scalar("SELECT last FROM change_clock")
+        .fetch_one(pool)
+        .await
+        .expect("clock")
+}
+
+async fn count(pool: &SqlitePool, table: &'static str) -> i64 {
+    let sql = match table {
+        "profile" => "SELECT count(*) FROM profile",
+        "ns_profile" => "SELECT count(*) FROM ns_profile",
+        _ => panic!("table"),
+    };
+    sqlx::query_scalar(sql)
+        .fetch_one(pool)
+        .await
+        .expect("count")
+}
+
+async fn load_one(fx: &Fx, id: t1scout_core::id::CoreId) -> NsProfile {
+    fx.store
+        .get_many(&[id])
+        .await
+        .expect("get")
+        .into_iter()
+        .next()
+        .expect("row")
+}
+
+fn json_eq(got: Option<&str>, expected: Value) {
+    let text = got.expect("extra");
+    let parsed: Value = serde_json::from_str(text).expect("json");
+    assert_eq!(parsed, expected);
+}
+
+#[tokio::test]
+async fn c8_1_missing_time_as_seconds_from_time() {
+    let write = posted(with_basal(json!({"time": "01:00", "value": 0.8})));
+    assert_eq!(basal_seconds(&write), 3600);
+    let fx = fx().await;
+    let written = fx.write(vec![write]).await;
+    let stored = load_one(&fx, written[0].id).await;
+    assert_eq!(
+        stored.core.values.stores[0].schedules.basal[0]
+            .seconds
+            .get(),
+        3600
+    );
+    fx.close().await;
+}
+
+#[test]
+fn c8_2_time_wins_over_out_of_range_time_as_seconds() {
+    let write = posted(with_basal(
+        json!({"time": "00:00", "timeAsSeconds": 86400, "value": 0.8}),
+    ));
+    assert_eq!(basal_seconds(&write), 0);
+}
+
+#[test]
+fn c8_3_unusable_time_is_400_on_time() {
+    let err = posted_err(with_basal(json!({"time": "nope", "value": 0.8})));
+    assert_eq!(field_at(&err), "store.Synthetic.basal[0].time");
+    let (status, desc) = v1_status_desc(&err);
+    assert_eq!(status, 400);
+    assert!(!desc.contains("nope"), "{desc}");
+}
+
+#[tokio::test]
+async fn c8_4_import_skips_bad_time_and_keeps_the_next() {
+    let mut bad = with_basal(json!({"time": "nope", "value": 0.8}));
+    import_id(&mut bad, AAAA);
+    let mut good = profile_p();
+    import_id(&mut good, BBBB);
+    let mut seen = HashSet::new();
+    let batch = translate_import_batch(vec![bad, good], &ctx(), &mut seen);
+    assert_eq!(batch.writes.len(), 1);
+    assert_eq!(
+        batch.writes[0].write.ns_id.as_ref().map(|id| id.as_str()),
+        Some(BBBB)
+    );
+    assert_eq!(batch.skipped.len(), 1);
+    assert!(matches!(
+        batch.skipped[0].reason,
+        ImportSkipReason::Pipeline(_)
+    ));
+    let fx = fx().await;
+    let writes: Vec<NsProfileWrite> = batch.writes.into_iter().map(|row| row.write).collect();
+    fx.write(writes).await;
+    assert_eq!(count(fx.pool(), "profile").await, 1);
+    fx.close().await;
+}
+
+#[test]
+fn c8_5_matching_time_wins_over_conflicting_seconds() {
+    let write = posted(with_basal(
+        json!({"time": "01:00", "timeAsSeconds": 0, "value": 0.8}),
+    ));
+    assert_eq!(basal_seconds(&write), 3600);
+}
+
+#[test]
+fn c8_6_time_as_seconds_without_time() {
+    let write = posted(with_basal(json!({"timeAsSeconds": 7200, "value": 0.8})));
+    assert_eq!(basal_seconds(&write), 7200);
+}
+
+#[test]
+fn c8_7_twenty_four_hundred_is_400() {
+    let err = posted_err(with_basal(json!({"time": "24:00", "value": 0.8})));
+    assert_eq!(field_at(&err), "store.Synthetic.basal[0].time");
+    let (status, desc) = v1_status_desc(&err);
+    assert_eq!(status, 400);
+    assert!(!desc.contains("24:00"), "{desc}");
+}
+
+#[test]
+fn c8_8_truthy_non_form_time_is_400_even_with_seconds() {
+    let err = posted_err(with_basal(
+        json!({"time": "1:00 PM", "timeAsSeconds": 46800, "value": 0.8}),
+    ));
+    assert_eq!(field_at(&err), "store.Synthetic.basal[0].time");
+    let (status, desc) = v1_status_desc(&err);
+    assert_eq!(status, 400);
+    assert!(!desc.contains("1:00 PM"), "{desc}");
+    assert!(!desc.contains("46800"), "{desc}");
+    let mut doc = with_basal(json!({"time": "1:00 PM", "timeAsSeconds": 46800, "value": 0.8}));
+    import_id(&mut doc, AAAA);
+    let mut seen = HashSet::new();
+    let skip = translate_import(doc, &ctx(), 0, &mut seen).expect_err("skip");
+    assert!(matches!(skip.reason, ImportSkipReason::Pipeline(_)));
+}
+
+#[test]
+fn c8_9_numeric_time_is_400() {
+    let err = posted_err(with_basal(
+        json!({"time": 3600, "timeAsSeconds": 3600, "value": 0.8}),
+    ));
+    assert_eq!(field_at(&err), "store.Synthetic.basal[0].time");
+    assert_eq!(v1_status_desc(&err).0, 400);
+}
+
+#[test]
+fn c8_10_falsy_time_uses_time_as_seconds() {
+    let empty = posted(with_basal(
+        json!({"time": "", "timeAsSeconds": 7200, "value": 0.8}),
+    ));
+    assert_eq!(basal_seconds(&empty), 7200);
+    let null = posted(with_basal(
+        json!({"time": null, "timeAsSeconds": 7200, "value": 0.8}),
+    ));
+    assert_eq!(basal_seconds(&null), 7200);
+}
+
+#[test]
+fn c8_11_junk_time_as_seconds_ignored_when_time_matches() {
+    let write = posted(with_basal(
+        json!({"time": "01:00", "timeAsSeconds": "x", "value": 0.8}),
+    ));
+    assert_eq!(basal_seconds(&write), 3600);
+}
+
+#[test]
+fn c8_12_minutes_above_59_are_400() {
+    let err = posted_err(with_basal(json!({"time": "01:75", "value": 0.8})));
+    assert_eq!(field_at(&err), "store.Synthetic.basal[0].time");
+    let (status, desc) = v1_status_desc(&err);
+    assert_eq!(status, 400);
+    assert!(!desc.contains("01:75"), "{desc}");
+}
+
+#[test]
+fn c8_13_one_digit_hour_and_numeric_falsy_time() {
+    let hour = posted(with_basal(json!({"time": "1:00", "value": 0.8})));
+    assert_eq!(basal_seconds(&hour), 3600);
+    let zero = posted(with_basal(
+        json!({"time": 0, "timeAsSeconds": 7200, "value": 0.8}),
+    ));
+    assert_eq!(basal_seconds(&zero), 7200);
+    let flag = posted(with_basal(
+        json!({"time": false, "timeAsSeconds": 7200, "value": 0.8}),
+    ));
+    assert_eq!(basal_seconds(&flag), 7200);
+}
+
+#[test]
+fn c8_14_fallback_requires_usable_time_as_seconds() {
+    let missing = posted_err(with_basal(json!({"time": "", "value": 0.8})));
+    assert_eq!(field_at(&missing), "store.Synthetic.basal[0].timeAsSeconds");
+    let range = posted_err(with_basal(json!({"timeAsSeconds": 86400, "value": 0.8})));
+    assert_eq!(field_at(&range), "store.Synthetic.basal[0].timeAsSeconds");
+}
+
+#[test]
+fn c8_15_truthy_string_zero_time_is_400() {
+    let err = posted_err(with_basal(
+        json!({"time": "0", "timeAsSeconds": 0, "value": 0.8}),
+    ));
+    assert_eq!(field_at(&err), "store.Synthetic.basal[0].time");
+}
+
+#[tokio::test]
+async fn c11_1_omitted_units_pin_site() {
+    let mut doc = profile_p();
+    doc.as_object_mut().expect("object").shift_remove("units");
+    let write = posted(doc);
+    assert_eq!(write.values.units, GlucoseUnit::MmolL);
+    assert!(write.units_text.is_none());
+    let fx = fx().await;
+    let written = fx.write(vec![write]).await;
+    let stored = load_one(&fx, written[0].id).await;
+    assert_eq!(stored.core.values.units, GlucoseUnit::MmolL);
+    assert!(stored.units_text.is_none());
+    fx.close().await;
+}
+
+#[test]
+fn c11_2_mgdl_units_keep_sens_value() {
+    let mut doc = profile_p();
+    doc["units"] = json!("mg/dL");
+    doc["store"]["Synthetic"]["units"] = json!("mg/dL");
+    let write = posted(doc);
+    assert_eq!(write.values.units, GlucoseUnit::MgDl);
+    assert_eq!(write.units_text.as_ref().map(|t| t.as_str()), Some("mg/dL"));
+    let sens = write.values.stores[0].schedules.sens[0].value;
+    assert_eq!(sens.unit(), GlucoseUnit::MgDl);
+    assert_eq!(sens.value().get().to_bits(), 2.5f64.to_bits());
+}
+
+#[test]
+fn c11_3_mmol_spelling_pins_mmol() {
+    let write = posted(profile_p());
+    assert_eq!(write.values.units, GlucoseUnit::MmolL);
+    assert_eq!(write.units_text.as_ref().map(|t| t.as_str()), Some("mmol"));
+}
+
+#[test]
+fn c11_4_import_omitted_units_use_source_site() {
+    let mut doc = profile_p();
+    doc.as_object_mut().expect("object").shift_remove("units");
+    doc["store"]["Synthetic"]
+        .as_object_mut()
+        .expect("store")
+        .shift_remove("units");
+    import_id(&mut doc, AAAA);
+    let mut seen = HashSet::new();
+    let accepted = translate_import(doc, &ctx_mgdl(), 0, &mut seen).expect("import");
+    assert_eq!(accepted.write.values.units, GlucoseUnit::MgDl);
+    assert!(accepted.write.units_text.is_none());
+}
+
+#[test]
+fn c11_5_unknown_units_posted_400_import_skip() {
+    let mut doc = profile_p();
+    doc["units"] = json!("foo");
+    let err = posted_err(doc.clone());
+    assert_eq!(v1_status_desc(&err).0, 400);
+    import_id(&mut doc, AAAA);
+    let mut good = profile_p();
+    import_id(&mut good, BBBB);
+    let mut seen = HashSet::new();
+    let batch = translate_import_batch(vec![doc, good], &ctx(), &mut seen);
+    assert_eq!(batch.skipped.len(), 1);
+    assert_eq!(batch.writes.len(), 1);
+}
+
+#[tokio::test]
+async fn c11_6_empty_units_pin_site_keep_text() {
+    let mut doc = profile_p();
+    doc["units"] = json!("");
+    let write = posted(doc);
+    assert_eq!(write.values.units, GlucoseUnit::MmolL);
+    assert_eq!(write.units_text.as_ref().map(|t| t.as_str()), Some(""));
+    let fx = fx().await;
+    let written = fx.write(vec![write]).await;
+    let stored = load_one(&fx, written[0].id).await;
+    assert_eq!(stored.units_text.as_deref(), Some(""));
+    fx.close().await;
+}
+
+#[test]
+fn c11_7_unknown_store_units() {
+    let mut doc = profile_p();
+    doc["store"]["Synthetic"]["units"] = json!("foo");
+    let err = posted_err(doc.clone());
+    assert_eq!(field_at(&err), "store.Synthetic.units");
+    import_id(&mut doc, AAAA);
+    let mut seen = HashSet::new();
+    let skip = translate_import(doc, &ctx(), 0, &mut seen).expect_err("skip");
+    assert!(matches!(skip.reason, ImportSkipReason::Pipeline(_)));
+}
+
+#[test]
+fn c11_8_empty_store_units_pin_profile() {
+    let mut doc = profile_p();
+    doc.as_object_mut().expect("object").shift_remove("units");
+    doc["store"]["Synthetic"]["units"] = json!("");
+    let write = posted(doc);
+    assert_eq!(write.values.stores[0].units, GlucoseUnit::MmolL);
+}
+
+#[test]
+fn c11_9_import_skips_counted_without_values() {
+    let mut units = profile_p();
+    units["units"] = json!("foo");
+    import_id(&mut units, AAAA);
+    let mut time = with_basal(json!({"time": "nope", "value": 0.8}));
+    import_id(&mut time, BBBB);
+    let mut good = profile_p();
+    import_id(&mut good, CCCC);
+    let mut seen = HashSet::new();
+    let batch = translate_import_batch(vec![units, time, good], &ctx(), &mut seen);
+    assert_eq!(batch.skipped.len(), 2);
+    assert_eq!(batch.writes.len(), 1);
+    for skip in &batch.skipped {
+        let debug = format!("{skip:?}");
+        let display = skip.to_string();
+        assert!(!debug.contains("foo"), "{debug}");
+        assert!(!display.contains("foo"), "{display}");
+        assert!(!debug.contains("0.8"), "{debug}");
+        assert!(!display.contains("0.8"), "{display}");
+    }
+}
+
+#[tokio::test]
+async fn c11_10_import_keeps_id_type() {
+    let mut oid_doc = profile_p();
+    oid_doc["_id"] = json!({"$oid": AAAA_UPPER});
+    let mut seen = HashSet::new();
+    let oid = translate_import(oid_doc, &ctx(), 0, &mut seen).expect("oid");
+    let ns = oid.write.ns_id.as_ref().expect("id");
+    assert_eq!(ns.as_str(), AAAA);
+    assert_eq!(ns.id_kind(), 0);
+
+    let mut hex_doc = profile_p();
+    import_id(&mut hex_doc, AAAA_UPPER);
+    let mut seen = HashSet::new();
+    let hex = translate_import(hex_doc, &ctx(), 0, &mut seen).expect("hex");
+    let ns = hex.write.ns_id.as_ref().expect("id");
+    assert_eq!(ns.as_str(), AAAA_UPPER);
+    assert_eq!(ns.id_kind(), 1);
+
+    let mut text_doc = profile_p();
+    import_id(&mut text_doc, "profile-z");
+    let mut seen = HashSet::new();
+    let text = translate_import(text_doc, &ctx(), 0, &mut seen).expect("text");
+    let ns = text.write.ns_id.as_ref().expect("id");
+    assert_eq!(ns.as_str(), "profile-z");
+    assert_eq!(ns.id_kind(), 1);
+
+    let fx_oid = fx().await;
+    let written = fx_oid.write(vec![oid.write]).await;
+    let stored = load_one(&fx_oid, written[0].id).await;
+    assert_eq!(stored.ns_id.id_kind(), 0);
+    assert_eq!(stored.ns_id.as_str(), AAAA);
+    fx_oid.close().await;
+
+    let fx_hex = fx().await;
+    let written = fx_hex.write(vec![hex.write]).await;
+    let stored = load_one(&fx_hex, written[0].id).await;
+    assert_eq!(stored.ns_id.id_kind(), 1);
+    assert_eq!(stored.ns_id.as_str(), AAAA_UPPER);
+    fx_hex.close().await;
+}
+
+#[tokio::test]
+async fn t1_translate_p_round_trip() {
+    let write = posted(profile_p());
+    let fx = fx().await;
+    let written = fx.write(vec![write]).await;
+    let stored = load_one(&fx, written[0].id).await;
+    assert_eq!(stored.core.values.valid_from, Some(instant(T)));
+    assert_eq!(stored.core.values.recorded_at, instant(T));
+    assert_eq!(stored.core.values.stores[0].name.as_str(), "Synthetic");
+    let sens = stored.core.values.stores[0].schedules.sens[0].value;
+    assert_eq!(sens.unit(), GlucoseUnit::MmolL);
+    assert_eq!(sens.value().get().to_bits(), 2.5f64.to_bits());
+    let basal = stored.core.values.stores[0].schedules.basal[0];
+    assert_eq!(basal.seconds.get(), 0);
+    assert_eq!(basal.value.get().to_bits(), 0.8f64.to_bits());
+    assert_eq!(stored.units_text.as_deref(), Some("mmol"));
+    fx.close().await;
+}
+
+#[test]
+fn t2_posted_id_rules() {
+    let mut upper = profile_p();
+    upper["_id"] = json!(AAAA_UPPER);
+    let write = posted(upper);
+    let ns = write.ns_id.expect("id");
+    assert_eq!(ns.as_str(), AAAA);
+    assert_eq!(ns.id_kind(), 0);
+
+    let mut bad = profile_p();
+    bad["_id"] = json!("profile-z");
+    let err = posted_err(bad);
+    assert!(matches!(
+        err,
+        ProfileTranslateError::InvalidId { doc: None }
+    ));
+
+    let mut null = profile_p();
+    null["_id"] = json!(null);
+    let write = posted(null);
+    assert!(write.ns_id.is_none());
+}
+
+#[test]
+fn t3_missing_dates() {
+    let mut doc = profile_p();
+    doc.as_object_mut()
+        .expect("object")
+        .shift_remove("created_at");
+    doc.as_object_mut()
+        .expect("object")
+        .shift_remove("startDate");
+    let write = posted(doc);
+    assert_eq!(write.values.recorded_at, instant(T));
+    assert!(write.values.valid_from.is_none());
+}
+
+#[test]
+fn t3b_created_at_falsy_and_unparsable() {
+    let mut zero = profile_p();
+    zero["created_at"] = json!(0);
+    assert_eq!(posted(zero).values.recorded_at, instant(T));
+    let mut flag = profile_p();
+    flag["created_at"] = json!(false);
+    assert_eq!(posted(flag).values.recorded_at, instant(T));
+    let mut bad = profile_p();
+    bad["created_at"] = json!("nope");
+    let err = posted_err(bad);
+    assert_eq!(field_at(&err), "created_at");
+    assert_eq!(v1_status_desc(&err).0, 400);
+}
+
+#[tokio::test]
+async fn t4_is_valid_false_hidden_from_current() {
+    let mut doc = profile_p();
+    doc["isValid"] = json!(false);
+    let write = posted(doc);
+    assert_eq!(write.validity, Validity::Deleted);
+    let fx = fx().await;
+    fx.write(vec![write]).await;
+    assert!(fx.store.current().await.expect("current").is_none());
+    fx.close().await;
+}
+
+#[test]
+fn t5_profile_extra_unknown_keys() {
+    let mut doc = profile_p();
+    doc["loopSettings"] = json!({"dosingEnabled": true});
+    doc["customFlag"] = json!(1);
+    doc["mills"] = json!("1768464000000");
+    let write = posted(doc);
+    json_eq(
+        write.extra.as_text(),
+        json!({
+            "loopSettings": {"dosingEnabled": true},
+            "customFlag": 1,
+            "mills": "1768464000000"
+        }),
+    );
+    assert_eq!(write.values.units, GlucoseUnit::MmolL);
+    assert_eq!(write.values.stores[0].name.as_str(), "Synthetic");
+}
+
+#[test]
+fn t6_too_many_documents() {
+    let docs: Vec<Value> = (0..10_001).map(|_| profile_p()).collect();
+    let err = translate_posted_batch(Value::Array(docs), &ctx()).expect_err("too many");
+    assert!(matches!(
+        err,
+        ProfileTranslateError::Pipeline(PipelineError::TooManyDocuments { what: "profiles" })
+    ));
+    let (status, body) = err.v1_body();
+    assert_eq!(status.as_u16(), 400);
+    let value = serde_json::to_value(body).expect("json");
+    assert_eq!(value["message"], "Too many profiles");
+    let ok: Vec<Value> = (0..10_000).map(|_| profile_p()).collect();
+    let writes = translate_posted_batch(Value::Array(ok), &ctx()).expect("10000");
+    assert_eq!(writes.len(), 10_000);
+}
+
+#[tokio::test]
+async fn t7_same_batch_duplicate_id_is_store_error() {
+    let mut a = profile_p();
+    a["_id"] = json!(AAAA);
+    let mut b = profile_p();
+    b["_id"] = json!(AAAA);
+    let writes = translate_posted_batch(json!([a, b]), &ctx()).expect("translate");
+    let fx = fx().await;
+    let err = fx.store.write(writes).await.expect_err("duplicate");
+    assert!(matches!(err, NsProfileError::DuplicateId), "{err:?}");
+    assert_eq!(count(fx.pool(), "profile").await, 0);
+    assert_eq!(last(fx.pool()).await, 0);
+    fx.close().await;
+}
+
+#[test]
+fn t8_loop_string_numbers() {
+    let mut doc = profile_p();
+    doc["store"]["Synthetic"]["carbs_hr"] = json!("0");
+    doc["store"]["Synthetic"]["delay"] = json!("0");
+    let write = posted(doc);
+    assert_eq!(
+        write.values.stores[0]
+            .carbs_hr
+            .expect("carbs")
+            .get()
+            .to_bits(),
+        0.0f64.to_bits()
+    );
+    assert_eq!(
+        write.values.stores[0].delay.expect("delay").get().to_bits(),
+        0.0f64.to_bits()
+    );
+}
+
+#[test]
+fn t9_hhmmss_ignores_seconds() {
+    let write = posted(with_basal(json!({"time": "01:00:30", "value": 0.8})));
+    assert_eq!(basal_seconds(&write), 3600);
+}
+
+#[test]
+fn t10_store_and_schedule_caps() {
+    let mut stores = serde_json::Map::new();
+    for i in 0..65 {
+        stores.insert(format!("S{i}"), json!({"units": "mmol"}));
+    }
+    let mut doc = profile_p();
+    doc["store"] = Value::Object(stores);
+    let err = posted_err(doc);
+    assert_eq!(field_at(&err), "store");
+    assert_eq!(field_reason(&err), &Reason::Cast(CastError::TooManyStores));
+
+    let items: Vec<Value> = (0..289)
+        .map(|_| json!({"time": "00:00", "value": 0.8}))
+        .collect();
+    let mut doc = profile_p();
+    doc["store"]["Synthetic"]["basal"] = Value::Array(items);
+    let err = posted_err(doc);
+    assert_eq!(field_at(&err), "store.Synthetic.basal");
+    assert_eq!(
+        field_reason(&err),
+        &Reason::Cast(CastError::TooManyScheduleItems)
+    );
+}
+
+#[test]
+fn t11_identifier_and_flag_types() {
+    let mut doc = profile_p();
+    doc["identifier"] = json!("x".repeat(1025));
+    let err = posted_err(doc);
+    assert_eq!(
+        field_reason(&err),
+        &Reason::Cast(CastError::TooLong { max: 1024 })
+    );
+    assert_eq!(v1_status_desc(&err).0, 400);
+    let mut flag = profile_p();
+    flag["isReadOnly"] = json!("true");
+    let err = posted_err(flag);
+    assert_eq!(v1_status_desc(&err).0, 400);
+}
+
+#[test]
+fn t12_import_id_required_and_typed() {
+    let mut seen = HashSet::new();
+    let skip = translate_import(profile_p(), &ctx(), 0, &mut seen).expect_err("missing");
+    assert!(matches!(skip.reason, ImportSkipReason::MissingId));
+
+    let mut null = profile_p();
+    null["_id"] = json!(null);
+    let skip = translate_import(null, &ctx(), 1, &mut seen).expect_err("null");
+    assert!(matches!(skip.reason, ImportSkipReason::UnsupportedId));
+
+    let mut num = profile_p();
+    num["_id"] = json!(1);
+    let skip = translate_import(num, &ctx(), 2, &mut seen).expect_err("number");
+    assert!(matches!(skip.reason, ImportSkipReason::UnsupportedId));
+}
+
+#[test]
+fn t13_error_mapping_every_variant() {
+    let pipeline = posted_err({
+        let mut doc = profile_p();
+        doc["units"] = json!("foo");
+        doc
+    });
+    let invalid = posted_err({
+        let mut doc = profile_p();
+        doc["_id"] = json!("profile-z");
+        doc
+    });
+    for err in [&pipeline, &invalid] {
+        match err {
+            ProfileTranslateError::Pipeline(_) | ProfileTranslateError::InvalidId { .. } => {}
+        }
+        let text = format!("{err} {:?}", err.v1_body().1);
+        assert!(!text.contains("foo"), "{text}");
+        assert!(!text.contains("profile-z"), "{text}");
+        assert!(!text.contains("0.8"), "{text}");
+    }
+}
+
+#[test]
+fn t14_batch_shapes() {
+    let one = translate_posted_batch(profile_p(), &ctx()).expect("object");
+    assert_eq!(one.len(), 1);
+    let arr = translate_posted_batch(json!([profile_p()]), &ctx()).expect("array");
+    assert_eq!(arr.len(), 1);
+    let empty = translate_posted_batch(json!([]), &ctx()).expect("empty");
+    assert!(empty.is_empty());
+    let err = translate_posted_batch(json!([5]), &ctx()).expect_err("scalar element");
+    assert_eq!(err.v1_body().0.as_u16(), 400);
+}
+
+#[test]
+fn t15_unparsable_start_date() {
+    let mut doc = profile_p();
+    doc["startDate"] = json!("nope");
+    let err = posted_err(doc);
+    assert_eq!(field_at(&err), "startDate");
+    assert_eq!(v1_status_desc(&err).0, 400);
+}
+
+#[test]
+fn t15b_start_date_bool_and_number() {
+    let mut bad = profile_p();
+    bad["startDate"] = json!(true);
+    let err = posted_err(bad);
+    assert_eq!(field_at(&err), "startDate");
+    let mut num = profile_p();
+    num["startDate"] = json!(T);
+    assert_eq!(posted(num).values.valid_from, Some(instant(T)));
+}
+
+#[test]
+fn t16_glucose_out_of_range() {
+    let mut doc = profile_p();
+    doc["store"]["Synthetic"]["sens"][0]["value"] = json!(1e308);
+    let err = posted_err(doc);
+    assert_eq!(
+        field_reason(&err),
+        &Reason::Cast(CastError::GlucoseOutOfRange)
+    );
+    assert_eq!(v1_status_desc(&err).0, 400);
+}
+
+#[tokio::test]
+async fn t17_srv_stamps_stay_out_of_extra() {
+    let mut doc = profile_p();
+    doc["srvModified"] = json!(1);
+    doc["srvCreated"] = json!(2);
+    doc["_id"] = json!(null);
+    let write = posted(doc.clone());
+    assert!(write.extra.as_text().is_none());
+    let fx = fx().await;
+    let written = fx.write(vec![write]).await;
+    let stored = load_one(&fx, written[0].id).await;
+    assert_eq!(stored.core.modified_at, stored.core.server_created_at);
+    assert_eq!(stored.core.modified_at, Some(EpochMillis::new(T)));
+    fx.close().await;
+
+    import_id(&mut doc, AAAA);
+    let mut seen = HashSet::new();
+    let accepted = translate_import(doc, &ctx(), 0, &mut seen).expect("import");
+    assert!(accepted.write.extra.as_text().is_none());
+    assert_eq!(accepted.srv_created, Some(json!(2)));
+    assert_eq!(accepted.srv_modified, Some(json!(1)));
+}
+
+#[test]
+fn t18_batch_field_path_has_index() {
+    let mut second = profile_p();
+    second["store"]["Synthetic"]["basal"] = json!([
+        {"time": "00:00", "value": 0.8, "timeAsSeconds": 0},
+        {"time": "01:00", "value": "x"}
+    ]);
+    let err = translate_posted_batch(json!([profile_p(), second]), &ctx()).expect_err("field");
+    assert_eq!(field_at(&err), "[1].store.Synthetic.basal[1].value");
+    let (_, desc) = v1_status_desc(&err);
+    assert!(!desc.contains("\"x\""), "{desc}");
+    assert!(desc.contains("expected a number"), "{desc}");
+}
+
+#[test]
+fn t18b_single_object_field_path() {
+    let mut doc = profile_p();
+    doc["store"]["Synthetic"]["sens"][0]["value"] = json!("x");
+    let err = posted_err(doc);
+    assert_eq!(field_at(&err), "store.Synthetic.sens[0].value");
+}
+
+#[test]
+fn t19_posted_id_never_echoed() {
+    for id in [json!({"$oid": AAAA}), json!(""), json!(123)] {
+        let mut doc = profile_p();
+        doc["_id"] = id.clone();
+        let err = posted_err(doc);
+        assert!(matches!(err, ProfileTranslateError::InvalidId { .. }));
+        let text = format!("{err} {:?}", err.v1_body().1);
+        let id_text = id.to_string();
+        assert!(!text.contains(&id_text), "{text}");
+        assert!(!text.contains(AAAA), "{text}");
+        assert!(!text.contains("123"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn t20_store_shape_and_order() {
+    let mut array = profile_p();
+    array["store"] = json!([]);
+    let err = posted_err(array);
+    assert_eq!(field_at(&err), "store");
+
+    let mut absent = profile_p();
+    absent
+        .as_object_mut()
+        .expect("object")
+        .shift_remove("store");
+    assert!(posted(absent).values.stores.is_empty());
+
+    let mut long = profile_p();
+    let name = "n".repeat(257);
+    long["store"] = json!({ name: {"units": "mmol"} });
+    let err = posted_err(long);
+    assert_eq!(field_at(&err), "store");
+    assert_eq!(
+        field_reason(&err),
+        &Reason::Cast(CastError::TooLong { max: 256 })
+    );
+
+    let mut profile = profile_p();
+    profile["defaultProfile"] = json!(5);
+    assert_eq!(v1_status_desc(&posted_err(profile)).0, 400);
+
+    let mut flag = profile_p();
+    flag["isValid"] = json!("false");
+    assert_eq!(v1_status_desc(&posted_err(flag)).0, 400);
+
+    let mut ordered = profile_p();
+    ordered["store"] = json!({
+        "B": {
+            "dia": 5, "timezone": "UTC", "units": "mmol",
+            "basal": [{"time": "00:00", "value": 0.8, "timeAsSeconds": 0}],
+            "carbratio": [{"time": "00:00", "value": 10, "timeAsSeconds": 0}],
+            "sens": [{"time": "00:00", "value": 2.5, "timeAsSeconds": 0}],
+            "target_low": [{"time": "00:00", "value": 5, "timeAsSeconds": 0}],
+            "target_high": [{"time": "00:00", "value": 7, "timeAsSeconds": 0}]
+        },
+        "A": {
+            "dia": 5, "timezone": "UTC", "units": "mmol",
+            "basal": [{"time": "00:00", "value": 0.8, "timeAsSeconds": 0}],
+            "carbratio": [{"time": "00:00", "value": 10, "timeAsSeconds": 0}],
+            "sens": [{"time": "00:00", "value": 2.5, "timeAsSeconds": 0}],
+            "target_low": [{"time": "00:00", "value": 5, "timeAsSeconds": 0}],
+            "target_high": [{"time": "00:00", "value": 7, "timeAsSeconds": 0}]
+        }
+    });
+    let write = posted(ordered);
+    assert_eq!(write.values.stores[0].name.as_str(), "B");
+    assert_eq!(write.values.stores[1].name.as_str(), "A");
+    let fx = fx().await;
+    let written = fx.write(vec![write]).await;
+    let stored = load_one(&fx, written[0].id).await;
+    assert_eq!(stored.core.values.stores[0].name.as_str(), "B");
+    assert_eq!(stored.core.values.stores[1].name.as_str(), "A");
+    fx.close().await;
+}
+
+#[test]
+fn t21_units_case_and_whitespace() {
+    let mut upper = profile_p();
+    upper["units"] = json!("MMOL");
+    let write = posted(upper);
+    assert_eq!(write.values.units, GlucoseUnit::MmolL);
+    assert_eq!(write.units_text.as_ref().map(|t| t.as_str()), Some("MMOL"));
+    let mut spaced = profile_p();
+    spaced["units"] = json!(" mmol");
+    assert_eq!(v1_status_desc(&posted_err(spaced)).0, 400);
+}
+
+#[test]
+fn t22_extra_over_limit() {
+    let mut doc = profile_p();
+    doc["customFlag"] = json!("x".repeat(EXTRA_LIMITS.level_bytes + 1));
+    let err = translate_posted_batch(json!([doc]), &ctx()).expect_err("extra");
+    assert!(matches!(
+        err,
+        ProfileTranslateError::Pipeline(PipelineError::Extra { doc: Some(0), .. })
+    ));
+    assert_eq!(err.v1_body().0.as_u16(), 400);
+}
+
+#[test]
+fn t23_import_seen_and_bad_oid() {
+    let mut first = profile_p();
+    import_id(&mut first, AAAA);
+    let mut seen = HashSet::new();
+    let batch = translate_import_batch(vec![first], &ctx(), &mut seen);
+    assert_eq!(batch.writes.len(), 1);
+    let mut second = profile_p();
+    import_id(&mut second, AAAA);
+    let batch = translate_import_batch(vec![second], &ctx(), &mut seen);
+    assert_eq!(batch.skipped.len(), 1);
+    assert!(matches!(
+        batch.skipped[0].reason,
+        ImportSkipReason::DuplicateId
+    ));
+
+    let mut bad = profile_p();
+    bad["_id"] = json!({"$oid": "zzzzzzzzzzzzzzzzzzzzzzzz"});
+    let mut seen = HashSet::new();
+    let skip = translate_import(bad, &ctx(), 0, &mut seen).expect_err("oid");
+    assert!(matches!(skip.reason, ImportSkipReason::UnsupportedId));
+}
+
+#[test]
+fn t23b_failed_import_does_not_reserve_id() {
+    let mut bad = profile_p();
+    bad["units"] = json!("foo");
+    import_id(&mut bad, CCCC);
+    let mut good = profile_p();
+    import_id(&mut good, CCCC);
+    let mut seen = HashSet::new();
+    let batch = translate_import_batch(vec![bad, good], &ctx(), &mut seen);
+    assert_eq!(batch.writes.len(), 1);
+    assert_eq!(batch.skipped.len(), 1);
+    assert!(matches!(
+        batch.skipped[0].reason,
+        ImportSkipReason::Pipeline(_)
+    ));
+    assert_eq!(seen.len(), 1);
+    assert!(seen.contains(CCCC));
+}
+
+#[test]
+fn t24_over_long_import_string_id_is_capped() {
+    let long_id = "x".repeat(1025);
+    let mut doc = profile_p();
+    import_id(&mut doc, &long_id);
+    let mut seen = HashSet::new();
+    let skip = translate_import(doc, &ctx(), 0, &mut seen).expect_err("skip");
+    let id = skip.id.as_deref().expect("id");
+    assert_eq!(id, cap_text(&long_id));
+    assert_eq!(id.chars().count(), MAX_ERROR_TEXT);
+    assert!(id.ends_with('…'));
+    assert!(!skip.to_string().contains(&long_id), "{}", skip);
+}
+
+#[test]
+fn t25_non_object_import_doc_is_pipeline_skip() {
+    let mut seen = HashSet::new();
+    let skip = translate_import(json!(42), &ctx(), 3, &mut seen).expect_err("skip");
+    assert!(matches!(skip.reason, ImportSkipReason::Pipeline(_)));
+}

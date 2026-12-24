@@ -15,10 +15,8 @@ use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 pub(crate) use instant::Instant;
 #[cfg(test)]
 use instant::V3Instant;
-#[cfg(test)]
 pub(crate) use number::{Integer, Real};
-#[cfg(test)]
-use units::NsUnits;
+pub(crate) use units::NsUnits;
 
 /// Why a value couldn't be cast. Messages name the reason, never the value (ADR §3 step 6).
 /// A value of the wrong JSON type gets the adapter's own "expected …" variant; there is no generic wrong-type error.
@@ -42,6 +40,17 @@ pub(crate) enum CastError {
     TooLong { max: usize },
     #[error("unknown glucose unit")]
     UnknownUnit,
+    #[error("more than {} stores", t1scout_core::profile::MAX_STORES_PER_PROFILE)]
+    TooManyStores,
+    #[error(
+        "more than {} schedule items",
+        t1scout_core::profile::MAX_SCHEDULE_ITEMS
+    )]
+    TooManyScheduleItems,
+    #[error("expected HH:MM")]
+    BadTime,
+    #[error("glucose value is out of range")]
+    GlucoseOutOfRange,
 }
 
 impl CastError {
@@ -71,6 +80,10 @@ impl CastError {
                 CastError::NotABoolean,
                 CastError::NotText,
                 CastError::UnknownUnit,
+                CastError::TooManyStores,
+                CastError::TooManyScheduleItems,
+                CastError::BadTime,
+                CastError::GlucoseOutOfRange,
             ]
             .into_iter()
             .find(|candidate| candidate.to_string() == msg)?,
@@ -348,6 +361,10 @@ pub(crate) mod tests {
             CastError::NotText,
             CastError::TooLong { max: 5 },
             CastError::UnknownUnit,
+            CastError::TooManyStores,
+            CastError::TooManyScheduleItems,
+            CastError::BadTime,
+            CastError::GlucoseOutOfRange,
         ]
         .into_iter()
         .map(|e| e.to_string())

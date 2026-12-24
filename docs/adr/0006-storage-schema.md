@@ -108,7 +108,7 @@ Native column names, no Nightscout spelling. The key columns this ADR fixes; the
 | `entries` (#126) | `measured_at` (`date`), `kind` (sgv, mbg, cal, other; NULL = untyped, v1-entries-011), `sgv_mgdl` and `mbg_mgdl` REAL (one column per documented field: a row can carry both after a `$set` merge, and `find[sgv]`/`find[mbg]` map one to one), `direction` (known spellings; anything else is `other` with the original text kept, never 400), `trend`, `noise`, raw values, `rssi`, `device` | `(measured_at, id)`; `(kind, measured_at, id)` |
 | `treatments` (#127) | `occurred_at` (`created_at`), `utc_offset_min`, `event_type` (free text, may be missing, v1-treatments-030; ≤ 1 024), `insulin`, `carbs`, `fat`, `protein`, `duration_min`, `rate`, `percent`, `absolute`, `relative` (all REAL), `notes` (≤ 16 384), `author` (`enteredBy`, ≤ 1 024), `glucose` + `glucose_unit` + `glucose_source`, `target_top` / `target_bottom` + `target_unit`, `profile_name` (≤ 256) | `(event_type, occurred_at, id)` (the `(occurred_at, id)` index arrives with the first treatments query) |
 | `devicestatus` (#128) | `recorded_at` (`created_at`), `utc_offset_min`, `device` (≤ 1 024); child tables `devicestatus_uploader`, `devicestatus_pump`, `devicestatus_loop`, `devicestatus_openaps`, each `STRICT, WITHOUT ROWID` with `parent_id` primary key, present exactly when that subtree object was stored. Nested documented fields are not modelled in core yet; where they live is an open question on #128. | none until the query slice |
-| `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `(valid_from, id)`; `(recorded_at, id)`. #129a creates `profile_visible_valid_from` only (`valid_from`, `id` WHERE `deleted_at IS NULL`); `recorded_at` and `modified_at` arrive with the first query that uses them |
+| `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `(valid_from, id)`; `(recorded_at, id)`. #129 creates `profile_visible_valid_from` only (`valid_from`, `id` WHERE `deleted_at IS NULL`); `recorded_at` and `modified_at` arrive with the first query that uses them |
 | `food` (#130) | `name`, `category`, `subcategory`, `portion`, `unit`, `carbs`, `fat`, `protein`, `energy`, `gi`, `hidden`, `hide_after_use`, `position`, `created_at` | `(created_at, id)` |
 | `activity` (#132) | `occurred_at` (`created_at`), `kind` (`type`, free text, ≤ 1 024), `bpm`, `steps`, `accuracy`, `heartrate` (all REAL), `author` (`enteredBy`, ≤ 1 024). POST-equivalent replace by core id (Nightscout `replaceOne` by `_id`). Default v1 read is expected to return `isValid: false` (Nightscout `list` does not hide them; unverified, no recorded case); core search supports `Live` and `All`. `deleted_at` stores `isValid: false`; no activity `soft_delete`. v1 `DELETE` (hard) is core delete-by-filter owned by #134. Index `(occurred_at, id)` arrives with the first activity query. | PK autoindex until the first activity query |
 | `app_settings` (#131) | core columns (`id`, `modified_at`, `server_created_at`, `deleted_at`); `app_key` TEXT NOT NULL, non-empty, ≤ 1 024 characters: a truthy stored `identifier`, else `_id` as string. The app-defined content lives in the Nightscout row's `extra` (settings are app-owned and unsanitised, v3-common-013; only `modified_at` is a date, v3-history-022). App-settings content is opaque app data the UI renders only as text, never HTML; errors never include identifiers or content. | none yet (`app_key` deferred until a query uses it) |
@@ -130,7 +130,9 @@ One `ns_<table>` per core table, **1:1**, keyed by the core row's id with `ON DE
 tables. Each holds what only Nightscout needs:
 
 - **Ids.** `ns_id` is the Nightscout `_id`: an ObjectId as lowercase hex (`id_kind = 0`), anything else as the
-  string sent (`id_kind = 1`, including uppercase 24-hex strings, mig-id-001). A generated lookup key folds 24-hex
+  string sent (`id_kind = 1`, including uppercase 24-hex strings, mig-id-001). A posted v1 profile `_id` that is
+  24-hex of either case is stored as a lowercase ObjectId; import keeps `$oid` as ObjectId and a JSON string as
+  text. A generated lookup key folds 24-hex
   ids to lowercase and is **unique**: an ObjectId and a 24-hex string with the same hex in any case are one id, as
   Nightscout matches them (v1-query-070, v3-common-051, mig-id-002), so a delete by id hits one row. Non-string ids
   are not stored (mig-id-003). This answers U-mig-6.
@@ -285,7 +287,9 @@ targets, raw values) are REAL; INTEGER only where Nightscout says integer. **A h
   `glucose` uses the document's own `units`, else the site's display units at that moment; a profile store's
   `units`, else the profile's, else the site's. A `CHECK` makes a glucose value without a unit impossible. The
   Nightscout row remembers that `units` was absent, so output still omits it. Import uses the **source** site's
-  display units. There is no silent mg/dL default anywhere.
+  display units. There is no silent mg/dL default anywhere. Profile units pin the same way: the document's
+  `units`, else the site's; `units: ""` is absent; import uses the source site. `units_text` keeps `units` as
+  sent.
 - Unit spellings (`mmol`, `mmol/L`, `mg/dl`, `mg/dL`, v1-status-032) parse to one enumeration; a non-canonical
   spelling is kept in the Nightscout row so output round-trips.
 
@@ -478,6 +482,26 @@ touches.
 - **KD-50** a profile write of more than 10 000 documents answers 400. Nightscout has no such cap. The JSON-values
   cap of 1 048 576 allows about 350 000 schedule items and about 1 s of writer lock (review measurement); there is
   no extra total-row cap at single-user scale. The pipeline answers 400 before core.
+- **KD-51** a v1 profile batch is stored all or nothing (one transaction). Nightscout ordered `insertMany` partial
+  success is unverified.
+- **KD-52** profile ordering compares `startDate` as instants; Nightscout compares the stored value by BSON type
+  and string order.
+- **KD-53** unrecognised profile or store `units` answers 400; import skips the document. Nightscout stores
+  `units: "foo"`. Nightscout `getUnits` treats any string containing `mmol` as mmol/L.
+- **KD-54** `units: ""` is pinned as absent; `units_text` keeps `""`. Nightscout stores `""`. `getUnits` does not
+  treat `""` as mmol.
+- **KD-55** Nightscout reads schedule `time` only when it is truthy, and then with `parseInt` (seconds ignored;
+  `"1:5x"` becomes 5; `"24:00"` becomes 86400; a non-string truthy `time` throws on load). t1scout: JS-falsy
+  `time` uses `timeAsSeconds`; a `H{1,2}:MM[:SS]` string wins, including over a conflicting or junk
+  `timeAsSeconds`; minutes and seconds must be `00..=59`; any other truthy `time` answers 400 on `.time` even
+  when `timeAsSeconds` is valid. `"24:00"` and `parseInt` leftovers answer 400. When a valid `time` and a valid
+  `timeAsSeconds` disagree, t1scout uses `time`; Nightscout's server and web do the same, but Loop and Trio
+  schedule from `timeAsSeconds`, so against Nightscout they would keep the posted `timeAsSeconds`. Every known
+  uploader sends matching pairs.
+- **KD-56** `startDate` that is not a string, finite number, or `null` answers 400; Nightscout `validateStartDate`
+  throws (500, v1-profile-022). An unparsable string answers 400; Nightscout stores the string.
+- **KD-57** a posted profile `_id` that is not 24-hex answers 400 `Invalid _id format`; t1scout omits Nightscout's
+  `Got: <value>` (v1-profile-021).
 - **KD-60** a v3 replace ignores a body `_id` different from the stored one (U-doc-1 Mongo 500 is not reproduced).
 - **KD-61** PUT `_id` fallback matches a row whose stored identifier is SQL NULL, including a source JSON `null`
   (Nightscout `identifyingFilter` requires the field not to exist). PUT of a lowercase path against an
