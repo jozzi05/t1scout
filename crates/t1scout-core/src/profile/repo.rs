@@ -1,19 +1,25 @@
-//! SQL for `profile`: chunked INSERT, SELECT by ids (`json_each` + `unhex`), current visible row.
+//! SQL for `profile`: chunked INSERT of parents, stores and schedules; SELECT by ids (`json_each` + `unhex`);
+//! current visible row; child loads by parent id.
 //!
-//! Column names and bind order come from [`value_columns`], so they can't drift apart. SQL text is built only from
+//! Column names and bind order come from the column lists, so they can't drift apart. SQL text is built only from
 //! those `'static` names and integer constants; every value is bound. Each statement is built in one function used
 //! by production and by the EXPLAIN tests.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use sqlx::sqlite::SqliteRow;
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 
-use super::{Profile, ProfileInsert, ProfileValues, Validity};
+use super::{
+    GlucosePoint, Profile, ProfileInsert, ProfileSchedules, ProfileStore, ProfileValues,
+    SchedulePoint, SecondOfDay, Validity,
+};
 use crate::db::WRITE_BINDS_PER_STATEMENT;
-use crate::glucose::GlucoseUnit;
+use crate::glucose::{Glucose, GlucoseUnit};
 use crate::id::CoreId;
-use crate::row::{Bind, core_id, decode, ids_json, instant, push};
+use crate::number::FiniteF64;
+use crate::row::{BadColumn, Bind, core_id, decode, finite, ids_json, instant, push, real};
 use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis};
 
@@ -32,6 +38,26 @@ fn value_columns(v: &ProfileValues) -> [(&'static str, Bind<'_>); 4] {
 
 static VALUE_COLUMNS: [&str; 4] = ["recorded_at", "valid_from", "default_store", "units"];
 
+static STORE_COLUMNS: [&str; 8] = [
+    "profile_id",
+    "position",
+    "name",
+    "units",
+    "dia",
+    "carbs_hr",
+    "delay",
+    "timezone",
+];
+
+static SCHEDULE_COLUMNS: [&str; 6] = [
+    "profile_id",
+    "store_position",
+    "kind",
+    "position",
+    "seconds",
+    "value",
+];
+
 /// Insert row: id, modified_at, server_created_at, deleted_at, then the value columns.
 fn insert_binds_per_row() -> usize {
     4 + VALUE_COLUMNS.len()
@@ -41,10 +67,36 @@ fn insert_rows_per_chunk() -> usize {
     WRITE_BINDS_PER_STATEMENT / insert_binds_per_row()
 }
 
+pub(super) fn store_binds_per_row() -> usize {
+    STORE_COLUMNS.len()
+}
+
+pub(super) fn store_rows_per_chunk() -> usize {
+    WRITE_BINDS_PER_STATEMENT / store_binds_per_row()
+}
+
+pub(super) fn schedule_binds_per_row() -> usize {
+    SCHEDULE_COLUMNS.len()
+}
+
+pub(super) fn schedule_rows_per_chunk() -> usize {
+    WRITE_BINDS_PER_STATEMENT / schedule_binds_per_row()
+}
+
 static INSERT_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
         "INSERT INTO profile (id, modified_at, server_created_at, deleted_at, {}) ",
         VALUE_COLUMNS.join(", ")
+    )
+});
+
+static STORE_INSERT_SQL: LazyLock<String> =
+    LazyLock::new(|| format!("INSERT INTO profile_store ({}) ", STORE_COLUMNS.join(", ")));
+
+static SCHEDULE_INSERT_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "INSERT INTO profile_schedule ({}) ",
+        SCHEDULE_COLUMNS.join(", ")
     )
 });
 
@@ -70,6 +122,8 @@ static CURRENT_SELECT: LazyLock<String> = LazyLock::new(|| {
 });
 
 type InsertRow<'a> = (&'a CoreId, &'a ProfileValues, Validity, i64);
+pub(super) type StoreInsertRow<'a> = (&'a CoreId, i64, &'a ProfileStore);
+pub(super) type ScheduleInsertRow<'a> = (&'a CoreId, i64, &'static str, i64, i64, f64);
 
 fn column_names_match(values: &ProfileValues) {
     #[cfg(debug_assertions)]
@@ -82,6 +136,16 @@ fn column_names_match(values: &ProfileValues) {
     );
     #[cfg(not(debug_assertions))]
     let _ = values;
+}
+
+/// Encode a store or schedule position for INSERT. Caps keep every index far below `i64::MAX`; a failure is a
+/// caller-side encode bug, not a stored-column decode.
+fn position_i64(index: usize) -> Result<i64, sqlx::Error> {
+    i64::try_from(index).map_err(|err| sqlx::Error::Encode(Box::new(err)))
+}
+
+fn seconds_i64(seconds: SecondOfDay) -> i64 {
+    i64::from(seconds.get())
 }
 
 /// Builds one INSERT chunk. Production and EXPLAIN tests share this function.
@@ -102,6 +166,46 @@ pub(super) fn build_insert_query<'a>(chunk: &'a [InsertRow<'a>]) -> QueryBuilder
     query
 }
 
+/// Builds one store INSERT chunk. Production and EXPLAIN tests share this function.
+pub(super) fn build_store_insert_query<'a>(
+    chunk: &'a [StoreInsertRow<'a>],
+) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(STORE_INSERT_SQL.as_str());
+    query.push_values(chunk, |mut row, (profile_id, position, store)| {
+        row.push_bind(profile_id.as_bytes().to_vec());
+        row.push_bind(*position);
+        row.push_bind(store.name.as_str().to_owned());
+        row.push_bind(store.units.as_str().to_owned());
+        push(&mut row, real(store.dia));
+        push(&mut row, real(store.carbs_hr));
+        push(&mut row, real(store.delay));
+        push(
+            &mut row,
+            Bind::Text(store.timezone.as_ref().map(BoundedText::as_str)),
+        );
+    });
+    query
+}
+
+/// Builds one schedule INSERT chunk. Production and EXPLAIN tests share this function.
+pub(super) fn build_schedule_insert_query<'a>(
+    chunk: &'a [ScheduleInsertRow<'a>],
+) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(SCHEDULE_INSERT_SQL.as_str());
+    query.push_values(
+        chunk,
+        |mut row, (profile_id, store_position, kind, position, seconds, value)| {
+            row.push_bind(profile_id.as_bytes().to_vec());
+            row.push_bind(*store_position);
+            row.push_bind(*kind);
+            row.push_bind(*position);
+            row.push_bind(*seconds);
+            row.push_bind(*value);
+        },
+    );
+    query
+}
+
 /// Builds the `get_many` statement. Production and EXPLAIN tests share this.
 pub(super) fn build_get_many_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
     let mut query = QueryBuilder::<Sqlite>::new(format!(
@@ -110,6 +214,28 @@ pub(super) fn build_get_many_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
     ));
     query.push_bind(ids_json(ids));
     query.push(") AS k CROSS JOIN profile t ON t.id = unhex(k.value) ORDER BY k.key");
+    query
+}
+
+/// Builds the store child-load statement. Production and EXPLAIN tests share this.
+pub(super) fn build_load_stores_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT profile_id, position, name, units, dia, carbs_hr, delay, timezone \
+         FROM profile_store WHERE profile_id IN (SELECT unhex(value) FROM json_each(",
+    );
+    query.push_bind(ids_json(ids));
+    query.push(")) ORDER BY profile_id, position");
+    query
+}
+
+/// Builds the schedule child-load statement. Production and EXPLAIN tests share this.
+pub(super) fn build_load_schedules_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT profile_id, store_position, kind, position, seconds, value \
+         FROM profile_schedule WHERE profile_id IN (SELECT unhex(value) FROM json_each(",
+    );
+    query.push_bind(ids_json(ids));
+    query.push(")) ORDER BY profile_id, store_position, kind, position");
     query
 }
 
@@ -142,6 +268,122 @@ pub(super) async fn insert(
     Ok(())
 }
 
+fn store_rows(writes: &[ProfileInsert]) -> Result<Vec<StoreInsertRow<'_>>, sqlx::Error> {
+    let mut rows = Vec::new();
+    for write in writes {
+        for (i, store) in write.values.stores.iter().enumerate() {
+            rows.push((&write.id, position_i64(i)?, store));
+        }
+    }
+    Ok(rows)
+}
+
+fn push_schedule_points<'a>(
+    rows: &mut Vec<ScheduleInsertRow<'a>>,
+    profile_id: &'a CoreId,
+    store_position: i64,
+    kind: &'static str,
+    points: impl Iterator<Item = (SecondOfDay, f64)>,
+) -> Result<(), sqlx::Error> {
+    for (i, (seconds, value)) in points.enumerate() {
+        rows.push((
+            profile_id,
+            store_position,
+            kind,
+            position_i64(i)?,
+            seconds_i64(seconds),
+            value,
+        ));
+    }
+    Ok(())
+}
+
+fn schedule_rows(writes: &[ProfileInsert]) -> Result<Vec<ScheduleInsertRow<'_>>, sqlx::Error> {
+    let mut rows = Vec::new();
+    for write in writes {
+        for (i, store) in write.values.stores.iter().enumerate() {
+            let store_position = position_i64(i)?;
+            let schedules = &store.schedules;
+            push_schedule_points(
+                &mut rows,
+                &write.id,
+                store_position,
+                "basal",
+                schedules.basal.iter().map(|p| (p.seconds, p.value.get())),
+            )?;
+            push_schedule_points(
+                &mut rows,
+                &write.id,
+                store_position,
+                "carbratio",
+                schedules
+                    .carbratio
+                    .iter()
+                    .map(|p| (p.seconds, p.value.get())),
+            )?;
+            push_schedule_points(
+                &mut rows,
+                &write.id,
+                store_position,
+                "sens",
+                schedules
+                    .sens
+                    .iter()
+                    .map(|p| (p.seconds, p.value.value().get())),
+            )?;
+            push_schedule_points(
+                &mut rows,
+                &write.id,
+                store_position,
+                "target_low",
+                schedules
+                    .target_low
+                    .iter()
+                    .map(|p| (p.seconds, p.value.value().get())),
+            )?;
+            push_schedule_points(
+                &mut rows,
+                &write.id,
+                store_position,
+                "target_high",
+                schedules
+                    .target_high
+                    .iter()
+                    .map(|p| (p.seconds, p.value.value().get())),
+            )?;
+        }
+    }
+    Ok(rows)
+}
+
+pub(super) async fn insert_stores(
+    conn: &mut SqliteConnection,
+    writes: &[ProfileInsert],
+) -> Result<(), sqlx::Error> {
+    let rows = store_rows(writes)?;
+    for chunk in rows.chunks(store_rows_per_chunk()) {
+        let mut query = build_store_insert_query(chunk);
+        crate::db::build_batch_query(&mut query, chunk.len(), store_rows_per_chunk())
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn insert_schedules(
+    conn: &mut SqliteConnection,
+    writes: &[ProfileInsert],
+) -> Result<(), sqlx::Error> {
+    let rows = schedule_rows(writes)?;
+    for chunk in rows.chunks(schedule_rows_per_chunk()) {
+        let mut query = build_schedule_insert_query(chunk);
+        crate::db::build_batch_query(&mut query, chunk.len(), schedule_rows_per_chunk())
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn get_many(
     conn: &mut SqliteConnection,
     ids: &[CoreId],
@@ -158,6 +400,119 @@ pub(super) async fn current(conn: &mut SqliteConnection) -> Result<Option<Profil
     row.map(|row| profile_from_row(&row)).transpose()
 }
 
+struct StoreRow {
+    profile_id: CoreId,
+    position: i64,
+    store: ProfileStore,
+}
+
+struct ScheduleRow {
+    profile_id: CoreId,
+    store_position: i64,
+    kind: String,
+    seconds: SecondOfDay,
+    value: FiniteF64,
+}
+
+async fn load_stores(
+    conn: &mut SqliteConnection,
+    ids: &[CoreId],
+) -> Result<Vec<StoreRow>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut query = build_load_stores_query(ids);
+    let rows = query.build().fetch_all(conn).await?;
+    rows.iter().map(store_from_row).collect()
+}
+
+async fn load_schedules(
+    conn: &mut SqliteConnection,
+    ids: &[CoreId],
+) -> Result<Vec<ScheduleRow>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut query = build_load_schedules_query(ids);
+    let rows = query.build().fetch_all(conn).await?;
+    rows.iter().map(schedule_from_row).collect()
+}
+
+/// Loads stores and schedules for `parents` and attaches them. Empty parents → no SQL.
+pub(super) async fn load_children(
+    conn: &mut SqliteConnection,
+    mut parents: Vec<Profile>,
+) -> Result<Vec<Profile>, sqlx::Error> {
+    if parents.is_empty() {
+        return Ok(parents);
+    }
+    let ids: Vec<CoreId> = parents.iter().map(|p| p.id).collect();
+    let stores = load_stores(conn, &ids).await?;
+    let schedules = load_schedules(conn, &ids).await?;
+    attach_children(&mut parents, stores, schedules)?;
+    Ok(parents)
+}
+
+fn attach_children(
+    parents: &mut [Profile],
+    stores: Vec<StoreRow>,
+    schedules: Vec<ScheduleRow>,
+) -> Result<(), sqlx::Error> {
+    let mut index: HashMap<CoreId, usize> = HashMap::new();
+    for (i, parent) in parents.iter().enumerate() {
+        index.insert(parent.id, i);
+    }
+    let mut store_index: HashMap<(CoreId, i64), (usize, usize)> = HashMap::new();
+    for row in stores {
+        let parent_i = *index
+            .get(&row.profile_id)
+            .ok_or_else(|| decode(BadColumn("profile_id")))?;
+        let parent = parents
+            .get_mut(parent_i)
+            .ok_or_else(|| decode(BadColumn("profile_id")))?;
+        let store_i = parent.values.stores.len();
+        store_index.insert((row.profile_id, row.position), (parent_i, store_i));
+        parent.values.stores.push(row.store);
+    }
+    for row in schedules {
+        let (parent_i, store_i) = *store_index
+            .get(&(row.profile_id, row.store_position))
+            .ok_or_else(|| decode(BadColumn("store_position")))?;
+        let store = parents
+            .get_mut(parent_i)
+            .and_then(|p| p.values.stores.get_mut(store_i))
+            .ok_or_else(|| decode(BadColumn("store_position")))?;
+        match row.kind.as_str() {
+            "basal" => store.schedules.basal.push(SchedulePoint {
+                seconds: row.seconds,
+                value: row.value,
+            }),
+            "carbratio" => store.schedules.carbratio.push(SchedulePoint {
+                seconds: row.seconds,
+                value: row.value,
+            }),
+            "sens" => store.schedules.sens.push(glucose_point(row, store.units)?),
+            "target_low" => store
+                .schedules
+                .target_low
+                .push(glucose_point(row, store.units)?),
+            "target_high" => store
+                .schedules
+                .target_high
+                .push(glucose_point(row, store.units)?),
+            _ => return Err(decode(BadColumn("kind"))),
+        }
+    }
+    Ok(())
+}
+
+fn glucose_point(row: ScheduleRow, units: GlucoseUnit) -> Result<GlucosePoint, sqlx::Error> {
+    Ok(GlucosePoint {
+        seconds: row.seconds,
+        value: Glucose::new(row.value, units).map_err(decode)?,
+    })
+}
+
 fn bounded<const MAX: usize>(
     row: &SqliteRow,
     col: &'static str,
@@ -165,6 +520,13 @@ fn bounded<const MAX: usize>(
     row.try_get::<Option<String>, _>(col)?
         .map(|s| BoundedText::new(s).map_err(decode))
         .transpose()
+}
+
+fn required_bounded<const MAX: usize>(
+    row: &SqliteRow,
+    col: &'static str,
+) -> Result<BoundedText<MAX>, sqlx::Error> {
+    BoundedText::new(row.try_get::<String, _>(col)?).map_err(decode)
 }
 
 fn glucose_unit(text: &str) -> Result<GlucoseUnit, sqlx::Error> {
@@ -183,6 +545,7 @@ fn profile_from_row(row: &SqliteRow) -> Result<Profile, sqlx::Error> {
         valid_from,
         default_store: bounded(row, "default_store")?,
         units: glucose_unit(&units_text)?,
+        stores: Vec::new(),
     };
     Ok(Profile {
         id: core_id(row, "id")?,
@@ -190,5 +553,34 @@ fn profile_from_row(row: &SqliteRow) -> Result<Profile, sqlx::Error> {
         server_created_at: instant(row, "server_created_at")?,
         deleted_at: instant(row, "deleted_at")?,
         values,
+    })
+}
+
+fn store_from_row(row: &SqliteRow) -> Result<StoreRow, sqlx::Error> {
+    let units_text: String = row.try_get("units")?;
+    Ok(StoreRow {
+        profile_id: core_id(row, "profile_id")?,
+        position: row.try_get("position")?,
+        store: ProfileStore {
+            name: required_bounded(row, "name")?,
+            units: glucose_unit(&units_text)?,
+            dia: finite(row, "dia")?,
+            carbs_hr: finite(row, "carbs_hr")?,
+            delay: finite(row, "delay")?,
+            timezone: bounded(row, "timezone")?,
+            schedules: ProfileSchedules::default(),
+        },
+    })
+}
+
+fn schedule_from_row(row: &SqliteRow) -> Result<ScheduleRow, sqlx::Error> {
+    let seconds = SecondOfDay::try_from(row.try_get::<i64, _>("seconds")?).map_err(decode)?;
+    let value = finite(row, "value")?.ok_or_else(|| decode(BadColumn("value")))?;
+    Ok(ScheduleRow {
+        profile_id: core_id(row, "profile_id")?,
+        store_position: row.try_get("store_position")?,
+        kind: row.try_get("kind")?,
+        seconds,
+        value,
     })
 }

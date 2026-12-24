@@ -1,24 +1,26 @@
-//! Therapy profiles (ADR 0006 §2, #129): the domain types and the service that writes and reads the parent row.
+//! Therapy profiles (ADR 0006 §2, #129): the domain types and the service that writes and reads profiles.
 //!
 //! The service works in the caller's `BEGIN IMMEDIATE` transaction and never commits (ADR 0006 §1). A write request
-//! reserves one block of change stamps, one stamp per written row (ADR 0006 §6), and writes its rows in batched
-//! statements of at most [`WRITE_BINDS_PER_STATEMENT`](crate::db::WRITE_BINDS_PER_STATEMENT) binds.
+//! reserves one block of change stamps, one stamp per written parent row (ADR 0006 §6), and writes its rows in
+//! batched statements of at most [`WRITE_BINDS_PER_STATEMENT`](crate::db::WRITE_BINDS_PER_STATEMENT) binds.
+//! Children (stores, then schedules) are written in the same transaction as the parent.
 //!
-//! Slice 129a stores the parent row only. [`get_many`] and [`current`] are one statement each, so each read is already
-//! a snapshot. From 129b, a read that loads a parent and its child rows in several statements runs in one read
-//! transaction (`conn.begin()`, a SAVEPOINT when the caller already holds a transaction).
+//! A read that loads a parent and its child rows in several statements runs in one read transaction (`conn.begin()`,
+//! a SAVEPOINT when the caller already holds a transaction).
 
 mod repo;
 
 use std::collections::HashSet;
 use std::num::NonZeroU32;
 
+use sqlx::Connection;
 use sqlx::SqliteConnection;
 use sqlx::error::DatabaseError;
 
 use crate::clock::{TickError, tick};
-use crate::glucose::GlucoseUnit;
+use crate::glucose::{Glucose, GlucoseUnit};
 use crate::id::CoreId;
+use crate::number::FiniteF64;
 use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis};
 
@@ -28,13 +30,92 @@ pub use crate::row::Validity;
 /// far ahead. The pipeline answers a larger body with 400 before it gets here (KD-50).
 pub const MAX_WRITE_PROFILES: usize = 10_000;
 
-/// Every modelled parent column except bookkeeping: a full row (insert, read). Stores arrive in 129b.
+/// Stores per profile (ADR 0006 §7). Checked before the tick.
+pub const MAX_STORES_PER_PROFILE: usize = 64;
+
+/// Schedule items per kind per store (ADR 0006 §7). Checked before the tick.
+pub const MAX_SCHEDULE_ITEMS: usize = 288;
+
+/// Seconds from midnight, `0..=86399` (the `profile_schedule.seconds` CHECK).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SecondOfDay(u32);
+
+/// `seconds` is outside `0..=86399`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("seconds of day out of range")]
+pub struct SecondOfDayError;
+
+impl SecondOfDay {
+    pub const MAX: u32 = 86_399;
+
+    pub fn new(seconds: u32) -> Result<Self, SecondOfDayError> {
+        if seconds <= Self::MAX {
+            Ok(Self(seconds))
+        } else {
+            Err(SecondOfDayError)
+        }
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl TryFrom<i64> for SecondOfDay {
+    type Error = SecondOfDayError;
+
+    fn try_from(seconds: i64) -> Result<Self, Self::Error> {
+        u32::try_from(seconds)
+            .ok()
+            .and_then(|s| Self::new(s).ok())
+            .ok_or(SecondOfDayError)
+    }
+}
+
+/// One basal or carb-ratio point. Never converted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SchedulePoint {
+    pub seconds: SecondOfDay,
+    pub value: FiniteF64,
+}
+
+/// One sensitivity or target point. Built with [`Glucose::new`] in the store's unit; never converted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlucosePoint {
+    pub seconds: SecondOfDay,
+    pub value: Glucose,
+}
+
+/// The five schedule kinds of one store. Position is the caller order of each vec (KD-10).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ProfileSchedules {
+    pub basal: Vec<SchedulePoint>,
+    pub carbratio: Vec<SchedulePoint>,
+    pub sens: Vec<GlucosePoint>,
+    pub target_low: Vec<GlucosePoint>,
+    pub target_high: Vec<GlucosePoint>,
+}
+
+/// One named store. `units` is required: the Nightscout layer pins it before calling core.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileStore {
+    pub name: BoundedText<256>,
+    pub units: GlucoseUnit,
+    pub dia: Option<FiniteF64>,
+    pub carbs_hr: Option<FiniteF64>,
+    pub delay: Option<FiniteF64>,
+    pub timezone: Option<BoundedText<1024>>,
+    pub schedules: ProfileSchedules,
+}
+
+/// Every modelled parent column except bookkeeping, plus stores in caller order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProfileValues {
     pub recorded_at: DocInstant,
     pub valid_from: Option<DocInstant>,
     pub default_store: Option<BoundedText<256>>,
     pub units: GlucoseUnit,
+    pub stores: Vec<ProfileStore>,
 }
 
 /// One row written by a request. Ids are distinct within a request.
@@ -45,7 +126,7 @@ pub struct ProfileInsert {
     pub validity: Validity,
 }
 
-/// A stored profile parent row.
+/// A stored profile, with stores and schedules.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Profile {
     pub id: CoreId,
@@ -62,6 +143,16 @@ pub struct Profile {
 pub enum ProfileError {
     #[error("more than {MAX_WRITE_PROFILES} profiles in one write")]
     TooMany,
+    #[error("more than {MAX_STORES_PER_PROFILE} stores on one profile")]
+    TooManyStores,
+    #[error("more than {MAX_SCHEDULE_ITEMS} schedule items of one kind")]
+    TooManyScheduleItems,
+    /// Store names are compared byte for byte, including an embedded NUL.
+    #[error("duplicate profile store name")]
+    DuplicateStoreName,
+    /// A `sens`, `target_low` or `target_high` point whose [`Glucose`] unit is not the store's `units`.
+    #[error("glucose point unit does not match the store unit")]
+    StoreUnitMismatch,
     /// Core ids are server-generated UUID v7, so a duplicate core id is a caller bug (release check). The Nightscout
     /// `_id` rule (v1-profile-023) lives in 129c.
     #[error("duplicate profile id")]
@@ -93,6 +184,48 @@ fn tick_count(len: usize) -> Result<NonZeroU32, ProfileError> {
         .ok_or(ProfileError::TooMany)
 }
 
+fn schedule_over_cap(schedules: &ProfileSchedules) -> bool {
+    schedules.basal.len() > MAX_SCHEDULE_ITEMS
+        || schedules.carbratio.len() > MAX_SCHEDULE_ITEMS
+        || schedules.sens.len() > MAX_SCHEDULE_ITEMS
+        || schedules.target_low.len() > MAX_SCHEDULE_ITEMS
+        || schedules.target_high.len() > MAX_SCHEDULE_ITEMS
+}
+
+fn glucose_unit_mismatch(store: &ProfileStore) -> bool {
+    store
+        .schedules
+        .sens
+        .iter()
+        .chain(&store.schedules.target_low)
+        .chain(&store.schedules.target_high)
+        .any(|point| point.value.unit() != store.units)
+}
+
+/// Child caps, duplicate store names and glucose-point units, before the tick. Names are byte-exact (`str`
+/// equality is NUL-safe).
+fn check_children(writes: &[ProfileInsert]) -> Result<(), ProfileError> {
+    for write in writes {
+        let stores = &write.values.stores;
+        if stores.len() > MAX_STORES_PER_PROFILE {
+            return Err(ProfileError::TooManyStores);
+        }
+        let mut names = HashSet::new();
+        for store in stores {
+            if !names.insert(store.name.as_str()) {
+                return Err(ProfileError::DuplicateStoreName);
+            }
+            if schedule_over_cap(&store.schedules) {
+                return Err(ProfileError::TooManyScheduleItems);
+            }
+            if glucose_unit_mismatch(store) {
+                return Err(ProfileError::StoreUnitMismatch);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `SQLITE_CONSTRAINT_PRIMARYKEY`. Mapped to [`ProfileError::DuplicateId`] only from the parent insert.
 const SQLITE_CONSTRAINT_PRIMARYKEY: &str = "1555";
 
@@ -108,10 +241,13 @@ fn insert_error(err: sqlx::Error) -> ProfileError {
     }
 }
 
-/// Writes `writes` in the caller's open `BEGIN IMMEDIATE` transaction; never commits. One clock tick for all rows:
-/// row i gets stamp `first + i`. Empty → `Ok(vec![])` with no SQL. More than [`MAX_WRITE_PROFILES`] → `TooMany`
-/// before any SQL. Same-batch duplicate `id` → [`ProfileError::DuplicateId`] before the tick. Returns one stamp per
-/// write, in slice order. Insert: `modified_at = server_created_at = stamp`; `Deleted` → `deleted_at = stamp`.
+/// Writes `writes` in the caller's open `BEGIN IMMEDIATE` transaction; never commits. One clock tick for all parent
+/// rows: row i gets stamp `first + i`. Empty → `Ok(vec![])` with no SQL. More than [`MAX_WRITE_PROFILES`] → `TooMany`
+/// before any SQL. Same-batch duplicate `id` → [`ProfileError::DuplicateId`] before the tick. Child caps, duplicate
+/// store names and glucose-point units ([`ProfileError::StoreUnitMismatch`]) are checked before the tick. After the
+/// tick: parents, then stores, then schedules.
+/// Returns one stamp per write, in slice order. Insert: `modified_at = server_created_at = stamp`; `Deleted` →
+/// `deleted_at = stamp`. A UNIQUE failure on store names is [`ProfileError::Db`], never `DuplicateId`.
 pub async fn write(
     conn: &mut SqliteConnection,
     now: EpochMillis,
@@ -126,6 +262,7 @@ pub async fn write(
     if !insert_ids_are_unique(writes) {
         return Err(ProfileError::DuplicateId);
     }
+    check_children(writes)?;
     let stamps: Vec<EpochMillis> = tick(conn, now, tick_count(writes.len())?)
         .await?
         .iter()
@@ -134,11 +271,18 @@ pub async fn write(
     repo::insert(conn, writes, &stamps)
         .await
         .map_err(insert_error)?;
+    repo::insert_stores(conn, writes)
+        .await
+        .map_err(ProfileError::Db)?;
+    repo::insert_schedules(conn, writes)
+        .await
+        .map_err(ProfileError::Db)?;
     Ok(stamps)
 }
 
 /// Rows by core id, in `ids` order of first appearance, soft-deleted included; unknown ids skipped.
 /// Repeated ids are removed in Rust before binding. Empty after dedup → no SQL.
+/// Parent and children load in one read transaction (`conn.begin()`, a SAVEPOINT if the caller already holds one).
 pub async fn get_many(
     conn: &mut SqliteConnection,
     ids: &[CoreId],
@@ -148,15 +292,33 @@ pub async fn get_many(
     if unique.is_empty() {
         return Ok(Vec::new());
     }
-    repo::get_many(conn, &unique)
+    let mut tx = conn.begin().await.map_err(ProfileError::Db)?;
+    let parents = repo::get_many(&mut tx, &unique)
         .await
-        .map_err(ProfileError::Db)
+        .map_err(ProfileError::Db)?;
+    let loaded = repo::load_children(&mut tx, parents)
+        .await
+        .map_err(ProfileError::Db)?;
+    tx.commit().await.map_err(ProfileError::Db)?;
+    Ok(loaded)
 }
 
 /// The newest visible profile: `valid_from DESC` (NULLs last), then `id DESC`. Soft-deleted rows are skipped.
 /// `None` when the table has no visible row. Core id order, not Nightscout `_id` order (129c).
+/// The parent row and its children load in one read transaction.
 pub async fn current(conn: &mut SqliteConnection) -> Result<Option<Profile>, ProfileError> {
-    repo::current(conn).await.map_err(ProfileError::Db)
+    let mut tx = conn.begin().await.map_err(ProfileError::Db)?;
+    let parent = repo::current(&mut tx).await.map_err(ProfileError::Db)?;
+    let loaded = match parent {
+        None => None,
+        Some(profile) => repo::load_children(&mut tx, vec![profile])
+            .await
+            .map_err(ProfileError::Db)?
+            .into_iter()
+            .next(),
+    };
+    tx.commit().await.map_err(ProfileError::Db)?;
+    Ok(loaded)
 }
 
 #[cfg(test)]
