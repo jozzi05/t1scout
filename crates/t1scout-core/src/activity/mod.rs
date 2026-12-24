@@ -1,0 +1,190 @@
+//! Activity (ADR 0006 §2, #132): the domain types and the service that writes and reads them.
+//!
+//! The service works in the caller's `BEGIN IMMEDIATE` transaction and never commits (ADR 0006 §1). A write request
+//! reserves one block of change stamps, one stamp per written row (ADR 0006 §6), and writes its rows in batched
+//! statements of at most [`WRITE_BINDS_PER_STATEMENT`](crate::db::WRITE_BINDS_PER_STATEMENT) binds.
+
+mod repo;
+
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
+
+use sqlx::SqliteConnection;
+
+use crate::clock::{TickError, tick};
+use crate::id::CoreId;
+use crate::number::FiniteF64;
+use crate::text::BoundedText;
+use crate::time::{DocInstant, EpochMillis};
+
+pub use crate::row::Validity;
+
+/// Documents per write request (ADR 0006 §7). Nightscout already caps activity at 10 000. Checked here too, so a
+/// caller bug can't move the change clock far ahead. The pipeline answers a larger body with 400 before it gets here.
+pub const MAX_WRITE_ACTIVITY: usize = 10_000;
+
+/// Every modelled column except bookkeeping: a full row (insert, replace, read).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActivityValues {
+    pub occurred_at: DocInstant,
+    pub kind: Option<BoundedText<1024>>,
+    pub bpm: Option<FiniteF64>,
+    pub steps: Option<FiniteF64>,
+    pub accuracy: Option<FiniteF64>,
+    pub heartrate: Option<FiniteF64>,
+    pub author: Option<BoundedText<1024>>,
+}
+
+/// One row written by a request. Ids are distinct within a request (the caller folds duplicates).
+///
+/// Nightscout's ordered `bulkWrite` keeps the last of two equal `_id`s; the Nightscout activity slice folds
+/// duplicates last-wins before calling [`write`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActivityWrite {
+    /// `modified_at = server_created_at = stamp`; `Deleted` → `deleted_at = stamp`.
+    Insert {
+        id: CoreId,
+        values: ActivityValues,
+        validity: Validity,
+    },
+    /// Every value column set from `values` (a field absent on replace is stored NULL); `modified_at = stamp`;
+    /// `server_created_at` kept; `Valid` → `deleted_at` NULL; `Deleted` → `coalesce(deleted_at, stamp)`.
+    Replace {
+        id: CoreId,
+        values: ActivityValues,
+        validity: Validity,
+    },
+}
+
+/// Per written row, in slice order. Inserts: `server_created_at = Some(stamp)`. Replaces: the stored value
+/// (NULL stays NULL). Mapped from `RETURNING id, server_created_at` by id: RETURNING order is unspecified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActivityWritten {
+    pub stamp: EpochMillis,
+    pub server_created_at: Option<EpochMillis>,
+}
+
+/// A stored activity row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Activity {
+    pub id: CoreId,
+    pub modified_at: Option<EpochMillis>,
+    pub server_created_at: Option<EpochMillis>,
+    pub deleted_at: Option<EpochMillis>,
+    pub values: ActivityValues,
+}
+
+/// Why an activity write or read failed. Every variant is a 500 for the caller. `TooMany` is answered with a 400
+/// by the pipeline before it gets here. Log at `error` with the variant name only, never values, ids or health data.
+#[derive(Debug, thiserror::Error)]
+pub enum ActivityError {
+    #[error("more than {MAX_WRITE_ACTIVITY} activity records in one write")]
+    TooMany,
+    /// The UPDATE matched fewer rows than asked.
+    #[error("an activity record to replace does not exist")]
+    Missing,
+    #[error("change clock exhausted: stamps must stay below 10000-01-01")]
+    ClockExhausted,
+    #[error("activity storage failed")]
+    Db(#[source] sqlx::Error),
+}
+
+impl From<TickError> for ActivityError {
+    fn from(err: TickError) -> Self {
+        match err {
+            TickError::Exhausted => Self::ClockExhausted,
+            TickError::Db(err) => Self::Db(err),
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+fn write_id(write: &ActivityWrite) -> CoreId {
+    match write {
+        ActivityWrite::Insert { id, .. } | ActivityWrite::Replace { id, .. } => *id,
+    }
+}
+
+#[cfg(debug_assertions)]
+fn write_ids_are_unique(writes: &[ActivityWrite]) -> bool {
+    let mut seen = HashSet::new();
+    writes.iter().all(|write| seen.insert(write_id(write)))
+}
+
+fn tick_count(len: usize) -> Result<NonZeroU32, ActivityError> {
+    u32::try_from(len)
+        .ok()
+        .and_then(NonZeroU32::new)
+        .ok_or(ActivityError::TooMany)
+}
+
+/// Writes `writes` in the caller's open `BEGIN IMMEDIATE` transaction; never commits. One clock tick for all rows:
+/// row i gets stamp `first + i`. Empty → `Ok(vec![])` with no SQL. More than [`MAX_WRITE_ACTIVITY`] → `TooMany`
+/// before any SQL. Returns one [`ActivityWritten`] per write, in slice order.
+pub async fn write(
+    conn: &mut SqliteConnection,
+    now: EpochMillis,
+    writes: &[ActivityWrite],
+) -> Result<Vec<ActivityWritten>, ActivityError> {
+    if writes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if writes.len() > MAX_WRITE_ACTIVITY {
+        return Err(ActivityError::TooMany);
+    }
+    #[cfg(debug_assertions)]
+    debug_assert!(
+        write_ids_are_unique(writes),
+        "write ids must be unique within a write"
+    );
+    let stamps: Vec<EpochMillis> = tick(conn, now, tick_count(writes.len())?)
+        .await?
+        .iter()
+        .collect();
+    // #161: one audit entry per request (collection activity, operation, count) in this transaction.
+    repo::insert(conn, writes, &stamps)
+        .await
+        .map_err(ActivityError::Db)?;
+    let replace_count = writes
+        .iter()
+        .filter(|write| matches!(write, ActivityWrite::Replace { .. }))
+        .count();
+    let returned = repo::replace(conn, writes, &stamps)
+        .await
+        .map_err(ActivityError::Db)?;
+    if returned.len() != replace_count {
+        return Err(ActivityError::Missing);
+    }
+    let created: HashMap<CoreId, _> = returned.into_iter().collect();
+    let mut written = Vec::with_capacity(writes.len());
+    for (write, stamp) in writes.iter().zip(&stamps) {
+        let server_created_at = match write {
+            ActivityWrite::Insert { .. } => Some(*stamp),
+            ActivityWrite::Replace { id, .. } => *created.get(id).ok_or(ActivityError::Missing)?,
+        };
+        written.push(ActivityWritten {
+            stamp: *stamp,
+            server_created_at,
+        });
+    }
+    Ok(written)
+}
+
+/// Rows by core id, in `ids` order of first appearance, soft-deleted included; unknown ids skipped.
+/// Repeated ids are removed in Rust before binding. Empty after dedup → no SQL.
+pub async fn get_many(
+    conn: &mut SqliteConnection,
+    ids: &[CoreId],
+) -> Result<Vec<Activity>, ActivityError> {
+    let mut seen = HashSet::new();
+    let unique: Vec<CoreId> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+    if unique.is_empty() {
+        return Ok(Vec::new());
+    }
+    repo::get_many(conn, &unique)
+        .await
+        .map_err(ActivityError::Db)
+}
+
+#[cfg(test)]
+mod tests;
