@@ -27,6 +27,11 @@ pub(crate) mod ids;
 pub(crate) mod pipeline;
 #[cfg_attr(
     not(test),
+    expect(dead_code, reason = "first used by the profile routes (#129)")
+)]
+pub(crate) mod profile;
+#[cfg_attr(
+    not(test),
     expect(dead_code, reason = "first used by the v3 settings routes (#150)")
 )]
 pub(crate) mod settings;

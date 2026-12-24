@@ -154,7 +154,7 @@ pub enum ProfileError {
     #[error("glucose point unit does not match the store unit")]
     StoreUnitMismatch,
     /// Core ids are server-generated UUID v7, so a duplicate core id is a caller bug (release check). The Nightscout
-    /// `_id` rule (v1-profile-023) lives in 129c.
+    /// `_id` rule (v1-profile-023) lives in the Nightscout profile store.
     #[error("duplicate profile id")]
     DuplicateId,
     #[error("change clock exhausted: stamps must stay below 10000-01-01")]
@@ -303,8 +303,21 @@ pub async fn get_many(
     Ok(loaded)
 }
 
+/// Visible ids whose `valid_from` equals the newest visible `valid_from` (NULL when every visible row has NULL
+/// `valid_from`). Empty when none are visible. One statement on the caller's connection; does not open a
+/// transaction. Nightscout `current` ranks this tie set by `_id`.
+pub async fn newest_ids(conn: &mut SqliteConnection) -> Result<Vec<CoreId>, ProfileError> {
+    repo::newest_ids(conn).await.map_err(ProfileError::Db)
+}
+
+/// Production SQL of [`newest_ids`]. EXPLAIN tests plan this text.
+#[cfg(any(test, feature = "test-support"))]
+pub fn newest_ids_sql() -> &'static str {
+    repo::newest_ids_sql()
+}
+
 /// The newest visible profile: `valid_from DESC` (NULLs last), then `id DESC`. Soft-deleted rows are skipped.
-/// `None` when the table has no visible row. Core id order, not Nightscout `_id` order (129c).
+/// `None` when the table has no visible row. Core id order, not Nightscout `_id` order.
 /// The parent row and its children load in one read transaction.
 pub async fn current(conn: &mut SqliteConnection) -> Result<Option<Profile>, ProfileError> {
     let mut tx = conn.begin().await.map_err(ProfileError::Db)?;

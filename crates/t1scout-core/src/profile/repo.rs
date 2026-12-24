@@ -245,6 +245,27 @@ pub(super) fn current_sql() -> &'static str {
     CURRENT_SELECT.as_str()
 }
 
+/// Visible ids whose `valid_from` equals the newest visible `valid_from` (`IS` matches the NULL group).
+/// The subquery is a scalar; no visible rows → subquery NULL → outer match empty.
+/// Production and EXPLAIN tests share this text.
+pub(super) fn newest_ids_sql() -> &'static str {
+    "SELECT id FROM profile \
+     WHERE deleted_at IS NULL \
+       AND valid_from IS ( \
+           SELECT valid_from FROM profile \
+           WHERE deleted_at IS NULL \
+           ORDER BY valid_from DESC \
+           LIMIT 1 \
+       )"
+}
+
+pub(super) async fn newest_ids(conn: &mut SqliteConnection) -> Result<Vec<CoreId>, sqlx::Error> {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(newest_ids_sql()))
+        .fetch_all(conn)
+        .await?;
+    rows.iter().map(|row| core_id(row, "id")).collect()
+}
+
 /// Inserts the writes, `stamps[i]` belonging to `writes[i]`.
 pub(super) async fn insert(
     conn: &mut SqliteConnection,
