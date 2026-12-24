@@ -118,6 +118,8 @@ Clippy's `-D warnings` does not cover them.
   `length(x) >= 1`. SQL expressions that must agree with Rust (generated columns, `length()`, GLOB/LIKE, substr)
   must be NUL-safe; their parity test includes an embedded NUL.
 - Transactions for multi-step writes; write transactions on SQLite use `BEGIN IMMEDIATE`.
+- A read that loads a parent and its child rows in several statements runs in one read transaction (snapshot).
+- Child tables with a composite PK are WITHOUT ROWID unless they hold large rows; the PK prefix is the FK index.
 - Bookkeeping per write request (clock reservation, audit entry) is a constant number of statements, not one per
   document.
 - The binary embeds the workspace-root `migrations/` once with `sqlx::migrate!("../../migrations")`.

@@ -1,9 +1,14 @@
 use sqlx::SqlitePool;
 
-use super::repo::{build_get_many_query, current_sql};
+use super::repo::{
+    build_get_many_query, build_load_schedules_query, build_load_stores_query,
+    build_schedule_insert_query, build_store_insert_query, current_sql, schedule_rows_per_chunk,
+    store_rows_per_chunk,
+};
 use super::*;
-use crate::glucose::GlucoseUnit;
+use crate::glucose::{Glucose, GlucoseUnit};
 use crate::id::IdSource;
+use crate::number::FiniteF64;
 use crate::row::ids_json;
 use crate::test_db;
 use crate::time::EpochMillis;
@@ -30,7 +35,75 @@ fn vals() -> ProfileValues {
         valid_from: Some(instant(T)),
         default_store: Some(text256("Synthetic")),
         units: GlucoseUnit::MmolL,
+        stores: Vec::new(),
     }
+}
+
+fn finite(f: f64) -> FiniteF64 {
+    FiniteF64::try_from(f).expect("finite")
+}
+
+fn seconds(s: u32) -> SecondOfDay {
+    SecondOfDay::new(s).expect("seconds of day")
+}
+
+fn glucose(v: f64, unit: GlucoseUnit) -> Glucose {
+    Glucose::new(finite(v), unit).expect("glucose")
+}
+
+fn text1024(s: &str) -> BoundedText<1024> {
+    BoundedText::new(s.to_owned()).expect("timezone")
+}
+
+fn empty_store(name: &str, units: GlucoseUnit) -> ProfileStore {
+    ProfileStore {
+        name: text256(name),
+        units,
+        dia: None,
+        carbs_hr: None,
+        delay: None,
+        timezone: None,
+        schedules: ProfileSchedules::default(),
+    }
+}
+
+fn spec_store() -> ProfileStore {
+    ProfileStore {
+        name: text256("Synthetic"),
+        units: GlucoseUnit::MmolL,
+        dia: Some(finite(5.0)),
+        carbs_hr: None,
+        delay: None,
+        timezone: Some(text1024("UTC")),
+        schedules: ProfileSchedules {
+            basal: vec![SchedulePoint {
+                seconds: seconds(0),
+                value: finite(0.8),
+            }],
+            carbratio: vec![SchedulePoint {
+                seconds: seconds(0),
+                value: finite(10.0),
+            }],
+            sens: vec![GlucosePoint {
+                seconds: seconds(0),
+                value: glucose(2.5, GlucoseUnit::MmolL),
+            }],
+            target_low: vec![GlucosePoint {
+                seconds: seconds(0),
+                value: glucose(5.0, GlucoseUnit::MmolL),
+            }],
+            target_high: vec![GlucosePoint {
+                seconds: seconds(0),
+                value: glucose(7.0, GlucoseUnit::MmolL),
+            }],
+        },
+    }
+}
+
+fn with_stores(stores: Vec<ProfileStore>) -> ProfileValues {
+    let mut values = vals();
+    values.stores = stores;
+    values
 }
 
 fn insert(id: CoreId, values: ProfileValues) -> ProfileInsert {
@@ -511,5 +584,526 @@ async fn a12_indexes() {
         indexes,
         ["profile_visible_valid_from", "sqlite_autoindex_profile_1"]
     );
+    db.close().await;
+}
+
+async fn child_count(pool: &SqlitePool, table: &str) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+        .fetch_one(pool)
+        .await
+        .expect("child count")
+}
+
+#[tokio::test]
+async fn b1_full_round_trip() {
+    let db = test_db::open().await;
+    let a = id_source().next_id();
+    let values = with_stores(vec![spec_store()]);
+    write_at(&db.pool, T, &[insert(a, values.clone())])
+        .await
+        .expect("write");
+    let got = get_ids(&db.pool, &[a]).await;
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].values, values);
+    let store = got[0].values.stores.first().expect("store");
+    let sens = store.schedules.sens.first().expect("sens");
+    assert_eq!(sens.value.value().get().to_bits(), 2.5f64.to_bits());
+    assert_eq!(sens.value.unit(), GlucoseUnit::MmolL);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn b2_unconverted() {
+    let db = test_db::open().await;
+    let a = id_source().next_id();
+    let mut store = empty_store("Synthetic", GlucoseUnit::MmolL);
+    store.schedules.basal = vec![SchedulePoint {
+        seconds: seconds(0),
+        value: finite(0.8),
+    }];
+    store.schedules.sens = vec![
+        GlucosePoint {
+            seconds: seconds(0),
+            value: glucose(2.5, GlucoseUnit::MmolL),
+        },
+        GlucosePoint {
+            seconds: seconds(1),
+            value: glucose(5.555, GlucoseUnit::MmolL),
+        },
+    ];
+    store.schedules.target_low = vec![GlucosePoint {
+        seconds: seconds(0),
+        value: glucose(5.0, GlucoseUnit::MmolL),
+    }];
+    store.schedules.target_high = vec![GlucosePoint {
+        seconds: seconds(0),
+        value: glucose(7.0, GlucoseUnit::MmolL),
+    }];
+    write_at(&db.pool, T, &[insert(a, with_stores(vec![store]))])
+        .await
+        .expect("write");
+
+    let units: String = sqlx::query_scalar("SELECT units FROM profile_store")
+        .fetch_one(&db.pool)
+        .await
+        .expect("store units");
+    assert_eq!(units, "mmol/L");
+
+    let rows: Vec<(String, i64, f64)> = sqlx::query_as(
+        "SELECT kind, position, value FROM profile_schedule ORDER BY kind, position",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("schedule values");
+    let bits = |kind: &str, position: i64| {
+        rows.iter()
+            .find(|(k, p, _)| k == kind && *p == position)
+            .map(|(_, _, v)| v.to_bits())
+            .expect(kind)
+    };
+    assert_eq!(bits("sens", 0), 2.5f64.to_bits());
+    assert_eq!(bits("sens", 1), 5.555f64.to_bits());
+    assert_eq!(bits("target_low", 0), 5.0f64.to_bits());
+    assert_eq!(bits("target_high", 0), 7.0f64.to_bits());
+    assert_eq!(bits("basal", 0), 0.8f64.to_bits());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn b3_two_stores() {
+    let db = test_db::open().await;
+    let a = id_source().next_id();
+    let night = ProfileStore {
+        name: text256("Night"),
+        units: GlucoseUnit::MmolL,
+        dia: Some(finite(4.0)),
+        carbs_hr: Some(finite(20.0)),
+        delay: Some(finite(15.0)),
+        timezone: Some(text1024("UTC")),
+        schedules: ProfileSchedules::default(),
+    };
+    let synthetic = ProfileStore {
+        name: text256("Synthetic"),
+        units: GlucoseUnit::MgDl,
+        dia: Some(finite(5.0)),
+        carbs_hr: Some(finite(10.0)),
+        delay: Some(finite(0.0)),
+        timezone: Some(text1024("Europe/Warsaw")),
+        schedules: ProfileSchedules::default(),
+    };
+    let values = with_stores(vec![night, synthetic]);
+    write_at(&db.pool, T, &[insert(a, values.clone())])
+        .await
+        .expect("write");
+    let got = get_ids(&db.pool, &[a]).await;
+    assert_eq!(got[0].values, values);
+    assert_eq!(
+        got[0]
+            .values
+            .stores
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Night", "Synthetic"]
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn b4_duplicate_store_name() {
+    let db = test_db::open().await;
+    let ids = id_source();
+    let a = ids.next_id();
+    let values = with_stores(vec![
+        empty_store("Synthetic", GlucoseUnit::MmolL),
+        empty_store("Synthetic", GlucoseUnit::MmolL),
+    ]);
+    let result = write_at(&db.pool, T, &[insert(a, values)]).await;
+    assert!(
+        matches!(result, Err(ProfileError::DuplicateStoreName)),
+        "{result:?}"
+    );
+    assert_eq!(count(&db.pool).await, 0);
+    assert_eq!(child_count(&db.pool, "profile_store").await, 0);
+    assert_eq!(last(&db.pool).await, 0);
+
+    let b = ids.next_id();
+    let nul_distinct = with_stores(vec![
+        empty_store("Syn\0a", GlucoseUnit::MmolL),
+        empty_store("Syn\0b", GlucoseUnit::MmolL),
+    ]);
+    write_at(&db.pool, T, &[insert(b, nul_distinct.clone())])
+        .await
+        .expect("NUL names that differ after the NUL");
+    let got = get_ids(&db.pool, &[b]).await;
+    assert_eq!(got[0].values, nul_distinct);
+    assert_eq!(
+        got[0]
+            .values
+            .stores
+            .iter()
+            .map(|s| s.name.as_str().as_bytes())
+            .collect::<Vec<_>>(),
+        [b"Syn\0a".as_slice(), b"Syn\0b".as_slice()]
+    );
+
+    let c = ids.next_id();
+    let nul_dup = with_stores(vec![
+        empty_store("Syn\0a", GlucoseUnit::MmolL),
+        empty_store("Syn\0a", GlucoseUnit::MmolL),
+    ]);
+    let nul_result = write_at(&db.pool, T, &[insert(c, nul_dup)]).await;
+    assert!(
+        matches!(nul_result, Err(ProfileError::DuplicateStoreName)),
+        "{nul_result:?}"
+    );
+    assert_eq!(count(&db.pool).await, 1);
+    assert_eq!(child_count(&db.pool, "profile_store").await, 2);
+    assert_eq!(last(&db.pool).await, T);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn b5_caps() {
+    let db = test_db::open().await;
+    let ids = id_source();
+    let stores: Vec<ProfileStore> = (0..=MAX_STORES_PER_PROFILE)
+        .map(|i| empty_store(&format!("S{i:02}"), GlucoseUnit::MmolL))
+        .collect();
+    let over_stores = write_at(&db.pool, T, &[insert(ids.next_id(), with_stores(stores))]).await;
+    assert!(
+        matches!(over_stores, Err(ProfileError::TooManyStores)),
+        "{over_stores:?}"
+    );
+    assert_eq!(last(&db.pool).await, 0);
+    assert_eq!(count(&db.pool).await, 0);
+
+    let mut store = empty_store("Synthetic", GlucoseUnit::MmolL);
+    store.schedules.basal = (0..=MAX_SCHEDULE_ITEMS)
+        .map(|i| SchedulePoint {
+            seconds: seconds(u32::try_from(i).expect("seconds")),
+            value: finite(1.0),
+        })
+        .collect();
+    let over_items = write_at(
+        &db.pool,
+        T,
+        &[insert(ids.next_id(), with_stores(vec![store]))],
+    )
+    .await;
+    assert!(
+        matches!(over_items, Err(ProfileError::TooManyScheduleItems)),
+        "{over_items:?}"
+    );
+    assert_eq!(last(&db.pool).await, 0);
+    assert_eq!(count(&db.pool).await, 0);
+    db.close().await;
+}
+
+fn max_schedules() -> ProfileSchedules {
+    let basal: Vec<SchedulePoint> = (0..MAX_SCHEDULE_ITEMS)
+        .map(|i| SchedulePoint {
+            seconds: seconds(u32::try_from(i).expect("seconds")),
+            value: finite(1.0),
+        })
+        .collect();
+    let glucose_points: Vec<GlucosePoint> = (0..MAX_SCHEDULE_ITEMS)
+        .map(|i| GlucosePoint {
+            seconds: seconds(u32::try_from(i).expect("seconds")),
+            value: glucose(1.0, GlucoseUnit::MmolL),
+        })
+        .collect();
+    ProfileSchedules {
+        basal: basal.clone(),
+        carbratio: basal,
+        sens: glucose_points.clone(),
+        target_low: glucose_points.clone(),
+        target_high: glucose_points,
+    }
+}
+
+#[tokio::test]
+async fn b6_chunks() {
+    let db = test_db::open().await;
+    let ids = id_source();
+    let a = ids.next_id();
+    let mut store = empty_store("Synthetic", GlucoseUnit::MmolL);
+    store.schedules = max_schedules();
+    let values = with_stores(vec![store]);
+    write_at(&db.pool, T, &[insert(a, values.clone())])
+        .await
+        .expect("1440 schedule rows");
+    assert_eq!(child_count(&db.pool, "profile_schedule").await, 1_440);
+    let got = get_ids(&db.pool, &[a]).await;
+    assert_eq!(got[0].values, values);
+    db.close().await;
+
+    let db = test_db::open().await;
+    let ids = id_source();
+    let profile_ids: Vec<CoreId> = (0..17).map(|_| ids.next_id()).collect();
+    let stores: Vec<ProfileStore> = (0..MAX_STORES_PER_PROFILE)
+        .map(|i| empty_store(&format!("S{i:02}"), GlucoseUnit::MmolL))
+        .collect();
+    let writes: Vec<ProfileInsert> = profile_ids
+        .iter()
+        .map(|id| insert(*id, with_stores(stores.clone())))
+        .collect();
+    write_at(&db.pool, T, &writes).await.expect("1088 stores");
+    assert_eq!(child_count(&db.pool, "profile_store").await, 1_088);
+    let stored = get_ids(&db.pool, &profile_ids).await;
+    assert_eq!(stored.len(), 17);
+    for row in &stored {
+        assert_eq!(row.values.stores.len(), MAX_STORES_PER_PROFILE);
+        for (i, store) in row.values.stores.iter().enumerate() {
+            assert_eq!(store.name.as_str(), format!("S{i:02}"));
+        }
+    }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn b7_checks() {
+    let db = test_db::open().await;
+    let id = vec![1u8; 16];
+    sqlx::query("INSERT INTO profile (id, recorded_at, units) VALUES (?1, 0, 'mmol/L')")
+        .bind(id.clone())
+        .execute(&db.pool)
+        .await
+        .expect("parent");
+    sqlx::query(
+        "INSERT INTO profile_store (profile_id, position, name, units) VALUES (?1, 0, 'Synthetic', 'mmol/L')",
+    )
+    .bind(id.clone())
+    .execute(&db.pool)
+    .await
+    .expect("store");
+
+    sqlx::query(
+        "INSERT INTO profile_schedule (profile_id, store_position, kind, position, seconds, value) \
+         VALUES (?1, 0, 'basal', 0, 0, 1e308)",
+    )
+    .bind(id.clone())
+    .execute(&db.pool)
+    .await
+    .expect("basal 1e308 accepted");
+
+    for sql in [
+        "INSERT INTO profile_schedule (profile_id, store_position, kind, position, seconds, value) \
+         VALUES (?1, 0, 'other', 0, 0, 1.0)",
+        "INSERT INTO profile_schedule (profile_id, store_position, kind, position, seconds, value) \
+         VALUES (?1, 0, 'basal', 1, 86400, 1.0)",
+        "INSERT INTO profile_schedule (profile_id, store_position, kind, position, seconds, value) \
+         VALUES (?1, 0, 'basal', 2, -1, 1.0)",
+        "INSERT INTO profile_schedule (profile_id, store_position, kind, position, seconds, value) \
+         VALUES (?1, 0, 'sens', 0, 0, 1e308)",
+        "INSERT INTO profile_store (profile_id, position, name, units) VALUES (?1, 1, 'Night', NULL)",
+        "INSERT INTO profile_schedule (profile_id, store_position, kind, position, seconds, value) \
+         VALUES (?1, 9, 'basal', 0, 0, 1.0)",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .bind(id.clone())
+            .execute(&db.pool)
+            .await
+            .expect_err(sql);
+    }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn b8_cascade() {
+    let db = test_db::open().await;
+    let a = id_source().next_id();
+    write_at(&db.pool, T, &[insert(a, with_stores(vec![spec_store()]))])
+        .await
+        .expect("write");
+    assert_eq!(child_count(&db.pool, "profile_store").await, 1);
+    assert_eq!(child_count(&db.pool, "profile_schedule").await, 5);
+    sqlx::query("DELETE FROM profile WHERE id = ?1")
+        .bind(a.as_bytes().to_vec())
+        .execute(&db.pool)
+        .await
+        .expect("delete parent");
+    assert_eq!(child_count(&db.pool, "profile_store").await, 0);
+    assert_eq!(child_count(&db.pool, "profile_schedule").await, 0);
+    db.close().await;
+}
+
+fn assert_child_load_plan(plan: &str, table: &str) {
+    let needle = format!("SEARCH {table} USING PRIMARY KEY (profile_id=?)");
+    assert!(plan.lines().any(|line| line.starts_with(&needle)), "{plan}");
+    assert!(
+        plan.lines()
+            .all(|line| !line.starts_with(&format!("SCAN {table}"))),
+        "{plan}"
+    );
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+}
+
+async fn seed_child_explain_rows(pool: &SqlitePool, n: usize) -> Vec<CoreId> {
+    let ids = id_source();
+    let rows: Vec<CoreId> = (0..n).map(|_| ids.next_id()).collect();
+    let writes: Vec<ProfileInsert> = rows
+        .iter()
+        .map(|id| insert(*id, with_stores(vec![spec_store()])))
+        .collect();
+    write_at(pool, T, &writes).await.expect("seed children");
+    rows
+}
+
+async fn assert_child_explain_plans(pool: &SqlitePool, rows: &[CoreId]) {
+    let many = &rows[..1_024];
+    let many_stores = query_plan_bound(
+        pool,
+        &plan_sql(&build_load_stores_query(many)),
+        Some(&ids_json(many)),
+    )
+    .await;
+    assert_child_load_plan(&many_stores, "profile_store");
+    let many_schedules = query_plan_bound(
+        pool,
+        &plan_sql(&build_load_schedules_query(many)),
+        Some(&ids_json(many)),
+    )
+    .await;
+    assert_child_load_plan(&many_schedules, "profile_schedule");
+
+    let one = &rows[..1];
+    let one_stores = query_plan_bound(
+        pool,
+        &plan_sql(&build_load_stores_query(one)),
+        Some(&ids_json(one)),
+    )
+    .await;
+    assert_child_load_plan(&one_stores, "profile_store");
+    let one_schedules = query_plan_bound(
+        pool,
+        &plan_sql(&build_load_schedules_query(one)),
+        Some(&ids_json(one)),
+    )
+    .await;
+    assert_child_load_plan(&one_schedules, "profile_schedule");
+
+    // INSERT has no lookup index to assert. Plan the production builder SQL for a full chunk and a partial
+    // chunk (review-rust.md Storage). SQLite may return no detail rows for a short INSERT.
+    let store = spec_store();
+    let store_full: Vec<_> = rows
+        .iter()
+        .take(store_rows_per_chunk())
+        .map(|id| (id, 0i64, &store))
+        .collect();
+    let _ = query_plan_sql(pool, &plan_sql(&build_store_insert_query(&store_full))).await;
+    let store_partial: Vec<_> = rows.iter().take(1).map(|id| (id, 0i64, &store)).collect();
+    let _ = query_plan_sql(pool, &plan_sql(&build_store_insert_query(&store_partial))).await;
+
+    let schedule_full: Vec<_> = (0..schedule_rows_per_chunk())
+        .map(|i| {
+            (
+                &rows[0],
+                0i64,
+                "basal",
+                i64::try_from(i).expect("position"),
+                0i64,
+                1.0,
+            )
+        })
+        .collect();
+    let _ = query_plan_sql(
+        pool,
+        &plan_sql(&build_schedule_insert_query(&schedule_full)),
+    )
+    .await;
+    let schedule_partial = [(&rows[0], 0i64, "basal", 0i64, 0i64, 1.0)];
+    let _ = query_plan_sql(
+        pool,
+        &plan_sql(&build_schedule_insert_query(&schedule_partial)),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn b9_explain_indexes() {
+    let db = test_db::open().await;
+    let rows = seed_child_explain_rows(&db.pool, 2_048).await;
+    assert!(rows.len() >= 2_048);
+    assert_child_explain_plans(&db.pool, &rows).await;
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+    assert_child_explain_plans(&db.pool, &rows).await;
+
+    let store_indexes: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_index_list('profile_store') ORDER BY name")
+            .fetch_all(&db.pool)
+            .await
+            .expect("store indexes");
+    assert_eq!(
+        store_indexes,
+        [
+            "sqlite_autoindex_profile_store_1",
+            "sqlite_autoindex_profile_store_2"
+        ]
+    );
+    let schedule_indexes: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_index_list('profile_schedule') ORDER BY name")
+            .fetch_all(&db.pool)
+            .await
+            .expect("schedule indexes");
+    assert_eq!(schedule_indexes, ["sqlite_autoindex_profile_schedule_1"]);
+
+    for table in ["profile_store", "profile_schedule"] {
+        let sql: String = sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE name = ?1")
+            .bind(table)
+            .fetch_one(&db.pool)
+            .await
+            .expect("sqlite_master");
+        assert!(sql.contains("WITHOUT ROWID"), "{table}: {sql}");
+    }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn b10_snapshot_api() {
+    let db = test_db::open().await;
+    let a = id_source().next_id();
+    let values = with_stores(vec![spec_store()]);
+    write_at(&db.pool, T, &[insert(a, values.clone())])
+        .await
+        .expect("write");
+
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let pooled = get_many(&mut conn, &[a]).await.expect("pooled get_many");
+    assert_eq!(pooled[0].values, values);
+    let pooled_current = current(&mut conn).await.expect("pooled current");
+    assert_eq!(pooled_current.expect("current").values, values);
+    drop(conn);
+
+    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let in_tx = get_many(&mut tx, &[a]).await.expect("savepoint get_many");
+    assert_eq!(in_tx[0].values, values);
+    let in_tx_current = current(&mut tx).await.expect("savepoint current");
+    assert_eq!(in_tx_current.expect("current").values, values);
+    tx.commit().await.expect("commit");
+    db.close().await;
+}
+
+#[tokio::test]
+async fn b11_store_unit_mismatch() {
+    let db = test_db::open().await;
+    let a = id_source().next_id();
+    let mut store = empty_store("Synthetic", GlucoseUnit::MmolL);
+    store.schedules.sens = vec![GlucosePoint {
+        seconds: seconds(0),
+        value: glucose(50.0, GlucoseUnit::MgDl),
+    }];
+    let result = write_at(&db.pool, T, &[insert(a, with_stores(vec![store]))]).await;
+    assert!(
+        matches!(result, Err(ProfileError::StoreUnitMismatch)),
+        "{result:?}"
+    );
+    assert_eq!(count(&db.pool).await, 0);
+    assert_eq!(child_count(&db.pool, "profile_store").await, 0);
+    assert_eq!(child_count(&db.pool, "profile_schedule").await, 0);
+    assert_eq!(last(&db.pool).await, 0);
     db.close().await;
 }
