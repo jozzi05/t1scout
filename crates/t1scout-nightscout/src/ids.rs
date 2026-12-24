@@ -5,8 +5,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bson::oid::ObjectId;
+use t1scout_core::text::{BoundedText, TextTooLong};
 use t1scout_core::time::EpochMillis;
 use uuid::Uuid;
+
+use crate::doc::Sent;
 
 /// Namespace of v3 computed identifiers: the 16 ASCII bytes "NightscoutRocks!" (v3-common-052).
 pub(crate) const NIGHTSCOUT_NAMESPACE: Uuid = Uuid::from_bytes(*b"NightscoutRocks!");
@@ -66,6 +69,66 @@ pub(crate) fn ns_id_lookup_key(id: &str) -> Cow<'_, str> {
         Cow::Owned(id.to_ascii_lowercase())
     } else {
         Cow::Borrowed(id)
+    }
+}
+
+/// v1-query-071 UUID form: 8-4-4-4-12 hex, either case, anchored at both ends, no trailing newline.
+pub(crate) fn is_uuid(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(i, b)| match i {
+        8 | 13 | 18 | 23 => *b == b'-',
+        _ => b.is_ascii_hexdigit(),
+    })
+}
+
+/// Client `_id` as v1 treatments (and entries) send it, before [`V1Id::from_sent`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SentId {
+    Absent,
+    Null,
+    Text(String),
+    /// `{"$oid": hex}`.
+    Oid(String),
+    Other,
+}
+
+/// v1 `_id` normalisation (v1-treatments-029): 24-hex → ObjectId; any other non-empty string is dropped and
+/// moved to `identifier` when that is absent, null or `""`.
+pub(crate) struct V1Id;
+
+impl V1Id {
+    /// Pure. `TextTooLong` only when the string would be moved into `identifier`. An over-long string next to a
+    /// non-empty identifier is dropped. A non-hex `Oid` is dropped and never moved.
+    pub(crate) fn from_sent(
+        id: SentId,
+        identifier: &mut Sent<BoundedText<1024>>,
+    ) -> Result<Option<ObjectId>, TextTooLong> {
+        match id {
+            SentId::Text(text)
+                if text.len() == 24 && text.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                Ok(parse_object_id(&text))
+            }
+            SentId::Text(text) if !text.is_empty() => {
+                if identifier_is_falsy(identifier) {
+                    let bounded = BoundedText::<1024>::new(text)?;
+                    *identifier = Sent::Value(bounded);
+                }
+                Ok(None)
+            }
+            SentId::Oid(hex) => Ok(parse_object_id(&hex)),
+            SentId::Absent | SentId::Null | SentId::Text(_) | SentId::Other => Ok(None),
+        }
+    }
+}
+
+fn identifier_is_falsy(identifier: &Sent<BoundedText<1024>>) -> bool {
+    match identifier {
+        Sent::Absent | Sent::Null => true,
+        Sent::Value(v) => v.as_str().is_empty(),
     }
 }
 
