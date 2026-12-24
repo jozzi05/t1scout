@@ -1,4 +1,5 @@
-//! Settings PUT store tests (#131.2). One behaviour per test. Synthetic ids and payloads only.
+//! Settings PUT and permanent-delete store tests (#131.2, #131.3). One behaviour per test. Synthetic ids
+//! and payloads only.
 
 use serde_json::{Map, Value, json};
 use sqlx::{Row, SqlitePool};
@@ -46,6 +47,17 @@ impl Fx {
         doc: Value,
     ) -> Result<SettingsPutResult, SettingsStoreError> {
         self.store.put(identifier.to_owned(), doc).await
+    }
+
+    async fn find_one(
+        &self,
+        identifier: &str,
+    ) -> Result<Option<FoundSettings>, SettingsStoreError> {
+        self.store.find_one(identifier).await
+    }
+
+    async fn delete_permanent(&self, identifier: &str) -> Result<u64, SettingsStoreError> {
+        self.store.delete_permanent(identifier.to_owned()).await
     }
 
     async fn close(self) {
@@ -128,6 +140,35 @@ async fn ns_by_identifier(pool: &SqlitePool, identifier: &str) -> NsRow {
     .await
     .expect("ns row");
     ns_row(row)
+}
+
+async fn ns_count_by_ns_id(pool: &SqlitePool, ns_id: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM ns_app_settings WHERE ns_id = ?1")
+        .bind(ns_id)
+        .fetch_one(pool)
+        .await
+        .expect("count")
+}
+
+async fn core_exists(pool: &SqlitePool, id: CoreId) -> bool {
+    let mut conn = pool.acquire().await.expect("acquire");
+    core::get(&mut conn, id).await.expect("get").is_some()
+}
+
+async fn set_is_read_only(pool: &SqlitePool, ns_id: &str) {
+    sqlx::query("UPDATE ns_app_settings SET is_read_only = 1 WHERE ns_id = ?1")
+        .bind(ns_id)
+        .execute(pool)
+        .await
+        .expect("read-only flag");
+}
+
+async fn soft_delete_id(pool: &SqlitePool, id: CoreId) {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    core::soft_delete(&mut tx, EpochMillis::new(T + 1), &[id])
+        .await
+        .expect("soft delete");
+    tx.commit().await.expect("commit");
 }
 
 async fn ns_by_ns_id(pool: &SqlitePool, ns_id: &str) -> NsRow {
@@ -939,7 +980,7 @@ async fn query_plan(pool: &SqlitePool, sql: &str, identifier: &str, key: &str) -
         .join("\n")
 }
 
-fn assert_put_lookup_plan(plan: &str) {
+fn assert_ns_lookup_plan(plan: &str) {
     assert!(
         plan.lines().any(|line| line.starts_with(
             "SEARCH ns_app_settings USING INDEX ns_app_settings_identifier (identifier=?)"
@@ -994,7 +1035,7 @@ async fn explain_put_lookup_uses_identifier_and_ns_id_indexes() {
     let fx = fx().await;
     populate_ns(fx.pool(), 2_000).await;
     let plan = query_plan(fx.pool(), PUT_LOOKUP_SQL, "aaps", "aaps").await;
-    assert_put_lookup_plan(&plan);
+    assert_ns_lookup_plan(&plan);
     sqlx::query("ANALYZE")
         .execute(fx.pool())
         .await
@@ -1006,7 +1047,7 @@ async fn explain_put_lookup_uses_identifier_and_ns_id_indexes() {
             .expect("stat");
     assert!(stats > 0);
     let plan = query_plan(fx.pool(), PUT_LOOKUP_SQL, "aaps", "aaps").await;
-    assert_put_lookup_plan(&plan);
+    assert_ns_lookup_plan(&plan);
     fx.close().await;
 }
 
@@ -1409,5 +1450,390 @@ async fn put_string_app_against_stored_non_string_app_is_immutable() {
     );
     assert_eq!(ns_by_identifier(fx.pool(), "aaps").await.extra, before);
     assert_eq!(last(fx.pool()).await, clock);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn delete_permanent_removes_identifier_row_and_soft_deleted_sibling() {
+    let fx = fx().await;
+    let SettingsPutResult::Created { id: live, .. } = fx.put("aaps", body()).await.expect("insert")
+    else {
+        panic!("created");
+    };
+    let deleted = seed(
+        fx.pool(),
+        Seed {
+            identifier: Some("aaps"),
+            ns_id: "soft-aaps",
+            id_kind: 1,
+            app_key: "aaps",
+            extra: Some(&format!(r#"{{"date":{T},"utcOffset":0}}"#)),
+            stamps: (Some(T), Some(T), Some(T)),
+        },
+    )
+    .await;
+    let count = fx.delete_permanent("aaps").await.expect("delete");
+    assert_eq!(count, 2);
+    assert!(!core_exists(fx.pool(), live).await);
+    assert!(!core_exists(fx.pool(), deleted).await);
+    assert_eq!(ns_count(fx.pool()).await, 0);
+    assert_eq!(app_count(fx.pool()).await, 0);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn delete_permanent_finds_identifier_less_row_by_ns_id() {
+    let fx = fx().await;
+    let id = seed(
+        fx.pool(),
+        seed_row(
+            None,
+            "aaps",
+            1,
+            "aaps",
+            Some(&format!(r#"{{"date":{T},"utcOffset":0}}"#)),
+        ),
+    )
+    .await;
+    let found = fx.find_one("aaps").await.expect("find").expect("row");
+    assert_eq!(found.app_settings_id, id);
+    let count = fx.delete_permanent("aaps").await.expect("delete");
+    assert_eq!(count, 1);
+    assert!(!core_exists(fx.pool(), id).await);
+    assert_eq!(ns_count_by_ns_id(fx.pool(), "aaps").await, 0);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn delete_permanent_every_form_removes_empty_identifier_sibling() {
+    let fx = fx().await;
+    fx.put("aaps", body()).await.expect("insert");
+    seed(
+        fx.pool(),
+        seed_row(
+            Some(""),
+            "aaps",
+            1,
+            "aaps",
+            Some(&format!(r#"{{"date":{T},"utcOffset":0}}"#)),
+        ),
+    )
+    .await;
+    let count = fx.delete_permanent("aaps").await.expect("delete");
+    assert_eq!(count, 2);
+    assert_eq!(ns_count(fx.pool()).await, 0);
+    assert_eq!(app_count(fx.pool()).await, 0);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn delete_permanent_read_only_leaves_every_form_siblings() {
+    let fx = fx().await;
+    let mut doc = body();
+    doc["isReadOnly"] = json!(true);
+    fx.put("aaps", doc).await.expect("insert");
+    seed(
+        fx.pool(),
+        seed_row(
+            Some(""),
+            "aaps",
+            1,
+            "aaps",
+            Some(&format!(r#"{{"date":{T},"utcOffset":0}}"#)),
+        ),
+    )
+    .await;
+    let err = fx.delete_permanent("aaps").await.expect_err("read only");
+    assert!(matches!(err, SettingsStoreError::ReadOnly), "{err:?}");
+    assert_eq!(ns_count(fx.pool()).await, 2);
+    assert_eq!(app_count(fx.pool()).await, 2);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn delete_permanent_unknown_identifier_is_not_found() {
+    let fx = fx().await;
+    fx.put("aaps", body()).await.expect("insert");
+    let clock = last(fx.pool()).await;
+    let err = fx.delete_permanent("missing").await.expect_err("not found");
+    assert!(matches!(err, SettingsStoreError::NotFound), "{err:?}");
+    assert_eq!(ns_count(fx.pool()).await, 1);
+    assert_eq!(app_count(fx.pool()).await, 1);
+    assert_eq!(last(fx.pool()).await, clock);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn delete_permanent_empty_identifier_row_is_found_by_ns_id_and_removed() {
+    let fx = fx().await;
+    let id = seed(
+        fx.pool(),
+        seed_row(
+            Some(""),
+            "aaps",
+            1,
+            "aaps",
+            Some(&format!(r#"{{"date":{T},"utcOffset":0}}"#)),
+        ),
+    )
+    .await;
+    let found = fx.find_one("aaps").await.expect("find").expect("row");
+    assert_eq!(found.app_settings_id, id);
+    let count = fx.delete_permanent("aaps").await.expect("delete");
+    assert_eq!(count, 1);
+    assert!(!core_exists(fx.pool(), id).await);
+    assert_eq!(ns_count(fx.pool()).await, 0);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn explain_every_form_select_uses_identifier_and_ns_id_indexes() {
+    let fx = fx().await;
+    populate_ns(fx.pool(), 2_000).await;
+    let plan = query_plan(fx.pool(), EVERY_FORM_SQL, "aaps", "aaps").await;
+    assert_ns_lookup_plan(&plan);
+    sqlx::query("ANALYZE")
+        .execute(fx.pool())
+        .await
+        .expect("ANALYZE");
+    let stats: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sqlite_stat1 WHERE tbl = 'ns_app_settings'")
+            .fetch_one(fx.pool())
+            .await
+            .expect("stat");
+    assert!(stats > 0);
+    let plan = query_plan(fx.pool(), EVERY_FORM_SQL, "aaps", "aaps").await;
+    assert_ns_lookup_plan(&plan);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn delete_permanent_other_identifier_same_ns_id_is_not_found() {
+    let fx = fx().await;
+    let id = seed(
+        fx.pool(),
+        seed_row(
+            Some("other"),
+            "aaps",
+            1,
+            "other",
+            Some(&format!(r#"{{"date":{T},"utcOffset":0}}"#)),
+        ),
+    )
+    .await;
+    let found = fx.find_one("aaps").await.expect("find").expect("row");
+    assert_eq!(found.app_settings_id, id);
+    let err = fx.delete_permanent("aaps").await.expect_err("not found");
+    assert!(matches!(err, SettingsStoreError::NotFound), "{err:?}");
+    assert!(core_exists(fx.pool(), id).await);
+    assert_eq!(ns_count_by_ns_id(fx.pool(), "aaps").await, 1);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn delete_permanent_other_identifier_same_ns_id_read_only_is_rejected() {
+    let fx = fx().await;
+    let id = seed(
+        fx.pool(),
+        seed_row(
+            Some("other"),
+            "aaps",
+            1,
+            "other",
+            Some(&format!(r#"{{"date":{T},"utcOffset":0}}"#)),
+        ),
+    )
+    .await;
+    set_is_read_only(fx.pool(), "aaps").await;
+    let err = fx.delete_permanent("aaps").await.expect_err("read only");
+    assert!(matches!(err, SettingsStoreError::ReadOnly), "{err:?}");
+    assert!(core_exists(fx.pool(), id).await);
+    assert_eq!(ns_count_by_ns_id(fx.pool(), "aaps").await, 1);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn delete_permanent_lookup_picks_larger_identifier_read_only() {
+    let fx = fx().await;
+    seed(
+        fx.pool(),
+        seed_row(
+            Some("aaps"),
+            "live-aaps",
+            1,
+            "aaps",
+            Some(&format!(r#"{{"date":{T},"utcOffset":0}}"#)),
+        ),
+    )
+    .await;
+    seed(
+        fx.pool(),
+        seed_row(
+            Some("zzz"),
+            "aaps",
+            1,
+            "zzz",
+            Some(&format!(r#"{{"date":{T},"utcOffset":0}}"#)),
+        ),
+    )
+    .await;
+    set_is_read_only(fx.pool(), "aaps").await;
+    let err = fx.delete_permanent("aaps").await.expect_err("read only");
+    assert!(matches!(err, SettingsStoreError::ReadOnly), "{err:?}");
+    assert_eq!(ns_count(fx.pool()).await, 2);
+    assert_eq!(
+        ns_by_identifier(fx.pool(), "aaps")
+            .await
+            .identifier
+            .as_deref(),
+        Some("aaps")
+    );
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn explain_find_one_uses_identifier_and_ns_id_indexes() {
+    let fx = fx().await;
+    populate_ns(fx.pool(), 2_000).await;
+    let plan = query_plan(fx.pool(), FIND_ONE_SQL, "aaps", "aaps").await;
+    assert_ns_lookup_plan(&plan);
+    sqlx::query("ANALYZE")
+        .execute(fx.pool())
+        .await
+        .expect("ANALYZE");
+    let stats: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sqlite_stat1 WHERE tbl = 'ns_app_settings'")
+            .fetch_one(fx.pool())
+            .await
+            .expect("stat");
+    assert!(stats > 0);
+    let plan = query_plan(fx.pool(), FIND_ONE_SQL, "aaps", "aaps").await;
+    assert_ns_lookup_plan(&plan);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn delete_permanent_empty_path_is_rejected_without_write() {
+    let fx = fx().await;
+    seed(
+        fx.pool(),
+        seed_row(
+            Some(""),
+            "empty-id",
+            1,
+            "empty-id",
+            Some(&format!(r#"{{"date":{T},"utcOffset":0}}"#)),
+        ),
+    )
+    .await;
+    let clock = last(fx.pool()).await;
+    let err = fx.delete_permanent("").await.expect_err("empty");
+    assert!(
+        matches!(err, SettingsStoreError::EmptyIdentifier),
+        "{err:?}"
+    );
+    assert_eq!(ns_count(fx.pool()).await, 1);
+    assert_eq!(app_count(fx.pool()).await, 1);
+    assert_eq!(ns_count_by_ns_id(fx.pool(), "empty-id").await, 1);
+    assert_eq!(last(fx.pool()).await, clock);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn delete_permanent_soft_deleted_and_read_only_is_rejected() {
+    let fx = fx().await;
+    let mut doc = body();
+    doc["isReadOnly"] = json!(true);
+    let SettingsPutResult::Created { id, .. } = fx.put("aaps", doc).await.expect("insert") else {
+        panic!("created");
+    };
+    soft_delete_id(fx.pool(), id).await;
+    let err = fx.delete_permanent("aaps").await.expect_err("read only");
+    assert!(matches!(err, SettingsStoreError::ReadOnly), "{err:?}");
+    assert!(core_exists(fx.pool(), id).await);
+    assert_eq!(ns_count(fx.pool()).await, 1);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn delete_permanent_success_leaves_clock_unchanged() {
+    let fx = fx().await;
+    fx.put("aaps", body()).await.expect("insert");
+    let clock = last(fx.pool()).await;
+    fx.delete_permanent("aaps").await.expect("delete");
+    assert_eq!(last(fx.pool()).await, clock);
+    assert_eq!(ns_count(fx.pool()).await, 0);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn delete_permanent_uppercase_path_matches_object_id() {
+    let fx = fx().await;
+    let id = seed(
+        fx.pool(),
+        seed_row(
+            None,
+            HEX,
+            0,
+            HEX,
+            Some(&format!(r#"{{"date":{T},"utcOffset":0}}"#)),
+        ),
+    )
+    .await;
+    let count = fx.delete_permanent(HEX_UPPER).await.expect("delete");
+    assert_eq!(count, 1);
+    assert!(!core_exists(fx.pool(), id).await);
+    assert_eq!(ns_count_by_ns_id(fx.pool(), HEX).await, 0);
+    fx.close().await;
+}
+
+/// KD-61 / v3-common-051: a lowercase hex path finds and permanently deletes an identifier-less
+/// uppercase 24-hex string `_id`. Nightscout `idForms` answers 404 for that path.
+#[tokio::test]
+async fn delete_permanent_lowercase_path_matches_uppercase_string_id() {
+    let fx = fx().await;
+    let id = seed(
+        fx.pool(),
+        seed_row(
+            None,
+            HEX_UPPER,
+            1,
+            HEX_UPPER,
+            Some(&format!(r#"{{"date":{T},"utcOffset":0}}"#)),
+        ),
+    )
+    .await;
+    let count = fx.delete_permanent(HEX).await.expect("delete");
+    assert_eq!(count, 1);
+    assert!(!core_exists(fx.pool(), id).await);
+    assert_eq!(ns_count_by_ns_id(fx.pool(), HEX_UPPER).await, 0);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn delete_permanent_every_form_removes_soft_deleted_identifier_less_sibling() {
+    let fx = fx().await;
+    let SettingsPutResult::Created { id: live, .. } = fx.put("aaps", body()).await.expect("insert")
+    else {
+        panic!("created");
+    };
+    let sibling = seed(
+        fx.pool(),
+        seed_row(
+            None,
+            "aaps",
+            1,
+            "aaps",
+            Some(&format!(r#"{{"date":{T},"utcOffset":0}}"#)),
+        ),
+    )
+    .await;
+    soft_delete_id(fx.pool(), sibling).await;
+    let count = fx.delete_permanent("aaps").await.expect("delete");
+    assert_eq!(count, 2);
+    assert!(!core_exists(fx.pool(), live).await);
+    assert!(!core_exists(fx.pool(), sibling).await);
+    assert_eq!(ns_count(fx.pool()).await, 0);
+    assert_eq!(app_count(fx.pool()).await, 0);
     fx.close().await;
 }
