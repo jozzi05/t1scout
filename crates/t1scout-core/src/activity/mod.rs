@@ -3,7 +3,11 @@
 //! The service works in the caller's `BEGIN IMMEDIATE` transaction and never commits (ADR 0006 §1). A write request
 //! reserves one block of change stamps, one stamp per written row (ADR 0006 §6), and writes its rows in batched
 //! statements of at most [`WRITE_BINDS_PER_STATEMENT`](crate::db::WRITE_BINDS_PER_STATEMENT) binds.
+//!
+//! Reads go through [`crate::query::search`] over [`ActivityTable`]. Callers pass [`DEFAULT_SORT`] when the client
+//! gives no sort.
 
+mod query;
 mod repo;
 
 use std::collections::{HashMap, HashSet};
@@ -18,6 +22,7 @@ use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis};
 
 pub use crate::row::Validity;
+pub use query::{ActivityColumn, ActivityTable, DEFAULT_SORT};
 
 /// Documents per write request (ADR 0006 §7). Nightscout already caps activity at 10 000. Checked here too, so a
 /// caller bug can't move the change clock far ahead. The pipeline answers a larger body with 400 before it gets here.
