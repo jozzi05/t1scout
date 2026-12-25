@@ -142,6 +142,28 @@ pub(super) const GET_SQL: &str = "SELECT entry_id, ns_id, id_kind, identifier, s
      is_read_only, read_only, readonly, client_id, type_text, sys_time_at, date_string_at, direction_text, \
      json(extra) AS extra FROM ns_entries WHERE ns_id_match = ?1";
 
+/// v3-common-051 GET. `?1` identifier, `?2` lookup key. Partial index qualifies because `=` implies `IS NOT NULL`.
+pub(super) const GET_BY_IDENTIFIER_SQL: &str = "SELECT entry_id, ns_id, id_kind, identifier, subject, modified_by, app, \
+     is_read_only, read_only, readonly, client_id, type_text, sys_time_at, date_string_at, direction_text, \
+     json(extra) AS extra FROM ns_entries \
+     WHERE identifier = ?1 OR ns_id_match = ?2 \
+     ORDER BY identifier DESC, id_kind ASC, ns_id DESC \
+     LIMIT 1";
+
+/// Winner candidates and every-form flag. `?1` identifier, `?2` lookup key. Cap bounds the fetch.
+/// `coalesce(..., 0)` keeps `every_form` 0/1 even if a WHERE change admitted a NULL expression.
+pub(super) const DELETE_LOOKUP_SQL: &str = "SELECT entry_id, identifier, id_kind, ns_id, \
+     is_read_only, read_only, readonly, \
+     coalesce(identifier = ?1 OR ((identifier IS NULL OR identifier = '') AND ns_id_match = ?2), 0) AS every_form \
+     FROM ns_entries \
+     WHERE identifier = ?1 OR ns_id_match = ?2 \
+     ORDER BY identifier DESC, id_kind ASC, ns_id DESC \
+     LIMIT 10001";
+
+/// v1 DELETE by `_id`. `?1` lookup key.
+pub(super) const V1_DELETE_LOOKUP_SQL: &str =
+    "SELECT entry_id FROM ns_entries WHERE ns_id_match = ?1";
+
 fn core_id(row: &SqliteRow, col: &str) -> Result<CoreId, sqlx::Error> {
     let bytes: Vec<u8> = row.try_get(col)?;
     <[u8; 16]>::try_from(bytes)
@@ -336,19 +358,12 @@ pub(super) async fn patch_rows(
     require_all_updated(affected, patches.len())
 }
 
-/// The ns row whose `ns_id_match` is `key`, with its core id.
-pub(super) async fn get(
-    conn: &mut SqliteConnection,
-    key: &str,
-) -> Result<Option<(CoreId, NsEntryRow)>, sqlx::Error> {
-    let Some(row) = sqlx::query(GET_SQL).bind(key).fetch_optional(conn).await? else {
-        return Ok(None);
-    };
+fn ns_entry_row(row: &SqliteRow) -> Result<NsEntryRow, sqlx::Error> {
     let instant = |col: &str| -> Result<Option<EpochMillis>, sqlx::Error> {
         Ok(row.try_get::<Option<i64>, _>(col)?.map(EpochMillis::new))
     };
     let id_kind: i64 = row.try_get("id_kind")?;
-    let ns = NsEntryRow {
+    Ok(NsEntryRow {
         ns_id: row.try_get("ns_id")?,
         object_id: id_kind == 0,
         identifier: row.try_get("identifier")?,
@@ -364,6 +379,118 @@ pub(super) async fn get(
         date_string_at: instant("date_string_at")?,
         direction_text: row.try_get("direction_text")?,
         extra: row.try_get("extra")?,
+    })
+}
+
+/// The ns row whose `ns_id_match` is `key`, with its core id.
+pub(super) async fn get(
+    conn: &mut SqliteConnection,
+    key: &str,
+) -> Result<Option<(CoreId, NsEntryRow)>, sqlx::Error> {
+    let Some(row) = sqlx::query(GET_SQL).bind(key).fetch_optional(conn).await? else {
+        return Ok(None);
     };
-    Ok(Some((core_id(&row, "entry_id")?, ns)))
+    Ok(Some((core_id(&row, "entry_id")?, ns_entry_row(&row)?)))
+}
+
+/// v3-common-051 winner: identifier OR `ns_id_match`, Mongo identifier DESC order.
+pub(super) async fn get_by_identifier(
+    conn: &mut SqliteConnection,
+    identifier: &str,
+    key: &str,
+) -> Result<Option<(CoreId, NsEntryRow)>, sqlx::Error> {
+    let Some(row) = sqlx::query(GET_BY_IDENTIFIER_SQL)
+        .bind(identifier)
+        .bind(key)
+        .fetch_optional(conn)
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some((core_id(&row, "entry_id")?, ns_entry_row(&row)?)))
+}
+
+/// One delete-lookup candidate. Winner is the first row (051 order).
+pub(super) struct DeleteCandidate {
+    pub(super) entry_id: CoreId,
+    pub(super) is_read_only: Option<bool>,
+    pub(super) read_only: Option<bool>,
+    pub(super) readonly: Option<bool>,
+    pub(super) every_form: bool,
+}
+
+impl DeleteCandidate {
+    pub(super) fn read_only_flag(&self) -> bool {
+        self.is_read_only == Some(true)
+            || self.read_only == Some(true)
+            || self.readonly == Some(true)
+    }
+}
+
+fn delete_candidate(row: &SqliteRow) -> Result<DeleteCandidate, sqlx::Error> {
+    let every_form: i64 = row.try_get("every_form")?;
+    Ok(DeleteCandidate {
+        entry_id: core_id(row, "entry_id")?,
+        is_read_only: row.try_get("is_read_only")?,
+        read_only: row.try_get("read_only")?,
+        readonly: row.try_get("readonly")?,
+        every_form: every_form == 1,
+    })
+}
+
+/// Lookup for v3 DELETE: up to 10 001 candidates in 051 order.
+pub(super) async fn delete_lookup(
+    conn: &mut SqliteConnection,
+    identifier: &str,
+    key: &str,
+) -> Result<Vec<DeleteCandidate>, sqlx::Error> {
+    let rows = sqlx::query(DELETE_LOOKUP_SQL)
+        .bind(identifier)
+        .bind(key)
+        .fetch_all(conn)
+        .await?;
+    rows.iter().map(delete_candidate).collect()
+}
+
+/// Core id of the row whose `ns_id_match` is `key`, if any.
+pub(super) async fn lookup_ns_id(
+    conn: &mut SqliteConnection,
+    key: &str,
+) -> Result<Option<CoreId>, sqlx::Error> {
+    let Some(row) = sqlx::query(V1_DELETE_LOOKUP_SQL)
+        .bind(key)
+        .fetch_optional(conn)
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(core_id(&row, "entry_id")?))
+}
+
+/// Builds the `modified_by` UPDATE. Production and EXPLAIN tests share this.
+pub(super) fn modified_by_query(name: &str, ids: &[CoreId]) -> QueryBuilder<Sqlite> {
+    let hex: Vec<String> = ids
+        .iter()
+        .map(|id| id.as_uuid().simple().to_string())
+        .collect();
+    let mut query = QueryBuilder::<Sqlite>::new("UPDATE ns_entries SET modified_by = ");
+    query.push_bind(name.to_owned());
+    query.push(" WHERE entry_id IN (SELECT unhex(value) FROM json_each(");
+    query.push_bind(json!(hex).to_string());
+    query.push("))");
+    query
+}
+
+/// Sets `modified_by` on `ids`. Affected-row count must equal `ids.len()` (release builds too).
+pub(super) async fn update_modified_by(
+    conn: &mut SqliteConnection,
+    name: &str,
+    ids: &[CoreId],
+) -> Result<u64, NsEntriesError> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let mut query = modified_by_query(name, ids);
+    let affected = query.build().execute(conn).await?.rows_affected();
+    require_all_updated(affected, ids.len())
 }

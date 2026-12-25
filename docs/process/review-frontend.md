@@ -143,7 +143,8 @@ dependencies and tests. Check:
    full-page catalog states (`fullPage: true`), listed with a preview link and rendered alone at
    `/dev/components/<entry>/<state>`.
 5. **i18n:** every user-visible string (including `aria-label`, `title`, `alt`, placeholders, errors) exists in `en`
-   and real Polish `pl`, with proper plural forms.
+   and real Polish `pl`, with proper plural forms. Generic words reuse `common.*`; a feature key only when the
+   text is specific to that place.
 6. **Tests:** behaviour only (see above): component states, page states (loading, empty, error) against the mocked
    API client through page objects (a simple spec may call `getByTestId` directly; elements found by test id,
    accessibility asserted); screenshots (light/dark, mobile/desktop where relevant) for review;

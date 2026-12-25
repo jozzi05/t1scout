@@ -11,9 +11,9 @@ export interface AlertFindOptions {
 }
 
 const toneWords: Record<AlertTone, string> = {
-  info: en('tone.info'),
-  warning: en('tone.warning'),
-  critical: en('tone.critical'),
+  info: en('common.tone.info'),
+  warning: en('common.tone.warning'),
+  critical: en('common.tone.critical'),
 };
 
 export class AlertObject extends ComponentObject {

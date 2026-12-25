@@ -867,7 +867,7 @@ async fn explain_plan(conn: &mut SqliteConnection, mut builder: QueryBuilder<Sql
 }
 
 #[cfg(test)]
-pub(super) async fn explain_search<X: QueryExtension>(
+pub(crate) async fn explain_search<X: QueryExtension>(
     conn: &mut SqliteConnection,
     q: &Query<FieldOf<X>>,
 ) -> String {

@@ -30,8 +30,9 @@ static INSERT_SQL: LazyLock<String> = LazyLock::new(|| {
 const LOAD_HEAD: &str = "SELECT n.profile_id, n.ns_id, n.id_kind, n.identifier, n.subject, n.modified_by, n.app, \
      n.is_read_only, n.read_only, n.readonly, n.units_text, json(n.extra) AS extra \
      FROM json_each(";
-const LOAD_TAIL: &str =
-    ") AS k CROSS JOIN ns_profile AS n ON n.profile_id = unhex(k.value) ORDER BY k.key";
+// Load is keyed by the caller id list (`json_each`). `join_ns` matches rows by core id, so the statement
+// does not sort; that keeps the plan free of `USE TEMP B-TREE FOR ORDER BY`.
+const LOAD_TAIL: &str = ") AS k CROSS JOIN ns_profile AS n ON n.profile_id = unhex(k.value)";
 
 const LOOKUP_HEAD: &str = "SELECT 1 FROM json_each(";
 const LOOKUP_TAIL: &str = ") AS k CROSS JOIN ns_profile AS n ON n.ns_id_match = k.value LIMIT 1";

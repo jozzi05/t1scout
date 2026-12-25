@@ -1,7 +1,7 @@
 # ADR 0004: Frontend stack
 
 - Status: accepted (2026-12-19, PR #73)
-- Date: 2026-12-12 (revised 2026-12-19)
+- Date: 2026-12-12 (revised 2026-12-19, 2026-12-24)
 
 ## Context
 
@@ -35,6 +35,7 @@ stable version; an older one needs a written reason here.
 | Routing | **TanStack Router** (`@tanstack/react-router`) | yes | MIT; actively maintained with frequent stable releases (10 stable releases between 2026-09-16 and 2026-12-05, installed at `^1.171.0`). Type-safe code-based routes and search params (report ranges and filters live in the URL); file-free code routes fit our size and strict CSP. Initial JS delta vs `origin/staging` (`467.71 kB` min / `146.42 kB` gzip → `551.56 kB` min / `175.25 kB` gzip): `+83.85 kB` min / `+28.83 kB` gzip (includes `@tanstack/router-core`, `@tanstack/history`, `@tanstack/react-store`, `@tanstack/store` and eager fallbacks; SSR-only transitive packages `seroval`, `seroval-plugins`, `isbot` and `cookie-es` tree-shake out completely); CSS unchanged (`35.41 kB` / `6.96 kB` gzip); lazy route chunks `0.21–0.28 kB` gzip each. |
 | Data fetching | **TanStack Query** | yes | Caching, refetch and loading/error states without effects; pairs with the mocked typed API client in page tests. |
 | API client | **openapi-fetch** + **openapi-typescript** (dev) | yes | Typed same-origin HTTP client and generated `paths`/`components` types from `docs/api/openapi.json`; `openapi-react-query` is not used because it discards the HTTP status on errors. |
+| Charts | **uPlot** (`uplot`, canvas) | no: first chart (#192) | Added 2026-12-24 (#302). A small, fast time-series plotter: about 27.5 kB gzip with our gesture and slider code and styles (measured), loaded only by the lazy route chunks that draw a chart, never the entry chunk. On a 4× throttled phone profile it held 60 fps while panning (0 dropped frames in a one-second pan, 7 in a pinch) where ECharts dropped 26 and 42 (about 34 and 18 fps). MIT; no runtime dependencies. One maintainer and no release since 1.6.32 (2025-03), though commits continue: small enough to fork if it stops. Passes the strict CSP (measured). Zoom, pan, pinch and the overview slider are our code, adapted from uPlot's demos (see "Charts" below and `docs/spikes/chart-library-comparison.md`). |
 
 ### TypeScript 7 and 6
 
@@ -113,6 +114,99 @@ Enforced, not just agreed:
 `Icon` owns size (`xs`/`sm` → `size-3`/`size-4`), sets `aria-hidden="true"` itself, uses `currentColor`, and
 keeps a 2 px stroke at every size (stroke width set per size in `Icon.tsx`). Features pass `Icon` (or a catalog
 component that uses it). Lint bans `lucide-react` imports outside `Icon.tsx`.
+
+### Charts
+
+Added 2026-12-24 (#302). Every chart uses uPlot: one library, not a mix. The comparison and the interaction
+measurements behind the choice are in `docs/spikes/chart-library-comparison.md`. Apache ECharts was chosen
+first and reversed the same day after both were tried by hand (see "Alternatives considered"). Phone numbers
+below come from headless Chromium with the Pixel 7 profile, 4× CPU throttling and software rendering, median of
+5 runs.
+
+- **One thin wrapper, domain props.** Catalog chart components (for example the glucose chart) take typed domain
+  data (readings, range, unit, thresholds), not uPlot options. Options, draw hooks and the gesture and slider
+  code live only in the chart's catalog folder, and lint bans `uplot` imports (including its CSS) anywhere else
+  (like `lucide-react`). Options are built by pure functions with unit tests. The wrapper creates both instances
+  (plot and overview) on mount, calls `setData(data, false)` on change and then reapplies the window with
+  `setScale`, calls `setSize` from a `ResizeObserver` and destroys both on unmount, and is safe under
+  StrictMode's double mount. uPlot's own legend is off (a legend is a catalog component), and so are its
+  drag-to-zoom and double-click reset, so the window changes only through our code and the URL.
+- **Not in the first load.** uPlot is loaded only by the lazy route chunks that draw a chart, never by the entry
+  chunk. The text summary and table do not wait for it.
+- **Colours from theme tokens.** The canvas can't read CSS variables, so the wrapper resolves each token from the
+  chart's own element (so `data-color-scheme` and `data-theme` apply) to an `rgba()` value. It redraws when
+  `data-color-scheme` or `data-theme` changes and on `matchMedia` changes for `prefers-color-scheme`,
+  `prefers-contrast` and `forced-colors`. No colour literals in chart options or draw hooks.
+- **Hidden from assistive technology.** The wrapper's container (holding the canvases, the tooltip, the slider
+  and the overlays) is `aria-hidden` with nothing focusable inside. The chart is backed by our text summary and
+  data table, as the data graphics rules in `docs/process/review-frontend.md` require.
+- **Range state and the keyboard alternative.** The visible range lives in the URL: the wrapper applies it with
+  `setScale('x', …)` and writes the window back with a history replace (no new entry) when a gesture or slider
+  drag ends, and on each preset or earlier/later press. Data updates keep the window. The slider and the
+  gestures have no keyboard or screen reader access, so the same range controls (presets, earlier, later) are
+  catalog buttons, which are also the single-pointer, non-drag alternative (WCAG 2.5.7).
+- **Gestures and the overview slider are our code, on purpose.** We prefer built-ins over our own code. Here
+  the built-in alternative was measured and was too slow: on the phone profile, ECharts' built-in dataZoom
+  dropped 26 frames in a one-second pan (about 34 fps), 42 in a pinch (about 18 fps) and 19 in a slider drag;
+  uPlot with our code dropped 0, 7 and 7. uPlot's only built-in zoom is a mouse drag-select, which conflicts
+  with drag to pan and is turned off; it has no wheel zoom, pan, pinch or range slider. So:
+  - wheel zoom around the cursor, drag pan and two-finger pinch (about 120 lines) follow uPlot's `zoom-wheel`
+    and `zoom-touch` demos, with pointer events and pointer capture so mouse, touch and pen share one path;
+  - the overview slider (about 210 lines plus about 80 lines of CSS) follows uPlot's `zoom-ranger` and
+    `zoom-ranger-grips` demos: a second, small uPlot over the whole period whose select box is the window, with
+    grips on its edges. Grip hit areas and the slider height are at least 24 × 24 CSS px (44 px under
+    `pointer: coarse`), and a tap outside the window moves it there;
+  - the page keeps scrolling: the plot sets `touch-action: pan-y`, so a vertical swipe scrolls the page while
+    horizontal pan and pinch come to our code, and only the slider sets `touch-action: none`. A plain mouse
+    wheel scrolls the page; the wheel zooms only with Ctrl or ⌘ held or as a trackpad pinch (which arrives as a
+    wheel event with `ctrlKey`), and only then is `preventDefault` called. #192 repeats the phone pan and pinch
+    measurements with `pan-y`;
+  - both stay small and work on a time window, not on uPlot internals. Their window maths (clamping, zoom
+    around a point, pinch, grip resize, minimum and maximum window) is a pure function with unit tests.
+- **Shape plus colour.** Marks differ by symbol as well as colour (▼ below, ● in range, ▲ above), drawn in a
+  draw hook at least 10 CSS px, with strokes of at least 1.5 px. Treatment markers sit outside the glucose scale.
+- **No reading hidden by thinning.** The line uses uPlot's default linear path, which keeps the lowest and
+  highest reading in each pixel column, so no low or high is lost; spline or other path builders are not used.
+  Any down-sampling added later must keep every local low and high (min/max per bucket), never an average or
+  LTTB, so the plot always agrees with the table.
+- **Gaps stay gaps.** Where readings are missing for more than twice the expected interval, the wrapper inserts
+  `null` so the line breaks (`spanGaps: false`); a line never bridges missing data.
+- **Our text, our units.** Axis labels and tooltip text come from our formatters only: i18next strings, `Intl`
+  date formats in the active locale, and the glucose formatter for mg/dL and mmol/L. uPlot's default date and
+  value formats are never shown. The axis font is resolved from the chart element's computed style, so it
+  follows the user's font size, and is redrawn with the colours.
+- **Tooltip.** It doesn't cover the reading under the pointer, stays while the pointer is over the plot, and
+  hides on `pointerleave` and on Escape (WCAG 1.4.13).
+- **Style.** The clean style plus a cheap subset: the time-in-range strip and range colours in the overview
+  slider, the line coloured by range, night shading, a "now" line, a dot on the latest reading that pulses at
+  most three times (under 5 s) when a new reading arrives and then stays still (a CSS overlay, not canvas
+  drawing), and animated preset jumps (a short easing cancelled by any input). Range colour on the line, strip
+  and overview is colour only; the band, dashed thresholds, shaped marks and the text summary carry range and
+  time in range. The range-coloured line keeps 3:1 against the surface, the target band and the night shading
+  in every theme, checked by the theme test. Glow, blurred tooltips, gradient area fills and spline lines are
+  not used: they cost the most phone frame time and lower contrast.
+- **Reduced motion.** Under `prefers-reduced-motion` the dot does not pulse and presets jump without easing,
+  and the wrapper follows changes to the setting.
+- **No inline styles, no HTML strings.** The tooltip and overlays are elements built with `textContent` and
+  token classes; `innerHTML`, string templates and `style` attributes are not used (the spike's tooltip used
+  `innerHTML`, so its code is not copied as is). Positions and sizes are set through the CSSOM
+  (`element.style.transform`, as uPlot itself does), which the CSP allows. The tooltip stays inside the chart's
+  container.
+- **Forced colours: known limitation.** The browser does not force canvas pixels. Under `forced-colors: active`
+  the wrapper resolves system colours (`CanvasText`, `Canvas`, `GrayText`) instead of the tokens, the dot does
+  not pulse, and range is still told by shape. The slider window and grips have a border, not only a
+  background, so they stay visible. The text summary and data table follow forced colours natively.
+- **Tests.**
+  - Unit tests: window maths; gap insertion gives `null`; option builders (symbol per range, minimum sizes,
+    legend, drag-to-zoom and double-click reset off, no colour literals, font from computed style); reduced
+    motion (no pulse, no easing); forced colours (system colours).
+  - Component tests, behaviour only: the hidden container; summary and table against the fixture; range
+    buttons and the URL; new data keeps the window; a slider drag updates the URL once, at the end, without a
+    new history entry; a plain wheel over the plot is not prevented while Ctrl+wheel zooms; Escape hides the
+    tooltip; the dot stops pulsing; both instances are destroyed on unmount, also under StrictMode. No canvas
+    pixels are read.
+  - End-to-end: on a touch profile, a vertical swipe that starts on the chart scrolls the page; the CSP smoke
+    test opens a chart with a tooltip shown and the slider dragged.
 
 ### Accessibility
 
@@ -205,6 +299,16 @@ same directive order, in `crates/t1scout/tests/ui.rs` and `web/e2e/csp-smoke.tes
 
 ## Alternatives considered
 
+- **Apache ECharts for charts (#302):** chosen first on 2026-12-24, reversed the same day. Zoom, pan, pinch, the
+  range slider, tooltips and animations are built in, set by configuration. But it adds about 193 kB gzip
+  against uPlot's 27.5 kB, and on the throttled phone profile it ran at about 34 fps in pan and 18 in pinch (26
+  and 42 dropped frames in one second, against uPlot's 0 and 7); trying both by hand on a phone matched the
+  numbers. Rejected for uPlot plus small gesture and slider code of our own.
+- **Other chart libraries (#302):** Recharts, visx, Chart.js, Nivo and Observable Plot were compared. Recharts
+  has no zoom or pan in a released version and was slowest in gestures. visx leaves the look and axes to us.
+  Chart.js depends on a slow-moving annotation plugin. Nivo is larger (about 94 kB gzip) and slower than uPlot,
+  with one maintainer and no recent release. Observable Plot fails the CSP. Details in
+  `docs/spikes/chart-library-comparison.md`.
 - **`vite-plugin-pwa` / Workbox for the manifest and service worker:** the usual choice, but Workbox brings
   ~100+ transitive packages, its Vite 8 support is unverified, and we'd use none of its caching strategies.
   Rejected for a small local plugin and a hand-written worker.

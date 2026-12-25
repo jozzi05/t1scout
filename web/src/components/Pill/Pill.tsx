@@ -25,8 +25,8 @@ const toneClasses: Record<PillTone, string> = {
 };
 
 const toneKeys = {
-  success: 'pill.tone.success',
-  warning: 'pill.tone.warning',
+  success: 'common.tone.success',
+  warning: 'common.tone.warning',
   danger: 'pill.tone.danger',
 } as const;
 

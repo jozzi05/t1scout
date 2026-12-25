@@ -10,8 +10,8 @@ export interface PillFindOptions {
 }
 
 const toneWords: Record<Exclude<PillTone, 'neutral'>, string> = {
-  success: en('pill.tone.success'),
-  warning: en('pill.tone.warning'),
+  success: en('common.tone.success'),
+  warning: en('common.tone.warning'),
   danger: en('pill.tone.danger'),
 };
 

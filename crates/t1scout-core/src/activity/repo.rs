@@ -50,7 +50,7 @@ fn value_columns(v: &ActivityValues) -> [(&'static str, Bind<'_>); VALUE_COLUMN_
     ]
 }
 
-static VALUE_COLUMNS: [&str; VALUE_COLUMN_COUNT] = [
+pub(super) static VALUE_COLUMNS: [&str; VALUE_COLUMN_COUNT] = [
     "occurred_at",
     "kind",
     "bpm",
@@ -257,7 +257,7 @@ fn bounded<const MAX: usize>(
         .transpose()
 }
 
-fn activity_from_row(row: &SqliteRow) -> Result<Activity, sqlx::Error> {
+pub(super) fn activity_from_row(row: &SqliteRow) -> Result<Activity, sqlx::Error> {
     let values = ActivityValues {
         occurred_at: DocInstant::new(row.try_get("occurred_at")?).map_err(decode)?,
         kind: bounded(row, "kind")?,

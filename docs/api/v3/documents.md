@@ -78,6 +78,12 @@ Abbreviations: `create/` = `lib/api3/generic/create/`, `read/`, `update/`, `patc
 | v3-doc-062 | `?permanent=true` (exactly this lowercase value) removes every stored form physically → **200** `{"status":200}`; nothing removed → **404**. Any other value means soft delete. | `delete/operation.js:21-25,55-73`, `modify.js:117-122` |
 | v3-doc-063 | DELETE ignores `If-Unmodified-Since`. | `delete/operation.js:12-26` |
 
+t1scout notes on DELETE (ADR 0006 §8):
+
+- **KD-38** each stored form gets its own `srvModified`; Nightscout writes one `next()` onto every form.
+- Soft delete keeps the first `deleted_at` and moves `modified_at` (`srvModified`).
+- `findOne` can find a row by `_id` whose own `identifier` differs; `updateEveryForm` / `deleteEveryForm` then match nothing → **404**.
+
 ## Immutable fields
 
 Checked on PUT, PATCH and dedup POST against the stored document (`update/validate.js:28-96`).

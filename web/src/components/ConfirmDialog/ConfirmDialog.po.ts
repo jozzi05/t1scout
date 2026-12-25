@@ -33,7 +33,7 @@ export class ConfirmDialogObject extends DialogObject {
     });
     this.cancelButton = ButtonObject.find(this.root, {
       testId: 'confirm-dialog-cancel',
-      name: options.cancelLabel ?? en('dialog.cancel'),
+      name: options.cancelLabel ?? en('common.action.cancel'),
     });
   }
 
@@ -44,7 +44,7 @@ export class ConfirmDialogObject extends DialogObject {
       title,
       message,
       confirmLabel,
-      cancelLabel = en('dialog.cancel'),
+      cancelLabel = en('common.action.cancel'),
     }: ConfirmDialogFindOptions,
   ) {
     return new ConfirmDialogObject(

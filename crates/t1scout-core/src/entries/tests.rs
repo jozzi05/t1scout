@@ -1,8 +1,9 @@
 use sqlx::SqlitePool;
 
 use super::repo::{
-    SELECT_SQL, insert_binds_per_row, insert_rows_per_chunk, patch, patch_binds_per_row,
-    patch_query, patch_rows_per_chunk,
+    SELECT_SQL, build_delete_query, build_soft_delete_query, insert_binds_per_row,
+    insert_rows_per_chunk, patch, patch_binds_per_row, patch_query, patch_rows_per_chunk,
+    soft_delete_binds_per_row, soft_delete_rows_per_chunk,
 };
 use super::*;
 use crate::db::WRITE_BINDS_PER_STATEMENT;
@@ -708,5 +709,192 @@ async fn migration_creates_only_used_indexes() {
             .await
             .expect("index list");
     assert_eq!(indexes, ["sqlite_autoindex_entries_1"]);
+    db.close().await;
+}
+
+async fn soft_delete_at(
+    pool: &SqlitePool,
+    now: i64,
+    ids: &[CoreId],
+) -> Result<Vec<i64>, EntriesError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let result = soft_delete(&mut tx, EpochMillis::new(now), ids).await;
+    match result {
+        Ok(stamps) => {
+            tx.commit().await.expect("commit");
+            Ok(stamps.into_iter().map(EpochMillis::get).collect())
+        }
+        Err(err) => {
+            tx.rollback().await.expect("rollback");
+            Err(err)
+        }
+    }
+}
+
+#[tokio::test]
+async fn soft_delete_ticks_once_stamps_in_order() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let a = ids.next_id();
+    let b = ids.next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[insert(a, values(100.0)), insert(b, values(101.0))],
+    )
+    .await
+    .expect("insert");
+    let stamps = soft_delete_at(&db.pool, T + 100, &[a, b])
+        .await
+        .expect("soft_delete");
+    assert_eq!(stamps, vec![T + 100, T + 101]);
+    assert_eq!(
+        read(&db.pool, a).await.expect("a").modified_at,
+        Some(EpochMillis::new(T + 100))
+    );
+    assert_eq!(
+        read(&db.pool, b).await.expect("b").modified_at,
+        Some(EpochMillis::new(T + 101))
+    );
+    assert_eq!(last(&db.pool).await, T + 101);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn soft_delete_again_keeps_first_deleted_at() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let a = ids.next_id();
+    let b = ids.next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[insert(a, values(100.0)), insert(b, values(101.0))],
+    )
+    .await
+    .expect("insert");
+    sqlx::query("UPDATE entries SET deleted_at = ?1 WHERE id = ?2")
+        .bind(T - 5)
+        .bind(b.as_bytes().to_vec())
+        .execute(&db.pool)
+        .await
+        .expect("pre-delete B");
+    let stamps = soft_delete_at(&db.pool, T + 100, &[a, b])
+        .await
+        .expect("soft_delete");
+    assert_eq!(stamps, vec![T + 100, T + 101]);
+    let stored_a = read(&db.pool, a).await.expect("a");
+    let stored_b = read(&db.pool, b).await.expect("b");
+    assert_eq!(stored_a.deleted_at, Some(EpochMillis::new(T + 100)));
+    assert_eq!(stored_b.modified_at, Some(EpochMillis::new(T + 101)));
+    assert_eq!(stored_b.deleted_at, Some(EpochMillis::new(T - 5)));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn soft_delete_missing_rolls_back() {
+    let db = test_db::open().await;
+    let before = last(&db.pool).await;
+    let unknown = ids().next_id();
+    let err = soft_delete_at(&db.pool, T + 100, &[unknown])
+        .await
+        .expect_err("missing");
+    assert!(matches!(err, EntriesError::Missing), "{err:?}");
+    assert_eq!(last(&db.pool).await, before);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn soft_delete_empty_and_cap() {
+    let db = test_db::open().await;
+    let before = last(&db.pool).await;
+    let empty = soft_delete_at(&db.pool, T + 100, &[]).await.expect("empty");
+    assert_eq!(empty, Vec::<i64>::new());
+    assert_eq!(last(&db.pool).await, before);
+    let over: Vec<CoreId> = (0..=MAX_WRITE_ENTRIES).map(dummy_id).collect();
+    let err = soft_delete_at(&db.pool, T + 100, &over)
+        .await
+        .expect_err("cap");
+    assert!(matches!(err, EntriesError::TooMany), "{err:?}");
+    assert_eq!(last(&db.pool).await, before);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn delete_cascades_and_counts() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let a = ids.next_id();
+    let b = ids.next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[insert(a, values(100.0)), insert(b, values(101.0))],
+    )
+    .await
+    .expect("insert");
+    sqlx::query("INSERT INTO ns_entries (entry_id, ns_id, id_kind) VALUES (?1, 'row-a', 1)")
+        .bind(a.as_bytes().to_vec())
+        .execute(&db.pool)
+        .await
+        .expect("ns a");
+    sqlx::query("INSERT INTO ns_entries (entry_id, ns_id, id_kind) VALUES (?1, 'row-b', 1)")
+        .bind(b.as_bytes().to_vec())
+        .execute(&db.pool)
+        .await
+        .expect("ns b");
+    let clock = last(&db.pool).await;
+    let unknown = ids.next_id();
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    assert_eq!(delete(&mut conn, &[a, unknown]).await.expect("delete"), 1);
+    drop(conn);
+    assert!(read(&db.pool, a).await.is_none());
+    let ns_a: i64 = sqlx::query_scalar("SELECT count(*) FROM ns_entries WHERE ns_id = 'row-a'")
+        .fetch_one(&db.pool)
+        .await
+        .expect("ns a");
+    assert_eq!(ns_a, 0);
+    assert!(read(&db.pool, b).await.is_some());
+    assert_eq!(last(&db.pool).await, clock);
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    assert_eq!(delete(&mut conn, &[]).await.expect("empty"), 0);
+    let over: Vec<CoreId> = (0..=MAX_WRITE_ENTRIES).map(dummy_id).collect();
+    let err = delete(&mut conn, &over).await.expect_err("cap");
+    assert!(matches!(err, EntriesError::TooMany), "{err:?}");
+    drop(conn);
+    db.close().await;
+}
+
+async fn plan_soft_delete_chunk(pool: &SqlitePool, rows: usize) -> String {
+    let chunk: Vec<_> = (0..rows).map(|i| (dummy_id(i), T)).collect();
+    let query = build_soft_delete_query(&chunk);
+    query_plan(pool, query.sql(), rows * soft_delete_binds_per_row()).await
+}
+
+async fn plan_delete_ids(pool: &SqlitePool, n: usize) -> String {
+    let ids: Vec<CoreId> = (0..n).map(dummy_id).collect();
+    let query = build_delete_query(&ids);
+    query_plan(pool, query.sql(), 1).await
+}
+
+async fn assert_delete_plans(pool: &SqlitePool) {
+    let full = soft_delete_rows_per_chunk();
+    assert_pk_search(&plan_soft_delete_chunk(pool, full).await);
+    assert_pk_search(&plan_soft_delete_chunk(pool, full / 2).await);
+    assert_pk_search(&plan_soft_delete_chunk(pool, 1).await);
+    assert_pk_search(&plan_delete_ids(pool, 1).await);
+    assert_pk_search(&plan_delete_ids(pool, 1_000).await);
+}
+
+#[tokio::test]
+async fn soft_delete_and_delete_explain() {
+    let db = test_db::open().await;
+    populate_entries(&db.pool, 4_096).await;
+    assert_delete_plans(&db.pool).await;
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+    assert_delete_plans(&db.pool).await;
     db.close().await;
 }

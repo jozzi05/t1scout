@@ -32,7 +32,7 @@ describe('Dialog', () => {
             title={title}
             actions={({ close }) => (
               <Button variant="secondary" data-testid="dialog-close" onPress={close}>
-                {en('catalog.sample.close')}
+                {en('common.action.close')}
               </Button>
             )}
           >
@@ -69,7 +69,7 @@ describe('Dialog', () => {
             description={description}
             actions={({ close }) => (
               <Button variant="secondary" data-testid="dialog-close" onPress={close}>
-                {en('catalog.sample.close')}
+                {en('common.action.close')}
               </Button>
             )}
           >
@@ -105,7 +105,7 @@ describe('Dialog', () => {
             isDismissable
             actions={({ close }) => (
               <Button variant="secondary" data-testid="dialog-close" onPress={close}>
-                {en('catalog.sample.close')}
+                {en('common.action.close')}
               </Button>
             )}
           >
@@ -142,7 +142,7 @@ describe('Dialog', () => {
             title={title}
             actions={({ close }) => (
               <Button variant="secondary" data-testid="dialog-close" onPress={close}>
-                {en('catalog.sample.close')}
+                {en('common.action.close')}
               </Button>
             )}
           >
@@ -170,7 +170,7 @@ describe('Dialog', () => {
             description={description}
             actions={({ close }) => (
               <Button variant="secondary" data-testid="dialog-close" onPress={close}>
-                {en('catalog.sample.close')}
+                {en('common.action.close')}
               </Button>
             )}
           >
@@ -199,10 +199,10 @@ describe('Dialog', () => {
             actions={({ close }) => (
               <>
                 <Button variant="secondary" data-testid="action-first" onPress={close}>
-                  {en('catalog.sample.close')}
+                  {en('common.action.close')}
                 </Button>
                 <Button variant="primary" data-testid="action-last" onPress={close}>
-                  {en('catalog.sample.save')}
+                  {en('common.action.save')}
                 </Button>
               </>
             )}
@@ -218,8 +218,8 @@ describe('Dialog', () => {
       name: en('catalog.sample.dialogOpen'),
     });
     const dialog = DialogObject.find(page, { title });
-    const firstAction = dialog.action('action-first', en('catalog.sample.close'));
-    const lastAction = dialog.action('action-last', en('catalog.sample.save'));
+    const firstAction = dialog.action('action-first', en('common.action.close'));
+    const lastAction = dialog.action('action-last', en('common.action.save'));
 
     await trigger.press();
     await dialog.expectOpen();
@@ -249,7 +249,7 @@ describe('Dialog', () => {
             title={title}
             actions={({ close }) => (
               <Button variant="secondary" data-testid="dialog-close" onPress={close}>
-                {en('catalog.sample.close')}
+                {en('common.action.close')}
               </Button>
             )}
           >
@@ -278,7 +278,7 @@ describe('Dialog', () => {
             title={title}
             actions={({ close }) => (
               <Button variant="secondary" data-testid="dialog-close" onPress={close}>
-                {en('catalog.sample.close')}
+                {en('common.action.close')}
               </Button>
             )}
           >
@@ -309,7 +309,7 @@ describe('Dialog', () => {
             title={title}
             actions={({ close }) => (
               <Button variant="secondary" data-testid="dialog-close" onPress={close}>
-                {en('catalog.sample.close')}
+                {en('common.action.close')}
               </Button>
             )}
           >
@@ -324,7 +324,7 @@ describe('Dialog', () => {
 
     await trigger.press();
     await dialog.expectOpen();
-    await dialog.action('dialog-close', en('catalog.sample.close')).press();
+    await dialog.action('dialog-close', en('common.action.close')).press();
     await dialog.expectClosed();
     await trigger.expectFocused();
   });
@@ -340,7 +340,7 @@ describe('Dialog', () => {
             title={title}
             actions={({ close }) => (
               <Button variant="secondary" data-testid="dialog-close" onPress={close}>
-                {en('catalog.sample.close')}
+                {en('common.action.close')}
               </Button>
             )}
           >
@@ -370,7 +370,7 @@ describe('Dialog', () => {
             isDismissable
             actions={({ close }) => (
               <Button variant="secondary" data-testid="dialog-close" onPress={close}>
-                {en('catalog.sample.close')}
+                {en('common.action.close')}
               </Button>
             )}
           >
@@ -398,7 +398,7 @@ describe('Dialog', () => {
           onOpenChange={onOpenChange}
           actions={({ close }) => (
             <Button variant="secondary" data-testid="dialog-close" onPress={close}>
-              {en('catalog.sample.close')}
+              {en('common.action.close')}
             </Button>
           )}
         >
@@ -421,7 +421,7 @@ describe('Dialog', () => {
           onOpenChange={onOpenChange}
           actions={({ close }) => (
             <Button variant="secondary" data-testid="dialog-close" onPress={close}>
-              {en('catalog.sample.close')}
+              {en('common.action.close')}
             </Button>
           )}
         >
@@ -447,10 +447,10 @@ describe('Dialog', () => {
             actions={({ close }) => (
               <>
                 <Button variant="secondary" data-testid="action-first" onPress={close}>
-                  {en('catalog.sample.close')}
+                  {en('common.action.close')}
                 </Button>
                 <Button variant="primary" data-testid="action-last" onPress={close}>
-                  {en('catalog.sample.save')}
+                  {en('common.action.save')}
                 </Button>
               </>
             )}
@@ -473,7 +473,7 @@ describe('Dialog', () => {
       title,
       description: en('catalog.sample.dialogDescription'),
     });
-    const lastAction = dialog.action('action-last', en('catalog.sample.save'));
+    const lastAction = dialog.action('action-last', en('common.action.save'));
 
     await trigger.press();
     await dialog.expectOpen();

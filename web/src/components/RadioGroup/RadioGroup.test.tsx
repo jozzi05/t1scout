@@ -85,7 +85,7 @@ describe('RadioGroup', () => {
     const { container, locator } = await renderWithProviders(
       <Form onSubmit={onSubmit}>
         <RadioGroup name="alarmSound" label={label} items={alarmItems()} defaultValue="soft" />
-        <Button type="submit">{en('catalog.sample.save')}</Button>
+        <Button type="submit">{en('common.action.save')}</Button>
       </Form>,
     );
 
@@ -97,7 +97,7 @@ describe('RadioGroup', () => {
     await expectNoAxeViolations(container);
     await screenshot();
 
-    await ButtonObject.find(locator, { name: en('catalog.sample.save') }).press();
+    await ButtonObject.find(locator, { name: en('common.action.save') }).press();
     expect(submitted).toEqual([['alarmSound', 'soft']]);
   });
 
@@ -176,7 +176,7 @@ describe('RadioGroup', () => {
     const label = en('catalog.sample.radioGroupLabel');
     const { container, locator } = await renderWithProviders(
       <div>
-        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="before-button">{en('common.action.close')}</Button>
         <RadioGroup
           label={label}
           items={alarmItems()}
@@ -189,7 +189,7 @@ describe('RadioGroup', () => {
 
     const before = ButtonObject.find(locator, {
       testId: 'before-button',
-      name: en('catalog.sample.close'),
+      name: en('common.action.close'),
     });
     const group = RadioGroupObject.find(locator, { label });
     await group.expectAccessible({ name: label, disabled: true });
@@ -219,14 +219,14 @@ describe('RadioGroup', () => {
     ];
     const { container, locator } = await renderWithProviders(
       <div>
-        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="before-button">{en('common.action.close')}</Button>
         <RadioGroup label={label} items={items} defaultValue="default" onChange={onChange} />
       </div>,
     );
 
     const before = ButtonObject.find(locator, {
       testId: 'before-button',
-      name: en('catalog.sample.close'),
+      name: en('common.action.close'),
     });
     const group = RadioGroupObject.find(locator, { label });
     await group.expectOptionDisabled('soft', true);
@@ -257,14 +257,14 @@ describe('RadioGroup', () => {
     const { container, locator } = await renderWithProviders(
       <Form onSubmit={onSubmit}>
         <RadioGroup name="alarmSound" label={label} items={alarmItems()} isRequired />
-        <Button type="submit">{en('catalog.sample.save')}</Button>
+        <Button type="submit">{en('common.action.save')}</Button>
       </Form>,
     );
 
     const group = RadioGroupObject.find(locator, { label });
     await group.expectAccessible({ name: label, required: true, invalid: false });
 
-    await ButtonObject.find(locator, { name: en('catalog.sample.save') }).press();
+    await ButtonObject.find(locator, { name: en('common.action.save') }).press();
     expect(onSubmit).not.toHaveBeenCalled();
     await group.expectAccessible({ name: label, required: true, invalid: true });
     await group.expectError(errorText);
@@ -317,14 +317,14 @@ describe('RadioGroup', () => {
     const { locator } = await renderWithProviders(
       <div>
         <RadioGroup label={label} items={alarmItems()} defaultValue="soft" />
-        <Button data-testid="after-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="after-button">{en('common.action.close')}</Button>
       </div>,
     );
 
     const group = RadioGroupObject.find(locator, { label });
     const after = ButtonObject.find(locator, {
       testId: 'after-button',
-      name: en('catalog.sample.close'),
+      name: en('common.action.close'),
     });
 
     await group.focusWithKeyboard();
@@ -396,11 +396,11 @@ describe('RadioGroup', () => {
           items={alarmItems()}
           defaultValue="off"
         />
-        <Button type="submit">{en('catalog.sample.save')}</Button>
+        <Button type="submit">{en('common.action.save')}</Button>
       </Form>,
     );
 
-    await ButtonObject.find(locator, { name: en('catalog.sample.save') }).press();
+    await ButtonObject.find(locator, { name: en('common.action.save') }).press();
     expect(submitted).toEqual([['alarmSound', 'off']]);
   });
 
