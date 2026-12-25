@@ -3,7 +3,11 @@
 //! The service works in the caller's `BEGIN IMMEDIATE` transaction and never commits (ADR 0006 §1). A write request
 //! reserves one block of change stamps, one stamp per written row (ADR 0006 §6), and writes its rows in batched
 //! statements of at most [`WRITE_BINDS_PER_STATEMENT`](crate::db::WRITE_BINDS_PER_STATEMENT) binds.
+//!
+//! Reads go through [`crate::query::search`] over [`EntryTable`]. Callers fill the sort. Nightscout
+//! field names stay out of this module.
 
+mod query;
 mod repo;
 
 use std::num::NonZeroU32;
@@ -17,6 +21,10 @@ use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 
 pub use crate::row::Validity;
+pub use query::{EntryColumn, EntryTable};
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod query_fixture;
 
 /// Documents per write request (ADR 0006 §7). Checked here too, so a caller bug can't move the clock far ahead.
 pub const MAX_WRITE_ENTRIES: usize = 10_000;

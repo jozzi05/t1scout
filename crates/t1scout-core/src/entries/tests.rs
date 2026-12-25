@@ -1,5 +1,6 @@
 use sqlx::SqlitePool;
 
+use super::query_fixture::{self, FOUR_DAY_MS, SERIES_END, T as FIXTURE_T};
 use super::repo::{
     SELECT_SQL, build_delete_query, build_soft_delete_query, insert_binds_per_row,
     insert_rows_per_chunk, patch, patch_binds_per_row, patch_query, patch_rows_per_chunk,
@@ -9,6 +10,14 @@ use super::*;
 use crate::clock::DriftWarner;
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::id::IdSource;
+use crate::query::sql::explain_search;
+use crate::query::test_support::{
+    assert_field_map_names_unique, assert_select_columns_unique, assert_table_contract,
+};
+use crate::query::{
+    CmpOp, DEFAULT_STATEMENT_BUDGET, Dir, Field, FieldMap, Filter, NoExt, PageQuery, Query,
+    SortKey, Table, Value, Visibility, search, search_page,
+};
 use crate::test_db;
 use crate::text::TextTooLong;
 use crate::time::InstantOutOfRange;
@@ -702,14 +711,22 @@ async fn patch_full_and_partial_chunks_on_analyzed_table() {
 }
 
 #[tokio::test]
-async fn migration_creates_only_used_indexes() {
+async fn migration_creates_query_indexes() {
     let db = test_db::open().await;
     let indexes: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_index_list('entries') ORDER BY name")
             .fetch_all(&db.pool)
             .await
             .expect("index list");
-    assert_eq!(indexes, ["sqlite_autoindex_entries_1"]);
+    assert_eq!(
+        indexes,
+        [
+            "entries_kind_measured_at",
+            "entries_measured_at",
+            "entries_modified_at",
+            "sqlite_autoindex_entries_1"
+        ]
+    );
     db.close().await;
 }
 
@@ -949,5 +966,339 @@ async fn entries_soft_delete_shares_the_callers_warner() {
     let last = *stamps.last().expect("stamp");
     assert!(DriftWarner::new().maybe_warn(last, now));
     assert!(!warner.maybe_warn(last, now));
+    db.close().await;
+}
+
+type EntryField = Field<EntryColumn, crate::query::NoColumn>;
+
+const CORE_FIELD_NAMES: &[(&str, EntryColumn)] = &[
+    ("modified_at", EntryColumn::ModifiedAt),
+    ("server_created_at", EntryColumn::ServerCreatedAt),
+    ("deleted_at", EntryColumn::DeletedAt),
+    ("measured_at", EntryColumn::MeasuredAt),
+    ("utc_offset_min", EntryColumn::UtcOffsetMin),
+    ("kind", EntryColumn::Kind),
+    ("sgv_mgdl", EntryColumn::SgvMgdl),
+    ("mbg_mgdl", EntryColumn::MbgMgdl),
+    ("direction", EntryColumn::Direction),
+    ("trend", EntryColumn::Trend),
+    ("trend_rate", EntryColumn::TrendRate),
+    ("delta", EntryColumn::Delta),
+    ("noise", EntryColumn::Noise),
+    ("raw_filtered", EntryColumn::RawFiltered),
+    ("raw_unfiltered", EntryColumn::RawUnfiltered),
+    ("rssi", EntryColumn::Rssi),
+    ("device", EntryColumn::Device),
+    ("cal_slope", EntryColumn::CalSlope),
+    ("cal_intercept", EntryColumn::CalIntercept),
+    ("cal_scale", EntryColumn::CalScale),
+    ("is_calibration", EntryColumn::IsCalibration),
+];
+
+const CORE_FIELDS: FieldMap<EntryColumn> = FieldMap::new(CORE_FIELD_NAMES);
+
+fn instant_value(ms: i64) -> Value {
+    Value::Instant(EpochMillis::new(ms))
+}
+
+fn kind_and_date_query(from: i64, to: i64, limit: u32) -> Query<EntryField> {
+    Query {
+        filter: Filter::And(vec![
+            Filter::Cmp {
+                col: Field::Core(EntryColumn::Kind),
+                op: CmpOp::Eq,
+                value: Value::Text("sgv".into()),
+            },
+            Filter::Cmp {
+                col: Field::Core(EntryColumn::MeasuredAt),
+                op: CmpOp::Gte,
+                value: instant_value(from),
+            },
+            Filter::Cmp {
+                col: Field::Core(EntryColumn::MeasuredAt),
+                op: CmpOp::Lt,
+                value: instant_value(to),
+            },
+        ]),
+        visibility: Visibility::Live,
+        sort: vec![SortKey {
+            col: Field::Core(EntryColumn::MeasuredAt),
+            dir: Dir::Desc,
+        }],
+        limit,
+        skip: 0,
+    }
+}
+
+fn history_query(since: i64) -> Query<EntryField> {
+    Query {
+        filter: Filter::And(vec![
+            Filter::Exists {
+                col: Field::Core(EntryColumn::ModifiedAt),
+                exists: true,
+            },
+            Filter::Cmp {
+                col: Field::Core(EntryColumn::ModifiedAt),
+                op: CmpOp::Gt,
+                value: instant_value(since),
+            },
+        ]),
+        visibility: Visibility::All,
+        sort: vec![SortKey {
+            col: Field::Core(EntryColumn::ModifiedAt),
+            dir: Dir::Asc,
+        }],
+        limit: 1_000,
+        skip: 0,
+    }
+}
+
+async fn plan_entries(pool: &SqlitePool, q: &Query<EntryField>) -> String {
+    let mut conn = pool.acquire().await.expect("acquire");
+    explain_search::<NoExt<EntryTable>>(&mut conn, q).await
+}
+
+async fn analyze(pool: &SqlitePool) {
+    sqlx::query("ANALYZE").execute(pool).await.expect("ANALYZE");
+}
+
+fn date_window_query(from: i64, to: i64, limit: u32) -> Query<EntryField> {
+    Query {
+        filter: Filter::And(vec![
+            Filter::Cmp {
+                col: Field::Core(EntryColumn::MeasuredAt),
+                op: CmpOp::Gte,
+                value: instant_value(from),
+            },
+            Filter::Cmp {
+                col: Field::Core(EntryColumn::MeasuredAt),
+                op: CmpOp::Lt,
+                value: instant_value(to),
+            },
+        ]),
+        visibility: Visibility::Live,
+        sort: vec![SortKey {
+            col: Field::Core(EntryColumn::MeasuredAt),
+            dir: Dir::Desc,
+        }],
+        limit,
+        skip: 0,
+    }
+}
+
+fn assert_kind_measured_at(plan: &str) {
+    assert!(
+        plan.contains("SEARCH e USING INDEX entries_kind_measured_at (kind=? AND measured_at>"),
+        "{plan}"
+    );
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+}
+
+fn assert_measured_at_window(plan: &str) {
+    assert!(
+        plan.contains("SEARCH e USING INDEX entries_measured_at (measured_at>"),
+        "{plan}"
+    );
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+}
+
+fn assert_history_modified_at(plan: &str) {
+    assert!(
+        plan.contains("SEARCH")
+            && plan.contains("entries_modified_at")
+            && plan.contains("modified_at>"),
+        "{plan}"
+    );
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+}
+
+/// A1. Table contract with the test-local native map; select names unique.
+#[tokio::test]
+async fn entry_table_contract() {
+    let db = test_db::open().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    assert_table_contract::<EntryTable>(&mut conn, &CORE_FIELDS).await;
+    drop(conn);
+    assert_select_columns_unique::<NoExt<EntryTable>>("ext_");
+    assert_field_map_names_unique(&CORE_FIELDS);
+    for col in EntryTable::columns() {
+        assert!(
+            CORE_FIELD_NAMES.iter().any(|(_, mapped)| mapped == col),
+            "{col:?} missing from the native map"
+        );
+    }
+    assert_eq!(EntryTable::columns().len(), CORE_FIELD_NAMES.len());
+    db.close().await;
+}
+
+/// Stream-decode: search returns the same decoded rows `get` reads, including a soft-deleted row
+/// when visibility is `All`.
+#[tokio::test]
+async fn search_decodes_entry_rows() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let live = ids.next_id();
+    let deleted = ids.next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(live, values(100.0)),
+            EntryWrite::Insert {
+                id: deleted,
+                values: values(110.0),
+                validity: Validity::Deleted,
+            },
+        ],
+    )
+    .await
+    .expect("insert");
+    let q = Query {
+        filter: Filter::And(vec![]),
+        visibility: Visibility::All,
+        sort: vec![SortKey {
+            col: Field::Core(EntryColumn::MeasuredAt),
+            dir: Dir::Asc,
+        }],
+        limit: 10,
+        skip: 0,
+    };
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let rows = search::<NoExt<EntryTable>>(&mut conn, &q, DEFAULT_STATEMENT_BUDGET)
+        .await
+        .expect("search");
+    drop(conn);
+    assert_eq!(rows.len(), 2);
+    for (entry, _) in &rows {
+        let stored = read(&db.pool, entry.id).await.expect("get");
+        assert_eq!(*entry, stored);
+    }
+    db.close().await;
+}
+
+/// Stream-decode paging: walking `search_page` returns every live row once, in search order.
+#[tokio::test]
+async fn search_page_does_not_drop_or_repeat() {
+    let db = test_db::open().await;
+    query_fixture::seed(&db.pool).await;
+    let filter = Filter::Cmp {
+        col: Field::Core(EntryColumn::Kind),
+        op: CmpOp::Eq,
+        value: Value::Text("sgv".into()),
+    };
+    let search_q = Query {
+        filter: filter.clone(),
+        visibility: Visibility::Live,
+        sort: vec![SortKey {
+            col: Field::Core(EntryColumn::MeasuredAt),
+            dir: Dir::Desc,
+        }],
+        limit: 1_000,
+        skip: 0,
+    };
+    let page_q = PageQuery {
+        filter,
+        visibility: Visibility::Live,
+        sort: search_q.sort.clone(),
+        limit: 100,
+    };
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let searched: Vec<CoreId> =
+        search::<NoExt<EntryTable>>(&mut conn, &search_q, DEFAULT_STATEMENT_BUDGET)
+            .await
+            .expect("search")
+            .into_iter()
+            .map(|(row, _)| row.id)
+            .collect();
+    let mut after = None;
+    let mut paged = Vec::new();
+    loop {
+        let page = search_page::<NoExt<EntryTable>>(
+            &mut conn,
+            &page_q,
+            after.as_ref(),
+            DEFAULT_STATEMENT_BUDGET,
+        )
+        .await
+        .expect("page");
+        paged.extend(
+            page.rows
+                .iter()
+                .map(|(row, _)| (row.values.measured_at.get().get(), row.id)),
+        );
+        match page.next {
+            Some(cursor) => after = Some(cursor),
+            None => break,
+        }
+    }
+    drop(conn);
+    let live_sgv: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM entries WHERE kind = 'sgv' AND deleted_at IS NULL",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("live sgv count");
+    assert_eq!(i64::try_from(paged.len()).expect("page length"), live_sgv);
+    for pair in paged.windows(2) {
+        let (prev_at, prev_id) = pair[0];
+        let (next_at, next_id) = pair[1];
+        assert!(
+            prev_at > next_at || (prev_at == next_at && prev_id > next_id),
+            "page order must be measured_at DESC, id DESC"
+        );
+    }
+    let paged_ids: Vec<CoreId> = paged.iter().map(|(_, id)| *id).collect();
+    assert!(paged_ids.len() > searched.len());
+    assert_eq!(&paged_ids[..searched.len()], searched.as_slice());
+    let unique: std::collections::HashSet<_> = paged_ids.iter().copied().collect();
+    assert_eq!(unique.len(), paged_ids.len());
+    db.close().await;
+}
+
+/// E1. `/entries/sgv` + 4-day window, count 10, uses `entries_kind_measured_at`.
+#[tokio::test]
+async fn explain_entries_sgv_four_day_window() {
+    let db = test_db::open().await;
+    query_fixture::seed(&db.pool).await;
+    let q = kind_and_date_query(SERIES_END - FOUR_DAY_MS, SERIES_END + 1, 10);
+    assert_kind_measured_at(&plan_entries(&db.pool, &q).await);
+    analyze(&db.pool).await;
+    assert_kind_measured_at(&plan_entries(&db.pool, &q).await);
+    db.close().await;
+}
+
+/// E2. Kind + wide date range uses `entries_kind_measured_at`.
+#[tokio::test]
+async fn explain_type_and_wide_date() {
+    let db = test_db::open().await;
+    query_fixture::seed(&db.pool).await;
+    let q = kind_and_date_query(FIXTURE_T, SERIES_END + 1, 10);
+    assert_kind_measured_at(&plan_entries(&db.pool, &q).await);
+    analyze(&db.pool).await;
+    assert_kind_measured_at(&plan_entries(&db.pool, &q).await);
+    db.close().await;
+}
+
+/// E3. History searches `entries_modified_at` with no temp B-tree for ORDER BY.
+#[tokio::test]
+async fn explain_history_uses_modified_at() {
+    let db = test_db::open().await;
+    query_fixture::seed(&db.pool).await;
+    let q = history_query(FIXTURE_T + 10 * 24 * 60 * 60 * 1_000);
+    assert_history_modified_at(&plan_entries(&db.pool, &q).await);
+    analyze(&db.pool).await;
+    assert_history_modified_at(&plan_entries(&db.pool, &q).await);
+    db.close().await;
+}
+
+/// Date-only window: `measured_at` range, newest first, uses `entries_measured_at`.
+#[tokio::test]
+async fn explain_date_only_window_uses_measured_at() {
+    let db = test_db::open().await;
+    query_fixture::seed(&db.pool).await;
+    let q = date_window_query(SERIES_END - FOUR_DAY_MS, SERIES_END + 1, 10);
+    assert_measured_at_window(&plan_entries(&db.pool, &q).await);
+    analyze(&db.pool).await;
+    assert_measured_at_window(&plan_entries(&db.pool, &q).await);
     db.close().await;
 }

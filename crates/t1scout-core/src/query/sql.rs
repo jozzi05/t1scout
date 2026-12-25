@@ -350,18 +350,18 @@ pub(super) async fn search_rows<X: QueryExtension>(
     let mut builder = render_select::<X>(q);
     let start = install_deadline(conn, budget).await?;
     let result = async {
-        let rows: Vec<SqliteRow> = builder
+        // Decode each row as it arrives so the raw `SqliteRow` is dropped before the next
+        // row is read. `fetch_all` of raw rows would hold the page twice.
+        builder
             .build()
             .persistent(false)
+            .try_map(|row| {
+                let core = <T<X> as Table>::Row::from_row(&row)?;
+                let ext = <X as QueryExtension>::Row::from_row(&row)?;
+                Ok((core, ext))
+            })
             .fetch_all(&mut *conn)
-            .await?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let core = <T<X> as Table>::Row::from_row(row)?;
-            let ext = <X as QueryExtension>::Row::from_row(row)?;
-            out.push((core, ext));
-        }
-        Ok(out)
+            .await
     }
     .await;
     finish_deadline(conn, result, T::<X>::TABLE, leaves, start).await
@@ -774,6 +774,8 @@ fn render_delete_where<X: QueryExtension>(
     Ok(b)
 }
 
+/// Keyset page. The cursor is decoded per row; a decode error on any row fails the page
+/// (sort columns always decode).
 pub(super) async fn search_page_rows<X: QueryExtension>(
     conn: &mut SqliteConnection,
     q: &PageQuery<FieldOf<X>>,
@@ -789,28 +791,33 @@ pub(super) async fn search_page_rows<X: QueryExtension>(
     let mut builder = render_search_page::<X>("", q, after).map_err(QueryError::Db)?;
     let start = install_deadline(conn, budget).await?;
     let result = async {
-        let fetched: Vec<SqliteRow> = builder
+        let limit = usize::try_from(q.limit).map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
+        let sort = q.sort.clone();
+        let fetched: Vec<(RowOf<X>, Cursor)> = builder
             .build()
             .persistent(false)
+            .try_map(|row| {
+                let cursor = decode_cursor(&row, &sort)?;
+                let core = <T<X> as Table>::Row::from_row(&row)?;
+                let ext = <X as QueryExtension>::Row::from_row(&row)?;
+                Ok(((core, ext), cursor))
+            })
             .fetch_all(&mut *conn)
             .await?;
-        let limit = usize::try_from(q.limit).map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
         let extra = fetched.len() > limit;
         let keep = if extra { limit } else { fetched.len() };
         let next = if extra {
-            let last = fetched
-                .get(keep.saturating_sub(1))
-                .ok_or_else(|| decode_error("page is missing the last returned row"))?;
-            Some(decode_cursor(last, &q.sort)?)
+            Some(
+                fetched
+                    .get(keep.saturating_sub(1))
+                    .ok_or_else(|| decode_error("page is missing the last returned row"))?
+                    .1
+                    .clone(),
+            )
         } else {
             None
         };
-        let mut rows = Vec::with_capacity(keep);
-        for row in fetched.iter().take(keep) {
-            let core = <T<X> as Table>::Row::from_row(row)?;
-            let ext = <X as QueryExtension>::Row::from_row(row)?;
-            rows.push((core, ext));
-        }
+        let rows = fetched.into_iter().take(keep).map(|(row, _)| row).collect();
         Ok(Page { rows, next })
     }
     .await;
