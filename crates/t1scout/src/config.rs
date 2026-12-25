@@ -2,6 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
+use axum_client_ip::ClientIpSource;
 use clap::builder::TypedValueParser;
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
@@ -15,6 +16,7 @@ pub const ENV_BIND_ADDRESS: &str = "T1SCOUT_BIND_ADDRESS";
 pub const ENV_PORT: &str = "T1SCOUT_PORT";
 pub const ENV_DATA_DIR: &str = "T1SCOUT_DATA_DIR";
 pub const ENV_DATABASE_PATH: &str = "T1SCOUT_DATABASE_PATH";
+pub const ENV_CLIENT_IP_SOURCE: &str = "T1SCOUT_CLIENT_IP_SOURCE";
 
 pub const DEFAULT_BIND_ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 pub const DEFAULT_PORT: u16 = 1337;
@@ -74,6 +76,16 @@ pub struct Config {
         value_parser = non_empty_path,
     )]
     database_path: Option<PathBuf>,
+
+    /// Where the client IP comes from: `ConnectInfo` (the TCP peer), or the header your reverse proxy sets,
+    /// such as `RightmostXForwardedFor`, only when every request reaches the server through that proxy.
+    #[arg(
+        long = "client-ip-source",
+        env = ENV_CLIENT_IP_SOURCE,
+        value_name = ENV_CLIENT_IP_SOURCE,
+        default_value = "ConnectInfo",
+    )]
+    pub client_ip_source: ClientIpSource,
 
     /// Pepper: HMAC-SHA256 key for stored credentials. Required, 64 hex characters (`openssl rand -hex 32`).
     /// Environment only.
@@ -217,6 +229,7 @@ mod tests {
         assert_eq!(cfg.port, 1337);
         assert_eq!(cfg.data_dir, PathBuf::from("data"));
         assert_eq!(cfg.database_path(), PathBuf::from("data/t1scout.sqlite"));
+        assert_eq!(cfg.client_ip_source, ClientIpSource::ConnectInfo);
         assert_eq!(
             cfg.socket_addr(),
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1337)
@@ -401,6 +414,7 @@ mod tests {
             ENV_PORT,
             ENV_DATA_DIR,
             ENV_DATABASE_PATH,
+            ENV_CLIENT_IP_SOURCE,
             ENV_PEPPER,
             ENV_ENCRYPTION_KEY,
             ENV_JWT_KEY,

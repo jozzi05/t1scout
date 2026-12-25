@@ -58,9 +58,13 @@ async fn server_serves_healthz_and_shuts_down_gracefully() {
     let state = env.state();
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let server_task = tokio::spawn(async move {
-        t1scout::serve(listener, state, async {
-            let _ = shutdown_rx.await;
-        })
+        t1scout::serve(
+            listener,
+            t1scout::router(state, t1scout::ClientIpSource::ConnectInfo),
+            async {
+                let _ = shutdown_rx.await;
+            },
+        )
         .await
     });
 

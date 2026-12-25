@@ -43,7 +43,17 @@ curl -fsS http://127.0.0.1:1337/healthz
 
 By default `compose.yaml` publishes port `1337` on `127.0.0.1` only. For remote access, place a
 TLS-terminating reverse proxy (such as Caddy, nginx, or Traefik) in front of `127.0.0.1:1337`
-rather than exposing plain HTTP directly to the internet.
+rather than exposing plain HTTP directly to the internet. Behind such a proxy, every request seems to
+come from the proxy; set `T1SCOUT_CLIENT_IP_SOURCE=RightmostXForwardedFor` so logs (and later rate
+limits) see the real client address. This is safe only while the server is reachable solely through
+that proxy, as with the default `127.0.0.1` publish: anyone who can reach t1scout directly can put any
+address in the header. The same holds for the other header sources (`CfConnectingIp` behind Cloudflare,
+`XRealIp`, and so on). A request without a valid header falls back to the TCP peer address.
+
+The server closes a connection that has not sent a complete request head within 10 seconds, including
+idle keep-alive connections. On `docker stop` it stops accepting, lets in-flight requests finish for up to
+8 seconds (inside Docker's default 10-second stop timeout), then closes what is left. It accepts HTTP/1.1
+and also HTTP/2 without TLS (prior knowledge); the reverse proxy decides what clients may use.
 
 Stop the stack (keeping the data volume):
 
@@ -138,6 +148,7 @@ invalid, t1scout names the variable (never the value) and exits before opening t
 | `T1SCOUT_PORT` | `1337` | TCP port the server listens on. |
 | `T1SCOUT_DATA_DIR` | `/data` | Directory for persistent data. |
 | `T1SCOUT_DATABASE_PATH` | `$T1SCOUT_DATA_DIR/t1scout.sqlite` | Override for the SQLite database file path. |
+| `T1SCOUT_CLIENT_IP_SOURCE` | `ConnectInfo` | Where the client IP comes from. `ConnectInfo` is the TCP peer. Behind a reverse proxy that is the only way to reach the server, use the header it sets, usually `RightmostXForwardedFor`; see [Quick start](#quick-start-with-docker-compose). Other values: `CfConnectingIp`, `CloudFrontViewerAddress`, `FlyClientIp`, `TrueClientIp`, `XEnvoyExternalAddress`, `XRealIp`. |
 | `T1SCOUT_PEPPER` | none, required | Pepper: 64 hex characters. See [Keys](#keys). |
 | `T1SCOUT_ENCRYPTION_KEY` | none, required | Encryption key: 64 hex characters. See [Keys](#keys). |
 | `T1SCOUT_JWT_KEY` | none, required | JWT signing key: 64 hex characters. See [Keys](#keys). |

@@ -1,23 +1,31 @@
+pub mod client_ip;
 pub mod config;
 pub mod keys;
 pub mod openapi;
+mod serve;
 pub mod store;
+pub mod trace;
 pub mod ui;
 
 use std::future::Future;
 
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::from_fn;
 use axum::routing::any;
 use axum::{Json, Router};
 use serde::Serialize;
 use t1scout_nightscout::legacy::{LegacyFlags, LegacyFlagsError};
 use tokio::net::TcpListener;
+use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::set_header::SetResponseHeaderLayer;
+use tower_http::trace::TraceLayer;
 use utoipa::ToSchema;
 
 use crate::store::Store;
 
+pub use crate::serve::{HEADER_READ_TIMEOUT, SHUTDOWN_GRACE, serve_with};
+pub use axum_client_ip::ClientIpSource;
 pub use t1scout_nightscout::legacy;
 
 /// Shared application state passed to HTTP handlers via axum `State`.
@@ -90,20 +98,21 @@ async fn api_not_found() -> StatusCode {
 
 /// Build the HTTP router. With the `embed-ui` feature, paths no route matches are served by the embedded UI;
 /// without it they are 404 (in development the UI comes from the Vite dev server).
-pub fn router(state: AppState) -> Router {
+pub fn router(state: AppState, client_ip_source: ClientIpSource) -> Router {
     #[cfg(feature = "embed-ui")]
     let ui = ui::router::<ui::WebDist>();
     #[cfg(not(feature = "embed-ui"))]
     let ui = Router::new();
-    router_with_ui(state, ui)
+    router_with_ui(state, ui, client_ip_source)
 }
 
 /// The HTTP router with `ui` as the fallback for every path no route matches. Routes are registered here,
-/// before the fallback. The outermost layer adds `X-Content-Type-Options: nosniff` to every response;
-/// routes and any later layers (body limit, timeouts, rate limits from #105) must be added before it so
-/// their own 413/408/429 responses also get `nosniff`. Only `nosniff` goes router-wide: CSP and frame
-/// options stay UI-only.
-pub fn router_with_ui(state: AppState, ui: Router) -> Router {
+/// before the fallback; layers go on with `Router::layer` after them, so the trace span sees `MatchedPath`.
+/// Outermost first: `X-Content-Type-Options: nosniff`, request id (set if missing, echoed), client-IP source
+/// and resolution, tracing. Later layers (body limit, timeouts, rate limits from #105) go inside `nosniff`
+/// so their own 413/408/429 responses also get it. Only `nosniff` goes router-wide: CSP and frame options
+/// stay UI-only.
+pub fn router_with_ui(state: AppState, ui: Router, client_ip_source: ClientIpSource) -> Router {
     openapi::native_routes()
         .split_for_parts()
         .0
@@ -112,21 +121,25 @@ pub fn router_with_ui(state: AppState, ui: Router) -> Router {
         .route("/api/{*rest}", any(api_not_found))
         .with_state(state)
         .fallback_service(ui)
+        .layer(TraceLayer::new_for_http().make_span_with(trace::make_span))
+        .layer(from_fn(client_ip::resolve_client_ip))
+        .layer(client_ip_source.into_extension())
+        .layer(PropagateRequestIdLayer::x_request_id())
+        .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
         .layer(SetResponseHeaderLayer::overriding(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         ))
 }
 
-/// Run the HTTP server on `listener` until `shutdown` resolves.
+/// Run the HTTP server on `listener` until `shutdown` resolves, with [`HEADER_READ_TIMEOUT`] and
+/// [`SHUTDOWN_GRACE`].
 pub async fn serve(
     listener: TcpListener,
-    state: AppState,
+    app: Router,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown)
-        .await
+    serve_with(listener, app, shutdown, HEADER_READ_TIMEOUT, SHUTDOWN_GRACE).await
 }
 
 /// Resolves when SIGINT (Ctrl+C) or SIGTERM is received.
