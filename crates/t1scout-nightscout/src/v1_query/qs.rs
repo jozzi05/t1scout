@@ -68,6 +68,14 @@ impl RawFind {
     pub(crate) fn is_empty(&self) -> bool {
         self.root.is_empty()
     }
+
+    pub(crate) fn contains_key(&self, field: &str) -> bool {
+        self.root.contains_key(field)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &RawNode)> {
+        self.root.iter().map(|(k, v)| (k.as_str(), v))
+    }
 }
 
 #[derive(Debug)]
@@ -91,7 +99,8 @@ pub(crate) struct ParsedPairs {
     pub find_present: bool,
 }
 
-/// Decode `find` and `count` from already-flat pairs. Caps apply only to `find` and `count` keys.
+/// Decode `find` and `count` from already-flat pairs. Caps apply only to `find` keys.
+/// Bracketed `count[…]` is a count shape error even when a find cap would also fire.
 /// `find` shape errors are stored so `/profile` can still read `count`. A bad `count` shape is
 /// stored and wins over a later `find` cap.
 pub(crate) fn parse_pairs(pairs: &[(String, String)]) -> Result<ParsedPairs, ParseError> {
@@ -116,21 +125,34 @@ pub(crate) fn parse_pairs(pairs: &[(String, String)]) -> Result<ParsedPairs, Par
         if head != "find" && head != "count" {
             continue;
         }
-        if let Err(err) = check_key_caps(key).and_then(|()| {
-            if segments.len().saturating_sub(1) > MAX_KEY_DEPTH {
-                Err(ParseError::KeyTooDeep)
-            } else {
-                check_segment_caps(&segments)
-            }
-        }) {
-            if cap_error.is_none() {
-                cap_error = Some(err);
-            }
-            continue;
-        }
 
         match head {
+            "count" => {
+                if count_shape.is_some() {
+                    continue;
+                }
+                if count.is_some() {
+                    count_shape = Some(CountShape::Duplicate);
+                } else if segments.len() == 1 {
+                    count = Some(value.clone());
+                } else {
+                    // Bracketed `count[…]` is a bad count shape, even when a find cap would fire.
+                    count_shape = Some(CountShape::NotString);
+                }
+            }
             "find" => {
+                if let Err(err) = check_key_caps(key).and_then(|()| {
+                    if segments.len().saturating_sub(1) > MAX_KEY_DEPTH {
+                        Err(ParseError::KeyTooDeep)
+                    } else {
+                        check_segment_caps(&segments)
+                    }
+                }) {
+                    if cap_error.is_none() {
+                        cap_error = Some(err);
+                    }
+                    continue;
+                }
                 find_seen = true;
                 if segments.len() == 1 {
                     if scalar_seen || bracketed {
@@ -157,18 +179,6 @@ pub(crate) fn parse_pairs(pairs: &[(String, String)]) -> Result<ParsedPairs, Par
                             }
                         }
                     }
-                }
-            }
-            "count" => {
-                if count_shape.is_some() {
-                    continue;
-                }
-                if count.is_some() {
-                    count_shape = Some(CountShape::Duplicate);
-                } else if segments.len() == 1 {
-                    count = Some(value.clone());
-                } else {
-                    count_shape = Some(CountShape::NotString);
                 }
             }
             _ => {}

@@ -411,6 +411,15 @@ fn c3_count_shape_wins_over_find_depth_cap() {
 }
 
 #[test]
+fn count_bracket_index_101_is_bad_count() {
+    let params = decode("count[101]=1");
+    assert_eq!(
+        resolve(&params, Method::Read),
+        Err(ParseError::BadCountRead)
+    );
+}
+
+#[test]
 fn c4_count_zero_mills_window_unlimited() {
     let outcome = read_count("count=0&find[mills][$gte]=1&find[mills][$lte]=2");
     assert_eq!(outcome.count, Count::Unlimited);
