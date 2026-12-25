@@ -15,20 +15,20 @@ use axum::routing::get;
 use rust_embed::RustEmbed;
 use tower::ServiceExt;
 
-use crate::common::{TestEnv, with_connect_info};
+use crate::common::TestEnv;
 
 #[derive(RustEmbed)]
 #[folder = "tests/fixtures/ui"]
 struct Fixture;
 
 async fn send(app: Router, method: Method, uri: &str) -> Response {
-    app.oneshot(with_connect_info(
+    app.oneshot(
         Request::builder()
             .method(method)
             .uri(uri)
             .body(Body::empty())
             .expect("request should build"),
-    ))
+    )
     .await
     .expect("router should respond")
 }

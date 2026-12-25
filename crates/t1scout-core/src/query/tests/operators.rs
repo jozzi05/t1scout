@@ -607,3 +607,30 @@ async fn t2_visibility_live_hides_deleted_row() {
     );
     fx.db.close().await;
 }
+
+#[tokio::test]
+async fn b17_is_live_exists_true_all_rows_false_none() {
+    let fx = open_fixture().await;
+    let mut q = default_core_query(Filter::Exists {
+        col: FixtureColumn::IsLive,
+        exists: true,
+    });
+    q.visibility = Visibility::All;
+    let rows = search_core(&fx, &q).await.expect("exists true");
+    assert_eq!(
+        fx.rows_of(&rows.iter().map(|r| r.id).collect::<Vec<_>>()),
+        vec![1, 2, 3, 4, 5, 6, 7]
+    );
+
+    let mut q = default_core_query(Filter::Exists {
+        col: FixtureColumn::IsLive,
+        exists: false,
+    });
+    q.visibility = Visibility::All;
+    let rows = search_core(&fx, &q).await.expect("exists false");
+    assert_eq!(
+        fx.rows_of(&rows.iter().map(|r| r.id).collect::<Vec<_>>()),
+        Vec::<usize>::new()
+    );
+    fx.db.close().await;
+}

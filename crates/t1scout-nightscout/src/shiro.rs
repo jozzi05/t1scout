@@ -28,7 +28,7 @@ const G2_READS: [Permission; 8] = [
 /// Nightscout string for `p`, or `None` for a t1scout-only permission.
 ///
 /// Exhaustive `match` on every [`Permission`] variant; no `_` arm.
-pub(crate) fn nightscout_string(p: Permission) -> Option<&'static str> {
+pub const fn nightscout_string(p: Permission) -> Option<&'static str> {
     Some(match p {
         Permission::EntriesRead => "api:entries:read",
         Permission::EntriesCreate => "api:entries:create",
@@ -1235,6 +1235,18 @@ mod tests {
             if nightscout_string(p).is_none() {
                 assert!(!star.permissions.contains(p), "{}", p.as_str());
             }
+        }
+    }
+
+    #[test]
+    fn t1scout_only_matches_nightscout_string() {
+        for p in Permission::ALL {
+            assert_eq!(
+                p.is_t1scout_only(),
+                nightscout_string(p).is_none(),
+                "{}",
+                p.as_str()
+            );
         }
     }
 }

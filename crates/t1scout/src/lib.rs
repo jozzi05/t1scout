@@ -1,28 +1,31 @@
 pub mod client_ip;
 pub mod config;
 pub mod keys;
-pub mod middleware;
 pub mod openapi;
 mod serve;
 pub mod store;
+pub mod trace;
 pub mod ui;
 
 use std::future::Future;
 
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::middleware::{from_fn, from_fn_with_state};
+use axum::middleware::from_fn;
 use axum::routing::any;
 use axum::{Json, Router};
 use serde::Serialize;
 use t1scout_nightscout::legacy::{LegacyFlags, LegacyFlagsError};
 use tokio::net::TcpListener;
+use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::set_header::SetResponseHeaderLayer;
+use tower_http::trace::TraceLayer;
 use utoipa::ToSchema;
 
 use crate::store::Store;
 
-pub use crate::client_ip::{ClientIp, ClientKey, TrustedProxies};
+pub use crate::serve::{HEADER_READ_TIMEOUT, SHUTDOWN_GRACE, serve_with};
+pub use axum_client_ip::ClientIpSource;
 pub use t1scout_nightscout::legacy;
 
 /// Shared application state passed to HTTP handlers via axum `State`.
@@ -95,14 +98,21 @@ async fn api_not_found() -> StatusCode {
 
 /// Build the HTTP router. With the `embed-ui` feature, paths no route matches are served by the embedded UI;
 /// without it they are 404 (in development the UI comes from the Vite dev server).
-pub fn router(state: AppState) -> Router {
-    router_with_proxies(state, TrustedProxies::default())
+pub fn router(state: AppState, client_ip_source: ClientIpSource) -> Router {
+    #[cfg(feature = "embed-ui")]
+    let ui = ui::router::<ui::WebDist>();
+    #[cfg(not(feature = "embed-ui"))]
+    let ui = Router::new();
+    router_with_ui(state, ui, client_ip_source)
 }
 
-/// The HTTP router with `ui` as the fallback for every path no route matches. Tracing is applied with
-/// `Router::layer` after every route and the fallback so `MatchedPath` is present. Client-IP resolution
-/// sits outside tracing. The outermost layer adds `X-Content-Type-Options: nosniff`.
-pub fn router_with_ui(state: AppState, ui: Router, trusted_proxies: TrustedProxies) -> Router {
+/// The HTTP router with `ui` as the fallback for every path no route matches. Routes are registered here,
+/// before the fallback; layers go on with `Router::layer` after them, so the trace span sees `MatchedPath`.
+/// Outermost first: `X-Content-Type-Options: nosniff`, request id (set if missing, echoed), client-IP source
+/// and resolution, tracing. Later layers (body limit, timeouts, rate limits from #105) go inside `nosniff`
+/// so their own 413/408/429 responses also get it. Only `nosniff` goes router-wide: CSP and frame options
+/// stay UI-only.
+pub fn router_with_ui(state: AppState, ui: Router, client_ip_source: ClientIpSource) -> Router {
     openapi::native_routes()
         .split_for_parts()
         .0
@@ -111,44 +121,25 @@ pub fn router_with_ui(state: AppState, ui: Router, trusted_proxies: TrustedProxi
         .route("/api/{*rest}", any(api_not_found))
         .with_state(state)
         .fallback_service(ui)
-        .layer(from_fn(middleware::trace_request))
-        .layer(from_fn_with_state(
-            trusted_proxies,
-            middleware::resolve_client_ip,
-        ))
+        .layer(TraceLayer::new_for_http().make_span_with(trace::make_span))
+        .layer(from_fn(client_ip::resolve_client_ip))
+        .layer(client_ip_source.into_extension())
+        .layer(PropagateRequestIdLayer::x_request_id())
+        .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
         .layer(SetResponseHeaderLayer::overriding(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         ))
 }
 
-/// Build the router used by [`serve`] with the configured trusted-proxy list.
-pub fn router_with_proxies(state: AppState, trusted_proxies: TrustedProxies) -> Router {
-    #[cfg(feature = "embed-ui")]
-    let ui = ui::router::<ui::WebDist>();
-    #[cfg(not(feature = "embed-ui"))]
-    let ui = Router::new();
-    router_with_ui(state, ui, trusted_proxies)
-}
-
-/// Run the HTTP server on `listener` until `shutdown` resolves.
+/// Run the HTTP server on `listener` until `shutdown` resolves, with [`HEADER_READ_TIMEOUT`] and
+/// [`SHUTDOWN_GRACE`].
 pub async fn serve(
     listener: TcpListener,
     app: Router,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    serve::serve(listener, app, shutdown).await
-}
-
-/// Run the HTTP server with an explicit header-read timeout. Integration tests only.
-#[doc(hidden)]
-pub async fn serve_with(
-    listener: TcpListener,
-    app: Router,
-    shutdown: impl Future<Output = ()> + Send + 'static,
-    header_read_timeout: std::time::Duration,
-) -> std::io::Result<()> {
-    serve::serve_with(listener, app, shutdown, header_read_timeout).await
+    serve_with(listener, app, shutdown, HEADER_READ_TIMEOUT, SHUTDOWN_GRACE).await
 }
 
 /// Resolves when SIGINT (Ctrl+C) or SIGTERM is received.

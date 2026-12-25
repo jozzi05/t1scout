@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -9,6 +8,8 @@ import {
   type GlucoseUnit,
   type Thresholds,
 } from '../../glucose/format';
+import { RANGE_MARK_PATHS } from '../Marks/glucoseMarkPaths';
+import { PathMark } from '../Marks/PathMark';
 
 export type GlucoseValueSize = 'md' | 'lg';
 
@@ -39,55 +40,6 @@ const rangeClasses: Record<GlucoseRange, string> = {
 const unitClasses = 'text-sm font-normal';
 const metaClasses = 'inline-flex items-baseline gap-1 text-sm font-medium';
 const glyphClasses = 'inline-block size-4 shrink-0 self-center';
-
-function RangeGlyph({ range }: { range: GlucoseRange }): ReactNode {
-  switch (range) {
-    case 'urgent-low':
-      return (
-        <svg viewBox="0 0 20 20" className={glyphClasses} aria-hidden="true" focusable="false">
-          <polygon points="10,13 3,3 17,3" fill="currentColor" />
-          <rect x="3" y="15" width="14" height="2.5" rx="1" fill="currentColor" />
-        </svg>
-      );
-    case 'low':
-      return (
-        <svg viewBox="0 0 20 20" className={glyphClasses} aria-hidden="true" focusable="false">
-          <polygon
-            points="10,15 3,5 17,5"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinejoin="round"
-          />
-        </svg>
-      );
-    case 'in-range':
-      return (
-        <svg viewBox="0 0 20 20" className={glyphClasses} aria-hidden="true" focusable="false">
-          <circle cx="10" cy="10" r="5" fill="currentColor" />
-        </svg>
-      );
-    case 'high':
-      return (
-        <svg viewBox="0 0 20 20" className={glyphClasses} aria-hidden="true" focusable="false">
-          <polygon
-            points="10,5 3,15 17,15"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinejoin="round"
-          />
-        </svg>
-      );
-    case 'urgent-high':
-      return (
-        <svg viewBox="0 0 20 20" className={glyphClasses} aria-hidden="true" focusable="false">
-          <rect x="3" y="2.5" width="14" height="2.5" rx="1" fill="currentColor" />
-          <polygon points="10,7 3,17 17,17" fill="currentColor" />
-        </svg>
-      );
-  }
-}
 
 /**
  * Displays a glucose reading with unit, distinct range shape and range word so status is
@@ -201,7 +153,7 @@ export function GlucoseValue({
       )}
       {range !== null && (
         <span aria-hidden="true" className={metaClasses}>
-          <RangeGlyph range={range} />
+          <PathMark path={RANGE_MARK_PATHS[range]} className={glyphClasses} />
           <span>{rangeText(range)}</span>
         </span>
       )}

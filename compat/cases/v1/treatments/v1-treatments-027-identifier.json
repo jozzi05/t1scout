@@ -1,0 +1,35 @@
+{
+  "id": "v1-treatments-027-identifier",
+  "title": "After an identifier replace, GET by identifier returns one stored row",
+  "spec": "docs/api/v1/treatments.md",
+  "setup": {
+    "treatments": [
+      {
+        "identifier": "A1B2C3D4-0000-4000-8000-000000000001",
+        "eventType": "Correction Bolus",
+        "created_at": "2026-01-15T08:00:00.000Z",
+        "insulin": 1,
+        "enteredBy": "synthetic-tester",
+        "notes": "first"
+      },
+      {
+        "identifier": "A1B2C3D4-0000-4000-8000-000000000001",
+        "eventType": "Correction Bolus",
+        "created_at": "2026-01-15T08:00:00.000Z",
+        "insulin": 1.5,
+        "enteredBy": "synthetic-tester",
+        "notes": "retry"
+      }
+    ]
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/treatments?find[identifier]=A1B2C3D4-0000-4000-8000-000000000001&find[created_at][$gte]=2026-01-15T00:00:00.000Z&find[created_at][$lte]=2026-01-16T00:00:00.000Z"
+  },
+  "expect": {
+    "status": 200
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

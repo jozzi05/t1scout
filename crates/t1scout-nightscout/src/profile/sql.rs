@@ -1,9 +1,9 @@
-//! SQL on `ns_profile`: `_id` existence lookup, chunked insert, load by core ids, Nightscout tie rank.
+//! SQL on `ns_profile`, `ns_profile_store` and `ns_profile_schedule`: `_id` existence lookup, chunked insert,
+//! load by core ids, Nightscout tie rank.
 //!
 //! SQL text is built only from `'static` names and integer constants; every value is bound. Each statement is
 //! built in one function used by production and by the EXPLAIN tests.
 
-use std::fmt::Write;
 use std::sync::LazyLock;
 
 use sqlx::sqlite::SqliteRow;
@@ -11,8 +11,9 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use t1scout_core::db::{WRITE_BINDS_PER_STATEMENT, build_batch_query};
 use t1scout_core::id::CoreId;
 
-use super::{NsProfileError, NsProfileRow};
+use super::{NsItemLoaded, NsProfileError, NsProfileRow, NsStoreCompanionRow, ScheduleKind};
 use crate::doc::NsId;
+use crate::sql::ids_json;
 
 /// profile_id, ns_id, id_kind, identifier, subject, modified_by, app, three flags, units_text, extra.
 pub(super) const NS_BINDS_PER_ROW: usize = 12;
@@ -30,8 +31,9 @@ static INSERT_SQL: LazyLock<String> = LazyLock::new(|| {
 const LOAD_HEAD: &str = "SELECT n.profile_id, n.ns_id, n.id_kind, n.identifier, n.subject, n.modified_by, n.app, \
      n.is_read_only, n.read_only, n.readonly, n.units_text, json(n.extra) AS extra \
      FROM json_each(";
-const LOAD_TAIL: &str =
-    ") AS k CROSS JOIN ns_profile AS n ON n.profile_id = unhex(k.value) ORDER BY k.key";
+// Load is keyed by the caller id list (`json_each`). `join_ns` matches rows by core id, so the statement
+// does not sort; that keeps the plan free of `USE TEMP B-TREE FOR ORDER BY`.
+const LOAD_TAIL: &str = ") AS k CROSS JOIN ns_profile AS n ON n.profile_id = unhex(k.value)";
 
 const LOOKUP_HEAD: &str = "SELECT 1 FROM json_each(";
 const LOOKUP_TAIL: &str = ") AS k CROSS JOIN ns_profile AS n ON n.ns_id_match = k.value LIMIT 1";
@@ -41,23 +43,6 @@ const LOOKUP_TAIL: &str = ") AS k CROSS JOIN ns_profile AS n ON n.ns_id_match = 
 const TIE_RANK_HEAD: &str = "SELECT n.profile_id FROM json_each(";
 const TIE_RANK_TAIL: &str = ") AS k LEFT JOIN ns_profile AS n ON n.profile_id = unhex(k.value) \
      ORDER BY (n.profile_id IS NULL) DESC, n.id_kind ASC, n.ns_id DESC, n.profile_id DESC LIMIT 1";
-
-/// JSON array of lowercase hex ids for a `json_each` bind.
-pub(super) fn ids_json(ids: &[CoreId]) -> String {
-    let mut out = String::from("[");
-    for (i, id) in ids.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push('"');
-        for b in id.as_bytes() {
-            let _ = write!(out, "{b:02x}");
-        }
-        out.push('"');
-    }
-    out.push(']');
-    out
-}
 
 /// JSON array of lookup keys. `serde_json` escapes quotes, backslashes and control characters.
 #[expect(clippy::expect_used, reason = "Vec<String> serialises")]
@@ -201,6 +186,206 @@ pub(super) async fn load_by_ids(
     let mut query = build_load_query(ids);
     let rows = query.build().fetch_all(conn).await?;
     rows.iter().map(ns_from_row).collect()
+}
+
+/// profile_id, position, units_text, dia_text, carbs_hr_text, delay_text, extra.
+pub(super) const STORE_BINDS_PER_ROW: usize = 7;
+/// profile_id, store_position, kind, position, time_text, value_text, time_as_seconds_text, extra.
+pub(super) const SCHEDULE_BINDS_PER_ROW: usize = 8;
+
+pub(super) fn store_rows_per_chunk() -> usize {
+    WRITE_BINDS_PER_STATEMENT / STORE_BINDS_PER_ROW
+}
+
+pub(super) fn schedule_rows_per_chunk() -> usize {
+    WRITE_BINDS_PER_STATEMENT / SCHEDULE_BINDS_PER_ROW
+}
+
+const STORE_INSERT_SQL: &str = "INSERT INTO ns_profile_store (profile_id, position, units_text, dia_text, carbs_hr_text, \
+     delay_text, extra) ";
+
+const SCHEDULE_INSERT_SQL: &str = "INSERT INTO ns_profile_schedule (profile_id, store_position, kind, position, time_text, \
+     value_text, time_as_seconds_text, extra) ";
+
+const STORE_LOAD_HEAD: &str = "SELECT s.profile_id, s.position, s.units_text, s.dia_text, s.carbs_hr_text, \
+     s.delay_text, json(s.extra) AS extra \
+     FROM json_each(";
+const STORE_LOAD_TAIL: &str =
+    ") AS k CROSS JOIN ns_profile_store AS s ON s.profile_id = unhex(k.value)";
+
+const SCHEDULE_LOAD_HEAD: &str = "SELECT s.profile_id, s.store_position, s.kind, s.position, s.time_text, \
+     s.value_text, s.time_as_seconds_text, json(s.extra) AS extra \
+     FROM json_each(";
+const SCHEDULE_LOAD_TAIL: &str =
+    ") AS k CROSS JOIN ns_profile_schedule AS s ON s.profile_id = unhex(k.value)";
+
+pub(super) struct StoreInsert<'a> {
+    pub id: CoreId,
+    pub position: i64,
+    pub units_text: Option<&'a str>,
+    pub dia_text: Option<&'a str>,
+    pub carbs_hr_text: Option<&'a str>,
+    pub delay_text: Option<&'a str>,
+    pub extra: Option<&'a str>,
+}
+
+pub(super) struct ScheduleInsert<'a> {
+    pub id: CoreId,
+    pub store_position: i64,
+    pub kind: &'static str,
+    pub position: i64,
+    pub time_text: Option<&'a str>,
+    pub value_text: Option<&'a str>,
+    pub time_as_seconds_text: Option<&'a str>,
+    pub extra: Option<&'a str>,
+}
+
+/// Builds one store-companion INSERT chunk. Production and EXPLAIN tests share this function.
+pub(super) fn build_store_insert_query<'a>(chunk: &'a [StoreInsert<'a>]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(STORE_INSERT_SQL);
+    query.push_values(chunk, |mut row, insert| {
+        row.push_bind(insert.id.as_bytes().to_vec());
+        row.push_bind(insert.position);
+        row.push_bind(insert.units_text.map(str::to_owned));
+        row.push_bind(insert.dia_text.map(str::to_owned));
+        row.push_bind(insert.carbs_hr_text.map(str::to_owned));
+        row.push_bind(insert.delay_text.map(str::to_owned));
+        row.push("jsonb(");
+        row.push_bind_unseparated(insert.extra.map(str::to_owned));
+        row.push_unseparated(")");
+    });
+    query
+}
+
+/// Builds one schedule-companion INSERT chunk. Production and EXPLAIN tests share this function.
+pub(super) fn build_schedule_insert_query<'a>(
+    chunk: &'a [ScheduleInsert<'a>],
+) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(SCHEDULE_INSERT_SQL);
+    query.push_values(chunk, |mut row, insert| {
+        row.push_bind(insert.id.as_bytes().to_vec());
+        row.push_bind(insert.store_position);
+        row.push_bind(insert.kind);
+        row.push_bind(insert.position);
+        row.push_bind(insert.time_text.map(str::to_owned));
+        row.push_bind(insert.value_text.map(str::to_owned));
+        row.push_bind(insert.time_as_seconds_text.map(str::to_owned));
+        row.push("jsonb(");
+        row.push_bind_unseparated(insert.extra.map(str::to_owned));
+        row.push_unseparated(")");
+    });
+    query
+}
+
+/// Builds the store-companion load. Production and EXPLAIN tests share this function.
+pub(super) fn build_store_load_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(STORE_LOAD_HEAD);
+    query.push_bind(ids_json(ids));
+    query.push(STORE_LOAD_TAIL);
+    query
+}
+
+/// Builds the schedule-companion load. Production and EXPLAIN tests share this function.
+pub(super) fn build_schedule_load_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(SCHEDULE_LOAD_HEAD);
+    query.push_bind(ids_json(ids));
+    query.push(SCHEDULE_LOAD_TAIL);
+    query
+}
+
+fn require_chunk_rows(affected: u64, chunk_len: usize) -> Result<(), NsProfileError> {
+    if usize::try_from(affected).ok() != Some(chunk_len) {
+        return Err(NsProfileError::CompanionWrite);
+    }
+    Ok(())
+}
+
+pub(super) async fn insert_store_rows(
+    conn: &mut SqliteConnection,
+    rows: &[StoreInsert<'_>],
+) -> Result<(), NsProfileError> {
+    for chunk in rows.chunks(store_rows_per_chunk()) {
+        let mut query = build_store_insert_query(chunk);
+        let affected = build_batch_query(&mut query, chunk.len(), store_rows_per_chunk())
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+        require_chunk_rows(affected, chunk.len())?;
+    }
+    Ok(())
+}
+
+pub(super) async fn insert_schedule_rows(
+    conn: &mut SqliteConnection,
+    rows: &[ScheduleInsert<'_>],
+) -> Result<(), NsProfileError> {
+    for chunk in rows.chunks(schedule_rows_per_chunk()) {
+        let mut query = build_schedule_insert_query(chunk);
+        let affected = build_batch_query(&mut query, chunk.len(), schedule_rows_per_chunk())
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+        require_chunk_rows(affected, chunk.len())?;
+    }
+    Ok(())
+}
+
+fn store_companion_from_row(row: &SqliteRow) -> Result<NsStoreCompanionRow, NsProfileError> {
+    Ok(NsStoreCompanionRow {
+        profile_id: core_id(row, "profile_id")?,
+        position: row.try_get("position")?,
+        units_text: row.try_get("units_text")?,
+        dia_text: row.try_get("dia_text")?,
+        carbs_hr_text: row.try_get("carbs_hr_text")?,
+        delay_text: row.try_get("delay_text")?,
+        extra: row.try_get("extra")?,
+    })
+}
+
+fn schedule_companion_from_row(
+    row: &SqliteRow,
+) -> Result<super::NsScheduleCompanionRow, NsProfileError> {
+    let kind_text: String = row.try_get("kind")?;
+    let kind = ScheduleKind::parse(&kind_text).ok_or_else(|| sqlx::Error::ColumnDecode {
+        index: "kind".to_owned(),
+        source: "unknown schedule kind".into(),
+    })?;
+    Ok(super::NsScheduleCompanionRow {
+        profile_id: core_id(row, "profile_id")?,
+        store_position: row.try_get("store_position")?,
+        kind,
+        position: row.try_get("position")?,
+        item: NsItemLoaded {
+            time_text: row.try_get("time_text")?,
+            value_text: row.try_get("value_text")?,
+            time_as_seconds_text: row.try_get("time_as_seconds_text")?,
+            extra: row.try_get("extra")?,
+        },
+    })
+}
+
+pub(super) async fn load_store_companions(
+    conn: &mut SqliteConnection,
+    ids: &[CoreId],
+) -> Result<Vec<NsStoreCompanionRow>, NsProfileError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut query = build_store_load_query(ids);
+    let rows = query.build().fetch_all(conn).await?;
+    rows.iter().map(store_companion_from_row).collect()
+}
+
+pub(super) async fn load_schedule_companions(
+    conn: &mut SqliteConnection,
+    ids: &[CoreId],
+) -> Result<Vec<super::NsScheduleCompanionRow>, NsProfileError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut query = build_schedule_load_query(ids);
+    let rows = query.build().fetch_all(conn).await?;
+    rows.iter().map(schedule_companion_from_row).collect()
 }
 
 /// Nightscout `_id DESC` among the newest `valid_from` tie set. `None` when the winning row has no `ns_profile`.

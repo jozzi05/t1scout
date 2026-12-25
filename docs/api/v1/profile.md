@@ -26,7 +26,7 @@ Auth details: [auth.md](../auth.md). All responses are JSON regardless of suffix
 |---|---|---|
 | v1-profile-001 | `GET /profile` returns profile documents newest first by `startDate` desc, then `_id` desc; **no `find`**, no date window. Default `count` 10. | `api/profile:58-63`, `server/profile:13,134-147` |
 | v1-profile-002 | `GET /profile` ignores read errors: the body is `null` with status 200. | `api/profile:60-62`, `lib/storage/run-with-callback.js` (callback `(err, null)`) |
-| v1-profile-003 | `GET /profile/current` returns **one object** (not an array): the first by `startDate` desc, `_id` desc; `null` if none. Read error → 500 `Internal Server Error`. Storage (#129) implements this order as core `profile::newest_ids` plus a Nightscout tie rank on `ns_profile` (`id_kind ASC`, `ns_id DESC`); core `current` stays the 129a primitive (`valid_from DESC`, core `id DESC`). | `api/profile:66-77`, `server/profile:196-200` |
+| v1-profile-003 | `GET /profile/current` returns **one object** (not an array): the first by `startDate` desc, `_id` desc; `null` if none. Read error → 500 `Internal Server Error`. Storage (#129) implements this order as core `profile::newest_ids` plus a Nightscout tie rank on `ns_profile` (`id_kind ASC`, `ns_id DESC`); core `current` stays `valid_from DESC`, core `id DESC`. | `api/profile:66-77`, `server/profile:196-200` |
 | v1-profile-004 | `GET /profiles` supports `find`; default `count` 10; sort `startDate` desc, `_id` desc, or `sort[f]=1` (asc) / anything else (desc). | `api/profile:31-55`, `server/profile:149-193` |
 | v1-profile-005 | `GET /profiles` without a `startDate`/`dateString`/`_id` constraint only returns profiles with `startDate >= <ISO now − 4 days>` (string comparison), so a plain `/profiles` usually returns `[]` for long-lived profiles. | `server/profile:153-157`, `lib/server/query.js:121-139` |
 | v1-profile-006 | `GET /profiles` errors: refused operator → 400; anything else → 500 `{"status":500,"message":"Unable to read profiles"}`. | `api/profile:45-49` |
@@ -77,6 +77,10 @@ GET /api/v1/profile/current.json
 ```
 
 Returns that document as an object (not an array).
+
+## Translation (#129)
+
+When the v1 profile write route ships, KD-50 to KD-57 (ADR 0006) apply; the HTTP rows above are unchanged until then.
 
 ## Unknowns
 

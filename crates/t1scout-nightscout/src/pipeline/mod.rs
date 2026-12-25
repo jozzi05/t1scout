@@ -42,3 +42,4 @@ pub(crate) mod parse;
 /// Documents per v1 write array (v1-query-101). The store's write cap is at least this large.
 pub(crate) const MAX_V1_WRITE_DOCUMENTS: usize = 10_000;
 const _: () = assert!(MAX_V1_WRITE_DOCUMENTS <= t1scout_core::entries::MAX_WRITE_ENTRIES);
+const _: () = assert!(MAX_V1_WRITE_DOCUMENTS <= t1scout_core::profile::MAX_WRITE_PROFILES);

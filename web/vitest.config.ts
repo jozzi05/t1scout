@@ -2,6 +2,7 @@ import { playwright } from '@vitest/browser-playwright';
 import { configDefaults, defineConfig, mergeConfig } from 'vitest/config';
 
 import { baseConfig } from './vite.base.ts';
+import { emulateMedia } from './src/test/commands.ts';
 
 // Every test runs in two browser setups: desktop in the light theme and a narrow phone (320×640, the
 // narrowest width for WCAG 1.4.10 reflow) in the dark theme.
@@ -24,6 +25,7 @@ export default mergeConfig(
       attachmentsDir: 'test-results/attachments',
       browser: {
         enabled: true,
+        commands: { emulateMedia },
         headless: true,
         instances: instances.map(({ name, viewport, colorScheme }) => ({
           browser: 'chromium',

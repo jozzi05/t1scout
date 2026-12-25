@@ -10,10 +10,10 @@ import { ButtonObject } from './Button.po';
 describe('Button', () => {
   test('primary: renders enabled primary button accessibly', async () => {
     const { container, locator } = await renderWithProviders(
-      <Button variant="primary">{en('catalog.sample.save')}</Button>,
+      <Button variant="primary">{en('common.action.save')}</Button>,
     );
 
-    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    const button = ButtonObject.find(locator, { name: en('common.action.save') });
     await button.expectAccessible();
     await button.expectEnabled();
     await expectNoAxeViolations(container);
@@ -22,10 +22,10 @@ describe('Button', () => {
 
   test('secondary: renders enabled secondary button accessibly', async () => {
     const { container, locator } = await renderWithProviders(
-      <Button variant="secondary">{en('catalog.sample.save')}</Button>,
+      <Button variant="secondary">{en('common.action.save')}</Button>,
     );
 
-    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    const button = ButtonObject.find(locator, { name: en('common.action.save') });
     await button.expectAccessible();
     await button.expectEnabled();
     await expectNoAxeViolations(container);
@@ -34,10 +34,10 @@ describe('Button', () => {
 
   test('quiet: renders enabled quiet button accessibly', async () => {
     const { container, locator } = await renderWithProviders(
-      <Button variant="quiet">{en('catalog.sample.save')}</Button>,
+      <Button variant="quiet">{en('common.action.save')}</Button>,
     );
 
-    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    const button = ButtonObject.find(locator, { name: en('common.action.save') });
     await button.expectAccessible();
     await button.expectEnabled();
     await expectNoAxeViolations(container);
@@ -46,10 +46,10 @@ describe('Button', () => {
 
   test('quiet-on-tone: renders enabled quiet-on-tone button accessibly', async () => {
     const { container, locator } = await renderWithProviders(
-      <Button variant="quiet-on-tone">{en('catalog.sample.save')}</Button>,
+      <Button variant="quiet-on-tone">{en('common.action.save')}</Button>,
     );
 
-    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    const button = ButtonObject.find(locator, { name: en('common.action.save') });
     await button.expectAccessible();
     await button.expectEnabled();
     await expectNoAxeViolations(container);
@@ -58,10 +58,10 @@ describe('Button', () => {
 
   test('danger: renders enabled danger button accessibly', async () => {
     const { container, locator } = await renderWithProviders(
-      <Button variant="danger">{en('catalog.sample.delete')}</Button>,
+      <Button variant="danger">{en('common.action.delete')}</Button>,
     );
 
-    const button = ButtonObject.find(locator, { name: en('catalog.sample.delete') });
+    const button = ButtonObject.find(locator, { name: en('common.action.delete') });
     await button.expectAccessible();
     await button.expectEnabled();
     await expectNoAxeViolations(container);
@@ -70,10 +70,10 @@ describe('Button', () => {
 
   test('disabled: renders disabled button accessibly', async () => {
     const { container, locator } = await renderWithProviders(
-      <Button isDisabled>{en('catalog.sample.save')}</Button>,
+      <Button isDisabled>{en('common.action.save')}</Button>,
     );
 
-    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    const button = ButtonObject.find(locator, { name: en('common.action.save') });
     await button.expectAccessible();
     await button.expectDisabled();
     await expectNoAxeViolations(container);
@@ -82,10 +82,10 @@ describe('Button', () => {
 
   test('pending: renders pending button accessibly', async () => {
     const { container, locator } = await renderWithProviders(
-      <Button isPending>{en('catalog.sample.save')}</Button>,
+      <Button isPending>{en('common.action.save')}</Button>,
     );
 
-    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    const button = ButtonObject.find(locator, { name: en('common.action.save') });
     await button.expectAccessible();
     await button.expectPending();
     await expectNoAxeViolations(container);
@@ -95,10 +95,10 @@ describe('Button', () => {
   test('calls onPress once when clicked', async () => {
     const onPress = vi.fn();
     const { locator } = await renderWithProviders(
-      <Button onPress={onPress}>{en('catalog.sample.save')}</Button>,
+      <Button onPress={onPress}>{en('common.action.save')}</Button>,
     );
 
-    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    const button = ButtonObject.find(locator, { name: en('common.action.save') });
     await button.expectAccessible();
     await button.press();
 
@@ -108,10 +108,10 @@ describe('Button', () => {
   test('forwards ref to the button element so callers can move focus to it', async () => {
     const ref = createRef<HTMLButtonElement>();
     const { container, locator } = await renderWithProviders(
-      <Button ref={ref}>{en('catalog.sample.save')}</Button>,
+      <Button ref={ref}>{en('common.action.save')}</Button>,
     );
 
-    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    const button = ButtonObject.find(locator, { name: en('common.action.save') });
     await button.expectNotFocused();
     expect(ref.current).toBeInstanceOf(HTMLButtonElement);
     (ref.current as HTMLButtonElement).focus();
@@ -122,10 +122,10 @@ describe('Button', () => {
   test('focuses with Tab and activates with Enter and Space', async () => {
     const onPress = vi.fn();
     const { locator } = await renderWithProviders(
-      <Button onPress={onPress}>{en('catalog.sample.save')}</Button>,
+      <Button onPress={onPress}>{en('common.action.save')}</Button>,
     );
 
-    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    const button = ButtonObject.find(locator, { name: en('common.action.save') });
     await userEvent.tab();
     await button.expectFocused();
 
@@ -140,15 +140,15 @@ describe('Button', () => {
     const onPress = vi.fn();
     const { locator } = await renderWithProviders(
       <div>
-        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="before-button">{en('common.action.close')}</Button>
         <Button isDisabled onPress={onPress}>
-          {en('catalog.sample.save')}
+          {en('common.action.save')}
         </Button>
       </div>,
     );
 
     const before = locator.getByTestId('before-button');
-    const button = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    const button = ButtonObject.find(locator, { name: en('common.action.save') });
     await button.expectDisabled();
 
     await before.click();
@@ -162,10 +162,10 @@ describe('Button', () => {
 
   test('blocks press, Enter and Space while pending with text label', async () => {
     const onPress = vi.fn();
-    const label = en('catalog.sample.save');
+    const label = en('common.action.save');
     const { locator } = await renderWithProviders(
       <div>
-        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="before-button">{en('common.action.close')}</Button>
         <Button isPending onPress={onPress}>
           {label}
         </Button>
@@ -190,10 +190,10 @@ describe('Button', () => {
 
   test('keeps focus when entering and leaving pending state', async () => {
     const onPress = vi.fn();
-    const label = en('catalog.sample.save');
+    const label = en('common.action.save');
     const screen = await renderWithProviders(
       <div>
-        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="before-button">{en('common.action.close')}</Button>
         <Button onPress={onPress}>{label}</Button>
       </div>,
     );
@@ -206,7 +206,7 @@ describe('Button', () => {
 
     await screen.rerender(
       <div>
-        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="before-button">{en('common.action.close')}</Button>
         <Button isPending onPress={onPress}>
           {label}
         </Button>
@@ -217,7 +217,7 @@ describe('Button', () => {
 
     await screen.rerender(
       <div>
-        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="before-button">{en('common.action.close')}</Button>
         <Button onPress={onPress}>{label}</Button>
       </div>,
     );
@@ -230,7 +230,7 @@ describe('Button', () => {
   });
 
   test('announces pending text alongside aria-label for icon-only buttons', async () => {
-    const label = en('catalog.sample.close');
+    const label = en('common.action.close');
     const screen = await renderWithProviders(
       <Button aria-label={label}>
         <span aria-hidden="true">×</span>
@@ -254,13 +254,13 @@ describe('Button', () => {
     const onSubmit = vi.fn((event: SubmitEvent<HTMLFormElement>) => {
       event.preventDefault();
     });
-    const label = en('catalog.sample.save');
+    const label = en('common.action.save');
     const screen = await renderWithProviders(
       // Two text fields avoid HTML implicit submission on Enter while the button is pending
       // (React Aria switches type="submit" to type="button", which does not guard a single-field form).
       <form onSubmit={onSubmit}>
-        <input type="text" aria-label={en('catalog.sample.close')} data-testid="form-input" />
-        <input type="text" aria-label={en('catalog.sample.delete')} data-testid="form-input-2" />
+        <input type="text" aria-label={en('common.action.close')} data-testid="form-input" />
+        <input type="text" aria-label={en('common.action.delete')} data-testid="form-input-2" />
         <Button type="submit">{label}</Button>
       </form>,
     );
@@ -271,8 +271,8 @@ describe('Button', () => {
 
     await screen.rerender(
       <form onSubmit={onSubmit}>
-        <input type="text" aria-label={en('catalog.sample.close')} data-testid="form-input" />
-        <input type="text" aria-label={en('catalog.sample.delete')} data-testid="form-input-2" />
+        <input type="text" aria-label={en('common.action.close')} data-testid="form-input" />
+        <input type="text" aria-label={en('common.action.delete')} data-testid="form-input-2" />
         <Button type="submit" isPending>
           {label}
         </Button>
@@ -291,7 +291,7 @@ describe('Button', () => {
     const onSubmit = vi.fn((event: SubmitEvent<HTMLFormElement>) => {
       event.preventDefault();
     });
-    const label = en('catalog.sample.save');
+    const label = en('common.action.save');
     const { locator } = await renderWithProviders(
       <form onSubmit={onSubmit}>
         <Button>{label}</Button>
@@ -307,20 +307,20 @@ describe('Button', () => {
   test('supports data-testid override for multiple buttons in one container', async () => {
     const { locator } = await renderWithProviders(
       <div>
-        <Button data-testid="save-button">{en('catalog.sample.save')}</Button>
+        <Button data-testid="save-button">{en('common.action.save')}</Button>
         <Button data-testid="delete-button" variant="danger">
-          {en('catalog.sample.delete')}
+          {en('common.action.delete')}
         </Button>
       </div>,
     );
 
     const saveButton = ButtonObject.find(locator, {
       testId: 'save-button',
-      name: en('catalog.sample.save'),
+      name: en('common.action.save'),
     });
     const deleteButton = ButtonObject.find(locator, {
       testId: 'delete-button',
-      name: en('catalog.sample.delete'),
+      name: en('common.action.delete'),
     });
 
     await saveButton.expectAccessible();

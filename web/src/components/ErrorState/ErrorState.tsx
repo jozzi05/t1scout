@@ -49,7 +49,7 @@ export function ErrorState({
             onPress={onRetry}
             isPending={isRetrying === true}
           >
-            {t('errorState.retry')}
+            {t('common.action.retry')}
           </Button>
         ) : undefined
       }

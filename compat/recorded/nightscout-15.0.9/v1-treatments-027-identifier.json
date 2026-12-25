@@ -1,0 +1,21 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": [
+    {
+      "_id": "<id:1>",
+      "identifier": "A1B2C3D4-0000-4000-8000-000000000001",
+      "eventType": "Correction Bolus",
+      "created_at": "2026-01-15T08:00:00.000Z",
+      "insulin": 1.5,
+      "enteredBy": "synthetic-tester",
+      "notes": "retry",
+      "utcOffset": 0,
+      "srvModified": "<server-time>",
+      "srvCreated": "<server-time>",
+      "carbs": null
+    }
+  ]
+}

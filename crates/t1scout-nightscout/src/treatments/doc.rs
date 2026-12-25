@@ -16,7 +16,17 @@ use crate::pipeline::extra::Extra;
 pub(crate) enum Rule {
     Identifier,
     ObjectId,
-    Insert,
+    PreBolus,
+    ClientIds,
+    Amounts,
+}
+
+/// How a v1 document is matched. The conversion slice builds `PreBolusCompanion` documents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Dedup {
+    #[default]
+    Standard,
+    PreBolusCompanion,
 }
 
 /// One v1 treatment after pipeline steps 1-7 (the v1 body conversion builds it; tests until then). Also the source of
@@ -24,6 +34,8 @@ pub(crate) enum Rule {
 /// `srvModified` / `srvCreated`.
 #[derive(Debug, PartialEq)]
 pub(crate) struct V1TreatmentDoc {
+    /// Standard documents follow rules 1/2/3/4. A preBolus companion matches time and type only.
+    pub(crate) dedup: Dedup,
     /// After `V1Id` (v1-treatments-029): rule 2 target / inserted id.
     pub(crate) id: Option<ObjectId>,
     /// A UUID `_id` arrives here (v1-treatments-029).

@@ -49,10 +49,11 @@ that mount ([auth.md](auth.md), "API v1 (and v1 under `/api/v2`)"). t1scout does
 | Id | Method and path | Clients | Data | Replacement | Default |
 |---|---|---|---|---|---|
 | `api-secret.header` | none (credential source: the `api-secret` header) | [xdrip](clients/xdrip.md), [loop](clients/loop.md), [trio](clients/trio.md), [juggluco](clients/juggluco.md), [xdrip4ios](clients/xdrip4ios.md), [glucodatahandler](clients/glucodatahandler.md), [nightscout-librelink-up](clients/nightscout-librelink-up.md), [home-assistant](clients/home-assistant.md), [nightwear](clients/nightwear.md), [nsfitbit](clients/nsfitbit.md), [zightscout](clients/zightscout.md) | credentials | use a device token | off |
+| `api-secret.query` | none (credential source: query `?secret=`) | [gluroo](clients/gluroo.md) | credentials | use a device token | off |
 
-This seed has one flag, for the `api-secret` header. Other credential sources (`?secret=`, body
-`secret`) are decided with authentication: one flag per source. See
-[auth.md](auth.md#compatibility-vs-our-defaults).
+A value from a disabled credential source (`api-secret` header or `?secret=`) counts as a failed
+credential: the request is refused and public read does not apply. Body `secret` is decided with
+the body-source follow-up. See [auth.md](auth.md#compatibility-vs-our-defaults).
 
 ## `watch`
 

@@ -53,6 +53,7 @@ fn spawn_server(configure: impl FnOnce(&mut Command, &TempDir)) -> ServerGuard {
         .env("T1SCOUT_BIND_ADDRESS", "127.0.0.1")
         .env("T1SCOUT_DATA_DIR", data_dir.path())
         .env_remove("T1SCOUT_DATABASE_PATH")
+        .env_remove("T1SCOUT_CLIENT_IP_SOURCE")
         .envs(test_keys())
         .env("NO_COLOR", "1")
         .stdout(Stdio::piped())
@@ -162,26 +163,31 @@ fn wait_for_exit(child: &mut Child) -> (ExitStatus, String, String) {
 }
 
 #[test]
-fn invalid_trusted_proxies_exits_and_names_variable_and_token() {
+fn invalid_client_ip_source_exits_and_names_variable() {
     let mut server = spawn_server(|command, _| {
         command
-            .env("T1SCOUT_TRUSTED_PROXIES", "not-a-cidr")
+            .env("T1SCOUT_CLIENT_IP_SOURCE", "NotASource")
             .stderr(Stdio::piped());
     });
     let (status, stdout, stderr) = wait_for_exit(&mut server.child);
     assert_eq!(status.code(), Some(2), "stderr: {stderr}");
     assert!(!stdout.contains(LISTENING_MSG), "{stdout}");
-    assert!(stderr.contains("T1SCOUT_TRUSTED_PROXIES"), "{stderr}");
-    assert!(stderr.contains("not-a-cidr"), "{stderr}");
+    assert!(stderr.contains("T1SCOUT_CLIENT_IP_SOURCE"), "{stderr}");
 }
 
 #[test]
-fn startup_log_includes_bind_header_timeout_and_trusted_proxies() {
-    let mut server = spawn_server(|_, _| {});
+fn startup_line_shows_bind_header_timeout_grace_and_ip_source() {
+    let mut server = spawn_server(|command, _| {
+        command.env("T1SCOUT_CLIENT_IP_SOURCE", "RightmostXForwardedFor");
+    });
     let line = wait_for_info_listening(&mut server.child);
-    assert!(line.contains("addr="), "{line}");
+    assert!(line.contains("addr=127.0.0.1:"), "{line}");
     assert!(line.contains("header_read_timeout_secs=10"), "{line}");
-    assert!(line.contains("trusted_proxies=off"), "{line}");
+    assert!(line.contains("shutdown_grace_secs=8"), "{line}");
+    assert!(
+        line.contains("client_ip_source=RightmostXForwardedFor"),
+        "{line}"
+    );
 }
 
 #[test]
@@ -222,7 +228,7 @@ fn help_lists_all_env_vars() {
         "T1SCOUT_PORT",
         "T1SCOUT_DATA_DIR",
         "T1SCOUT_DATABASE_PATH",
-        "T1SCOUT_TRUSTED_PROXIES",
+        "T1SCOUT_CLIENT_IP_SOURCE",
         "T1SCOUT_PEPPER",
         "T1SCOUT_ENCRYPTION_KEY",
         "T1SCOUT_JWT_KEY",
@@ -424,6 +430,7 @@ fn unknown_id_is_logged_at_startup() {
         .env("T1SCOUT_BIND_ADDRESS", "127.0.0.1")
         .env("T1SCOUT_DATA_DIR", dir.path())
         .env_remove("T1SCOUT_DATABASE_PATH")
+        .env_remove("T1SCOUT_CLIENT_IP_SOURCE")
         .envs(test_keys())
         .env("NO_COLOR", "1")
         .stdout(Stdio::piped())

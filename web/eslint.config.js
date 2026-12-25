@@ -9,6 +9,16 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
+const LUCIDE_IMPORTS = {
+  group: ['lucide-react', 'lucide-react/*'],
+  message: 'Import icons through the catalog Icon component (src/components/Icon/Icon.tsx).',
+};
+const UPLOT_IMPORTS = {
+  group: ['uplot', 'uplot/*'],
+  message:
+    'uPlot is used only inside src/components/GlucoseChart/: use the catalog chart component.',
+};
+
 /** Inline styles and raw HTML (see the styling block below). */
 const noStyleBypass = [
   {
@@ -256,22 +266,45 @@ export default defineConfig([
   },
   {
     // Decorative UI icons go through the catalog `Icon` component so sizing, stroke and aria-hidden
-    // stay uniform and `lucide-react` is imported in one place.
+    // stay uniform and `lucide-react` is imported in one place. uPlot (code and stylesheet) is used only
+    // by the catalog chart component (ADR 0004), so pages assemble the chart instead of drawing their own.
     files: ['src/**/*.{ts,tsx}'],
     ignores: ['src/components/Icon/Icon.tsx'],
     rules: {
-      'no-restricted-imports': [
+      'no-restricted-imports': ['error', { patterns: [LUCIDE_IMPORTS, UPLOT_IMPORTS] }],
+    },
+  },
+  {
+    // Inside the chart folder, uPlot is a value import only in the lazily loaded modules, so it never reaches
+    // the entry chunk; the other files may import its types.
+    files: [
+      'src/components/GlucoseChart/**/*.{ts,tsx}',
+      'src/lint-fixtures/GlucoseChart/**/*.{ts,tsx}',
+    ],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [LUCIDE_IMPORTS] }],
+      '@typescript-eslint/no-restricted-imports': [
         'error',
         {
           patterns: [
             {
-              group: ['lucide-react', 'lucide-react/*'],
+              group: ['uplot', 'uplot/*'],
+              allowTypeImports: true,
               message:
-                'Import icons through the catalog Icon component (src/components/Icon/Icon.tsx).',
+                'uPlot is loaded lazily: import it at runtime only in GlucosePlot.tsx and rangeSlider.ts.',
             },
           ],
         },
       ],
+    },
+  },
+  {
+    files: [
+      'src/components/GlucoseChart/GlucosePlot.tsx',
+      'src/components/GlucoseChart/rangeSlider.ts',
+    ],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': 'off',
     },
   },
   {

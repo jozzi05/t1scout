@@ -1,32 +1,181 @@
-//! Nightscout profile store (#129c-1): `ns_profile` rows, `_id` dedup, Nightscout `current`.
+//! Nightscout profile store (#129): `ns_profile` rows, `_id` dedup, Nightscout `current`, and optional
+//! store/schedule companions.
 //!
-//! The store runs SQL only on `ns_profile` and reaches `profile` through `t1scout_core::profile` (ADR 0006 §1). A
-//! write is one `BEGIN IMMEDIATE` transaction holding the `_id` lookup, the clock tick, the core rows and the ns
-//! rows: all or nothing. Document translation (posted `_id` text, unit pinning, `timeAsSeconds`, unknown keys) is
-//! 129c-2. Posted 24-hex `_id`s of either case are one id (ADR 0006 §2); this slice stores an already-built [`NsId`].
+//! The store runs SQL only on `ns_profile`, `ns_profile_store` and `ns_profile_schedule`, and reaches `profile`
+//! through `t1scout_core::profile` (ADR 0006 §1). A write is one `BEGIN IMMEDIATE` transaction holding the `_id`
+//! lookup, the clock tick, the core rows and the ns rows: all or nothing. Document translation pins units, maps
+//! `startDate` and schedule times, and builds [`NsProfileWrite`]. Posted 24-hex `_id`s of either case are one id
+//! (ADR 0006 §2); the store takes an already-built [`NsId`].
 //!
 //! Every production profile row is written through [`NsProfileStore::write`], in the same transaction as its
 //! `ns_profile` row. Nightscout `current` and `get_many` treat a core row without an `ns_profile` row as
-//! [`NsProfileError::MissingNsRow`].
+//! [`NsProfileError::MissingNsRow`]. A companion without its core child is [`NsProfileError::OrphanCompanion`].
 
 mod sql;
+mod translate;
 
 use std::collections::{HashMap, HashSet};
 
 use sqlx::{Connection, SqliteConnection, SqlitePool};
 use t1scout_core::clock::Clock;
+use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::{CoreId, IdSource};
+use t1scout_core::number::FiniteF64;
 use t1scout_core::profile::{
-    self as core, MAX_WRITE_PROFILES, Profile, ProfileError, ProfileInsert, ProfileValues, Validity,
+    self as core, GlucosePoint, MAX_WRITE_PROFILES, Profile, ProfileError, ProfileInsert,
+    ProfileSchedules, ProfileStore, ProfileValues, SchedulePoint, Validity,
 };
 use t1scout_core::text::BoundedText;
-use t1scout_core::time::EpochMillis;
+use t1scout_core::time::{DocInstant, EpochMillis};
 
 use crate::doc::NsId;
 use crate::ids::{NsIdSource, ns_id_lookup_key};
 use crate::pipeline::extra::Extra;
 
-/// Nightscout columns kept after `values` move into the core insert.
+/// Nightscout leftovers of one schedule item. Empty (all `None`) writes no companion row.
+#[derive(Debug)]
+pub(crate) struct NsItemWrite {
+    pub time_text: Option<BoundedText<1024>>,
+    pub value_text: Option<BoundedText<1024>>,
+    pub time_as_seconds_text: Option<BoundedText<1024>>,
+    pub extra: Extra,
+}
+
+impl NsItemWrite {
+    pub(crate) fn empty() -> Self {
+        Self {
+            time_text: None,
+            value_text: None,
+            time_as_seconds_text: None,
+            extra: Extra::none(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.time_text.is_none()
+            && self.value_text.is_none()
+            && self.time_as_seconds_text.is_none()
+            && self.extra.as_text().is_none()
+    }
+}
+
+/// Nightscout leftovers of one store. Empty (all `None`) writes no companion row.
+#[derive(Debug)]
+pub(crate) struct NsStoreWrite {
+    pub units_text: Option<BoundedText<1024>>,
+    pub dia_text: Option<BoundedText<1024>>,
+    pub carbs_hr_text: Option<BoundedText<1024>>,
+    pub delay_text: Option<BoundedText<1024>>,
+    pub extra: Extra,
+}
+
+impl NsStoreWrite {
+    pub(crate) fn empty() -> Self {
+        Self {
+            units_text: None,
+            dia_text: None,
+            carbs_hr_text: None,
+            delay_text: None,
+            extra: Extra::none(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.units_text.is_none()
+            && self.dia_text.is_none()
+            && self.carbs_hr_text.is_none()
+            && self.delay_text.is_none()
+            && self.extra.as_text().is_none()
+    }
+}
+
+/// One store: core typed fields plus Nightscout leftovers. Item companions travel with the core points, so a
+/// length mismatch cannot be built.
+#[derive(Debug)]
+pub(crate) struct NsStorePart {
+    pub name: BoundedText<256>,
+    pub units: GlucoseUnit,
+    pub dia: Option<FiniteF64>,
+    pub carbs_hr: Option<FiniteF64>,
+    pub delay: Option<FiniteF64>,
+    pub timezone: Option<BoundedText<1024>>,
+    pub ns: NsStoreWrite,
+    pub basal: Vec<(SchedulePoint, NsItemWrite)>,
+    pub carbratio: Vec<(SchedulePoint, NsItemWrite)>,
+    pub sens: Vec<(GlucosePoint, NsItemWrite)>,
+    pub target_low: Vec<(GlucosePoint, NsItemWrite)>,
+    pub target_high: Vec<(GlucosePoint, NsItemWrite)>,
+}
+
+impl NsStorePart {
+    /// Core store with empty Nightscout leftovers. Translation fills leftovers in the next slice.
+    pub(crate) fn from_core(store: ProfileStore) -> Self {
+        Self {
+            name: store.name,
+            units: store.units,
+            dia: store.dia,
+            carbs_hr: store.carbs_hr,
+            delay: store.delay,
+            timezone: store.timezone,
+            ns: NsStoreWrite::empty(),
+            basal: with_empty(store.schedules.basal),
+            carbratio: with_empty(store.schedules.carbratio),
+            sens: with_empty(store.schedules.sens),
+            target_low: with_empty(store.schedules.target_low),
+            target_high: with_empty(store.schedules.target_high),
+        }
+    }
+
+    fn into_core(self) -> (ProfileStore, NsStoreWrite, ScheduleCompanions) {
+        let (basal, basal_ns) = split_points(self.basal);
+        let (carbratio, carbratio_ns) = split_points(self.carbratio);
+        let (sens, sens_ns) = split_points(self.sens);
+        let (target_low, target_low_ns) = split_points(self.target_low);
+        let (target_high, target_high_ns) = split_points(self.target_high);
+        let schedules = ProfileSchedules {
+            basal,
+            carbratio,
+            sens,
+            target_low,
+            target_high,
+        };
+        let items = ScheduleCompanions {
+            basal: basal_ns,
+            carbratio: carbratio_ns,
+            sens: sens_ns,
+            target_low: target_low_ns,
+            target_high: target_high_ns,
+        };
+        (
+            ProfileStore {
+                name: self.name,
+                units: self.units,
+                dia: self.dia,
+                carbs_hr: self.carbs_hr,
+                delay: self.delay,
+                timezone: self.timezone,
+                schedules,
+            },
+            self.ns,
+            items,
+        )
+    }
+}
+
+struct ScheduleCompanions {
+    basal: Vec<NsItemWrite>,
+    carbratio: Vec<NsItemWrite>,
+    sens: Vec<NsItemWrite>,
+    target_low: Vec<NsItemWrite>,
+    target_high: Vec<NsItemWrite>,
+}
+
+struct StoreAssigned {
+    ns: NsStoreWrite,
+    items: ScheduleCompanions,
+}
+
+/// Nightscout columns kept after core values move into the insert.
 struct NsAssigned {
     id: CoreId,
     ns_id: NsId,
@@ -39,12 +188,17 @@ struct NsAssigned {
     readonly: Option<bool>,
     units_text: Option<BoundedText<1024>>,
     extra: Extra,
+    stores: Vec<StoreAssigned>,
 }
 
-/// Already-pinned write of one profile. 129c-2 builds this from a Nightscout document.
+/// Already-pinned write of one profile, built from a Nightscout document.
 #[derive(Debug)]
 pub(crate) struct NsProfileWrite {
-    pub values: ProfileValues,
+    pub recorded_at: DocInstant,
+    pub valid_from: Option<DocInstant>,
+    pub default_store: Option<BoundedText<256>>,
+    pub units: GlucoseUnit,
+    pub stores: Vec<NsStorePart>,
     pub validity: Validity,
     /// `None` → the store generates an ObjectId.
     pub ns_id: Option<NsId>,
@@ -85,7 +239,48 @@ pub(crate) struct NsProfileRow {
     pub extra: Option<String>,
 }
 
-/// A stored profile: core parent, stores and schedules, plus the Nightscout row.
+/// Loaded Nightscout leftovers of one schedule item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NsItemLoaded {
+    pub time_text: Option<String>,
+    pub value_text: Option<String>,
+    pub time_as_seconds_text: Option<String>,
+    pub extra: Option<String>,
+}
+
+/// Loaded Nightscout leftovers of one store. Item vecs are aligned by position with the matching core schedule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NsStoreLoaded {
+    pub units_text: Option<String>,
+    pub dia_text: Option<String>,
+    pub carbs_hr_text: Option<String>,
+    pub delay_text: Option<String>,
+    pub extra: Option<String>,
+    pub basal: Vec<Option<NsItemLoaded>>,
+    pub carbratio: Vec<Option<NsItemLoaded>>,
+    pub sens: Vec<Option<NsItemLoaded>>,
+    pub target_low: Vec<Option<NsItemLoaded>>,
+    pub target_high: Vec<Option<NsItemLoaded>>,
+}
+
+impl NsStoreLoaded {
+    fn empty_for(store: &ProfileStore) -> Self {
+        Self {
+            units_text: None,
+            dia_text: None,
+            carbs_hr_text: None,
+            delay_text: None,
+            extra: None,
+            basal: vec![None; store.schedules.basal.len()],
+            carbratio: vec![None; store.schedules.carbratio.len()],
+            sens: vec![None; store.schedules.sens.len()],
+            target_low: vec![None; store.schedules.target_low.len()],
+            target_high: vec![None; store.schedules.target_high.len()],
+        }
+    }
+}
+
+/// A stored profile: core parent, stores and schedules, plus the Nightscout row and companions.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NsProfile {
     pub core: Profile,
@@ -99,6 +294,8 @@ pub(crate) struct NsProfile {
     pub readonly: Option<bool>,
     pub units_text: Option<String>,
     pub extra: Option<String>,
+    /// Aligned by position with `core.values.stores`.
+    pub stores_ns: Vec<NsStoreLoaded>,
 }
 
 /// Errors of the profile store. Every variant is a 500 for the caller. `TooMany` is answered with a 400 by the
@@ -120,12 +317,68 @@ pub(crate) enum NsProfileError {
     /// A core profile row without its `ns_profile` row. An invariant bug.
     #[error("an ns profile row is missing")]
     MissingNsRow,
+    /// A companion row whose core store or schedule item is missing. An invariant bug.
+    #[error("a profile companion has no core child")]
+    OrphanCompanion,
+    /// A companion INSERT whose `rows_affected` did not equal the chunk length.
+    #[error("companion insert wrote the wrong number of rows")]
+    CompanionWrite,
 }
 
 impl From<sqlx::Error> for NsProfileError {
     fn from(err: sqlx::Error) -> Self {
         Self::Db(err)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScheduleKind {
+    Basal,
+    Carbratio,
+    Sens,
+    TargetLow,
+    TargetHigh,
+}
+
+impl ScheduleKind {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "basal" => Some(Self::Basal),
+            "carbratio" => Some(Self::Carbratio),
+            "sens" => Some(Self::Sens),
+            "target_low" => Some(Self::TargetLow),
+            "target_high" => Some(Self::TargetHigh),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Basal => "basal",
+            Self::Carbratio => "carbratio",
+            Self::Sens => "sens",
+            Self::TargetLow => "target_low",
+            Self::TargetHigh => "target_high",
+        }
+    }
+}
+
+struct NsStoreCompanionRow {
+    profile_id: CoreId,
+    position: i64,
+    units_text: Option<String>,
+    dia_text: Option<String>,
+    carbs_hr_text: Option<String>,
+    delay_text: Option<String>,
+    extra: Option<String>,
+}
+
+struct NsScheduleCompanionRow {
+    profile_id: CoreId,
+    store_position: i64,
+    kind: ScheduleKind,
+    position: i64,
+    item: NsItemLoaded,
 }
 
 #[derive(Debug, Clone)]
@@ -172,7 +425,11 @@ impl NsProfileStore {
         let mut inserts = Vec::with_capacity(writes.len());
         for write in writes {
             let NsProfileWrite {
-                values,
+                recorded_at,
+                valid_from,
+                default_store,
+                units,
+                stores,
                 validity,
                 ns_id,
                 identifier,
@@ -185,11 +442,24 @@ impl NsProfileStore {
                 units_text,
                 extra,
             } = write;
+            let mut core_stores = Vec::with_capacity(stores.len());
+            let mut store_assigned = Vec::with_capacity(stores.len());
+            for part in stores {
+                let (core_store, ns, items) = part.into_core();
+                core_stores.push(core_store);
+                store_assigned.push(StoreAssigned { ns, items });
+            }
             let id = self.ids.next_id();
             let ns_id = ns_id.unwrap_or_else(|| NsId::object(self.ns_ids.next_object_id()));
             inserts.push(ProfileInsert {
                 id,
-                values,
+                values: ProfileValues {
+                    recorded_at,
+                    valid_from,
+                    default_store,
+                    units,
+                    stores: core_stores,
+                },
                 validity,
             });
             assigned.push(NsAssigned {
@@ -204,6 +474,7 @@ impl NsProfileStore {
                 readonly,
                 units_text,
                 extra,
+                stores: store_assigned,
             });
         }
 
@@ -225,6 +496,9 @@ impl NsProfileStore {
             })
             .collect();
         sql::insert_rows(&mut tx, &ns_rows).await?;
+        let (store_rows, schedule_rows) = companion_inserts(&assigned)?;
+        sql::insert_store_rows(&mut tx, &store_rows).await?;
+        sql::insert_schedule_rows(&mut tx, &schedule_rows).await?;
 
         let written = assigned
             .into_iter()
@@ -240,8 +514,8 @@ impl NsProfileStore {
     }
 
     /// Nightscout `current`: newest visible `valid_from`, then `_id` DESC (ObjectId before string). Soft-deleted
-    /// rows are skipped. `None` when none are visible. Core `current` stays the 129a primitive and may pick a
-    /// different row on a `startDate` tie.
+    /// rows are skipped. `None` when none are visible. Core `current` stays `valid_from DESC`, core `id DESC`
+    /// and may pick a different row on a `startDate` tie.
     pub(crate) async fn current(&self) -> Result<Option<NsProfile>, NsProfileError> {
         let mut conn = self.pool.acquire().await?;
         current_on(&mut conn).await
@@ -253,6 +527,23 @@ impl NsProfileStore {
         let mut conn = self.pool.acquire().await?;
         get_many_on(&mut conn, ids).await
     }
+}
+
+fn with_empty<P>(points: Vec<P>) -> Vec<(P, NsItemWrite)> {
+    points
+        .into_iter()
+        .map(|point| (point, NsItemWrite::empty()))
+        .collect()
+}
+
+fn split_points<P>(pairs: Vec<(P, NsItemWrite)>) -> (Vec<P>, Vec<NsItemWrite>) {
+    let mut points = Vec::with_capacity(pairs.len());
+    let mut items = Vec::with_capacity(pairs.len());
+    for (point, item) in pairs {
+        points.push(point);
+        items.push(item);
+    }
+    (points, items)
 }
 
 fn same_batch_duplicate(writes: &[NsProfileWrite]) -> bool {
@@ -275,7 +566,76 @@ fn lookup_keys(writes: &[NsProfileWrite]) -> Vec<String> {
         .collect()
 }
 
+/// Unreachable: positions are capped at 64/288.
+fn position_i64(index: usize) -> Result<i64, NsProfileError> {
+    i64::try_from(index).map_err(|err| NsProfileError::Db(sqlx::Error::Encode(Box::new(err))))
+}
+
+fn companion_inserts<'a>(
+    assigned: &'a [NsAssigned],
+) -> Result<(Vec<sql::StoreInsert<'a>>, Vec<sql::ScheduleInsert<'a>>), NsProfileError> {
+    let mut stores = Vec::new();
+    let mut schedules = Vec::new();
+    for row in assigned {
+        for (store_i, store) in row.stores.iter().enumerate() {
+            let position = position_i64(store_i)?;
+            if !store.ns.is_empty() {
+                stores.push(sql::StoreInsert {
+                    id: row.id,
+                    position,
+                    units_text: store.ns.units_text.as_ref().map(BoundedText::as_str),
+                    dia_text: store.ns.dia_text.as_ref().map(BoundedText::as_str),
+                    carbs_hr_text: store.ns.carbs_hr_text.as_ref().map(BoundedText::as_str),
+                    delay_text: store.ns.delay_text.as_ref().map(BoundedText::as_str),
+                    extra: store.ns.extra.as_text(),
+                });
+            }
+            for (kind, items) in [
+                (ScheduleKind::Basal, store.items.basal.as_slice()),
+                (ScheduleKind::Carbratio, store.items.carbratio.as_slice()),
+                (ScheduleKind::Sens, store.items.sens.as_slice()),
+                (ScheduleKind::TargetLow, store.items.target_low.as_slice()),
+                (ScheduleKind::TargetHigh, store.items.target_high.as_slice()),
+            ] {
+                push_item_inserts(&mut schedules, row.id, position, kind, items)?;
+            }
+        }
+    }
+    Ok((stores, schedules))
+}
+
+fn push_item_inserts<'a>(
+    rows: &mut Vec<sql::ScheduleInsert<'a>>,
+    id: CoreId,
+    store_position: i64,
+    kind: ScheduleKind,
+    items: &'a [NsItemWrite],
+) -> Result<(), NsProfileError> {
+    for (i, item) in items.iter().enumerate() {
+        if item.is_empty() {
+            continue;
+        }
+        rows.push(sql::ScheduleInsert {
+            id,
+            store_position,
+            kind: kind.as_str(),
+            position: position_i64(i)?,
+            time_text: item.time_text.as_ref().map(BoundedText::as_str),
+            value_text: item.value_text.as_ref().map(BoundedText::as_str),
+            time_as_seconds_text: item.time_as_seconds_text.as_ref().map(BoundedText::as_str),
+            extra: item.extra.as_text(),
+        });
+    }
+    Ok(())
+}
+
 fn attach(core: Profile, ns: NsProfileRow) -> NsProfile {
+    let stores_ns = core
+        .values
+        .stores
+        .iter()
+        .map(NsStoreLoaded::empty_for)
+        .collect();
     NsProfile {
         core,
         ns_id: ns.ns_id,
@@ -288,24 +648,98 @@ fn attach(core: Profile, ns: NsProfileRow) -> NsProfile {
         readonly: ns.readonly,
         units_text: ns.units_text,
         extra: ns.extra,
+        stores_ns,
     }
 }
 
 fn join_ns(
     cores: Vec<Profile>,
     ns_rows: Vec<NsProfileRow>,
+    store_rows: Vec<NsStoreCompanionRow>,
+    schedule_rows: Vec<NsScheduleCompanionRow>,
 ) -> Result<Vec<NsProfile>, NsProfileError> {
     let mut by_id: HashMap<CoreId, NsProfileRow> = ns_rows
         .into_iter()
         .map(|row| (row.profile_id, row))
         .collect();
-    cores
+    let mut profiles: Vec<NsProfile> = cores
         .into_iter()
         .map(|core| {
             let ns = by_id.remove(&core.id).ok_or(NsProfileError::MissingNsRow)?;
             Ok(attach(core, ns))
         })
+        .collect::<Result<Vec<_>, NsProfileError>>()?;
+    attach_companions(&mut profiles, store_rows, schedule_rows)?;
+    Ok(profiles)
+}
+
+fn profile_index(profiles: &[NsProfile]) -> HashMap<CoreId, usize> {
+    profiles
+        .iter()
+        .enumerate()
+        .map(|(i, profile)| (profile.core.id, i))
         .collect()
+}
+
+fn store_slot(position: i64) -> Result<usize, NsProfileError> {
+    usize::try_from(position).map_err(|_| NsProfileError::OrphanCompanion)
+}
+
+/// Attach companion rows to loaded profiles. Core writes positions `0..n` without gaps and loads them in
+/// position order, so a companion `position` indexes the matching core list.
+fn attach_companions(
+    profiles: &mut [NsProfile],
+    store_rows: Vec<NsStoreCompanionRow>,
+    schedule_rows: Vec<NsScheduleCompanionRow>,
+) -> Result<(), NsProfileError> {
+    let index = profile_index(profiles);
+    for row in store_rows {
+        let profile_i = *index
+            .get(&row.profile_id)
+            .ok_or(NsProfileError::OrphanCompanion)?;
+        let slot = store_slot(row.position)?;
+        let loaded = profiles
+            .get_mut(profile_i)
+            .and_then(|profile| profile.stores_ns.get_mut(slot))
+            .ok_or(NsProfileError::OrphanCompanion)?;
+        loaded.units_text = row.units_text;
+        loaded.dia_text = row.dia_text;
+        loaded.carbs_hr_text = row.carbs_hr_text;
+        loaded.delay_text = row.delay_text;
+        loaded.extra = row.extra;
+    }
+    for row in schedule_rows {
+        let profile_i = *index
+            .get(&row.profile_id)
+            .ok_or(NsProfileError::OrphanCompanion)?;
+        let store_i = store_slot(row.store_position)?;
+        let item_i = store_slot(row.position)?;
+        let loaded = profiles
+            .get_mut(profile_i)
+            .and_then(|profile| profile.stores_ns.get_mut(store_i))
+            .ok_or(NsProfileError::OrphanCompanion)?;
+        let slot = match row.kind {
+            ScheduleKind::Basal => loaded.basal.get_mut(item_i),
+            ScheduleKind::Carbratio => loaded.carbratio.get_mut(item_i),
+            ScheduleKind::Sens => loaded.sens.get_mut(item_i),
+            ScheduleKind::TargetLow => loaded.target_low.get_mut(item_i),
+            ScheduleKind::TargetHigh => loaded.target_high.get_mut(item_i),
+        }
+        .ok_or(NsProfileError::OrphanCompanion)?;
+        *slot = Some(row.item);
+    }
+    Ok(())
+}
+
+async fn load_joined(
+    conn: &mut SqliteConnection,
+    cores: Vec<Profile>,
+) -> Result<Vec<NsProfile>, NsProfileError> {
+    let found: Vec<CoreId> = cores.iter().map(|row| row.id).collect();
+    let ns_rows = sql::load_by_ids(conn, &found).await?;
+    let store_rows = sql::load_store_companions(conn, &found).await?;
+    let schedule_rows = sql::load_schedule_companions(conn, &found).await?;
+    join_ns(cores, ns_rows, store_rows, schedule_rows)
 }
 
 /// Nightscout `current` on `conn`. Opens a read transaction (a SAVEPOINT if the caller already holds one).
@@ -322,9 +756,8 @@ pub(super) async fn current_on(
         return Err(NsProfileError::MissingNsRow);
     };
     let cores = core::get_many(&mut tx, &[id]).await?;
-    let ns_rows = sql::load_by_ids(&mut tx, &[id]).await?;
+    let joined = load_joined(&mut tx, cores).await?;
     tx.commit().await?;
-    let joined = join_ns(cores, ns_rows)?;
     joined
         .into_iter()
         .next()
@@ -346,11 +779,12 @@ pub(super) async fn get_many_on(
         tx.commit().await?;
         return Ok(Vec::new());
     }
-    let found: Vec<CoreId> = cores.iter().map(|row| row.id).collect();
-    let ns_rows = sql::load_by_ids(&mut tx, &found).await?;
+    let joined = load_joined(&mut tx, cores).await?;
     tx.commit().await?;
-    join_ns(cores, ns_rows)
+    Ok(joined)
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod translate_tests;

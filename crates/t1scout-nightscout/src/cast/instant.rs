@@ -124,7 +124,7 @@ impl V3Instant {
     }
 
     /// v3 rules 3 and 5. A falsy `""` (rule 1) is not a number and not a date string, so it is `NotADate` here too.
-    fn from_str(s: &str) -> Result<Self, CastError> {
+    pub(crate) fn from_str(s: &str) -> Result<Self, CastError> {
         if let Ok(n) = js_number(s) {
             return Self::from_number(JsonNumber::Float(n));
         }

@@ -1,4 +1,5 @@
-//! Nightscout entries store (#126): v1 writes with Nightscout's dedup (v1-entries-052…055) and reads by `_id`.
+//! Nightscout entries store (#126): v1 writes with Nightscout's dedup (v1-entries-052…055), reads by `_id` or
+//! identifier, and v1/v3 deletes.
 //!
 //! The store runs SQL only on `ns_entries` and reaches `entries` through `t1scout_core::entries` (ADR 0006 §1). A
 //! write is one `BEGIN IMMEDIATE` transaction holding the lookups, the `extra` merges, the clock tick, the core rows
@@ -8,14 +9,16 @@ mod doc;
 mod extra;
 mod plan;
 mod sql;
+mod v1;
 mod v1_norm;
 
 use std::collections::HashSet;
 
 use sqlx::SqlitePool;
 use t1scout_core::clock::Clock;
-use t1scout_core::entries::{self as core, EntriesError};
-use t1scout_core::id::IdSource;
+use t1scout_core::entries::{self as core, EntriesError, MAX_WRITE_ENTRIES};
+use t1scout_core::id::{CoreId, IdSource};
+use t1scout_core::text::BoundedText;
 
 pub(crate) use doc::{NsEntry, V1EntryDoc, WrittenEntry};
 use extra::{EXTRA_GROUP_BYTES, extra_groups, merge_group};
@@ -189,6 +192,102 @@ impl EntriesStore {
         tx.commit().await?;
         Ok(core.map(|core| NsEntry { core, ns }))
     }
+
+    /// v3-common-051: identifier OR `ns_id_match`; Mongo identifier DESC (NULL last), ObjectId before string,
+    /// larger `ns_id`. Soft-deleted rows **are returned** (v3-doc-031 needs 410 vs 404). Empty identifier →
+    /// `Ok(None)` with no SQL.
+    pub(crate) async fn get_by_identifier(
+        &self,
+        identifier: &str,
+    ) -> Result<Option<NsEntry>, NsEntriesError> {
+        if identifier.is_empty() {
+            return Ok(None);
+        }
+        let mut tx = self.pool.begin().await?;
+        let Some((entry_id, ns)) =
+            sql::get_by_identifier(&mut tx, identifier, &ns_id_lookup_key(identifier)).await?
+        else {
+            return Ok(None);
+        };
+        let core = core::get(&mut tx, entry_id).await?;
+        tx.commit().await?;
+        Ok(core.map(|core| NsEntry { core, ns }))
+    }
+
+    /// v3-doc-060/061/062. One `BEGIN IMMEDIATE`: lookup winner + every form, then write.
+    /// Empty identifier → `NotFound` with no SQL. Winner none → `NotFound`. Winner read-only → `ReadOnly`
+    /// (no tick, no write). every_form rows empty → `NotFound` (the upstream `_id` / other-identifier 404).
+    /// Soft: `core::soft_delete` after sorting every-form ids by `entry_id`, then `modified_by` on those ns
+    /// rows when `Some`. Permanent: `core::delete` (`modified_by` ignored). More than `MAX_WRITE_ENTRIES`
+    /// matches → `TooMany` before the tick.
+    pub(crate) async fn delete_v3(
+        &self,
+        identifier: &str,
+        permanent: bool,
+        modified_by: Option<&BoundedText<256>>,
+    ) -> Result<V3Delete, NsEntriesError> {
+        if identifier.is_empty() {
+            return Ok(V3Delete::NotFound);
+        }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let rows = sql::delete_lookup(&mut tx, identifier, &ns_id_lookup_key(identifier)).await?;
+        if rows.len() > MAX_WRITE_ENTRIES {
+            return Err(NsEntriesError::Core(EntriesError::TooMany));
+        }
+        let Some(winner) = rows.first() else {
+            tx.commit().await?;
+            return Ok(V3Delete::NotFound);
+        };
+        if winner.read_only_flag() {
+            tx.commit().await?;
+            return Ok(V3Delete::ReadOnly);
+        }
+        let mut ids: Vec<CoreId> = rows
+            .iter()
+            .filter(|row| row.every_form)
+            .map(|row| row.entry_id)
+            .collect();
+        if ids.is_empty() {
+            tx.commit().await?;
+            return Ok(V3Delete::NotFound);
+        }
+        ids.sort_unstable();
+        let n = if permanent {
+            core::delete(&mut tx, &ids).await?
+        } else {
+            let stamps = core::soft_delete(&mut tx, self.clock.now(), &ids).await?;
+            if let Some(name) = modified_by {
+                sql::update_modified_by(&mut tx, name.as_str(), &ids).await?;
+            }
+            u64::try_from(stamps.len()).unwrap_or(u64::MAX)
+        };
+        tx.commit().await?;
+        Ok(V3Delete::Deleted(n))
+    }
+
+    /// v1-entries-070. One `BEGIN IMMEDIATE`. Matches `ns_id_match` only (no identifier, no read-only check).
+    /// Empty id → `Ok(0)` with no SQL. Unknown → `Ok(0)`. Includes already soft-deleted. Cascades.
+    pub(crate) async fn delete_v1_by_id(&self, id: &str) -> Result<u64, NsEntriesError> {
+        if id.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let Some(entry_id) = sql::lookup_ns_id(&mut tx, &ns_id_lookup_key(id)).await? else {
+            tx.commit().await?;
+            return Ok(0);
+        };
+        let n = core::delete(&mut tx, &[entry_id]).await?;
+        tx.commit().await?;
+        Ok(n)
+    }
+}
+
+/// Outcome of a v3 DELETE. The route maps `NotFound` → 404, `ReadOnly` → 422, `Deleted(_)` → 200.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum V3Delete {
+    NotFound,
+    ReadOnly,
+    Deleted(u64),
 }
 
 #[cfg(test)]

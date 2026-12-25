@@ -1,112 +1,143 @@
-//! Request tracing records the matched path and never query strings or path tokens.
+//! Request logs record the route template and request id, never query strings, path tokens or credentials.
 #![allow(clippy::expect_used, reason = "a failed expectation fails the test")]
 
 mod common;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode};
-use axum::middleware::{from_fn, from_fn_with_state};
+use axum::http::{HeaderValue, Request, Response, header};
+use axum::routing::get;
 use tower::ServiceExt;
 
-use t1scout::TrustedProxies;
-use t1scout::middleware::{resolve_client_ip, trace_request};
+use crate::common::{TestEnv, capture_logs};
 
-use crate::common::{TestEnv, capture_logs, captured, with_connect_info};
-
-async fn logged(app: Router, method: Method, uri: &str) -> String {
-    let (capture, _guard) = capture_logs(tracing::Level::DEBUG);
-    app.oneshot(with_connect_info(
-        Request::builder()
-            .method(method)
-            .uri(uri)
-            .body(Body::empty())
-            .expect("request"),
-    ))
-    .await
-    .expect("response");
-    captured(&capture)
+async fn logged_response(app: Router, request: Request<Body>) -> (String, Response<Body>) {
+    let (capture, _guard) = capture_logs();
+    let response = app.oneshot(request).await.expect("response");
+    (capture.text(), response)
 }
 
-fn assert_redacted(text: &str) {
-    for secret in ["test-secret-value", "test-token-value", "secret=", "token="] {
-        assert!(
-            !text.contains(secret),
-            "trace must not contain {secret:?}: {text}"
-        );
-    }
+async fn logged(app: Router, request: Request<Body>) -> String {
+    logged_response(app, request).await.0
+}
+
+fn get_uri(uri: &str) -> Request<Body> {
+    Request::builder()
+        .uri(uri)
+        .body(Body::empty())
+        .expect("request")
+}
+
+/// A UI fallback with one route that logs from inside the handler.
+fn logging_ui() -> Router {
+    Router::new().route(
+        "/log",
+        get(|| async {
+            tracing::info!("inside handler");
+            "ok"
+        }),
+    )
 }
 
 #[tokio::test]
-async fn query_path_405_and_unmatched_api_are_traced_without_credentials() {
+async fn secret_and_token_query_values_are_not_logged() {
     let env = TestEnv::new().await;
-    for uri in [
-        "/api/v1/entries.json?secret=test-secret-value&token=test-token-value",
-        "/api/v2/authorization/request/test-token-value",
-        "/api/v1/nope",
-    ] {
-        let text = logged(env.router(), Method::GET, uri).await;
-        assert!(text.contains("/api/{*rest}"), "{text}");
-        assert_redacted(&text);
+    let text = logged(
+        env.router(),
+        get_uri("/healthz?secret=test-secret-value&token=test-token-value"),
+    )
+    .await;
+    assert!(text.contains("path=/healthz"), "{text}");
+    for leaked in ["test-secret-value", "test-token-value", "secret=", "token="] {
+        assert!(!text.contains(leaked), "{leaked:?} logged: {text}");
     }
-    let text = logged(env.router(), Method::POST, "/healthz").await;
-    assert!(text.contains("/healthz"), "{text}");
-
-    let app = Router::new()
-        .fallback(|| async { StatusCode::NOT_FOUND })
-        .layer(from_fn(trace_request))
-        .layer(from_fn_with_state(
-            TrustedProxies::default(),
-            resolve_client_ip,
-        ));
-    let text = logged(
-        app.clone(),
-        Method::GET,
-        "/api/v2/authorization/request/test-token-value",
-    )
-    .await;
-    assert!(text.contains("<unmatched>"), "{text}");
-    assert_redacted(&text);
-
-    let text = logged(
-        app.clone(),
-        Method::GET,
-        "/API/v2/authorization/request/test-token-value",
-    )
-    .await;
-    assert!(text.contains("<unmatched>"), "{text}");
-    assert_redacted(&text);
-
-    let text = logged(
-        app,
-        Method::GET,
-        "/%61pi/v2/authorization/request/test-token-value",
-    )
-    .await;
-    assert!(text.contains("<unmatched>"), "{text}");
-    assert_redacted(&text);
 }
 
 #[tokio::test]
-async fn handler_log_carries_request_id() {
-    let app = Router::new()
-        .route(
-            "/log",
-            axum::routing::get(|| async {
-                tracing::info!("inside handler");
-                "ok"
-            }),
-        )
-        .layer(from_fn(trace_request))
-        .layer(from_fn_with_state(
-            TrustedProxies::default(),
-            resolve_client_ip,
-        ));
-    let text = logged(app, Method::GET, "/log").await;
+async fn authorization_request_token_in_path_is_not_logged() {
+    let env = TestEnv::new().await;
+    let text = logged(
+        env.router(),
+        get_uri("/api/v2/authorization/request/test-token-value"),
+    )
+    .await;
+    assert!(text.contains("path=/api/{*rest}"), "{text}");
+    assert!(!text.contains("test-token-value"), "{text}");
+}
+
+#[tokio::test]
+async fn api_secret_and_bearer_header_values_are_not_logged() {
+    let env = TestEnv::new().await;
+    let request = Request::builder()
+        .uri("/healthz")
+        .header("api-secret", "test-api-secret-hash")
+        .header(header::AUTHORIZATION, "Bearer test-bearer-token")
+        .body(Body::empty())
+        .expect("request");
+    let text = logged(env.router(), request).await;
+    assert!(text.contains("path=/healthz"), "{text}");
+    assert!(!text.contains("test-api-secret-hash"), "{text}");
+    assert!(!text.contains("test-bearer-token"), "{text}");
+}
+
+#[tokio::test]
+async fn matched_route_template_is_logged() {
+    let env = TestEnv::new().await;
+    let text = logged(env.router(), get_uri("/healthz")).await;
+    assert!(text.contains("method=GET"), "{text}");
+    assert!(text.contains("path=/healthz"), "{text}");
+}
+
+#[tokio::test]
+async fn unknown_ui_path_is_logged_as_unmatched() {
+    let env = TestEnv::new().await;
+    let text = logged(
+        env.router_with_ui(Router::new()),
+        get_uri("/settings/test-path-value"),
+    )
+    .await;
+    assert!(text.contains("path=<unmatched>"), "{text}");
+    assert!(!text.contains("test-path-value"), "{text}");
+}
+
+#[tokio::test]
+async fn unknown_api_path_is_logged_as_the_api_catch_all() {
+    let env = TestEnv::new().await;
+    let text = logged(env.router(), get_uri("/api/v1/test-path-value")).await;
+    assert!(text.contains("path=/api/{*rest}"), "{text}");
+    assert!(!text.contains("test-path-value"), "{text}");
+}
+
+#[tokio::test]
+async fn handler_log_lines_carry_the_response_request_id() {
+    let env = TestEnv::new().await;
+    let (text, response) = logged_response(env.router_with_ui(logging_ui()), get_uri("/log")).await;
+    let id = response
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .expect("x-request-id response header");
     let line = text
         .lines()
         .find(|line| line.contains("inside handler"))
         .expect("handler log line");
-    assert!(line.contains("request_id"), "{line}");
-    assert!(line.contains("/log"), "{line}");
+    assert!(line.contains(&format!("request_id={id}")), "{line}");
+}
+
+#[tokio::test]
+async fn oversized_client_request_id_is_not_logged() {
+    let env = TestEnv::new().await;
+    let oversized = "r".repeat(65);
+    let mut request = get_uri("/log");
+    request.headers_mut().insert(
+        "x-request-id",
+        HeaderValue::from_str(&oversized).expect("header"),
+    );
+    let text = logged(env.router_with_ui(logging_ui()), request).await;
+    let line = text
+        .lines()
+        .find(|line| line.contains("inside handler"))
+        .expect("handler log line");
+    assert!(line.contains("request_id=-"), "{line}");
+    assert!(!text.contains(&oversized), "{text}");
 }

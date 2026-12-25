@@ -83,17 +83,14 @@ async fn main() -> ExitCode {
         addr = %local_addr,
         data_dir = %config.data_dir.display(),
         database_path = %database_path.display(),
-        header_read_timeout_secs = t1scout::config::HEADER_READ_TIMEOUT.as_secs(),
-        trusted_proxies = %config.trusted_proxies,
+        header_read_timeout_secs = t1scout::HEADER_READ_TIMEOUT.as_secs(),
+        shutdown_grace_secs = t1scout::SHUTDOWN_GRACE.as_secs(),
+        client_ip_source = %config.client_ip_source,
         "t1scout server listening"
     );
 
-    let result = t1scout::serve(
-        listener,
-        t1scout::router_with_proxies(state, config.trusted_proxies.clone()),
-        shutdown,
-    )
-    .await;
+    let app = t1scout::router(state, config.client_ip_source.clone());
+    let result = t1scout::serve(listener, app, shutdown).await;
 
     store.close().await;
     // Held for the server's lifetime; the first consumer (#142) moves it into `AppState`.

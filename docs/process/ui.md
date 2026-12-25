@@ -148,4 +148,11 @@ How specs are written (details in ADR 0004):
 
 - Every user-visible string uses a translation key with `en` and `pl` values. CI fails on missing keys and
   missing Polish plural forms.
+- Generic words that mean the same in every context (Save, Cancel, Close, Delete, Retry, Success:, Warning:, …)
+  use one `common.*` key in `en` and `pl`. A feature key is only for text specific to that place (for example
+  "Delete reading"). Do not add a second key whose English text copies a `common.*` value. Catalog sample keys
+  stay for demo sentences; generic button labels on the catalog use `common.action.*`. Tone prefixes for
+  `Alert`, `Toast` and `Pill` live in `common.tone.*` (`Pill` keeps its own "Problem:" key, `pill.tone.danger`).
+  The duplicate test in `web/src/i18n/commonDuplicates.test.ts` enforces this rule. Exceptions live in the
+  allowlist in `web/src/i18n/commonDuplicates.ts`; every entry needs a reason.
 - Glucose values are stored in mg/dL and displayed in the user's unit (mg/dL or mmol/L) via one shared formatter.

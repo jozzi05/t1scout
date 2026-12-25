@@ -14,18 +14,22 @@ use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 use t1scout_core::treatments::{self as core, MAX_WRITE_TREATMENTS, TreatmentWrite};
 
-use super::doc::{Rule, V1TreatmentDoc};
-use super::plan::{IdentHit, ObjectHit, WritePlan, distinct_rule1_identifiers, plan_v1};
+use super::doc::{Dedup, Rule, V1TreatmentDoc};
+use super::plan::{
+    IdentHit, KeyNs, ObjectHit, WritePlan, distinct_rule1_identifiers, plan_v1,
+    reset_rule3_lookups, rule3_lookups,
+};
 use super::sql::{
     GET_BY_MATCH_SQL, GET_BY_UUID_SQL, IDENT_BINDS_PER_KEY, NS_BINDS_PER_ROW,
-    build_identifier_lookup_query, build_insert_query, build_object_lookup_query,
-    build_replace_query, ident_keys_per_chunk, insert_rows_per_chunk, lookup_identifiers,
-    replace_rows, replace_rows_per_chunk,
+    build_fetch_keys_query, build_identifier_lookup_query, build_insert_query,
+    build_object_lookup_query, build_replace_query, fetch_keys, ident_keys_per_chunk,
+    insert_rows_per_chunk, lookup_identifiers, replace_rows, replace_rows_per_chunk,
 };
 use super::*;
 use crate::doc::Sent;
 use crate::ids::{NsIdSource, SentId, V1Id, is_uuid, ns_id_lookup_key};
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
+use t1scout_core::treatments::{KeyHit, TreatmentKey};
 
 const T: i64 = 1_768_464_000_000;
 const U: &str = "A1B2C3D4-0000-4000-8000-000000000001";
@@ -59,6 +63,7 @@ fn extra(value: serde_json::Value) -> Extra {
 
 fn doc(created: i64) -> V1TreatmentDoc {
     V1TreatmentDoc {
+        dedup: Dedup::Standard,
         id: None,
         identifier: Sent::Absent,
         created_at: at(created),
@@ -105,6 +110,14 @@ fn doc(created: i64) -> V1TreatmentDoc {
 fn ident_doc(created: i64, ident: &str) -> V1TreatmentDoc {
     V1TreatmentDoc {
         identifier: Sent::Value(txt(ident)),
+        ..doc(created)
+    }
+}
+
+fn companion(created: i64) -> V1TreatmentDoc {
+    V1TreatmentDoc {
+        dedup: Dedup::PreBolusCompanion,
+        utc_offset: None,
         ..doc(created)
     }
 }
@@ -190,17 +203,82 @@ impl Fx {
         .await
         .expect("ns row");
     }
+
+    async fn raw_fallback(&self, row: RawFallback<'_>) {
+        sqlx::query(
+            "INSERT INTO treatments (id, occurred_at, event_type, carbs, insulin, deleted_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .bind(row.id.to_vec())
+        .bind(row.occurred_at)
+        .bind(row.event_type)
+        .bind(row.carbs)
+        .bind(row.insulin)
+        .bind(row.deleted_at)
+        .execute(self.pool())
+        .await
+        .expect("core row");
+        sqlx::query(
+            "INSERT INTO ns_treatments (treatment_id, ns_id, id_kind, identifier, sync_identifier, \
+             client_id, nsclient_id, client_ids_numeric) VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7)",
+        )
+        .bind(row.id.to_vec())
+        .bind(row.ns_id)
+        .bind(row.identifier)
+        .bind(row.sync_identifier)
+        .bind(row.client_id)
+        .bind(row.nsclient_id)
+        .bind(row.numeric)
+        .execute(self.pool())
+        .await
+        .expect("ns row");
+    }
 }
 
 fn plan(docs: &[V1TreatmentDoc], ident: Vec<IdentHit>, objects: Vec<ObjectHit>) -> WritePlan {
+    plan_keys(docs, ident, objects, vec![], vec![])
+}
+
+fn plan_keys(
+    docs: &[V1TreatmentDoc],
+    ident: Vec<IdentHit>,
+    objects: Vec<ObjectHit>,
+    keys: Vec<KeyHit>,
+    ns: Vec<KeyNs>,
+) -> WritePlan {
     plan_v1(
         docs,
         ident,
         objects,
+        keys,
+        ns,
         &IdSource::sequence(T as u64, 1),
         &NsIdSource::sequence(1_768_464_000, 1),
     )
     .expect("plan")
+}
+
+fn key_hit(key: usize, id: CoreId, carbs: Option<f64>, insulin: Option<f64>) -> KeyHit {
+    KeyHit {
+        key,
+        id,
+        carbs: carbs.map(num),
+        insulin: insulin.map(num),
+    }
+}
+
+fn key_ns(id: CoreId, ns_id: &str, identifier: Option<&str>) -> KeyNs {
+    KeyNs {
+        treatment_id: id,
+        ns_id: ns_id.to_owned(),
+        id_kind: 0,
+        identifier: identifier.map(str::to_owned),
+        sync_identifier: None,
+        client_id: None,
+        client_uuid: None,
+        nsclient_id: None,
+        client_ids_numeric: 0,
+    }
 }
 
 fn ident_hit(
@@ -630,8 +708,9 @@ async fn v1_treatments_027_1_empty_identifier_falls_through() {
             }],
         )
         .await;
-    assert_eq!(third[0].rule, Rule::Insert);
-    assert_eq!(fx.rows().await, 2);
+    assert_eq!(third[0].rule, Rule::Amounts);
+    assert!(!third[0].created);
+    assert_eq!(fx.rows().await, 1);
     fx.db.close().await;
 }
 
@@ -643,6 +722,36 @@ fn plan_v1_treatments_027_1_empty_identifier_falls_through() {
     }];
     assert!(distinct_rule1_identifiers(&docs).is_empty());
     assert!(!distinct_rule1_identifiers(&docs).contains(&""));
+    let stored = CoreId::from_bytes([1; 16]);
+    let second = plan_keys(
+        &[V1TreatmentDoc {
+            id: Some(oid(O)),
+            identifier: Sent::Value(txt("")),
+            notes: Some(txt("n")),
+            ..doc(T)
+        }],
+        vec![],
+        vec![object_hit(stored, O, 0, Some(""))],
+        vec![],
+        vec![],
+    );
+    assert_eq!(second.slots[0].rule, Rule::ObjectId);
+    assert!(!second.slots[0].created);
+    let third = plan_keys(
+        &[V1TreatmentDoc {
+            identifier: Sent::Value(txt("")),
+            ..doc(T)
+        }],
+        vec![],
+        vec![],
+        vec![key_hit(0, stored, None, None)],
+        vec![KeyNs {
+            identifier: Some(String::new()),
+            ..key_ns(stored, O, Some(""))
+        }],
+    );
+    assert_eq!(third.slots[0].rule, Rule::Amounts);
+    assert!(!third.slots[0].created);
 }
 
 #[tokio::test]
@@ -1837,7 +1946,10 @@ async fn ns_insert_failure_rolls_back_core_rows_and_tick() {
     fx.raw([9; 16], "69689e800000000000000002", 0, None, T)
         .await;
     let err = fx
-        .write(T + 1000, vec![doc(T), doc(T + 1)])
+        .write(
+            T + 1000,
+            vec![ident_doc(T, "roll-a"), ident_doc(T + 1, "roll-b")],
+        )
         .await
         .expect_err("collision");
     assert!(matches!(err, NsTreatmentsError::Db(_)), "{err:?}");
@@ -2192,6 +2304,1967 @@ async fn p2_write_v1_timings() {
     println!(
         "after ANALYZE id 10000 retry {} ms",
         time_batch(&store, ids("65a4f4", 10_000)).await
+    );
+    db.close().await;
+}
+
+struct RawFallback<'a> {
+    id: [u8; 16],
+    ns_id: &'a str,
+    occurred_at: i64,
+    event_type: Option<&'a str>,
+    carbs: Option<f64>,
+    insulin: Option<f64>,
+    identifier: Option<&'a str>,
+    sync_identifier: Option<&'a str>,
+    client_id: Option<&'a str>,
+    nsclient_id: Option<&'a str>,
+    numeric: i64,
+    deleted_at: Option<i64>,
+}
+
+fn typed(created: i64, event: &str) -> V1TreatmentDoc {
+    V1TreatmentDoc {
+        event_type: Sent::Value(txt(event)),
+        ..doc(created)
+    }
+}
+
+fn with_sync(mut doc: V1TreatmentDoc, sync: &str) -> V1TreatmentDoc {
+    doc.sync_identifier = Sent::Value(txt(sync));
+    doc
+}
+
+fn with_event(mut doc: V1TreatmentDoc, event: &str) -> V1TreatmentDoc {
+    doc.event_type = Sent::Value(txt(event));
+    doc
+}
+
+#[tokio::test]
+async fn v1_treatments_027_1_empty_identifier_is_not_a_key() {
+    let fx = fx().await;
+    fx.ok(
+        T + 1000,
+        vec![V1TreatmentDoc {
+            identifier: Sent::Value(txt("")),
+            notes: Some(txt("a")),
+            ..typed(T, "Note")
+        }],
+    )
+    .await;
+    let second = fx
+        .ok(
+            T + 2000,
+            vec![V1TreatmentDoc {
+                identifier: Sent::Value(txt("")),
+                notes: Some(txt("b")),
+                ..typed(T, "Note")
+            }],
+        )
+        .await;
+    assert_eq!(second[0].rule, Rule::Amounts);
+    assert!(!second[0].created);
+    assert_eq!(fx.rows().await, 1);
+    let notes: Option<String> = sqlx::query_scalar("SELECT notes FROM treatments")
+        .fetch_one(fx.pool())
+        .await
+        .expect("notes");
+    assert_eq!(notes.as_deref(), Some("b"));
+    let third = fx
+        .ok(
+            T + 3000,
+            vec![V1TreatmentDoc {
+                identifier: Sent::Value(txt("")),
+                ..typed(T + 1, "Note")
+            }],
+        )
+        .await;
+    assert!(third[0].created);
+    assert_eq!(fx.rows().await, 2);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_1_empty_identifier_is_not_a_key() {
+    let first = plan(
+        &[V1TreatmentDoc {
+            identifier: Sent::Value(txt("")),
+            notes: Some(txt("a")),
+            ..typed(T, "Note")
+        }],
+        vec![],
+        vec![],
+    );
+    assert_eq!(first.slots[0].rule, Rule::Amounts);
+    let id = match first.core[0] {
+        TreatmentWrite::Insert { id, .. } => id,
+        TreatmentWrite::Replace { .. } => panic!("insert"),
+    };
+    let second = plan_keys(
+        &[V1TreatmentDoc {
+            identifier: Sent::Value(txt("")),
+            notes: Some(txt("b")),
+            ..typed(T, "Note")
+        }],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, None, None)],
+        vec![KeyNs {
+            identifier: Some(String::new()),
+            ..key_ns(id, G, None)
+        }],
+    );
+    assert_eq!(second.slots[0].rule, Rule::Amounts);
+    assert!(!second.slots[0].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_031_pre_bolus_companion_matches_time_and_type() {
+    let fx = fx().await;
+    fx.ok(
+        T + 1000,
+        vec![V1TreatmentDoc {
+            identifier: Sent::Value(txt(U)),
+            carbs: Some(num(20.0)),
+            sync_identifier: Sent::Value(txt("s-9")),
+            ..typed(T + 900_000, "Meal Bolus")
+        }],
+    )
+    .await;
+    let written = fx
+        .ok(
+            T + 2000,
+            vec![V1TreatmentDoc {
+                carbs: Some(num(30.0)),
+                ..with_event(companion(T + 900_000), "Meal Bolus")
+            }],
+        )
+        .await;
+    assert_eq!(written[0].rule, Rule::PreBolus);
+    assert!(!written[0].created);
+    assert_eq!(fx.rows().await, 1);
+    let row = fx.store.get_by_ns_id(G).await.expect("get");
+    assert_eq!(row[0].core.values.carbs, Some(num(30.0)));
+    assert_eq!(row[0].ns.sync_identifier, None);
+    assert_eq!(row[0].ns.identifier.as_deref(), Some(U));
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_031_pre_bolus_companion_matches_time_and_type() {
+    let id = CoreId::from_bytes([3; 16]);
+    let p = plan_keys(
+        &[V1TreatmentDoc {
+            carbs: Some(num(30.0)),
+            ..with_event(companion(T + 900_000), "Meal Bolus")
+        }],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, Some(20.0), None)],
+        vec![KeyNs {
+            identifier: Some(U.to_owned()),
+            sync_identifier: Some("s-9".to_owned()),
+            ..key_ns(id, G, Some(U))
+        }],
+    );
+    assert_eq!(p.slots[0].rule, Rule::PreBolus);
+    assert!(!p.slots[0].created);
+    assert_eq!(p.slots[0].identifier.as_deref(), Some(U));
+}
+
+#[tokio::test]
+async fn v1_treatments_031_pre_bolus_companion_miss_inserts() {
+    let fx = fx().await;
+    let written = fx
+        .ok(
+            T + 1000,
+            vec![with_event(companion(T + 900_000), "Meal Bolus")],
+        )
+        .await;
+    assert_eq!(written[0].rule, Rule::PreBolus);
+    assert!(written[0].created);
+    assert_eq!(written[0].ns_id, G);
+    assert_eq!(fx.rows().await, 1);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_031_pre_bolus_companion_miss_inserts() {
+    let p = plan(
+        &[with_event(companion(T + 900_000), "Meal Bolus")],
+        vec![],
+        vec![],
+    );
+    assert_eq!(p.slots[0].rule, Rule::PreBolus);
+    assert!(p.slots[0].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_031_companion_replaces_planned_row_in_batch() {
+    let fx = fx().await;
+    let written = fx
+        .ok(
+            T + 1000,
+            vec![
+                with_sync(typed(T + 900_000, "Meal Bolus"), "s-1"),
+                V1TreatmentDoc {
+                    carbs: Some(num(30.0)),
+                    ..with_event(companion(T + 900_000), "Meal Bolus")
+                },
+            ],
+        )
+        .await;
+    assert_eq!(fx.rows().await, 1);
+    assert_eq!(
+        written.iter().map(|w| w.created).collect::<Vec<_>>(),
+        [true, false]
+    );
+    let carbs: Option<f64> = sqlx::query_scalar("SELECT carbs FROM treatments")
+        .fetch_one(fx.pool())
+        .await
+        .expect("carbs");
+    assert_eq!(carbs, Some(30.0));
+    let sync: Option<String> = sqlx::query_scalar("SELECT sync_identifier FROM ns_treatments")
+        .fetch_one(fx.pool())
+        .await
+        .expect("sync");
+    assert_eq!(sync, None);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_031_companion_replaces_planned_row_in_batch() {
+    let p = plan(
+        &[
+            with_sync(typed(T + 900_000, "Meal Bolus"), "s-1"),
+            V1TreatmentDoc {
+                carbs: Some(num(30.0)),
+                ..with_event(companion(T + 900_000), "Meal Bolus")
+            },
+        ],
+        vec![],
+        vec![],
+    );
+    assert_eq!(write_kind(&p), ["insert"]);
+    assert!(p.slots[0].created);
+    assert!(!p.slots[1].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_031_companion_overrides_client_identity() {
+    let fx = fx().await;
+    fx.raw_fallback(RawFallback {
+        id: [4; 16],
+        ns_id: O,
+        occurred_at: T + 900_000,
+        event_type: Some("Meal Bolus"),
+        carbs: Some(20.0),
+        insulin: None,
+        identifier: Some(U),
+        sync_identifier: Some("s-1"),
+        client_id: None,
+        nsclient_id: None,
+        numeric: 0,
+        deleted_at: None,
+    })
+    .await;
+    let written = fx
+        .ok(
+            T + 2000,
+            vec![V1TreatmentDoc {
+                carbs: Some(num(30.0)),
+                ..with_event(companion(T + 900_000), "Meal Bolus")
+            }],
+        )
+        .await;
+    assert_eq!(written[0].rule, Rule::PreBolus);
+    assert!(!written[0].created);
+    assert_eq!(written[0].row, CoreId::from_bytes([4; 16]));
+    assert_eq!(written[0].identifier.as_deref(), Some(U));
+    assert_eq!(fx.rows().await, 1);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_031_companion_overrides_client_identity() {
+    let id = CoreId::from_bytes([4; 16]);
+    let p = plan_keys(
+        &[V1TreatmentDoc {
+            carbs: Some(num(30.0)),
+            ..with_event(companion(T + 900_000), "Meal Bolus")
+        }],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, Some(20.0), None)],
+        vec![KeyNs {
+            identifier: Some(U.to_owned()),
+            sync_identifier: Some("s-1".to_owned()),
+            ..key_ns(id, O, Some(U))
+        }],
+    );
+    assert_eq!(p.slots[0].rule, Rule::PreBolus);
+    assert_eq!(p.slots[0].identifier.as_deref(), Some(U));
+}
+
+#[test]
+fn plan_v1_treatments_031_resend_other_amounts_inserts_parent_replaces_companion() {
+    let parent = CoreId::from_bytes([8; 16]);
+    let stored_companion = CoreId::from_bytes([9; 16]);
+    let p = plan_keys(
+        &[
+            V1TreatmentDoc {
+                insulin: Some(num(1.5)),
+                ..typed(T, "Meal Bolus")
+            },
+            V1TreatmentDoc {
+                carbs: Some(num(40.0)),
+                ..with_event(companion(T + 900_000), "Meal Bolus")
+            },
+        ],
+        vec![],
+        vec![],
+        vec![
+            key_hit(0, parent, None, Some(1.0)),
+            key_hit(1, stored_companion, Some(30.0), None),
+        ],
+        vec![
+            key_ns(parent, O, None),
+            key_ns(stored_companion, "65a4f0000000000000000002", None),
+        ],
+    );
+    assert_eq!(p.slots[0].rule, Rule::Amounts);
+    assert!(p.slots[0].created);
+    assert_eq!(p.slots[1].rule, Rule::PreBolus);
+    assert!(!p.slots[1].created);
+    match &p.core[p.slots[1].row] {
+        TreatmentWrite::Replace { id, .. } => assert_eq!(*id, stored_companion),
+        TreatmentWrite::Insert { .. } => panic!("replace"),
+    }
+    assert_eq!(write_kind(&p), ["insert", "replace"]);
+}
+
+#[tokio::test]
+async fn v1_treatments_027_3_client_id_replaces() {
+    let fx = fx().await;
+    fx.ok(
+        T + 1000,
+        vec![V1TreatmentDoc {
+            insulin: Some(num(1.0)),
+            ..with_sync(typed(T, "Correction Bolus"), "s-1")
+        }],
+    )
+    .await;
+    let written = fx
+        .ok(
+            T + 2000,
+            vec![V1TreatmentDoc {
+                insulin: Some(num(1.5)),
+                ..with_sync(typed(T, "Correction Bolus"), "s-1")
+            }],
+        )
+        .await;
+    assert_eq!(written[0].rule, Rule::ClientIds);
+    assert!(!written[0].created);
+    assert_eq!(fx.rows().await, 1);
+    let insulin: Option<f64> = sqlx::query_scalar("SELECT insulin FROM treatments")
+        .fetch_one(fx.pool())
+        .await
+        .expect("insulin");
+    assert_eq!(insulin, Some(1.5));
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_3_client_id_replaces() {
+    let first = plan(
+        &[V1TreatmentDoc {
+            insulin: Some(num(1.0)),
+            ..with_sync(typed(T, "Correction Bolus"), "s-1")
+        }],
+        vec![],
+        vec![],
+    );
+    let id = match first.core[0] {
+        TreatmentWrite::Insert { id, .. } => id,
+        TreatmentWrite::Replace { .. } => panic!("insert"),
+    };
+    let second = plan_keys(
+        &[V1TreatmentDoc {
+            insulin: Some(num(1.5)),
+            ..with_sync(typed(T, "Correction Bolus"), "s-1")
+        }],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, None, Some(1.0))],
+        vec![KeyNs {
+            sync_identifier: Some("s-1".to_owned()),
+            ..key_ns(id, G, None)
+        }],
+    );
+    assert_eq!(second.slots[0].rule, Rule::ClientIds);
+    assert!(!second.slots[0].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_027_3_other_client_id_inserts() {
+    let fx = fx().await;
+    fx.ok(
+        T + 1000,
+        vec![with_sync(typed(T, "Correction Bolus"), "s-1")],
+    )
+    .await;
+    fx.ok(
+        T + 2000,
+        vec![with_sync(typed(T, "Correction Bolus"), "s-2")],
+    )
+    .await;
+    assert_eq!(fx.rows().await, 2);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_3_other_client_id_inserts() {
+    let id = CoreId::from_bytes([5; 16]);
+    let p = plan_keys(
+        &[with_sync(typed(T, "Correction Bolus"), "s-2")],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, None, None)],
+        vec![KeyNs {
+            sync_identifier: Some("s-1".to_owned()),
+            ..key_ns(id, G, None)
+        }],
+    );
+    assert!(p.slots[0].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_027_3_every_sent_client_id_must_match() {
+    {
+        let fx = fx().await;
+        fx.ok(T + 1000, vec![with_sync(typed(T, "Bolus"), "s-1")])
+            .await;
+        fx.ok(
+            T + 2000,
+            vec![V1TreatmentDoc {
+                uuid: Sent::Value(txt("u-1")),
+                ..with_sync(typed(T, "Bolus"), "s-1")
+            }],
+        )
+        .await;
+        assert_eq!(fx.rows().await, 2);
+        fx.db.close().await;
+    }
+
+    let fx2 = fx().await;
+    fx2.ok(
+        T + 1000,
+        vec![V1TreatmentDoc {
+            uuid: Sent::Value(txt("u-1")),
+            ..with_sync(typed(T, "Bolus"), "s-1")
+        }],
+    )
+    .await;
+    let written = fx2
+        .ok(T + 2000, vec![with_sync(typed(T, "Bolus"), "s-1")])
+        .await;
+    assert!(!written[0].created);
+    assert_eq!(fx2.rows().await, 1);
+    fx2.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_3_every_sent_client_id_must_match() {
+    let id = CoreId::from_bytes([6; 16]);
+    let miss = plan_keys(
+        &[V1TreatmentDoc {
+            uuid: Sent::Value(txt("u-1")),
+            ..with_sync(typed(T, "Bolus"), "s-1")
+        }],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, None, None)],
+        vec![KeyNs {
+            sync_identifier: Some("s-1".to_owned()),
+            ..key_ns(id, G, None)
+        }],
+    );
+    assert!(miss.slots[0].created);
+    let hit = plan_keys(
+        &[with_sync(typed(T, "Bolus"), "s-1")],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, None, None)],
+        vec![KeyNs {
+            sync_identifier: Some("s-1".to_owned()),
+            client_uuid: Some("u-1".to_owned()),
+            ..key_ns(id, G, None)
+        }],
+    );
+    assert!(!hit.slots[0].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_027_3_stored_identifier_does_not_exclude() {
+    let fx = fx().await;
+    fx.ok(
+        T + 1000,
+        vec![V1TreatmentDoc {
+            identifier: Sent::Value(txt(U)),
+            ..with_sync(typed(T, "Bolus"), "s-1")
+        }],
+    )
+    .await;
+    let written = fx
+        .ok(T + 2000, vec![with_sync(typed(T, "Bolus"), "s-1")])
+        .await;
+    assert!(!written[0].created);
+    assert_eq!(written[0].identifier.as_deref(), Some(U));
+    assert_eq!(fx.rows().await, 1);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_3_stored_identifier_does_not_exclude() {
+    let id = CoreId::from_bytes([7; 16]);
+    let p = plan_keys(
+        &[with_sync(typed(T, "Bolus"), "s-1")],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, None, None)],
+        vec![KeyNs {
+            identifier: Some(U.to_owned()),
+            sync_identifier: Some("s-1".to_owned()),
+            ..key_ns(id, G, Some(U))
+        }],
+    );
+    assert!(!p.slots[0].created);
+    assert_eq!(p.slots[0].identifier.as_deref(), Some(U));
+}
+
+#[tokio::test]
+async fn v1_treatments_027_3_key_is_exact() {
+    let fx = fx().await;
+    fx.ok(T + 1000, vec![with_sync(typed(T, "Bolus"), "s-1")])
+        .await;
+    fx.ok(T + 2000, vec![with_sync(typed(T + 1, "Bolus"), "s-1")])
+        .await;
+    fx.ok(T + 3000, vec![with_sync(typed(T, "bolus"), "s-1")])
+        .await;
+    fx.ok(T + 4000, vec![with_sync(doc(T), "s-1")]).await;
+    assert_eq!(fx.rows().await, 4);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_3_key_is_exact() {
+    let p = plan_keys(
+        &[
+            with_sync(typed(T + 1, "Bolus"), "s-1"),
+            with_sync(typed(T, "bolus"), "s-1"),
+            with_sync(doc(T), "s-1"),
+        ],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+    );
+    assert!(p.slots.iter().all(|s| s.created));
+}
+
+#[tokio::test]
+async fn v1_treatments_027_3_numeric_client_id_is_type_sensitive() {
+    let fx = fx().await;
+    fx.raw_fallback(RawFallback {
+        id: [9; 16],
+        ns_id: O,
+        occurred_at: T,
+        event_type: Some("Bolus"),
+        carbs: None,
+        insulin: None,
+        identifier: None,
+        sync_identifier: None,
+        client_id: None,
+        nsclient_id: Some("42"),
+        numeric: 8,
+        deleted_at: None,
+    })
+    .await;
+    let written = fx
+        .ok(
+            T + 1000,
+            vec![V1TreatmentDoc {
+                nsclient_id: Sent::Value(txt("42")),
+                ..typed(T, "Bolus")
+            }],
+        )
+        .await;
+    assert!(written[0].created);
+    assert_eq!(fx.rows().await, 2);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_3_numeric_client_id_is_type_sensitive() {
+    let id = CoreId::from_bytes([9; 16]);
+    let p = plan_keys(
+        &[V1TreatmentDoc {
+            nsclient_id: Sent::Value(txt("42")),
+            ..typed(T, "Bolus")
+        }],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, None, None)],
+        vec![KeyNs {
+            nsclient_id: Some("42".to_owned()),
+            client_ids_numeric: 8,
+            ..key_ns(id, O, None)
+        }],
+    );
+    assert!(p.slots[0].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_027_3_null_and_empty_client_id_are_absent() {
+    let fx = fx().await;
+    fx.ok(T + 1000, vec![typed(T, "Note")]).await;
+    let first = fx
+        .ok(
+            T + 2000,
+            vec![V1TreatmentDoc {
+                sync_identifier: Sent::Null,
+                ..typed(T, "Note")
+            }],
+        )
+        .await;
+    assert_eq!(first[0].rule, Rule::Amounts);
+    assert!(!first[0].created);
+    let second = fx
+        .ok(
+            T + 3000,
+            vec![V1TreatmentDoc {
+                sync_identifier: Sent::Value(txt("")),
+                ..typed(T, "Note")
+            }],
+        )
+        .await;
+    assert_eq!(second[0].rule, Rule::Amounts);
+    assert!(!second[0].created);
+    assert_eq!(fx.rows().await, 1);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_3_null_and_empty_client_id_are_absent() {
+    let id = CoreId::from_bytes([10; 16]);
+    let p = plan_keys(
+        &[V1TreatmentDoc {
+            sync_identifier: Sent::Null,
+            ..typed(T, "Note")
+        }],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, None, None)],
+        vec![key_ns(id, G, None)],
+    );
+    assert_eq!(p.slots[0].rule, Rule::Amounts);
+    assert!(!p.slots[0].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_027_4_amounts_replace() {
+    let fx = fx().await;
+    fx.ok(
+        T + 1000,
+        vec![V1TreatmentDoc {
+            carbs: Some(num(30.0)),
+            insulin: Some(num(2.5)),
+            ..typed(T, "Meal Bolus")
+        }],
+    )
+    .await;
+    let written = fx
+        .ok(
+            T + 2000,
+            vec![V1TreatmentDoc {
+                carbs: Some(num(30.0)),
+                insulin: Some(num(2.5)),
+                notes: Some(txt("again")),
+                ..typed(T, "Meal Bolus")
+            }],
+        )
+        .await;
+    assert_eq!(written[0].rule, Rule::Amounts);
+    assert_eq!(fx.rows().await, 1);
+    let notes: Option<String> = sqlx::query_scalar("SELECT notes FROM treatments")
+        .fetch_one(fx.pool())
+        .await
+        .expect("notes");
+    assert_eq!(notes.as_deref(), Some("again"));
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_4_amounts_replace() {
+    let id = CoreId::from_bytes([11; 16]);
+    let p = plan_keys(
+        &[V1TreatmentDoc {
+            carbs: Some(num(30.0)),
+            insulin: Some(num(2.5)),
+            notes: Some(txt("again")),
+            ..typed(T, "Meal Bolus")
+        }],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, Some(30.0), Some(2.5))],
+        vec![key_ns(id, G, None)],
+    );
+    assert_eq!(p.slots[0].rule, Rule::Amounts);
+    assert!(!p.slots[0].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_027_4_other_amount_inserts() {
+    let fx = fx().await;
+    fx.ok(
+        T + 1000,
+        vec![V1TreatmentDoc {
+            carbs: Some(num(30.0)),
+            insulin: Some(num(2.5)),
+            ..typed(T, "Meal Bolus")
+        }],
+    )
+    .await;
+    fx.ok(
+        T + 2000,
+        vec![V1TreatmentDoc {
+            carbs: Some(num(31.0)),
+            insulin: Some(num(2.5)),
+            ..typed(T, "Meal Bolus")
+        }],
+    )
+    .await;
+    fx.ok(
+        T + 3000,
+        vec![V1TreatmentDoc {
+            carbs: Some(num(30.0)),
+            ..typed(T, "Meal Bolus")
+        }],
+    )
+    .await;
+    assert_eq!(fx.rows().await, 3);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_4_other_amount_inserts() {
+    let id = CoreId::from_bytes([12; 16]);
+    let p = plan_keys(
+        &[V1TreatmentDoc {
+            carbs: Some(num(31.0)),
+            insulin: Some(num(2.5)),
+            ..typed(T, "Meal Bolus")
+        }],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, Some(30.0), Some(2.5))],
+        vec![key_ns(id, G, None)],
+    );
+    assert!(p.slots[0].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_007_null_amounts_match_null() {
+    let fx = fx().await;
+    fx.ok(T + 1000, vec![typed(T, "Note")]).await;
+    let second = fx
+        .ok(
+            T + 2000,
+            vec![V1TreatmentDoc {
+                notes: Some(txt("n")),
+                ..typed(T, "Note")
+            }],
+        )
+        .await;
+    assert!(!second[0].created);
+    fx.ok(
+        T + 3000,
+        vec![V1TreatmentDoc {
+            carbs: Some(num(10.0)),
+            ..typed(T, "Note")
+        }],
+    )
+    .await;
+    assert_eq!(fx.rows().await, 2);
+    let carbs: Option<f64> = sqlx::query_scalar("SELECT carbs FROM treatments WHERE notes = 'n'")
+        .fetch_one(fx.pool())
+        .await
+        .expect("carbs");
+    assert_eq!(carbs, None);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_007_null_amounts_match_null() {
+    let id = CoreId::from_bytes([13; 16]);
+    let p = plan_keys(
+        &[V1TreatmentDoc {
+            notes: Some(txt("n")),
+            ..typed(T, "Note")
+        }],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, None, None)],
+        vec![key_ns(id, G, None)],
+    );
+    assert!(!p.slots[0].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_027_4_stored_client_id_or_identifier_excludes() {
+    let fx = fx().await;
+    fx.raw_fallback(RawFallback {
+        id: [1; 16],
+        ns_id: O,
+        occurred_at: T,
+        event_type: Some("Meal Bolus"),
+        carbs: Some(30.0),
+        insulin: None,
+        identifier: None,
+        sync_identifier: Some("s-1"),
+        client_id: None,
+        nsclient_id: None,
+        numeric: 0,
+        deleted_at: None,
+    })
+    .await;
+    fx.raw_fallback(RawFallback {
+        id: [2; 16],
+        ns_id: "65a4f0000000000000000002",
+        occurred_at: T,
+        event_type: Some("Meal Bolus"),
+        carbs: Some(30.0),
+        insulin: None,
+        identifier: Some(U),
+        sync_identifier: None,
+        client_id: None,
+        nsclient_id: None,
+        numeric: 0,
+        deleted_at: None,
+    })
+    .await;
+    fx.raw_fallback(RawFallback {
+        id: [3; 16],
+        ns_id: "65a4f0000000000000000003",
+        occurred_at: T,
+        event_type: Some("Meal Bolus"),
+        carbs: Some(30.0),
+        insulin: None,
+        identifier: None,
+        sync_identifier: Some(""),
+        client_id: None,
+        nsclient_id: None,
+        numeric: 0,
+        deleted_at: None,
+    })
+    .await;
+    fx.raw_fallback(RawFallback {
+        id: [4; 16],
+        ns_id: "65a4f0000000000000000004",
+        occurred_at: T,
+        event_type: Some("Meal Bolus"),
+        carbs: Some(30.0),
+        insulin: None,
+        identifier: None,
+        sync_identifier: None,
+        client_id: None,
+        nsclient_id: Some("42"),
+        numeric: 8,
+        deleted_at: None,
+    })
+    .await;
+    let written = fx
+        .ok(
+            T + 1000,
+            vec![V1TreatmentDoc {
+                carbs: Some(num(30.0)),
+                ..typed(T, "Meal Bolus")
+            }],
+        )
+        .await;
+    assert!(!written[0].created);
+    assert_eq!(written[0].row, CoreId::from_bytes([3; 16]));
+    assert_eq!(fx.rows().await, 4);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_4_stored_client_id_or_identifier_excludes() {
+    let empty = CoreId::from_bytes([3; 16]);
+    let p = plan_keys(
+        &[V1TreatmentDoc {
+            carbs: Some(num(30.0)),
+            ..typed(T, "Meal Bolus")
+        }],
+        vec![],
+        vec![],
+        vec![
+            key_hit(0, CoreId::from_bytes([1; 16]), Some(30.0), None),
+            key_hit(0, CoreId::from_bytes([2; 16]), Some(30.0), None),
+            key_hit(0, empty, Some(30.0), None),
+            key_hit(0, CoreId::from_bytes([4; 16]), Some(30.0), None),
+        ],
+        vec![
+            KeyNs {
+                sync_identifier: Some("s-1".to_owned()),
+                ..key_ns(CoreId::from_bytes([1; 16]), O, None)
+            },
+            key_ns(
+                CoreId::from_bytes([2; 16]),
+                "65a4f0000000000000000002",
+                Some(U),
+            ),
+            KeyNs {
+                sync_identifier: Some(String::new()),
+                ..key_ns(empty, "65a4f0000000000000000003", None)
+            },
+            KeyNs {
+                nsclient_id: Some("42".to_owned()),
+                client_ids_numeric: 8,
+                ..key_ns(
+                    CoreId::from_bytes([4; 16]),
+                    "65a4f0000000000000000004",
+                    None,
+                )
+            },
+        ],
+    );
+    assert!(!p.slots[0].created);
+    match &p.core[0] {
+        TreatmentWrite::Replace { id, .. } => assert_eq!(*id, empty),
+        TreatmentWrite::Insert { .. } => panic!("replace"),
+    }
+}
+
+#[tokio::test]
+async fn v1_treatments_027_4_absent_event_type_matches_absent() {
+    let fx = fx().await;
+    fx.ok(T + 1000, vec![doc(T)]).await;
+    let second = fx
+        .ok(
+            T + 2000,
+            vec![V1TreatmentDoc {
+                notes: Some(txt("x")),
+                ..doc(T)
+            }],
+        )
+        .await;
+    assert!(!second[0].created);
+    fx.ok(
+        T + 3000,
+        vec![V1TreatmentDoc {
+            event_type: Sent::Value(txt("")),
+            ..doc(T)
+        }],
+    )
+    .await;
+    assert_eq!(fx.rows().await, 2);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_4_absent_event_type_matches_absent() {
+    let id = CoreId::from_bytes([14; 16]);
+    let p = plan_keys(
+        &[V1TreatmentDoc {
+            notes: Some(txt("x")),
+            ..doc(T)
+        }],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, None, None)],
+        vec![key_ns(id, G, None)],
+    );
+    assert!(!p.slots[0].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_040_put_uses_the_amounts_rule() {
+    let fx = fx().await;
+    fx.ok(
+        T + 1000,
+        vec![V1TreatmentDoc {
+            carbs: Some(num(20.0)),
+            ..typed(T, "Meal Bolus")
+        }],
+    )
+    .await;
+    fx.ok(
+        T + 2000,
+        vec![V1TreatmentDoc {
+            carbs: Some(num(30.0)),
+            ..typed(T, "Meal Bolus")
+        }],
+    )
+    .await;
+    assert_eq!(fx.rows().await, 2);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_040_put_uses_the_amounts_rule() {
+    let id = CoreId::from_bytes([15; 16]);
+    let p = plan_keys(
+        &[V1TreatmentDoc {
+            carbs: Some(num(30.0)),
+            ..typed(T, "Meal Bolus")
+        }],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, Some(20.0), None)],
+        vec![key_ns(id, G, None)],
+    );
+    assert!(p.slots[0].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_027_4_replace_restores_soft_deleted() {
+    let fx = fx().await;
+    fx.raw_fallback(RawFallback {
+        id: [5; 16],
+        ns_id: O,
+        occurred_at: T,
+        event_type: Some("Note"),
+        carbs: None,
+        insulin: None,
+        identifier: None,
+        sync_identifier: None,
+        client_id: None,
+        nsclient_id: None,
+        numeric: 0,
+        deleted_at: Some(T),
+    })
+    .await;
+    fx.ok(T + 1000, vec![typed(T, "Note")]).await;
+    let deleted: Option<i64> = sqlx::query_scalar("SELECT deleted_at FROM treatments")
+        .fetch_one(fx.pool())
+        .await
+        .expect("deleted");
+    assert_eq!(deleted, None);
+    assert_eq!(fx.rows().await, 1);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_4_replace_restores_soft_deleted() {
+    let id = CoreId::from_bytes([5; 16]);
+    let p = plan_keys(
+        &[typed(T, "Note")],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, None, None)],
+        vec![key_ns(id, O, None)],
+    );
+    assert!(!p.slots[0].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_027_oldest_fallback_match_wins() {
+    let fx = fx().await;
+    fx.raw_fallback(RawFallback {
+        id: [1; 16],
+        ns_id: O,
+        occurred_at: T,
+        event_type: Some("Note"),
+        carbs: None,
+        insulin: None,
+        identifier: None,
+        sync_identifier: None,
+        client_id: None,
+        nsclient_id: None,
+        numeric: 0,
+        deleted_at: None,
+    })
+    .await;
+    fx.raw_fallback(RawFallback {
+        id: [2; 16],
+        ns_id: "65a4f0000000000000000002",
+        occurred_at: T,
+        event_type: Some("Note"),
+        carbs: None,
+        insulin: None,
+        identifier: None,
+        sync_identifier: None,
+        client_id: None,
+        nsclient_id: None,
+        numeric: 0,
+        deleted_at: None,
+    })
+    .await;
+    let written = fx.ok(T + 1000, vec![typed(T, "Note")]).await;
+    assert_eq!(written[0].row, CoreId::from_bytes([1; 16]));
+    let other: Option<String> =
+        sqlx::query_scalar("SELECT ns_id FROM ns_treatments WHERE treatment_id = ?1")
+            .bind([2u8; 16].to_vec())
+            .fetch_one(fx.pool())
+            .await
+            .expect("other");
+    assert_eq!(other.as_deref(), Some("65a4f0000000000000000002"));
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_oldest_fallback_match_wins() {
+    let p = plan_keys(
+        &[typed(T, "Note")],
+        vec![],
+        vec![],
+        vec![
+            key_hit(0, CoreId::from_bytes([1; 16]), None, None),
+            key_hit(0, CoreId::from_bytes([2; 16]), None, None),
+        ],
+        vec![
+            key_ns(CoreId::from_bytes([1; 16]), O, None),
+            key_ns(
+                CoreId::from_bytes([2; 16]),
+                "65a4f0000000000000000002",
+                None,
+            ),
+        ],
+    );
+    match &p.core[0] {
+        TreatmentWrite::Replace { id, .. } => {
+            assert_eq!(*id, CoreId::from_bytes([1; 16]));
+        }
+        TreatmentWrite::Insert { .. } => panic!("replace"),
+    }
+}
+
+#[tokio::test]
+async fn v1_treatments_027_4_stored_zero_is_not_absent() {
+    let fx = fx().await;
+    fx.raw_fallback(RawFallback {
+        id: [6; 16],
+        ns_id: O,
+        occurred_at: T,
+        event_type: Some("Meal Bolus"),
+        carbs: Some(0.0),
+        insulin: None,
+        identifier: None,
+        sync_identifier: None,
+        client_id: None,
+        nsclient_id: None,
+        numeric: 0,
+        deleted_at: None,
+    })
+    .await;
+    let written = fx.ok(T + 1000, vec![typed(T, "Meal Bolus")]).await;
+    assert!(written[0].created);
+    assert_eq!(fx.rows().await, 2);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_4_stored_zero_is_not_absent() {
+    let id = CoreId::from_bytes([6; 16]);
+    let p = plan_keys(
+        &[typed(T, "Meal Bolus")],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, Some(0.0), None)],
+        vec![key_ns(id, O, None)],
+    );
+    assert!(p.slots[0].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_027_created_at_matches_as_instant() {
+    let fx = fx().await;
+    fx.raw_fallback(RawFallback {
+        id: [7; 16],
+        ns_id: O,
+        occurred_at: T,
+        event_type: Some("Note"),
+        carbs: None,
+        insulin: None,
+        identifier: None,
+        sync_identifier: None,
+        client_id: None,
+        nsclient_id: None,
+        numeric: 0,
+        deleted_at: None,
+    })
+    .await;
+    let written = fx.ok(T + 1000, vec![typed(T, "Note")]).await;
+    assert!(!written[0].created);
+    assert_eq!(written[0].row, CoreId::from_bytes([7; 16]));
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_created_at_matches_as_instant() {
+    let id = CoreId::from_bytes([7; 16]);
+    let p = plan_keys(
+        &[typed(T, "Note")],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, None, None)],
+        vec![key_ns(id, O, None)],
+    );
+    assert!(!p.slots[0].created);
+}
+
+#[tokio::test]
+async fn nul_bytes_never_count_as_empty_and_compare_exactly() {
+    {
+        let fx = fx().await;
+        fx.ok(
+            T + 1000,
+            vec![V1TreatmentDoc {
+                client_id: Sent::Value(txt("\0")),
+                ..typed(T, "Note")
+            }],
+        )
+        .await;
+        fx.ok(T + 2000, vec![typed(T, "Note")]).await;
+        assert_eq!(fx.rows().await, 2);
+        fx.db.close().await;
+    }
+
+    let fx = fx().await;
+    fx.ok(T + 3000, vec![typed(T, "Note\0")]).await;
+    fx.ok(T + 4000, vec![typed(T, "Note")]).await;
+    assert_eq!(fx.rows().await, 2);
+    fx.ok(T + 5000, vec![ident_doc(T, "a\0")]).await;
+    let replaced = fx
+        .ok(
+            T + 6000,
+            vec![V1TreatmentDoc {
+                notes: Some(txt("n")),
+                ..ident_doc(T, "a\0")
+            }],
+        )
+        .await;
+    assert!(!replaced[0].created);
+    fx.ok(T + 7000, vec![ident_doc(T, "a")]).await;
+    let notes = fx
+        .ok(
+            T + 8000,
+            vec![V1TreatmentDoc {
+                notes: Some(txt("x\0y")),
+                identifier: Sent::Value(txt("nul-notes")),
+                ..doc(T)
+            }],
+        )
+        .await;
+    let got = fx.store.get_by_ns_id(&notes[0].ns_id).await.expect("get");
+    assert_eq!(
+        got[0].core.values.notes.as_ref().map(BoundedText::as_str),
+        Some("x\0y")
+    );
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_nul_bytes_never_count_as_empty_and_compare_exactly() {
+    let id = CoreId::from_bytes([16; 16]);
+    let p = plan_keys(
+        &[typed(T, "Note")],
+        vec![],
+        vec![],
+        vec![key_hit(0, id, None, None)],
+        vec![KeyNs {
+            client_id: Some("\0".to_owned()),
+            ..key_ns(id, G, None)
+        }],
+    );
+    assert!(p.slots[0].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_027_in_batch_follows_replaced_state() {
+    let fx = fx().await;
+    fx.ok(
+        T + 1000,
+        vec![V1TreatmentDoc {
+            id: Some(oid(O)),
+            sync_identifier: Sent::Value(txt("s-1")),
+            ..typed(T, "Bolus")
+        }],
+    )
+    .await;
+    let written = fx
+        .ok(
+            T + 2000,
+            vec![
+                V1TreatmentDoc {
+                    id: Some(oid(O)),
+                    sync_identifier: Sent::Value(txt("s-1")),
+                    ..typed(T + 5, "Bolus")
+                },
+                with_sync(typed(T, "Bolus"), "s-1"),
+                with_sync(typed(T + 5, "Bolus"), "s-1"),
+            ],
+        )
+        .await;
+    assert_eq!(fx.rows().await, 2);
+    assert!(!written[0].created);
+    assert_eq!(written[0].ns_id, O);
+    assert!(written[1].created);
+    assert!(!written[2].created);
+    assert_eq!(written[2].ns_id, O);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_in_batch_follows_replaced_state() {
+    let id = CoreId::from_bytes([17; 16]);
+    let p = plan_keys(
+        &[
+            V1TreatmentDoc {
+                id: Some(oid(O)),
+                sync_identifier: Sent::Value(txt("s-1")),
+                ..typed(T + 5, "Bolus")
+            },
+            with_sync(typed(T, "Bolus"), "s-1"),
+            with_sync(typed(T + 5, "Bolus"), "s-1"),
+        ],
+        vec![],
+        vec![object_hit(id, O, 0, None)],
+        vec![key_hit(0, id, None, None)],
+        vec![KeyNs {
+            sync_identifier: Some("s-1".to_owned()),
+            ..key_ns(id, O, None)
+        }],
+    );
+    assert!(!p.slots[0].created);
+    assert!(p.slots[1].created);
+    assert!(!p.slots[2].created);
+    assert_eq!(write_kind(&p), ["replace", "insert"]);
+}
+
+#[tokio::test]
+async fn v1_treatments_032_results_in_request_order() {
+    let fx = fx().await;
+    fx.ok(T + 1000, vec![typed(T + 1000, "Note")]).await;
+    let written = fx
+        .ok(
+            T + 2000,
+            vec![
+                typed(T + 1, "Note"),
+                typed(T + 1000, "Note"),
+                typed(T + 2, "Note"),
+            ],
+        )
+        .await;
+    assert_eq!(written.len(), 3);
+    assert!(written[0].created);
+    assert!(!written[1].created);
+    assert!(written[2].created);
+    assert_eq!(written[0].modified_at.get(), T + 2000);
+    assert_eq!(written[1].modified_at.get(), T + 2001);
+    assert_eq!(written[2].modified_at.get(), T + 2002);
+    assert_eq!(
+        written[1].server_created_at,
+        Some(EpochMillis::new(T + 1000))
+    );
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_032_results_in_request_order() {
+    let id = CoreId::from_bytes([18; 16]);
+    let p = plan_keys(
+        &[
+            typed(T + 1, "Note"),
+            typed(T + 1000, "Note"),
+            typed(T + 2, "Note"),
+        ],
+        vec![],
+        vec![],
+        vec![key_hit(1, id, None, None)],
+        vec![key_ns(id, G, None)],
+    );
+    assert!(p.slots[0].created);
+    assert!(!p.slots[1].created);
+    assert!(p.slots[2].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_027_in_batch_rule3_twice() {
+    let fx = fx().await;
+    let written = fx
+        .ok(
+            T + 1000,
+            vec![
+                V1TreatmentDoc {
+                    insulin: Some(num(1.0)),
+                    ..with_sync(typed(T, "Bolus"), "s-1")
+                },
+                V1TreatmentDoc {
+                    insulin: Some(num(2.0)),
+                    ..with_sync(typed(T, "Bolus"), "s-1")
+                },
+            ],
+        )
+        .await;
+    assert_eq!(fx.rows().await, 1);
+    assert_eq!(
+        written.iter().map(|w| w.created).collect::<Vec<_>>(),
+        [true, false]
+    );
+    assert_eq!(written[0].modified_at, written[1].modified_at);
+    let insulin: Option<f64> = sqlx::query_scalar("SELECT insulin FROM treatments")
+        .fetch_one(fx.pool())
+        .await
+        .expect("insulin");
+    assert_eq!(insulin, Some(2.0));
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_in_batch_rule3_twice() {
+    let p = plan(
+        &[
+            V1TreatmentDoc {
+                insulin: Some(num(1.0)),
+                ..with_sync(typed(T, "Bolus"), "s-1")
+            },
+            V1TreatmentDoc {
+                insulin: Some(num(2.0)),
+                ..with_sync(typed(T, "Bolus"), "s-1")
+            },
+        ],
+        vec![],
+        vec![],
+    );
+    assert_eq!(write_kind(&p), ["insert"]);
+    assert!(p.slots[0].created);
+    assert!(!p.slots[1].created);
+}
+
+#[tokio::test]
+async fn v1_treatments_027_in_batch_rule4_skips_planned_client_id_row() {
+    let fx = fx().await;
+    fx.ok(
+        T + 1000,
+        vec![with_sync(typed(T, "Note"), "s-1"), typed(T, "Note")],
+    )
+    .await;
+    assert_eq!(fx.rows().await, 2);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_in_batch_rule4_skips_planned_client_id_row() {
+    let p = plan(
+        &[with_sync(typed(T, "Note"), "s-1"), typed(T, "Note")],
+        vec![],
+        vec![],
+    );
+    assert_eq!(write_kind(&p), ["insert", "insert"]);
+}
+
+#[tokio::test]
+async fn v1_treatments_027_oldest_match_across_stored_and_planned() {
+    let fx = fx().await;
+    fx.raw_fallback(RawFallback {
+        id: [0xff; 16],
+        ns_id: O,
+        occurred_at: T,
+        event_type: Some("Note"),
+        carbs: None,
+        insulin: None,
+        identifier: None,
+        sync_identifier: Some("s-1"),
+        client_id: None,
+        nsclient_id: None,
+        numeric: 0,
+        deleted_at: None,
+    })
+    .await;
+    let written = fx
+        .ok(
+            T + 1000,
+            vec![
+                V1TreatmentDoc {
+                    uuid: Sent::Value(txt("u-1")),
+                    ..with_sync(typed(T, "Note"), "s-1")
+                },
+                with_sync(typed(T, "Note"), "s-1"),
+            ],
+        )
+        .await;
+    assert!(written[0].created);
+    assert!(!written[1].created);
+    assert_eq!(written[1].row, written[0].row);
+    assert_eq!(fx.rows().await, 2);
+    fx.db.close().await;
+}
+
+#[test]
+fn plan_v1_treatments_027_oldest_match_across_stored_and_planned() {
+    let stored = CoreId::from_bytes([0xff; 16]);
+    let p = plan_keys(
+        &[
+            V1TreatmentDoc {
+                uuid: Sent::Value(txt("u-1")),
+                ..with_sync(typed(T, "Note"), "s-1")
+            },
+            with_sync(typed(T, "Note"), "s-1"),
+        ],
+        vec![],
+        vec![],
+        vec![key_hit(0, stored, None, None)],
+        vec![KeyNs {
+            sync_identifier: Some("s-1".to_owned()),
+            ..key_ns(stored, O, None)
+        }],
+    );
+    assert!(p.slots[0].created);
+    assert!(!p.slots[1].created);
+    assert_eq!(p.slots[1].row, p.slots[0].row);
+}
+
+#[test]
+fn companion_with_identifier_or_id_is_internal() {
+    let with_ident = plan_v1(
+        &[V1TreatmentDoc {
+            identifier: Sent::Value(txt(U)),
+            ..companion(T)
+        }],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        &IdSource::sequence(T as u64, 1),
+        &NsIdSource::sequence(1_768_464_000, 1),
+    );
+    assert!(matches!(with_ident, Err(NsTreatmentsError::Internal)));
+    let with_id = plan_v1(
+        &[V1TreatmentDoc {
+            id: Some(oid(O)),
+            ..companion(T)
+        }],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        &IdSource::sequence(T as u64, 1),
+        &NsIdSource::sequence(1_768_464_000, 1),
+    );
+    assert!(matches!(with_id, Err(NsTreatmentsError::Internal)));
+}
+
+#[test]
+fn plan_v1_same_key_batch_is_not_quadratic() {
+    let stored: Vec<_> = (0u64..10_000)
+        .map(|i| {
+            let mut bytes = [0u8; 16];
+            bytes[8..].copy_from_slice(&(i + 1).to_be_bytes());
+            CoreId::from_bytes(bytes)
+        })
+        .collect();
+    let hits: Vec<_> = stored
+        .iter()
+        .map(|id| key_hit(0, *id, None, None))
+        .collect();
+    let ns: Vec<_> = stored
+        .iter()
+        .enumerate()
+        .map(|(i, id)| KeyNs {
+            sync_identifier: Some(format!("stored-{i}")),
+            ..key_ns(*id, &format!("{i:024x}"), None)
+        })
+        .collect();
+    let docs: Vec<_> = (0..10_000)
+        .map(|i| with_sync(typed(T, "Bolus"), &format!("new-{i}")))
+        .collect();
+    let start = std::time::Instant::now();
+    let p = plan_keys(&docs, vec![], vec![], hits, ns);
+    assert_eq!(p.core.len(), 10_000);
+    assert!(p.slots.iter().all(|s| s.created));
+    assert!(
+        start.elapsed().as_secs() < 5,
+        "same-key planner took {:?}",
+        start.elapsed()
+    );
+}
+
+fn with_uuid(mut doc: V1TreatmentDoc, uuid: &str) -> V1TreatmentDoc {
+    doc.uuid = Sent::Value(txt(uuid));
+    doc
+}
+
+#[test]
+fn plan_v1_shared_sync_distinct_uuid_is_linear() {
+    let docs: Vec<_> = (0..10_000)
+        .map(|i| with_uuid(with_sync(typed(T, "Bolus"), "shared"), &format!("u-{i}")))
+        .collect();
+    reset_rule3_lookups();
+    let start = std::time::Instant::now();
+    let p = plan_keys(&docs, vec![], vec![], vec![], vec![]);
+    let lookups = rule3_lookups();
+    assert_eq!(p.core.len(), 10_000);
+    assert!(p.slots.iter().all(|s| s.created));
+    assert_eq!(lookups, 20_000, "one planned and one stored lookup per doc");
+    assert!(
+        start.elapsed().as_secs() < 5,
+        "shared-sync planner took {:?}",
+        start.elapsed()
+    );
+
+    let stored: Vec<_> = (0u64..20_000)
+        .map(|i| {
+            let mut bytes = [0u8; 16];
+            bytes[8..].copy_from_slice(&(i + 1).to_be_bytes());
+            CoreId::from_bytes(bytes)
+        })
+        .collect();
+    let hits: Vec<_> = stored
+        .iter()
+        .map(|id| key_hit(0, *id, None, None))
+        .collect();
+    let ns: Vec<_> = stored
+        .iter()
+        .enumerate()
+        .map(|(i, id)| KeyNs {
+            sync_identifier: Some("shared".to_owned()),
+            client_uuid: Some(format!("stored-{i}")),
+            ..key_ns(*id, &format!("{i:024x}"), None)
+        })
+        .collect();
+    let retry: Vec<_> = (0..5_000)
+        .map(|i| {
+            with_uuid(
+                with_sync(typed(T, "Bolus"), "shared"),
+                &format!("stored-{i}"),
+            )
+        })
+        .collect();
+    reset_rule3_lookups();
+    let start = std::time::Instant::now();
+    let replaced = plan_keys(&retry, vec![], vec![], hits, ns);
+    let lookups = rule3_lookups();
+    assert_eq!(replaced.core.len(), 5_000);
+    assert!(replaced.slots.iter().all(|s| !s.created));
+    assert_eq!(lookups, 10_000, "one planned and one stored lookup per doc");
+    assert!(
+        start.elapsed().as_secs() < 5,
+        "shared-sync stored planner took {:?}",
+        start.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn write_v1_crosses_every_chunk_boundary() {
+    let fx = fx().await;
+    let first: Vec<_> = (0..1_000)
+        .map(|i| V1TreatmentDoc {
+            insulin: Some(num(1.0)),
+            ..with_sync(typed(T, "Bolus"), &format!("s-{i}"))
+        })
+        .collect();
+    let written = fx.ok(T + 1000, first).await;
+    assert_eq!(fx.rows().await, 1_000);
+    assert!(written.iter().all(|w| w.created));
+    let second: Vec<_> = (0..1_000)
+        .map(|i| V1TreatmentDoc {
+            insulin: Some(num(2.0)),
+            ..with_sync(typed(T, "Bolus"), &format!("s-{i}"))
+        })
+        .collect();
+    let retried = fx.ok(T + 10_000, second).await;
+    assert_eq!(fx.rows().await, 1_000);
+    assert!(retried.iter().all(|w| !w.created));
+    for pair in retried.windows(2) {
+        assert!(pair[0].modified_at < pair[1].modified_at);
+    }
+    let insulin: f64 = sqlx::query_scalar("SELECT insulin FROM treatments LIMIT 1")
+        .fetch_one(fx.pool())
+        .await
+        .expect("insulin");
+    assert_eq!(insulin, 2.0);
+
+    let idents: Vec<_> = (0..4_097)
+        .map(|i| ident_doc(T, &format!("chunk-{i}")))
+        .collect();
+    let inserted = fx.ok(T + 20_000, idents).await;
+    assert_eq!(inserted.len(), 4_097);
+    assert!(inserted.iter().all(|w| w.created));
+    let again: Vec<_> = (0..4_097)
+        .map(|i| ident_doc(T, &format!("chunk-{i}")))
+        .collect();
+    let replaced = fx.ok(T + 30_000, again).await;
+    assert!(replaced.iter().all(|w| !w.created));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn find_keys_and_fetch_keys_skip_empty() {
+    let db = test_db::open().await;
+    sqlx::query("DROP TABLE ns_treatments")
+        .execute(&db.pool)
+        .await
+        .expect("drop ns");
+    sqlx::query("DROP TABLE treatments")
+        .execute(&db.pool)
+        .await
+        .expect("drop core");
+    {
+        let mut conn = db.pool.acquire().await.expect("acquire");
+        let keys = core::find_keys(&mut conn, &[]).await.expect("empty keys");
+        assert!(keys.is_empty());
+        let fetched = fetch_keys(&mut conn, &[]).await.expect("empty fetch");
+        assert!(fetched.is_empty());
+        let err = fetch_keys(&mut conn, &[CoreId::from_bytes([1; 16])])
+            .await
+            .expect_err("statement against missing table");
+        assert!(err.to_string().contains("ns_treatments"), "{err}");
+        let key = TreatmentKey {
+            occurred_at: at(T),
+            event_type: None,
+        };
+        let err = core::find_keys(&mut conn, &[key])
+            .await
+            .expect_err("statement against missing table");
+        assert!(err.to_string().contains("treatments"), "{err}");
+    }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn explain_fetch_keys_uses_primary_key() {
+    let fx = fx().await;
+    let mut seeded = 0;
+    while seeded < 2_000 {
+        let n = (2_000 - seeded).min(500);
+        let docs: Vec<_> = (0..n)
+            .map(|i| ident_doc(T + (seeded + i) as i64, &format!("fk-{seeded}-{i}")))
+            .collect();
+        fx.ok(T + 1000, docs).await;
+        seeded += n;
+    }
+    let ids: Vec<CoreId> = sqlx::query_scalar("SELECT id FROM treatments LIMIT 1000")
+        .fetch_all(fx.pool())
+        .await
+        .expect("ids")
+        .into_iter()
+        .map(|bytes: Vec<u8>| CoreId::from_bytes(<[u8; 16]>::try_from(bytes).expect("16 bytes")))
+        .collect();
+    async fn plan_fetch(fx: &Fx, ids: &[CoreId]) -> String {
+        query_plan_sql(fx.pool(), &plan_sql(&build_fetch_keys_query(ids))).await
+    }
+    let full = plan_fetch(&fx, &ids).await;
+    assert!(full.contains("sqlite_autoindex_ns_treatments_1"), "{full}");
+    assert_search(&full, "n");
+    let one = plan_fetch(&fx, &ids[..1]).await;
+    assert!(one.contains("sqlite_autoindex_ns_treatments_1"), "{one}");
+    assert_search(&one, "n");
+    sqlx::query("ANALYZE")
+        .execute(fx.pool())
+        .await
+        .expect("ANALYZE");
+    let full = plan_fetch(&fx, &ids).await;
+    assert!(full.contains("sqlite_autoindex_ns_treatments_1"), "{full}");
+    assert_search(&full, "n");
+    let one = plan_fetch(&fx, &ids[..1]).await;
+    assert!(one.contains("sqlite_autoindex_ns_treatments_1"), "{one}");
+    assert_search(&one, "n");
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn fetch_keys_missing_ns_row_is_an_error() {
+    let fx = fx().await;
+    sqlx::query("INSERT INTO treatments (id, occurred_at, event_type) VALUES (?1, ?2, ?3)")
+        .bind([8u8; 16].to_vec())
+        .bind(T)
+        .bind("Note")
+        .execute(fx.pool())
+        .await
+        .expect("core only");
+    let before = fx.last().await;
+    let err = fx
+        .write(T + 1000, vec![typed(T, "Note")])
+        .await
+        .expect_err("missing ns");
+    assert!(matches!(err, NsTreatmentsError::MissingNsRow), "{err:?}");
+    assert_eq!(fx.scalar("SELECT count(*) FROM treatments").await, 1);
+    assert_eq!(fx.scalar("SELECT count(*) FROM ns_treatments").await, 0);
+    assert_eq!(fx.last().await, before);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+#[ignore = "P3 timings: release build, 200 000-row temp DB"]
+async fn p3_write_v1_fallback_timings() {
+    let db = test_db::open().await;
+    let clock = Clock::fixed(EpochMillis::new(T + 1000));
+    let store = TreatmentsStore::new(
+        db.pool.clone(),
+        clock.clone(),
+        IdSource::System,
+        NsIdSource::sequence(1_768_464_000, 1),
+    );
+    let mut seeded = 0;
+    while seeded < 200_000 {
+        let n = (200_000 - seeded).min(1_000);
+        let docs: Vec<_> = (0..n)
+            .map(|i| {
+                let k = seeded + i;
+                V1TreatmentDoc {
+                    identifier: Sent::Value(txt(&format!("p3-{k}"))),
+                    ..doc(T + k as i64)
+                }
+            })
+            .collect();
+        store.write_v1(docs).await.expect("seed");
+        seeded += n;
+    }
+    async fn time_batch(store: &TreatmentsStore, docs: Vec<V1TreatmentDoc>) -> u128 {
+        let start = std::time::Instant::now();
+        store.write_v1(docs).await.expect("batch");
+        start.elapsed().as_millis()
+    }
+    let rule3 = |prefix: &str, n: usize, insulin: f64, at0: i64| {
+        (0..n)
+            .map(|i| V1TreatmentDoc {
+                insulin: Some(num(insulin)),
+                ..with_sync(typed(at0 + i as i64, "Bolus"), &format!("{prefix}-{i}"))
+            })
+            .collect::<Vec<_>>()
+    };
+    let same_key_rule3 = |prefix: &str, n: usize, at0: i64| {
+        (0..n)
+            .map(|i| with_sync(typed(at0, "Bolus"), &format!("{prefix}-{i}")))
+            .collect::<Vec<_>>()
+    };
+    let shared_sync_rule3 = |n: usize, at0: i64, uuid_prefix: &str| {
+        (0..n)
+            .map(|i| {
+                with_uuid(
+                    with_sync(typed(at0, "Bolus"), "shared"),
+                    &format!("{uuid_prefix}-{i}"),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let same_key_rule4 = |n: usize, at0: i64| {
+        (0..n)
+            .map(|i| V1TreatmentDoc {
+                carbs: Some(num(i as f64 + 1.0)),
+                ..typed(at0, "Meal Bolus")
+            })
+            .collect::<Vec<_>>()
+    };
+    println!(
+        "before ANALYZE rule3 1000 fresh {} ms",
+        time_batch(&store, rule3("r3a", 1_000, 1.0, T)).await
+    );
+    println!(
+        "before ANALYZE rule3 1000 retry {} ms",
+        time_batch(&store, rule3("r3a", 1_000, 2.0, T)).await
+    );
+    println!(
+        "before ANALYZE rule3 5000 fresh {} ms",
+        time_batch(&store, rule3("r3b", 5_000, 1.0, T + 10_000)).await
+    );
+    println!(
+        "before ANALYZE rule3 5000 retry {} ms",
+        time_batch(&store, rule3("r3b", 5_000, 2.0, T + 10_000)).await
+    );
+    println!(
+        "before ANALYZE adversarial 10000 rule3 one key {} ms",
+        time_batch(&store, same_key_rule3("adv3", 10_000, T + 20_000)).await
+    );
+    println!(
+        "before ANALYZE adversarial 10000 rule3 shared sync distinct uuid {} ms",
+        time_batch(&store, shared_sync_rule3(10_000, T + 20_001, "u")).await
+    );
+    println!(
+        "before ANALYZE adversarial 10000 rule4 one key {} ms",
+        time_batch(&store, same_key_rule4(10_000, T + 20_050)).await
+    );
+    let stored_same: Vec<_> = (0..20_000)
+        .map(|i| with_sync(typed(T + 20_080, "Note"), &format!("same-{i}")))
+        .collect();
+    store.write_v1(stored_same).await.expect("same key seed");
+    println!(
+        "before ANALYZE adversarial 5000 retry vs 20000 stored {} ms",
+        time_batch(
+            &store,
+            (0..5_000)
+                .map(|i| with_sync(typed(T + 20_080, "Note"), &format!("same-{i}")))
+                .collect()
+        )
+        .await
+    );
+    store
+        .write_v1(shared_sync_rule3(20_000, T + 20_090, "stored"))
+        .await
+        .expect("shared sync seed");
+    println!(
+        "before ANALYZE adversarial 5000 shared sync vs 20000 stored {} ms",
+        time_batch(&store, shared_sync_rule3(5_000, T + 20_090, "stored")).await
+    );
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+    let after = T + 1_000_000;
+    println!(
+        "after ANALYZE rule3 1000 fresh {} ms",
+        time_batch(&store, rule3("r3c", 1_000, 1.0, after)).await
+    );
+    println!(
+        "after ANALYZE rule3 1000 retry {} ms",
+        time_batch(&store, rule3("r3c", 1_000, 2.0, after)).await
+    );
+    println!(
+        "after ANALYZE rule3 5000 fresh {} ms",
+        time_batch(&store, rule3("r3d", 5_000, 1.0, after + 10_000)).await
+    );
+    println!(
+        "after ANALYZE rule3 5000 retry {} ms",
+        time_batch(&store, rule3("r3d", 5_000, 2.0, after + 10_000)).await
+    );
+    println!(
+        "after ANALYZE adversarial 10000 rule3 one key {} ms",
+        time_batch(&store, same_key_rule3("adv3b", 10_000, after + 20_000)).await
+    );
+    println!(
+        "after ANALYZE adversarial 10000 rule3 shared sync distinct uuid {} ms",
+        time_batch(&store, shared_sync_rule3(10_000, after + 20_001, "u")).await
+    );
+    println!(
+        "after ANALYZE adversarial 10000 rule4 one key {} ms",
+        time_batch(&store, same_key_rule4(10_000, after + 20_050)).await
+    );
+    let stored_same_after: Vec<_> = (0..20_000)
+        .map(|i| with_sync(typed(after + 20_080, "Note"), &format!("sameb-{i}")))
+        .collect();
+    store
+        .write_v1(stored_same_after)
+        .await
+        .expect("same key seed after");
+    println!(
+        "after ANALYZE adversarial 5000 retry vs 20000 stored {} ms",
+        time_batch(
+            &store,
+            (0..5_000)
+                .map(|i| with_sync(typed(after + 20_080, "Note"), &format!("sameb-{i}")))
+                .collect()
+        )
+        .await
+    );
+    store
+        .write_v1(shared_sync_rule3(20_000, after + 20_090, "storedb"))
+        .await
+        .expect("shared sync seed after");
+    println!(
+        "after ANALYZE adversarial 5000 shared sync vs 20000 stored {} ms",
+        time_batch(&store, shared_sync_rule3(5_000, after + 20_090, "storedb")).await
     );
     db.close().await;
 }

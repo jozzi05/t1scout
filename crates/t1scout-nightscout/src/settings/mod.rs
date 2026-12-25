@@ -1,8 +1,11 @@
-//! Nightscout app-settings store (#131): v3 `settings` PUT upsert (`identifyingFilter`).
+//! Nightscout app-settings store (#131): v3 `settings` PUT upsert (`identifyingFilter`) and permanent
+//! delete (`filterForOne` + `filterForEveryForm`).
 //!
 //! The store runs SQL only on `ns_app_settings` and reaches `app_settings` through `t1scout_core::app_settings`
 //! (ADR 0006 §1). A PUT is one `BEGIN IMMEDIATE` transaction holding the lookup, the clock tick, the core row and
-//! the ns row: all or nothing. Caps and `Extra::check` run before the write lock.
+//! the ns row: all or nothing. Caps and `Extra::check` run before the write lock. Permanent delete is one
+//! `BEGIN IMMEDIATE` holding `find_one`, the every-form SELECT and the core delete (ns rows cascade). It takes
+//! no clock tick.
 
 mod sql;
 
@@ -84,6 +87,14 @@ pub(crate) enum SettingsPutResult {
     },
 }
 
+/// Narrow `find_one` hit: the core id and whether any stored read-only flag is true.
+/// #149 widens this when GET needs more columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FoundSettings {
+    pub app_settings_id: CoreId,
+    pub read_only: bool,
+}
+
 /// A stored settings document as the store reads it (PUT lookup + core `get`).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StoredSettings {
@@ -97,10 +108,10 @@ pub(crate) struct StoredSettings {
 
 /// Errors of the settings store. Messages never include the identifier or document content.
 ///
-/// Logging is done here, in the store: `Gone` / `ReadOnly` / `Immutable` at `debug` (variant name only);
-/// `DuplicateId`, `Extra`, `Cap`, `TooLong`, `EmptyIdentifier`, `NotObject` and `InvalidId` at `warn`
-/// (variant name); only `Core`, `Db`, `Plan` and `ExtraText` at `error`. Never values, ids or document
-/// content. The HTTP layer (#150) must not log these errors again.
+/// Logging is done here, in the store: `Gone` / `ReadOnly` / `Immutable` / `NotFound` at `debug` (variant
+/// name only); `DuplicateId`, `Extra`, `Cap`, `TooLong`, `EmptyIdentifier`, `NotObject` and `InvalidId` at
+/// `warn` (variant name); only `Core`, `Db`, `Plan` and `ExtraText` at `error`. Never values, ids or
+/// document content. The HTTP layer (#150) must not log these errors again.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SettingsStoreError {
     /// Later 400. Document depth / objects / properties.
@@ -128,6 +139,9 @@ pub(crate) enum SettingsStoreError {
     /// Later 422. v3-doc-070.
     #[error("settings document is read-only")]
     ReadOnly,
+    /// Later 404. v3-doc-060 / v3-doc-062.
+    #[error("settings document was not found")]
+    NotFound,
     /// Later 400. v3-doc-071. `field` is the spec name, never a value.
     #[error("settings field cannot be modified")]
     Immutable { field: &'static str },
@@ -159,6 +173,7 @@ impl SettingsStoreError {
         match self {
             Self::Gone => tracing::debug!(variant = "Gone"),
             Self::ReadOnly => tracing::debug!(variant = "ReadOnly"),
+            Self::NotFound => tracing::debug!(variant = "NotFound"),
             Self::Immutable { .. } => tracing::debug!(variant = "Immutable"),
             Self::DuplicateId => tracing::warn!(variant = "DuplicateId"),
             Self::Extra { .. } => tracing::warn!(variant = "Extra"),
@@ -251,6 +266,90 @@ impl SettingsStore {
             deleted_at: core.deleted_at,
             app_key: core.values.app_key.as_str().to_owned(),
         }))
+    }
+
+    /// Nightscout `findOne` (`filterForOne`). Soft-deleted rows are included. #149 GET reuses this.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v3 settings GET (#149)")
+    )]
+    pub(crate) async fn find_one(
+        &self,
+        identifier: &str,
+    ) -> Result<Option<FoundSettings>, SettingsStoreError> {
+        let mut conn = self.pool.acquire().await?;
+        let key = ns_id_lookup_key(identifier);
+        sql::find_one(&mut conn, identifier, key.as_ref()).await
+    }
+
+    /// Permanent delete by identifier (v3-doc-060 / v3-doc-062). Returns the number of core rows removed.
+    /// Empty identifier → `EmptyIdentifier` before any transaction. No clock tick.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v3 settings DELETE (#150)")
+    )]
+    pub(crate) async fn delete_permanent(
+        &self,
+        identifier: String,
+    ) -> Result<u64, SettingsStoreError> {
+        if identifier.is_empty() {
+            let err = SettingsStoreError::EmptyIdentifier;
+            err.log();
+            return Err(err);
+        }
+        match self.delete_permanent_prepared(identifier).await {
+            Ok(count) => Ok(count),
+            Err(err) => {
+                err.log();
+                Err(err)
+            }
+        }
+    }
+
+    async fn delete_permanent_prepared(
+        &self,
+        identifier: String,
+    ) -> Result<u64, SettingsStoreError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let result = self.delete_permanent_in_tx(&mut tx, &identifier).await;
+        match result {
+            Ok(count) => {
+                tx.commit().await?;
+                Ok(count)
+            }
+            Err(err) => {
+                if let Err(rollback_err) = tx.rollback().await {
+                    tracing::error!(variant = "Db", error = %rollback_err, "settings rollback failed");
+                }
+                Err(err)
+            }
+        }
+    }
+
+    async fn delete_permanent_in_tx(
+        &self,
+        tx: &mut sqlx::SqliteConnection,
+        identifier: &str,
+    ) -> Result<u64, SettingsStoreError> {
+        let key = ns_id_lookup_key(identifier);
+        let Some(found) = sql::find_one(tx, identifier, key.as_ref()).await? else {
+            return Err(SettingsStoreError::NotFound);
+        };
+        if found.read_only {
+            return Err(SettingsStoreError::ReadOnly);
+        }
+        let ids = sql::every_form(tx, identifier, key.as_ref()).await?;
+        if ids.is_empty() {
+            return Err(SettingsStoreError::NotFound);
+        }
+        let deleted = core::delete(tx, &ids).await?;
+        let expected = u64::try_from(ids.len())
+            .map_err(|_| SettingsStoreError::Core(AppSettingsError::Missing))?;
+        if deleted != expected {
+            return Err(SettingsStoreError::Core(AppSettingsError::Missing));
+        }
+        // #161: one audit entry per request (collection app_settings, operation permanent delete, count) in this transaction.
+        Ok(deleted)
     }
 
     async fn put_prepared(
@@ -387,8 +486,16 @@ fn text_column(value: Option<&Value>) -> Option<&str> {
     }
 }
 
+fn flags_read_only(
+    is_read_only: Option<bool>,
+    read_only: Option<bool>,
+    readonly: Option<bool>,
+) -> bool {
+    is_read_only == Some(true) || read_only == Some(true) || readonly == Some(true)
+}
+
 fn read_only(ns: &NsAppSettings) -> bool {
-    ns.is_read_only == Some(true) || ns.read_only == Some(true) || ns.readonly == Some(true)
+    flags_read_only(ns.is_read_only, ns.read_only, ns.readonly)
 }
 
 fn is_unique_violation(err: &sqlx::Error) -> bool {
@@ -667,7 +774,7 @@ fn normalised_identifier(ns: &NsAppSettings) -> String {
 }
 
 #[cfg(test)]
-pub(crate) use sql::PUT_LOOKUP_SQL;
+pub(crate) use sql::{EVERY_FORM_SQL, FIND_ONE_SQL, PUT_LOOKUP_SQL};
 
 #[cfg(test)]
 mod tests;

@@ -75,7 +75,7 @@ describe('Select', () => {
     const { container, locator } = await renderWithProviders(
       <Form onSubmit={onSubmit}>
         <Select name="chartRange" label={label} items={rangeItems()} defaultValue="6h" />
-        <Button type="submit">{en('catalog.sample.save')}</Button>
+        <Button type="submit">{en('common.action.save')}</Button>
       </Form>,
     );
 
@@ -88,7 +88,7 @@ describe('Select', () => {
     await expectNoAxeViolations(container);
     await screenshot();
 
-    await ButtonObject.find(locator, { name: en('catalog.sample.save') }).press();
+    await ButtonObject.find(locator, { name: en('common.action.save') }).press();
     expect(submitted).toEqual([['chartRange', '6h']]);
   });
 
@@ -117,7 +117,7 @@ describe('Select', () => {
     const selectedLabel = en('catalog.sample.selectRangeHours', { count: 6 });
     const { container, locator } = await renderWithProviders(
       <div>
-        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="before-button">{en('common.action.close')}</Button>
         <Select
           label={label}
           items={rangeItems()}
@@ -130,7 +130,7 @@ describe('Select', () => {
 
     const before = ButtonObject.find(locator, {
       testId: 'before-button',
-      name: en('catalog.sample.close'),
+      name: en('common.action.close'),
     });
     const select = SelectObject.find(locator, { label });
     await select.expectAccessible({
@@ -204,7 +204,7 @@ describe('Select', () => {
     const { container, locator } = await renderWithProviders(
       <Form onSubmit={onSubmit}>
         <Select name="chartRange" label={label} items={rangeItems()} isRequired />
-        <Button type="submit">{en('catalog.sample.save')}</Button>
+        <Button type="submit">{en('common.action.save')}</Button>
       </Form>,
     );
 
@@ -214,7 +214,7 @@ describe('Select', () => {
       expanded: false,
     });
 
-    await ButtonObject.find(locator, { name: en('catalog.sample.save') }).press();
+    await ButtonObject.find(locator, { name: en('common.action.save') }).press();
     expect(onSubmit).not.toHaveBeenCalled();
     await select.expectFocused();
     await select.expectAccessible({
@@ -476,11 +476,11 @@ describe('Select', () => {
           defaultValue="6h"
           isDisabled
         />
-        <Button type="submit">{en('catalog.sample.save')}</Button>
+        <Button type="submit">{en('common.action.save')}</Button>
       </Form>,
     );
 
-    await ButtonObject.find(locator, { name: en('catalog.sample.save') }).press();
+    await ButtonObject.find(locator, { name: en('common.action.save') }).press();
     expect(submitted).toEqual([
       ['emptyRange', ''],
       ['chosenRange', '12h'],

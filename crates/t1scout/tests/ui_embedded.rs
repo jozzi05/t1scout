@@ -15,7 +15,7 @@ use http_body_util::BodyExt;
 use rust_embed::RustEmbed;
 use tower::ServiceExt;
 
-use crate::common::{TestEnv, with_connect_info};
+use crate::common::TestEnv;
 
 /// Same folder as the binary's embed, read here to list what was built.
 #[derive(RustEmbed)]
@@ -26,12 +26,12 @@ struct Dist;
 async fn get(uri: &str) -> Response {
     let env = TestEnv::new().await;
     env.router()
-        .oneshot(with_connect_info(
+        .oneshot(
             Request::builder()
                 .uri(uri)
                 .body(Body::empty())
                 .expect("request should build"),
-        ))
+        )
         .await
         .expect("router should respond")
 }

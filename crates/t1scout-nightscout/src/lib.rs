@@ -40,11 +40,24 @@ pub(crate) mod settings;
     expect(dead_code, reason = "first used by the v2 roles API (#165)")
 )]
 pub(crate) mod shiro;
+pub(crate) mod sql;
+pub use shiro::nightscout_string;
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "first used by the v1 treatments routes")
 )]
 pub(crate) mod treatments;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v1 list routes")
+)]
+pub(crate) mod querystring;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v1 list routes")
+)]
+pub(crate) mod v1_query;
+
 pub mod legacy;
-pub mod v3 {}
+pub mod v3;

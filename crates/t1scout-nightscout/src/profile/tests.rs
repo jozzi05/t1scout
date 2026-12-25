@@ -1,4 +1,4 @@
-//! Nightscout profile store tests (#129c-1). One behaviour per test. Synthetic ids and payloads only.
+//! Nightscout profile store tests (#129). One behaviour per test. Synthetic ids and payloads only.
 
 use bson::oid::ObjectId;
 use serde_json::json;
@@ -7,20 +7,23 @@ use t1scout_core::clock::Clock;
 use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::profile::{
-    self as core, MAX_WRITE_PROFILES, ProfileInsert, ProfileStore, ProfileValues, Validity,
+    self as core, MAX_WRITE_PROFILES, ProfileInsert, ProfileSchedules, ProfileStore, ProfileValues,
+    SchedulePoint, SecondOfDay, Validity,
 };
 use t1scout_core::test_db::{self, TestDb};
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis};
 
 use super::sql::{
-    build_load_query, build_lookup_query, build_tie_rank_query, ids_json, insert_rows_per_chunk,
-    keys_json,
+    build_load_query, build_lookup_query, build_schedule_load_query, build_store_load_query,
+    build_tie_rank_query, insert_rows_per_chunk, keys_json, schedule_rows_per_chunk,
+    store_rows_per_chunk,
 };
 use super::*;
 use crate::doc::NsId;
 use crate::ids::NsIdSource;
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
+use crate::sql::ids_json;
 
 const T: i64 = 1_768_464_000_000;
 const DAY_MS: i64 = 86_400_000;
@@ -69,7 +72,11 @@ fn values(valid_from: Option<i64>, units: GlucoseUnit) -> ProfileValues {
 
 fn write_with(ns_id: Option<NsId>, valid_from: Option<i64>) -> NsProfileWrite {
     NsProfileWrite {
-        values: values(valid_from, GlucoseUnit::MmolL),
+        recorded_at: instant(T),
+        valid_from: valid_from.map(instant),
+        default_store: Some(txt("Synthetic")),
+        units: GlucoseUnit::MmolL,
+        stores: Vec::new(),
         validity: Validity::Valid,
         ns_id,
         identifier: None,
@@ -81,6 +88,25 @@ fn write_with(ns_id: Option<NsId>, valid_from: Option<i64>) -> NsProfileWrite {
         readonly: None,
         units_text: None,
         extra: extra_empty(),
+    }
+}
+
+fn empty_store(name: &str) -> NsStorePart {
+    NsStorePart::from_core(ProfileStore {
+        name: txt(name),
+        units: GlucoseUnit::MmolL,
+        dia: None,
+        carbs_hr: None,
+        delay: None,
+        timezone: None,
+        schedules: ProfileSchedules::default(),
+    })
+}
+
+fn basal_point(seconds: u32, value: f64) -> SchedulePoint {
+    SchedulePoint {
+        seconds: SecondOfDay::new(seconds).expect("seconds"),
+        value: t1scout_core::number::FiniteF64::try_from(value).expect("finite"),
     }
 }
 
@@ -136,6 +162,10 @@ async fn count(pool: &SqlitePool, table: &'static str) -> i64 {
     let sql = match table {
         "profile" => "SELECT count(*) FROM profile",
         "ns_profile" => "SELECT count(*) FROM ns_profile",
+        "ns_profile_store" => "SELECT count(*) FROM ns_profile_store",
+        "ns_profile_schedule" => "SELECT count(*) FROM ns_profile_schedule",
+        "profile_store" => "SELECT count(*) FROM profile_store",
+        "profile_schedule" => "SELECT count(*) FROM profile_schedule",
         _ => panic!("table"),
     };
     sqlx::query_scalar(sql)
@@ -441,13 +471,13 @@ async fn c10_core_and_ns_current_disagree_on_tie() {
 async fn c11_units_text_round_trip() {
     let fx = fx().await;
     let mut absent = write_with(Some(oid(AAAA)), Some(T));
-    absent.values.units = GlucoseUnit::MmolL;
+    absent.units = GlucoseUnit::MmolL;
     absent.units_text = None;
     let mut mmol = write_with(Some(oid(BBBB)), Some(T));
-    mmol.values.units = GlucoseUnit::MmolL;
+    mmol.units = GlucoseUnit::MmolL;
     mmol.units_text = Some(txt("mmol"));
     let mut mgdl = write_with(Some(oid(CCCC)), Some(T));
-    mgdl.values.units = GlucoseUnit::MgDl;
+    mgdl.units = GlucoseUnit::MgDl;
     mgdl.units_text = Some(txt("mg/dL"));
     let written = fx.ok(T, vec![absent, mmol, mgdl]).await;
     let ids: Vec<CoreId> = written.iter().map(|row| row.id).collect();
@@ -466,13 +496,13 @@ async fn seed_explain(fx: &Fx) -> Vec<CoreId> {
         .map(|i| {
             let mut write = write_with(None, Some(T + i64::from(i)));
             if i % 7 == 0 {
-                write.values.valid_from = None;
+                write.valid_from = None;
             }
             if i % 11 == 0 {
                 write.validity = Validity::Deleted;
             }
             if i >= 1_800 {
-                write.values.valid_from = Some(instant(T + 10_000_000));
+                write.valid_from = Some(instant(T + 10_000_000));
                 write.validity = Validity::Valid;
             }
             write
@@ -537,6 +567,7 @@ fn assert_load_plan(plan: &str) {
         }),
         "{plan}"
     );
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
 }
 
 async fn assert_c12_plans(fx: &Fx) {
@@ -753,21 +784,9 @@ async fn c15_ns_id_match_parity() {
 async fn c16_current_snapshot() {
     let fx = fx().await;
     let mut write = write_with(Some(oid(AAAA)), Some(T));
-    write.values.stores = vec![ProfileStore {
-        name: txt("Synthetic"),
-        units: GlucoseUnit::MmolL,
-        dia: None,
-        carbs_hr: None,
-        delay: None,
-        timezone: None,
-        schedules: t1scout_core::profile::ProfileSchedules {
-            basal: vec![t1scout_core::profile::SchedulePoint {
-                seconds: t1scout_core::profile::SecondOfDay::new(0).expect("seconds"),
-                value: t1scout_core::number::FiniteF64::try_from(0.8).expect("finite"),
-            }],
-            ..t1scout_core::profile::ProfileSchedules::default()
-        },
-    }];
+    let mut store = empty_store("Synthetic");
+    store.basal = vec![(basal_point(0, 0.8), NsItemWrite::empty())];
+    write.stores = vec![store];
     fx.ok(T, vec![write]).await;
 
     let pooled = ns_current(&fx).await.expect("pooled current");
@@ -867,5 +886,710 @@ async fn too_many_is_rejected_before_begin() {
     assert!(matches!(err, NsProfileError::TooMany), "{err:?}");
     assert_eq!(count(fx.pool(), "profile").await, 0);
     assert_eq!(last(fx.pool()).await, 0);
+    fx.close().await;
+}
+
+fn item_with_time(time_text: &str) -> NsItemWrite {
+    NsItemWrite {
+        time_text: Some(txt(time_text)),
+        value_text: None,
+        time_as_seconds_text: None,
+        extra: extra_empty(),
+    }
+}
+
+fn store_with_basal(time_text: Option<&str>, extra: Extra) -> NsStorePart {
+    let mut store = empty_store("Synthetic");
+    store.ns.extra = extra;
+    let item = match time_text {
+        Some(text) => item_with_time(text),
+        None => NsItemWrite::empty(),
+    };
+    store.basal = vec![(basal_point(0, 0.8), item)];
+    store
+}
+
+#[tokio::test]
+async fn d1_store_extra() {
+    let fx = fx().await;
+    let mut write = write_with(Some(oid(AAAA)), Some(T));
+    let mut store = empty_store("Synthetic");
+    store.ns.extra = extra_json(json!({"insulinType": "synthetic"}));
+    write.stores = vec![store];
+    let written = fx.ok(T, vec![write]).await;
+    let got = fx.store.get_many(&[written[0].id]).await.expect("get");
+    assert_eq!(got.len(), 1);
+    json_eq(
+        got[0].stores_ns[0].extra.as_deref(),
+        json!({"insulinType": "synthetic"}),
+    );
+    assert_eq!(got[0].core.values.stores[0].name.as_str(), "Synthetic");
+    assert_eq!(got[0].core.values.stores[0].units, GlucoseUnit::MmolL);
+    assert!(got[0].core.values.stores[0].schedules.basal.is_empty());
+    assert_eq!(count(fx.pool(), "ns_profile_store").await, 1);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn d2_schedule_extra_and_time() {
+    let fx = fx().await;
+    let mut write = write_with(Some(oid(AAAA)), Some(T));
+    let mut store = empty_store("Synthetic");
+    let mut item = item_with_time("0:00");
+    item.extra = extra_json(json!({"note": "synthetic"}));
+    store.basal = vec![(basal_point(0, 0.8), item)];
+    write.stores = vec![store];
+    let written = fx.ok(T, vec![write]).await;
+    let got = fx.store.get_many(&[written[0].id]).await.expect("get");
+    let loaded = got[0].stores_ns[0].basal[0].as_ref().expect("item");
+    assert_eq!(loaded.time_text.as_deref(), Some("0:00"));
+    json_eq(loaded.extra.as_deref(), json!({"note": "synthetic"}));
+    assert_eq!(
+        got[0].core.values.stores[0].schedules.basal[0]
+            .seconds
+            .get(),
+        0
+    );
+    assert_eq!(
+        got[0].core.values.stores[0].schedules.basal[0]
+            .value
+            .get()
+            .to_bits(),
+        0.8f64.to_bits()
+    );
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn d3_spelling_columns() {
+    let fx = fx().await;
+    let mut write = write_with(Some(oid(AAAA)), Some(T));
+    let mut store = empty_store("Synthetic");
+    store.carbs_hr = Some(t1scout_core::number::FiniteF64::try_from(0.0).expect("finite"));
+    store.delay = Some(t1scout_core::number::FiniteF64::try_from(0.0).expect("finite"));
+    store.ns.carbs_hr_text = Some(txt("0"));
+    store.ns.delay_text = Some(txt("0"));
+    write.stores = vec![store];
+    let written = fx.ok(T, vec![write]).await;
+    let got = fx.store.get_many(&[written[0].id]).await.expect("get");
+    assert_eq!(got[0].stores_ns[0].carbs_hr_text.as_deref(), Some("0"));
+    assert_eq!(got[0].stores_ns[0].delay_text.as_deref(), Some("0"));
+    assert_eq!(
+        got[0].core.values.stores[0]
+            .carbs_hr
+            .expect("carbs")
+            .get()
+            .to_bits(),
+        0.0f64.to_bits()
+    );
+    assert_eq!(
+        got[0].core.values.stores[0]
+            .delay
+            .expect("delay")
+            .get()
+            .to_bits(),
+        0.0f64.to_bits()
+    );
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn d4_optional_companion() {
+    let fx = fx().await;
+    let mut write = write_with(Some(oid(AAAA)), Some(T));
+    write.stores = vec![store_with_basal(None, extra_empty())];
+    let written = fx.ok(T, vec![write]).await;
+    assert_eq!(count(fx.pool(), "ns_profile_store").await, 0);
+    assert_eq!(count(fx.pool(), "ns_profile_schedule").await, 0);
+    let got = fx.store.get_many(&[written[0].id]).await.expect("get");
+    assert_eq!(got[0].stores_ns.len(), 1);
+    assert!(got[0].stores_ns[0].extra.is_none());
+    assert!(got[0].stores_ns[0].units_text.is_none());
+    assert_eq!(got[0].stores_ns[0].basal, vec![None]);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn d6_snapshot() {
+    let fx = fx().await;
+    let mut write = write_with(Some(oid(AAAA)), Some(T));
+    let mut store = store_with_basal(
+        Some("0:00"),
+        extra_json(json!({"insulinType": "synthetic"})),
+    );
+    store.basal[0].1.extra = extra_json(json!({"note": "synthetic"}));
+    write.stores = vec![store];
+    fx.ok(T, vec![write]).await;
+
+    let pooled = ns_current(&fx).await.expect("pooled current");
+    assert_eq!(pooled.core.values.stores.len(), 1);
+    json_eq(
+        pooled.stores_ns[0].extra.as_deref(),
+        json!({"insulinType": "synthetic"}),
+    );
+    assert_eq!(
+        pooled.stores_ns[0].basal[0]
+            .as_ref()
+            .expect("item")
+            .time_text
+            .as_deref(),
+        Some("0:00")
+    );
+
+    let mut tx = fx
+        .pool()
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .expect("begin");
+    let in_tx = current_on(&mut tx).await.expect("savepoint current");
+    let in_tx = in_tx.expect("row");
+    assert_eq!(in_tx.core.values.stores.len(), 1);
+    json_eq(
+        in_tx.stores_ns[0].extra.as_deref(),
+        json!({"insulinType": "synthetic"}),
+    );
+    json_eq(
+        in_tx.stores_ns[0].basal[0]
+            .as_ref()
+            .expect("item")
+            .extra
+            .as_deref(),
+        json!({"note": "synthetic"}),
+    );
+    tx.commit().await.expect("commit");
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn d7_cascade() {
+    let fx = fx().await;
+    let mut write = write_with(Some(oid(AAAA)), Some(T));
+    write.stores = vec![store_with_basal(
+        Some("0:00"),
+        extra_json(json!({"insulinType": "synthetic"})),
+    )];
+    let written = fx.ok(T, vec![write]).await;
+    assert_eq!(count(fx.pool(), "ns_profile_store").await, 1);
+    assert_eq!(count(fx.pool(), "ns_profile_schedule").await, 1);
+    sqlx::query("DELETE FROM profile WHERE id = ?1")
+        .bind(written[0].id.as_bytes().to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("delete");
+    assert_eq!(count(fx.pool(), "ns_profile").await, 0);
+    assert_eq!(count(fx.pool(), "ns_profile_store").await, 0);
+    assert_eq!(count(fx.pool(), "ns_profile_schedule").await, 0);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn d8_schema() {
+    let fx = fx().await;
+    for table in ["ns_profile_store", "ns_profile_schedule"] {
+        let strict: i64 =
+            sqlx::query_scalar("SELECT strict FROM pragma_table_list WHERE name = ?1")
+                .bind(table)
+                .fetch_one(fx.pool())
+                .await
+                .expect("strict");
+        assert_eq!(strict, 1, "{table}");
+    }
+
+    let id = [1u8; 16];
+    sqlx::query("INSERT INTO profile (id, recorded_at, units) VALUES (?1, 0, 'mmol/L')")
+        .bind(id.to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("parent");
+    sqlx::query(
+        "INSERT INTO profile_store (profile_id, position, name, units) VALUES (?1, 0, 'Synthetic', 'mmol/L')",
+    )
+    .bind(id.to_vec())
+    .execute(fx.pool())
+    .await
+    .expect("store");
+    sqlx::query(
+        "INSERT INTO profile_schedule (profile_id, store_position, kind, position, seconds, value) \
+         VALUES (?1, 0, 'basal', 0, 0, 0.8)",
+    )
+    .bind(id.to_vec())
+    .execute(fx.pool())
+    .await
+    .expect("schedule");
+
+    sqlx::query(
+        "INSERT INTO ns_profile_store (profile_id, position, extra) VALUES (?1, 0, jsonb('[1]'))",
+    )
+    .bind(id.to_vec())
+    .execute(fx.pool())
+    .await
+    .expect_err("non-object extra");
+    let long = "x".repeat(1_025);
+    sqlx::query(
+        "INSERT INTO ns_profile_store (profile_id, position, units_text) VALUES (?1, 0, ?2)",
+    )
+    .bind(id.to_vec())
+    .bind(&long)
+    .execute(fx.pool())
+    .await
+    .expect_err("units_text 1025");
+    sqlx::query(
+        "INSERT INTO ns_profile_schedule (profile_id, store_position, kind, position) \
+         VALUES (?1, 0, 'other', 0)",
+    )
+    .bind(id.to_vec())
+    .execute(fx.pool())
+    .await
+    .expect_err("kind other");
+    sqlx::query("INSERT INTO ns_profile_store (profile_id, position) VALUES (?1, 1)")
+        .bind(id.to_vec())
+        .execute(fx.pool())
+        .await
+        .expect_err("store fk");
+    sqlx::query(
+        "INSERT INTO ns_profile_schedule (profile_id, store_position, kind, position) \
+         VALUES (?1, 0, 'basal', 1)",
+    )
+    .bind(id.to_vec())
+    .execute(fx.pool())
+    .await
+    .expect_err("schedule fk");
+
+    let mut nul = "a".repeat(1_023);
+    nul.push('\0');
+    assert_eq!(nul.chars().count(), 1_024);
+    sqlx::query(
+        "INSERT INTO ns_profile_schedule (profile_id, store_position, kind, position, time_text) \
+         VALUES (?1, 0, 'basal', 0, ?2)",
+    )
+    .bind(id.to_vec())
+    .bind(&nul)
+    .execute(fx.pool())
+    .await
+    .expect("nul time_text");
+    let stored: String = sqlx::query_scalar(
+        "SELECT time_text FROM ns_profile_schedule WHERE profile_id = ?1 AND position = 0",
+    )
+    .bind(id.to_vec())
+    .fetch_one(fx.pool())
+    .await
+    .expect("time_text");
+    assert_eq!(stored, nul);
+
+    let store_indexes: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_index_list('ns_profile_store') ORDER BY name")
+            .fetch_all(fx.pool())
+            .await
+            .expect("store indexes");
+    assert_eq!(store_indexes, ["sqlite_autoindex_ns_profile_store_1"]);
+    let schedule_indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_index_list('ns_profile_schedule') ORDER BY name",
+    )
+    .fetch_all(fx.pool())
+    .await
+    .expect("schedule indexes");
+    assert_eq!(schedule_indexes, ["sqlite_autoindex_ns_profile_schedule_1"]);
+    fx.close().await;
+}
+
+async fn seed_companion_explain(fx: &Fx) -> Vec<CoreId> {
+    let writes: Vec<NsProfileWrite> = (0..2_048)
+        .map(|_| {
+            let mut write = write_with(None, Some(T));
+            write.stores = vec![store_with_basal(
+                Some("0:00"),
+                extra_json(json!({"insulinType": "synthetic"})),
+            )];
+            write
+        })
+        .collect();
+    fx.ok(T, writes)
+        .await
+        .into_iter()
+        .map(|row| row.id)
+        .collect()
+}
+
+fn assert_store_companion_plan(plan: &str) {
+    assert!(
+        plan.lines().any(|line| {
+            line.contains("SEARCH s USING INDEX sqlite_autoindex_ns_profile_store_1")
+                && line.contains("(profile_id=?)")
+        }),
+        "{plan}"
+    );
+    assert!(!plan.contains("SCAN ns_profile_store"), "{plan}");
+}
+
+fn assert_schedule_companion_plan(plan: &str) {
+    assert!(
+        plan.lines().any(|line| {
+            line.contains("SEARCH s USING INDEX sqlite_autoindex_ns_profile_schedule_1")
+                && line.contains("(profile_id=?)")
+        }),
+        "{plan}"
+    );
+    assert!(!plan.contains("SCAN ns_profile_schedule"), "{plan}");
+}
+
+async fn assert_d9_plans(fx: &Fx, ids: &[CoreId]) {
+    assert!(ids.len() >= 1_024);
+    let many_store = query_plan_bound(
+        fx.pool(),
+        &plan_sql(&build_store_load_query(ids)),
+        Some(&ids_json(ids)),
+    )
+    .await;
+    assert_store_companion_plan(&many_store);
+    let many_schedule = query_plan_bound(
+        fx.pool(),
+        &plan_sql(&build_schedule_load_query(ids)),
+        Some(&ids_json(ids)),
+    )
+    .await;
+    assert_schedule_companion_plan(&many_schedule);
+    let one = vec![ids[0]];
+    let one_store = query_plan_bound(
+        fx.pool(),
+        &plan_sql(&build_store_load_query(&one)),
+        Some(&ids_json(&one)),
+    )
+    .await;
+    assert_store_companion_plan(&one_store);
+    let one_schedule = query_plan_bound(
+        fx.pool(),
+        &plan_sql(&build_schedule_load_query(&one)),
+        Some(&ids_json(&one)),
+    )
+    .await;
+    assert_schedule_companion_plan(&one_schedule);
+}
+
+#[tokio::test]
+async fn d9_explain() {
+    let fx = fx().await;
+    let ids = seed_companion_explain(&fx).await;
+    assert!(ids.len() >= 2_048);
+    let many: Vec<CoreId> = ids.iter().copied().take(1_024).collect();
+    assert_d9_plans(&fx, &many).await;
+    sqlx::query("ANALYZE")
+        .execute(fx.pool())
+        .await
+        .expect("ANALYZE");
+    assert_d9_plans(&fx, &many).await;
+    fx.close().await;
+}
+
+fn glucose_point(value: f64) -> t1scout_core::profile::GlucosePoint {
+    t1scout_core::profile::GlucosePoint {
+        seconds: SecondOfDay::new(0).expect("seconds"),
+        value: t1scout_core::glucose::Glucose::new(
+            t1scout_core::number::FiniteF64::try_from(value).expect("finite"),
+            GlucoseUnit::MmolL,
+        )
+        .expect("glucose"),
+    }
+}
+
+fn glucose_item(value: f64, time_text: &str) -> (t1scout_core::profile::GlucosePoint, NsItemWrite) {
+    (glucose_point(value), item_with_time(time_text))
+}
+
+fn assert_kind_markers(kind: &str, slots: &[Option<NsItemLoaded>]) {
+    assert_eq!(slots.len(), 288);
+    for (i, slot) in slots.iter().enumerate() {
+        let expected = format!("{kind}-{i}");
+        assert_eq!(
+            slot.as_ref().expect("item").time_text.as_deref(),
+            Some(expected.as_str()),
+            "{kind}[{i}]"
+        );
+    }
+}
+
+#[tokio::test]
+async fn d10_chunk() {
+    let fx = fx().await;
+    assert_eq!(schedule_rows_per_chunk(), 1_024);
+    assert_eq!(store_rows_per_chunk(), 1_170);
+
+    let mut write = write_with(Some(oid(AAAA)), Some(T));
+    let mut store = empty_store("Synthetic");
+    store.basal = (0..288)
+        .map(|i| (basal_point(0, 0.8), item_with_time(&format!("basal-{i}"))))
+        .collect();
+    store.carbratio = (0..288)
+        .map(|i| {
+            (
+                basal_point(0, 10.0),
+                item_with_time(&format!("carbratio-{i}")),
+            )
+        })
+        .collect();
+    store.sens = (0..288)
+        .map(|i| glucose_item(2.5, &format!("sens-{i}")))
+        .collect();
+    store.target_low = (0..288)
+        .map(|i| glucose_item(5.0, &format!("target_low-{i}")))
+        .collect();
+    store.target_high = (0..288)
+        .map(|i| glucose_item(7.0, &format!("target_high-{i}")))
+        .collect();
+    write.stores = vec![store];
+    let written = fx.ok(T, vec![write]).await;
+    assert_eq!(count(fx.pool(), "ns_profile_schedule").await, 1_440);
+    let got = fx.store.get_many(&[written[0].id]).await.expect("get");
+    let ns = &got[0].stores_ns[0];
+    assert_kind_markers("basal", &ns.basal);
+    assert_kind_markers("carbratio", &ns.carbratio);
+    assert_kind_markers("sens", &ns.sens);
+    assert_kind_markers("target_low", &ns.target_low);
+    assert_kind_markers("target_high", &ns.target_high);
+
+    let writes: Vec<NsProfileWrite> = (0..19)
+        .map(|p| {
+            let mut write = write_with(None, Some(T + i64::from(p)));
+            write.stores = (0..64)
+                .map(|s| {
+                    let mut store = empty_store(&format!("S{s}"));
+                    store.ns.units_text = Some(txt(&format!("p{p}-s{s}")));
+                    store
+                })
+                .collect();
+            write
+        })
+        .collect();
+    let stored = fx.ok(T + 1, writes).await;
+    assert_eq!(count(fx.pool(), "ns_profile_store").await, 1_216);
+    let ids: Vec<CoreId> = stored.iter().map(|row| row.id).collect();
+    let loaded = fx.store.get_many(&ids).await.expect("get stores");
+    assert_eq!(loaded.len(), 19);
+    for (p, profile) in loaded.iter().enumerate() {
+        assert_eq!(profile.stores_ns.len(), 64);
+        for (s, companion) in profile.stores_ns.iter().enumerate() {
+            let expected = format!("p{p}-s{s}");
+            assert_eq!(
+                companion.units_text.as_deref(),
+                Some(expected.as_str()),
+                "profile {p} store {s}"
+            );
+        }
+    }
+    fx.close().await;
+}
+
+fn store_with_empty_items(name: &str, n: usize) -> NsStorePart {
+    let mut store = empty_store(name);
+    store.basal = (0..n)
+        .map(|_| (basal_point(0, 0.8), NsItemWrite::empty()))
+        .collect();
+    store.carbratio = (0..n)
+        .map(|_| (basal_point(0, 10.0), NsItemWrite::empty()))
+        .collect();
+    store.sens = (0..n)
+        .map(|_| (glucose_point(2.5), NsItemWrite::empty()))
+        .collect();
+    store.target_low = (0..n)
+        .map(|_| (glucose_point(5.0), NsItemWrite::empty()))
+        .collect();
+    store.target_high = (0..n)
+        .map(|_| (glucose_point(7.0), NsItemWrite::empty()))
+        .collect();
+    store
+}
+
+fn assert_slots_none_except(slots: &[Option<NsItemLoaded>], filled: Option<usize>) {
+    for (i, slot) in slots.iter().enumerate() {
+        if Some(i) == filled {
+            assert!(slot.is_some(), "expected companion at {i}");
+        } else {
+            assert!(slot.is_none(), "unexpected companion at {i}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn d10_sparse_companions() {
+    let fx = fx().await;
+    let mut write = write_with(Some(oid(AAAA)), Some(T));
+    let mut store0 = store_with_empty_items("S0", 4);
+    store0.target_high[0].1 = item_with_time("store0-target_high-0");
+    let mut store1 = store_with_empty_items("S1", 4);
+    store1.carbratio[3].1 = item_with_time("store1-carbratio-3");
+    write.stores = vec![store0, store1];
+    let written = fx.ok(T, vec![write]).await;
+    let got = fx.store.get_many(&[written[0].id]).await.expect("get");
+    assert_eq!(got[0].stores_ns.len(), 2);
+
+    let store0 = &got[0].stores_ns[0];
+    assert!(store0.units_text.is_none());
+    assert!(store0.extra.is_none());
+    assert_eq!(
+        store0.target_high[0]
+            .as_ref()
+            .expect("target_high[0]")
+            .time_text
+            .as_deref(),
+        Some("store0-target_high-0")
+    );
+    assert_slots_none_except(&store0.basal, None);
+    assert_slots_none_except(&store0.carbratio, None);
+    assert_slots_none_except(&store0.sens, None);
+    assert_slots_none_except(&store0.target_low, None);
+    assert_slots_none_except(&store0.target_high, Some(0));
+
+    let store1 = &got[0].stores_ns[1];
+    assert!(store1.units_text.is_none());
+    assert!(store1.extra.is_none());
+    assert_eq!(
+        store1.carbratio[3]
+            .as_ref()
+            .expect("carbratio[3]")
+            .time_text
+            .as_deref(),
+        Some("store1-carbratio-3")
+    );
+    assert_slots_none_except(&store1.basal, None);
+    assert_slots_none_except(&store1.carbratio, Some(3));
+    assert_slots_none_except(&store1.sens, None);
+    assert_slots_none_except(&store1.target_low, None);
+    assert_slots_none_except(&store1.target_high, None);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn d11_duplicate_after_companion_write() {
+    let fx = fx().await;
+    let mut first = write_with(Some(oid(AAAA)), Some(T));
+    first.stores = vec![store_with_basal(
+        Some("0:00"),
+        extra_json(json!({"insulinType": "synthetic"})),
+    )];
+    fx.ok(T, vec![first]).await;
+    let mut second = write_with(Some(oid(AAAA)), Some(T));
+    second.stores = vec![store_with_basal(
+        Some("0:00"),
+        extra_json(json!({"insulinType": "other"})),
+    )];
+    let err = fx.write(T + 1, vec![second]).await.expect_err("duplicate");
+    assert!(matches!(err, NsProfileError::DuplicateId), "{err:?}");
+    assert_eq!(count(fx.pool(), "ns_profile_store").await, 1);
+    assert_eq!(count(fx.pool(), "ns_profile_schedule").await, 1);
+    assert_eq!(last(fx.pool()).await, T);
+    let extra: String = sqlx::query_scalar("SELECT json(extra) FROM ns_profile_store")
+        .fetch_one(fx.pool())
+        .await
+        .expect("extra");
+    json_eq(Some(&extra), json!({"insulinType": "synthetic"}));
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn d12_get_many_order() {
+    let fx = fx().await;
+    let mut writes = Vec::new();
+    for (hex, extra) in [(AAAA, "a"), (BBBB, "b"), (CCCC, "c")] {
+        let mut write = write_with(Some(oid(hex)), Some(T));
+        let mut store = empty_store("Synthetic");
+        store.ns.extra = extra_json(json!({"mark": extra}));
+        write.stores = vec![store];
+        writes.push(write);
+    }
+    let written = fx.ok(T, writes).await;
+    let a = written[0].id;
+    let b = written[1].id;
+    let c = written[2].id;
+    let unknown = CoreId::from_bytes([9u8; 16]);
+    let got = fx
+        .store
+        .get_many(&[c, a, c, unknown, b])
+        .await
+        .expect("get");
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[0].core.id, c);
+    assert_eq!(got[1].core.id, a);
+    assert_eq!(got[2].core.id, b);
+    json_eq(got[0].stores_ns[0].extra.as_deref(), json!({"mark": "c"}));
+    json_eq(got[1].stores_ns[0].extra.as_deref(), json!({"mark": "a"}));
+    json_eq(got[2].stores_ns[0].extra.as_deref(), json!({"mark": "b"}));
+    let empty = fx.store.get_many(&[]).await.expect("empty");
+    assert!(empty.is_empty());
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn d13_unknown_kind_decode() {
+    let fx = fx().await;
+    let mut write = write_with(Some(oid(AAAA)), Some(T));
+    write.stores = vec![store_with_basal(Some("0:00"), extra_empty())];
+    let written = fx.ok(T, vec![write]).await;
+    let mut conn = fx.pool().acquire().await.expect("acquire");
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *conn)
+        .await
+        .expect("fk off");
+    sqlx::query("PRAGMA ignore_check_constraints = ON")
+        .execute(&mut *conn)
+        .await
+        .expect("ignore checks");
+    sqlx::query("UPDATE ns_profile_schedule SET kind = 'other' WHERE profile_id = ?1")
+        .bind(written[0].id.as_bytes().to_vec())
+        .execute(&mut *conn)
+        .await
+        .expect("corrupt kind");
+    sqlx::query("PRAGMA ignore_check_constraints = OFF")
+        .execute(&mut *conn)
+        .await
+        .expect("restore checks");
+    sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&mut *conn)
+        .await
+        .expect("fk on");
+    drop(conn);
+    let err = fx
+        .store
+        .get_many(&[written[0].id])
+        .await
+        .expect_err("unknown kind");
+    assert!(
+        matches!(
+            err,
+            NsProfileError::Db(sqlx::Error::ColumnDecode { ref index, .. }) if index == "kind"
+        ),
+        "{err:?}"
+    );
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn orphan_companion() {
+    let fx = fx().await;
+    let mut write = write_with(Some(oid(AAAA)), Some(T));
+    write.stores = vec![store_with_basal(None, extra_empty())];
+    let written = fx.ok(T, vec![write]).await;
+    let mut conn = fx.pool().acquire().await.expect("acquire");
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *conn)
+        .await
+        .expect("fk off");
+    sqlx::query(
+        "INSERT INTO ns_profile_schedule (profile_id, store_position, kind, position, time_text) \
+         VALUES (?1, 0, 'basal', 5, 'orphan')",
+    )
+    .bind(written[0].id.as_bytes().to_vec())
+    .execute(&mut *conn)
+    .await
+    .expect("orphan companion");
+    sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&mut *conn)
+        .await
+        .expect("fk on");
+    drop(conn);
+    let err = fx
+        .store
+        .get_many(&[written[0].id])
+        .await
+        .expect_err("orphan");
+    assert!(matches!(err, NsProfileError::OrphanCompanion), "{err:?}");
     fx.close().await;
 }

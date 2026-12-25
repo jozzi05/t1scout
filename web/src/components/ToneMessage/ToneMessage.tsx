@@ -46,14 +46,11 @@ const toneMarkClasses: Record<ToneMessageTone, string> = {
   critical: '',
 };
 
-const toneKeys: Record<
-  ToneMessageTone,
-  'tone.info' | 'tone.success' | 'tone.warning' | 'tone.critical'
-> = {
-  info: 'tone.info',
-  success: 'tone.success',
-  warning: 'tone.warning',
-  critical: 'tone.critical',
+const toneKeys: Record<ToneMessageTone, `common.tone.${ToneMessageTone}`> = {
+  info: 'common.tone.info',
+  success: 'common.tone.success',
+  warning: 'common.tone.warning',
+  critical: 'common.tone.critical',
 };
 
 const textColumnClasses = 'flex min-w-0 flex-1 flex-col gap-1';

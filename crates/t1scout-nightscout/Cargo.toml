@@ -14,6 +14,8 @@ workspace = true
 axum = "0.8"
 # Nightscout ObjectIds (ADR 0006 §6). Only this crate may depend on bson (deny.toml).
 bson = { version = "3.1.0", default-features = false, features = ["compat-3-0-0"] }
+# Profile `store` maps keep sent key order (KD-10). Already in the lock through serde_json `preserve_order`.
+indexmap = { version = "2", features = ["serde"] }
 # Nightscout dates (ADR 0006 §5): ISO 8601 pieces and civil date checks; no time zone database.
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 # Cast adapters deserialise Nightscout JSON (ADR 0006 §5); `derive` for the v1/v3 error bodies.

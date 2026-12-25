@@ -29,7 +29,7 @@ function ToastHarness({ onReady }: { onReady: (api: ToastApi) => void }) {
   }, [api, onReady]);
   return (
     <Button variant="secondary" data-testid="outside-focus">
-      {en('catalog.sample.save')}
+      {en('common.action.save')}
     </Button>
   );
 }
@@ -246,7 +246,7 @@ describe('Toast', () => {
     const region = ToastRegionObject.find(page);
     const outsideButton = ButtonObject.find(page, {
       testId: 'outside-focus',
-      name: en('catalog.sample.save'),
+      name: en('common.action.save'),
     });
 
     // info: present at 5999 ms, gone at 6000 ms

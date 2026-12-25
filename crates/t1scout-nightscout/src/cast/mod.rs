@@ -12,13 +12,9 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 
-pub(crate) use instant::Instant;
-#[cfg(test)]
-use instant::V3Instant;
-#[cfg(test)]
+pub(crate) use instant::{Instant, V3Instant};
 pub(crate) use number::{Integer, Real};
-#[cfg(test)]
-use units::NsUnits;
+pub(crate) use units::NsUnits;
 
 /// Why a value couldn't be cast. Messages name the reason, never the value (ADR §3 step 6).
 /// A value of the wrong JSON type gets the adapter's own "expected …" variant; there is no generic wrong-type error.
@@ -42,6 +38,17 @@ pub(crate) enum CastError {
     TooLong { max: usize },
     #[error("unknown glucose unit")]
     UnknownUnit,
+    #[error("more than {} stores", t1scout_core::profile::MAX_STORES_PER_PROFILE)]
+    TooManyStores,
+    #[error(
+        "more than {} schedule items",
+        t1scout_core::profile::MAX_SCHEDULE_ITEMS
+    )]
+    TooManyScheduleItems,
+    #[error("expected HH:MM")]
+    BadTime,
+    #[error("glucose value is out of range")]
+    GlucoseOutOfRange,
 }
 
 impl CastError {
@@ -71,6 +78,10 @@ impl CastError {
                 CastError::NotABoolean,
                 CastError::NotText,
                 CastError::UnknownUnit,
+                CastError::TooManyStores,
+                CastError::TooManyScheduleItems,
+                CastError::BadTime,
+                CastError::GlucoseOutOfRange,
             ]
             .into_iter()
             .find(|candidate| candidate.to_string() == msg)?,
@@ -81,7 +92,7 @@ impl CastError {
 
 /// ECMAScript StrWhiteSpaceChar (ECMA-262 §7.1.4.1): `char::is_whitespace` minus U+0085, plus U+FEFF. Also the set of
 /// JavaScript's regex `\s`, so it serves moment's `^\s*`.
-fn is_js_whitespace(c: char) -> bool {
+pub(crate) fn is_js_whitespace(c: char) -> bool {
     (c.is_whitespace() && c != '\u{0085}') || c == '\u{FEFF}'
 }
 
@@ -89,7 +100,7 @@ fn is_js_whitespace(c: char) -> bool {
 /// at both ends; reject empty; accept only `[0-9+\-.eE]` (so 0x/0b/0o, Infinity, inf, NaN, `_` separators and
 /// non-ASCII digits are rejected); then `f64::from_str` (whose grammar for these characters equals
 /// StrDecimalLiteral: "1.", ".5", "1.e5" ok; "1e", ".", "+-1" error); then finite, else NotFinite.
-fn js_number(s: &str) -> Result<f64, CastError> {
+pub(crate) fn js_number(s: &str) -> Result<f64, CastError> {
     let trimmed = s.trim_matches(is_js_whitespace);
     if trimmed.is_empty() {
         return Err(CastError::NotANumber);
@@ -348,6 +359,10 @@ pub(crate) mod tests {
             CastError::NotText,
             CastError::TooLong { max: 5 },
             CastError::UnknownUnit,
+            CastError::TooManyStores,
+            CastError::TooManyScheduleItems,
+            CastError::BadTime,
+            CastError::GlucoseOutOfRange,
         ]
         .into_iter()
         .map(|e| e.to_string())

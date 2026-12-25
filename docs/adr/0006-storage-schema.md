@@ -108,9 +108,9 @@ Native column names, no Nightscout spelling. The key columns this ADR fixes; the
 | `entries` (#126) | `measured_at` (`date`), `kind` (sgv, mbg, cal, other; NULL = untyped, v1-entries-011), `sgv_mgdl` and `mbg_mgdl` REAL (one column per documented field: a row can carry both after a `$set` merge, and `find[sgv]`/`find[mbg]` map one to one), `direction` (known spellings; anything else is `other` with the original text kept, never 400), `trend`, `noise`, raw values, `rssi`, `device` | `(measured_at, id)`; `(kind, measured_at, id)` |
 | `treatments` (#127) | `occurred_at` (`created_at`), `utc_offset_min`, `event_type` (free text, may be missing, v1-treatments-030; ≤ 1 024), `insulin`, `carbs`, `fat`, `protein`, `duration_min`, `rate`, `percent`, `absolute`, `relative` (all REAL), `notes` (≤ 16 384), `author` (`enteredBy`, ≤ 1 024), `glucose` + `glucose_unit` + `glucose_source`, `target_top` / `target_bottom` + `target_unit`, `profile_name` (≤ 256) | `(event_type, occurred_at, id)` (the `(occurred_at, id)` index arrives with the first treatments query) |
 | `devicestatus` (#128) | `recorded_at` (`created_at`), `utc_offset_min`, `device` (≤ 1 024); child tables `devicestatus_uploader`, `devicestatus_pump`, `devicestatus_loop`, `devicestatus_openaps`, each `STRICT, WITHOUT ROWID` with `parent_id` primary key, present exactly when that subtree object was stored. Nested documented fields are not modelled in core yet; where they live is an open question on #128. | none until the query slice |
-| `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `(valid_from, id)`; `(recorded_at, id)`. #129a creates `profile_visible_valid_from` only (`valid_from`, `id` WHERE `deleted_at IS NULL`); `recorded_at` and `modified_at` arrive with the first query that uses them |
+| `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `(valid_from, id)`; `(recorded_at, id)`. #129 creates `profile_visible_valid_from` only (`valid_from`, `id` WHERE `deleted_at IS NULL`); `recorded_at` and `modified_at` arrive with the first query that uses them |
 | `food` (#130) | `name`, `category`, `subcategory`, `portion`, `unit`, `carbs`, `fat`, `protein`, `energy`, `gi`, `hidden`, `hide_after_use`, `position`, `created_at` | `(created_at, id)` |
-| `activity` (#132) | `occurred_at` (`created_at`), `kind` (`type`, free text, ≤ 1 024), `bpm`, `steps`, `accuracy`, `heartrate` (all REAL), `author` (`enteredBy`, ≤ 1 024). POST-equivalent replace by core id (Nightscout `replaceOne` by `_id`). Default v1 read is expected to return `isValid: false` (Nightscout `list` does not hide them; unverified, no recorded case); core search supports `Live` and `All`. `deleted_at` stores `isValid: false`; no activity `soft_delete`. v1 `DELETE` (hard) is core delete-by-filter owned by #134. Index `(occurred_at, id)` arrives with the first activity query. | PK autoindex until the first activity query |
+| `activity` (#132) | `occurred_at` (`created_at`), `kind` (`type`, free text, ≤ 1 024), `bpm`, `steps`, `accuracy`, `heartrate` (all REAL), `author` (`enteredBy`, ≤ 1 024). POST-equivalent replace by core id (Nightscout `replaceOne` by `_id`). Default v1 read is expected to return `isValid: false` (Nightscout `list` does not hide them; unverified, no recorded case); core search supports `Live` and `All`. `deleted_at` stores `isValid: false`; no activity `soft_delete`. v1 `DELETE` (hard) is core delete-by-filter owned by #134. Index `(occurred_at, id)` (`activity_occurred_at_id`). A `kind` filter with an `occurred_at` range searches that index and applies `kind` to the rows in range. A `kind`-only filter walks the index: about 75 ms per year of 1/min data. | `(occurred_at, id)` (`activity_occurred_at_id`); PK autoindex |
 | `app_settings` (#131) | core columns (`id`, `modified_at`, `server_created_at`, `deleted_at`); `app_key` TEXT NOT NULL, non-empty, ≤ 1 024 characters: a truthy stored `identifier`, else `_id` as string. The app-defined content lives in the Nightscout row's `extra` (settings are app-owned and unsanitised, v3-common-013; only `modified_at` is a date, v3-history-022). App-settings content is opaque app data the UI renders only as text, never HTML; errors never include identifiers or content. | none yet (`app_key` deferred until a query uses it) |
 
 Every child row that stands for an array element has a `position`; child rows reference their parent with
@@ -130,19 +130,30 @@ One `ns_<table>` per core table, **1:1**, keyed by the core row's id with `ON DE
 tables. Each holds what only Nightscout needs:
 
 - **Ids.** `ns_id` is the Nightscout `_id`: an ObjectId as lowercase hex (`id_kind = 0`), anything else as the
-  string sent (`id_kind = 1`, including uppercase 24-hex strings, mig-id-001). A generated lookup key folds 24-hex
+  string sent (`id_kind = 1`, including uppercase 24-hex strings, mig-id-001). A posted v1 profile `_id` that is
+  24-hex of either case is stored as a lowercase ObjectId; import keeps `$oid` as ObjectId and a JSON string as
+  text. A generated lookup key folds 24-hex
   ids to lowercase and is **unique**: an ObjectId and a 24-hex string with the same hex in any case are one id, as
   Nightscout matches them (v1-query-070, v3-common-051, mig-id-002), so a delete by id hits one row. Non-string ids
   are not stored (mig-id-003). This answers U-mig-6.
 - **`ns_profile`** (#129) is 1:1 with `profile` (`ON DELETE CASCADE`). It holds `ns_id` / `id_kind` /
   `ns_id_match`, `identifier` (not unique; no identifier index in this slice), `subject`, `modifiedBy`, `app`, the
   read-only flags, `units_text` (`units` as sent; NULL = absent) and `extra`. Index: unique `ns_id_match` only.
+- **`ns_profile_store`** (#129) is optional 1:1 with `profile_store` (`ON DELETE CASCADE`). It holds
+  `units_text` (store `units` as sent; NULL = absent), `dia_text` / `carbs_hr_text` / `delay_text` (posted
+  string when the value was not a JSON number) and `extra`. Rowid `STRICT` table: `extra` can be large. PK
+  `(profile_id, position)` is the FK index. No extra indexes. A row is written only when at least one
+  Nightscout column is non-NULL.
+- **`ns_profile_schedule`** (#129) is optional 1:1 with `profile_schedule` (`ON DELETE CASCADE`). It holds
+  `time_text` (posted `time` when it differs from canonical `HH:MM` of stored seconds), `value_text` /
+  `time_as_seconds_text` (posted string when the value was not a JSON number) and `extra`. Rowid `STRICT`
+  table. PK `(profile_id, store_position, kind, position)` is the FK index. No extra indexes.
 - **`identifier` is not unique**: duplicates are possible through v1 (mig-id-007). **Read and DELETE** address by
   identifier with Nightscout `filterForOne`: `identifier` equals the path, or `_id` equals it in any form, whatever
   the stored identifier. **PUT, PATCH and POST dedup** use `identifyingFilter`: `identifier` equals the path, or
   `identifier` does not exist and `_id` equals it. When several match, sort `{identifier:-1, _id:-1}`: the largest
   stored identifier wins (byte order, absent/null last), then the larger `_id` (ObjectId before string). This
-  answers U-mig-7.
+  answers U-mig-7. Index `ns_entries_identifier` (`WHERE identifier IS NOT NULL`) serves the entries lookup (#126.2).
 - **`ns_app_settings`** (#131) is 1:1 with `app_settings` (`ON DELETE CASCADE`). It holds `ns_id` / `id_kind` /
   `ns_id_match`, `identifier` (NULL = absent and JSON `null`; `""` is stored as sent), `subject`, `modifiedBy`,
   `app`, the read-only flags and `extra`. Indexes: unique `ns_id_match`, and `identifier`. PUT lookup reads
@@ -159,7 +170,10 @@ tables. Each holds what only Nightscout needs:
   `EXPLAIN QUERY PLAN` test. Plus `subject`, `modifiedBy`, `app` and the read-only flags.
 - **Companion rows at every modelled level.** Each modelled object level that can carry unknown keys (a profile
   store, a schedule item, each devicestatus subtree) has an optional companion `ns_*` row with its own `extra`.
-  Unmodelled subtrees go into the nearest modelled level's `extra` (e.g. `openaps.suggested`).
+  Unmodelled subtrees go into the nearest modelled level's `extra` (e.g. `openaps.suggested`). Profile store
+  and schedule item companions exist (`ns_profile_store`, `ns_profile_schedule`). No backfill: no production
+  writer of `ns_profile` exists yet. A future core path that replaces stores would cascade these companions
+  away, so store replacement must go through the Nightscout layer.
 - **`extra`** is a JSONB column (`jsonb()`, written from text, read back as text with `json()`) holding only fields
   t1scout doesn't model. It is never in a `WHERE`, `ORDER BY` or index. Round-trips compare JSON values; key order
   is not significant (mig-doc-001).
@@ -285,7 +299,9 @@ targets, raw values) are REAL; INTEGER only where Nightscout says integer. **A h
   `glucose` uses the document's own `units`, else the site's display units at that moment; a profile store's
   `units`, else the profile's, else the site's. A `CHECK` makes a glucose value without a unit impossible. The
   Nightscout row remembers that `units` was absent, so output still omits it. Import uses the **source** site's
-  display units. There is no silent mg/dL default anywhere.
+  display units. There is no silent mg/dL default anywhere. Profile units pin the same way: the document's
+  `units`, else the site's; `units: ""` is absent; import uses the source site. `units_text` keeps `units` as
+  sent.
 - Unit spellings (`mmol`, `mmol/L`, `mg/dl`, `mg/dL`, v1-status-032) parse to one enumeration; a non-canonical
   spelling is kept in the Nightscout row so output round-trips.
 
@@ -442,7 +458,10 @@ touches.
   that is not 24 hex characters becomes `identifier`, rule 1 also matches a string `_id` equal to the identifier,
   and `find[_id]=<UUID>` matches `identifier`.
 - **KD-26** Of several stored treatments that match one upsert key, the oldest (smallest core id) is replaced;
-  Nightscout replaces the first in natural order.
+  Nightscout replaces the first in natural order. The treatments dedup compares `created_at` as an instant
+  (upstream compares the stored ISO string; the two differ only for imported or v3 documents with another
+  spelling). Amounts compare as numbers; imported string amounts (mig-doc-011) match their numeric value
+  (upstream type-sensitive `$eq` would insert a duplicate).
 - **KD-27** A v1 treatments write is all or nothing. Upstream's ordered `bulkWrite` keeps the documents before a
   failing one. The preBolus path also keeps the documents before the failing one and never writes those after it;
   the failing document's main row may stay when only its companion failed.
@@ -454,7 +473,10 @@ touches.
   write cap is 20 000 rows.
 - **KD-30** In-request carry: t1scout carries `srvCreated` and `identifier` from the planned state of a row written
   earlier in the same request. Upstream carries from the pre-request stored state.
-- **KD-31 reserved for #127.**
+- **KD-31** t1scout skips the preBolus companion when the parent has no carbs. Upstream still creates it and
+  stores `carbs: ""`, with no `utcOffset` and no `isAnnouncement`. Careportal sends carbs; skipping stops a
+  no-carbs parent overwriting an unrelated row at `created_at + preBolus` with `carbs: ""`. Withdraw only on a
+  client-source citation.
 - **KD-32** an unparsable v1 entry `date` or `dateString` answers 400 naming that field. Nightscout writes
   `sysTime` null / `utcOffset` NaN and does not fall back from a truthy bad `dateString` to `date`. With KD-17 one
   bad document fails the whole batch; Juggluco retries a non-200 forever (§7).
@@ -475,14 +497,42 @@ touches.
   rejects it (`sysTime` null). KD-1 was written for v1 `created_at`; this row applies the same product rule to
   entries `dateString`.
 - **KD-37 unused.**
+- **KD-38** a v3 delete of several stored forms of one entry gives each written row its own `srvModified`.
+  Nightscout writes one `srvDates.next()` onto every form.
 - **KD-50** a profile write of more than 10 000 documents answers 400. Nightscout has no such cap. The JSON-values
   cap of 1 048 576 allows about 350 000 schedule items and about 1 s of writer lock (review measurement); there is
   no extra total-row cap at single-user scale. The pipeline answers 400 before core.
+- **KD-51** a v1 profile batch is stored all or nothing (one transaction). Nightscout ordered `insertMany` partial
+  success is unverified.
+- **KD-52** profile ordering compares `startDate` as instants; Nightscout compares the stored value by BSON type
+  and string order.
+- **KD-53** unrecognised profile or store `units` answers 400; import skips the document. Nightscout stores
+  `units: "foo"`. Nightscout `getUnits` treats any string containing `mmol` as mmol/L.
+- **KD-54** `units: ""` is pinned as absent; `units_text` keeps `""`. Nightscout stores `""`. `getUnits` does not
+  treat `""` as mmol.
+- **KD-55** Nightscout reads schedule `time` only when it is truthy, and then with `parseInt` (seconds ignored;
+  `"1:5x"` becomes 5; `"24:00"` becomes 86400; a non-string truthy `time` throws on load). t1scout: JS-falsy
+  `time` uses `timeAsSeconds`; a `H{1,2}:MM[:SS]` string wins, including over a conflicting or junk
+  `timeAsSeconds`; minutes and seconds must be `00..=59`; any other truthy `time` answers 400 on `.time` even
+  when `timeAsSeconds` is valid. `"24:00"` and `parseInt` leftovers answer 400. When a valid `time` and a valid
+  `timeAsSeconds` disagree, t1scout uses `time`; Nightscout's server and web do the same, but Loop and Trio
+  schedule from `timeAsSeconds`, so against Nightscout they would keep the posted `timeAsSeconds`. Every known
+  uploader sends matching pairs. Posted `time` text is stored on `ns_profile_schedule.time_text` only when it
+  differs from the canonical `HH:MM` of the stored seconds (`"{:02}:{:02}"` of hours and minutes). Canonical
+  `"00:00"` is omitted; `"0:00"`, `"01:00:30"` and `"00:00:00"` are kept. The stored seconds stay the single
+  source of the instant.
+- **KD-56** `startDate` that is not a string, finite number, or `null` answers 400; Nightscout `validateStartDate`
+  throws (500, v1-profile-022). An unparsable string answers 400; Nightscout stores the string.
+- **KD-57** a posted profile `_id` that is not 24-hex answers 400 `Invalid _id format`; t1scout omits Nightscout's
+  `Got: <value>` (v1-profile-021).
 - **KD-60** a v3 replace ignores a body `_id` different from the stored one (U-doc-1 Mongo 500 is not reproduced).
 - **KD-61** PUT `_id` fallback matches a row whose stored identifier is SQL NULL, including a source JSON `null`
   (Nightscout `identifyingFilter` requires the field not to exist). PUT of a lowercase path against an
   identifier-less uppercase 24-hex string `_id` finds the row (`ns_id_match`, one id) and answers 400 `Immutable`
-  on `identifier`; Nightscout would not match that string `_id` and would insert.
+  on `identifier`; Nightscout would not match that string `_id` and would insert. On v3 read and DELETE, a
+  lowercase hex path finds (and permanent delete removes) an identifier-less uppercase 24-hex **string** `_id`;
+  Nightscout `idForms` matches the ObjectId, the lowercase string and the spelling asked for, so that path
+  answers 404.
 - **KD-62** a v3 settings PUT body `_id` that is not a non-empty string of at most 1 024 characters answers 400.
   `_id: null` is treated as absent and gets a generated ObjectId. Nightscout v3 insert stores a client `_id` as
   given (`generic/create/insert.js:35`, `storage/mongoCollection/modify.js:14`): a number, boolean, `""` or

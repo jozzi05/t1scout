@@ -12,6 +12,7 @@ pub enum FixtureColumn {
     Device,
     IsCal,
     DeletedAt,
+    IsLive,
     HasParts,
 }
 
@@ -58,6 +59,12 @@ impl Column for FixtureColumn {
                 sql: "i.deleted_at",
                 ty: ValueType::Instant,
                 nullable: true,
+                shape: Shape::Plain,
+            },
+            Self::IsLive => ColumnDef {
+                sql: "(i.deleted_at IS NULL)",
+                ty: ValueType::Bool,
+                nullable: false,
                 shape: Shape::Plain,
             },
             Self::HasParts => ColumnDef {

@@ -155,10 +155,12 @@ Clippy's `-D warnings` does not cover them.
 - Permission check per route. Unknown Nightscout fields preserved only where Nightscout preserves them, with a cap.
 - Request spans record method, matched path and request id, never query strings (clients send `?token=` and
   `?secret=`) or headers.
-- `axum::serve` arms no hyper timer; header read and keep-alive timeouts need our own serve loop with a timer,
-  tested over TCP.
-- Client IP: from the peer address, or from `X-Forwarded-For` only behind configured trusted proxies; never
-  from `Forwarded` or `X-Real-IP`; IPv4-mapped addresses canonicalised.
+- Server plumbing comes from libraries, not hand-written code: `axum-server` for the accept loop, header-read
+  timeout and graceful shutdown; `tower-http` `TraceLayer` (with our `make_span_with`) and request-id layers for
+  logging. Never `DefaultMakeSpan`: it logs the raw URI.
+- Client IP: read the `ResolvedClientIp` extension, never a forwarding header directly. It comes from
+  `axum-client-ip` with the `T1SCOUT_CLIENT_IP_SOURCE` setting and falls back to the TCP peer, so a missing or
+  bad header never fails a request.
 
 **Types and logging**
 - Newtypes or enums where they prevent mistakes (mg/dL vs mmol/L, epoch ms vs s, ids); minimal `pub`; no `unsafe`.

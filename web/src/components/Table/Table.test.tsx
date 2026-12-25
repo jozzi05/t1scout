@@ -792,7 +792,7 @@ describe('Table', () => {
     const { container, locator } = await renderWithProviders(
       <div>
         <Button data-testid="before-table" variant="quiet">
-          {en('catalog.sample.close')}
+          {en('common.action.close')}
         </Button>
         <Table
           aria-label={TABLE_NAME}
@@ -807,7 +807,7 @@ describe('Table', () => {
     const table = findTable(locator);
     const before = ButtonObject.find(locator, {
       testId: 'before-table',
-      name: en('catalog.sample.close'),
+      name: en('common.action.close'),
     });
     await before.expectAccessible();
     await before.press();
@@ -830,7 +830,7 @@ describe('Table', () => {
     const { container, locator } = await renderWithProviders(
       <div>
         <Button data-testid="before-table" variant="quiet">
-          {en('catalog.sample.close')}
+          {en('common.action.close')}
         </Button>
         <Table
           aria-label={TABLE_NAME}
@@ -845,7 +845,7 @@ describe('Table', () => {
     const table = findTable(locator);
     const before = ButtonObject.find(locator, {
       testId: 'before-table',
-      name: en('catalog.sample.close'),
+      name: en('common.action.close'),
     });
     await before.expectAccessible();
     await before.press();
@@ -963,11 +963,11 @@ describe('Table', () => {
     const { container, locator } = await renderWithProviders(
       <div>
         <Button data-testid="before-table" variant="quiet">
-          {en('catalog.sample.close')}
+          {en('common.action.close')}
         </Button>
         <Table aria-label={TABLE_NAME} columns={COLUMNS} items={ROWS} emptyState={EMPTY_STATE} />
         <Button data-testid="after-table" variant="quiet">
-          {en('catalog.sample.save')}
+          {en('common.action.save')}
         </Button>
       </div>,
     );
@@ -975,11 +975,11 @@ describe('Table', () => {
     const table = findTable(locator);
     const before = ButtonObject.find(locator, {
       testId: 'before-table',
-      name: en('catalog.sample.close'),
+      name: en('common.action.close'),
     });
     const after = ButtonObject.find(locator, {
       testId: 'after-table',
-      name: en('catalog.sample.save'),
+      name: en('common.action.save'),
     });
 
     await before.expectAccessible();
@@ -1010,7 +1010,7 @@ describe('Table', () => {
     const { container, locator } = await renderWithProviders(
       <div>
         <Button data-testid="before-table" variant="quiet">
-          {en('catalog.sample.close')}
+          {en('common.action.close')}
         </Button>
         <Table
           aria-label={TABLE_NAME}
@@ -1027,7 +1027,7 @@ describe('Table', () => {
 
     const before = ButtonObject.find(locator, {
       testId: 'before-table',
-      name: en('catalog.sample.close'),
+      name: en('common.action.close'),
     });
     await before.expectAccessible();
     await before.press();
