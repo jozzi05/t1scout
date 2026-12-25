@@ -153,7 +153,7 @@ tables. Each holds what only Nightscout needs:
   the stored identifier. **PUT, PATCH and POST dedup** use `identifyingFilter`: `identifier` equals the path, or
   `identifier` does not exist and `_id` equals it. When several match, sort `{identifier:-1, _id:-1}`: the largest
   stored identifier wins (byte order, absent/null last), then the larger `_id` (ObjectId before string). This
-  answers U-mig-7. Index `ns_entries_identifier` (`WHERE identifier IS NOT NULL`) serves the entries lookup (#126.2).
+  answers U-mig-7. Index `ns_entries_identifier` (`WHERE identifier IS NOT NULL`) serves the entries lookup (#126.2). #126 also creates partial indexes `ns_entries_client_id` and `ns_entries_date_string`.
 - **`ns_app_settings`** (#131) is 1:1 with `app_settings` (`ON DELETE CASCADE`). It holds `ns_id` / `id_kind` /
   `ns_id_match`, `identifier` (NULL = absent and JSON `null`; `""` is stored as sent), `subject`, `modifiedBy`,
   `app`, the read-only flags and `extra`. Indexes: unique `ns_id_match`, and `identifier`. PUT lookup reads

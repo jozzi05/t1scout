@@ -358,27 +358,37 @@ pub(super) async fn patch_rows(
     require_all_updated(affected, patches.len())
 }
 
-fn ns_entry_row(row: &SqliteRow) -> Result<NsEntryRow, sqlx::Error> {
+fn ns_name(prefix: &str, col: &str) -> String {
+    let mut name = String::with_capacity(prefix.len().saturating_add(col.len()));
+    name.push_str(prefix);
+    name.push_str(col);
+    name
+}
+
+/// Decodes an `ns_entries` row. `prefix` is `""` on the get path and `"ext_"` on query aliases.
+pub(super) fn ns_entry_row(row: &SqliteRow, prefix: &str) -> Result<NsEntryRow, sqlx::Error> {
     let instant = |col: &str| -> Result<Option<EpochMillis>, sqlx::Error> {
-        Ok(row.try_get::<Option<i64>, _>(col)?.map(EpochMillis::new))
+        Ok(row
+            .try_get::<Option<i64>, _>(ns_name(prefix, col).as_str())?
+            .map(EpochMillis::new))
     };
-    let id_kind: i64 = row.try_get("id_kind")?;
+    let id_kind: i64 = row.try_get(ns_name(prefix, "id_kind").as_str())?;
     Ok(NsEntryRow {
-        ns_id: row.try_get("ns_id")?,
+        ns_id: row.try_get(ns_name(prefix, "ns_id").as_str())?,
         object_id: id_kind == 0,
-        identifier: row.try_get("identifier")?,
-        subject: row.try_get("subject")?,
-        modified_by: row.try_get("modified_by")?,
-        app: row.try_get("app")?,
-        is_read_only: row.try_get("is_read_only")?,
-        read_only: row.try_get("read_only")?,
-        readonly: row.try_get("readonly")?,
-        client_id: row.try_get("client_id")?,
-        type_text: row.try_get("type_text")?,
+        identifier: row.try_get(ns_name(prefix, "identifier").as_str())?,
+        subject: row.try_get(ns_name(prefix, "subject").as_str())?,
+        modified_by: row.try_get(ns_name(prefix, "modified_by").as_str())?,
+        app: row.try_get(ns_name(prefix, "app").as_str())?,
+        is_read_only: row.try_get(ns_name(prefix, "is_read_only").as_str())?,
+        read_only: row.try_get(ns_name(prefix, "read_only").as_str())?,
+        readonly: row.try_get(ns_name(prefix, "readonly").as_str())?,
+        client_id: row.try_get(ns_name(prefix, "client_id").as_str())?,
+        type_text: row.try_get(ns_name(prefix, "type_text").as_str())?,
         sys_time_at: instant("sys_time_at")?,
         date_string_at: instant("date_string_at")?,
-        direction_text: row.try_get("direction_text")?,
-        extra: row.try_get("extra")?,
+        direction_text: row.try_get(ns_name(prefix, "direction_text").as_str())?,
+        extra: row.try_get(ns_name(prefix, "extra").as_str())?,
     })
 }
 
@@ -390,7 +400,7 @@ pub(super) async fn get(
     let Some(row) = sqlx::query(GET_SQL).bind(key).fetch_optional(conn).await? else {
         return Ok(None);
     };
-    Ok(Some((core_id(&row, "entry_id")?, ns_entry_row(&row)?)))
+    Ok(Some((core_id(&row, "entry_id")?, ns_entry_row(&row, "")?)))
 }
 
 /// v3-common-051 winner: identifier OR `ns_id_match`, Mongo identifier DESC order.
@@ -407,7 +417,7 @@ pub(super) async fn get_by_identifier(
     else {
         return Ok(None);
     };
-    Ok(Some((core_id(&row, "entry_id")?, ns_entry_row(&row)?)))
+    Ok(Some((core_id(&row, "entry_id")?, ns_entry_row(&row, "")?)))
 }
 
 /// One delete-lookup candidate. Winner is the first row (051 order).

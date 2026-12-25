@@ -138,6 +138,10 @@ pub(crate) struct NsEntry {
     pub(crate) ns: NsEntryRow,
 }
 
+/// Query-engine extension row. `None` when the core entry has no `ns_entries` companion.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NsJoinRow(pub(crate) Option<NsEntryRow>);
+
 #[cfg(test)]
 mod tests {
     use serde::Deserialize;

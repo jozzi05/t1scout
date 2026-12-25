@@ -1104,9 +1104,7 @@ fn assert_measured_at_window(plan: &str) {
 
 fn assert_history_modified_at(plan: &str) {
     assert!(
-        plan.contains("SEARCH")
-            && plan.contains("entries_modified_at")
-            && plan.contains("modified_at>"),
+        plan.contains("SEARCH e USING INDEX entries_modified_at (modified_at>"),
         "{plan}"
     );
     assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
@@ -1201,6 +1199,7 @@ async fn search_page_does_not_drop_or_repeat() {
         visibility: Visibility::Live,
         sort: search_q.sort.clone(),
         limit: 100,
+        residual_leading_sort: false,
     };
     let mut conn = db.pool.acquire().await.expect("acquire");
     let searched: Vec<CoreId> =

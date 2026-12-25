@@ -57,6 +57,11 @@ pub struct PageQuery<C> {
     pub sort: Vec<SortKey<C>>,
     /// Must be in `1..=MAX_LIMIT`.
     pub limit: u32,
+    /// When `true`, page 2+ renders the leading sort column with unary `+` in the range
+    /// prefix and keyset, so those predicates stay residual and SQLite keeps the filter's
+    /// access path. Used when the filter bounds a different column (Nightscout `dateString`)
+    /// and does not bound the leading sort column. Date-bounded paging leaves this `false`.
+    pub residual_leading_sort: bool,
 }
 
 impl<C: Column> PageQuery<C> {

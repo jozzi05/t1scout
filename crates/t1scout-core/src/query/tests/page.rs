@@ -28,6 +28,7 @@ fn core_page(sort: Vec<SortKey<CoreField>>, limit: u32) -> PageQuery<CoreField> 
         visibility: Visibility::Live,
         sort,
         limit,
+        residual_leading_sort: false,
     }
 }
 
@@ -37,6 +38,7 @@ fn ext_page(sort: Vec<SortKey<ExtField>>, limit: u32) -> PageQuery<ExtField> {
         visibility: Visibility::Live,
         sort,
         limit,
+        residual_leading_sort: false,
     }
 }
 
@@ -413,6 +415,7 @@ fn k4b_query() -> PageQuery<CoreField> {
         visibility: Visibility::Live,
         sort: vec![core_sort(FixtureColumn::MeasuredAt, Dir::Desc)],
         limit: 10,
+        residual_leading_sort: false,
     }
 }
 
@@ -523,6 +526,7 @@ async fn k6a_worst_case_binds_precede_sql() {
             core_sort(FixtureColumn::MeasuredAt, Dir::Desc),
         ],
         limit: 10,
+        residual_leading_sort: false,
     };
     assert_eq!(q.validate(), Err(InvalidQuery::TooManyBinds));
     let db = open_empty().await;
@@ -578,6 +582,7 @@ async fn k6b_worst_case_512_binds_every_page_ok() {
         visibility: Visibility::All,
         sort: eight_core_sort(),
         limit: 2,
+        residual_leading_sort: false,
     };
     assert_eq!(q.validate(), Ok(512));
 
@@ -785,6 +790,7 @@ async fn t2_search_page_zero_budget_times_out_and_handler_is_removed() {
         visibility: Visibility::Live,
         sort: vec![core_sort(FixtureColumn::MeasuredAt, Dir::Asc)],
         limit: 10,
+        residual_leading_sort: false,
     };
     let err = search_page::<NoExt<FixtureTable>>(&mut conn, &q, None, Duration::ZERO)
         .await
@@ -795,4 +801,76 @@ async fn t2_search_page_zero_budget_times_out_and_handler_is_removed() {
         .expect("handler removed after timeout");
     drop(conn);
     fx.db.close().await;
+}
+
+#[tokio::test]
+async fn search_page_residual_leading_sort_matches_flag_false_page_by_page() {
+    let db = open_empty().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    super::fixture::install_schema(&mut conn).await;
+    let source = IdSource::sequence(T as u64, 300);
+    for i in 0..20 {
+        insert_live(
+            &mut conn,
+            source.next_id(),
+            T + i64::from(i),
+            Some("residual"),
+            Some(("er", None)),
+        )
+        .await;
+    }
+    let filter = Filter::Cmp {
+        col: ext_col(FixtureExtColumn::DateStringAt),
+        op: CmpOp::Gte,
+        value: Value::Instant(instant(T)),
+    };
+    let with_flag = PageQuery {
+        filter: filter.clone(),
+        visibility: Visibility::Live,
+        sort: vec![ext_core_sort(FixtureColumn::MeasuredAt, Dir::Desc)],
+        limit: 7,
+        residual_leading_sort: true,
+    };
+    let without_flag = PageQuery {
+        residual_leading_sort: false,
+        ..with_flag.clone()
+    };
+    let mut after_true = None;
+    let mut after_false = None;
+    let mut pages = 0_u32;
+    loop {
+        let page_true = search_page::<FixtureExt>(
+            &mut conn,
+            &with_flag,
+            after_true.as_ref(),
+            DEFAULT_STATEMENT_BUDGET,
+        )
+        .await
+        .expect("flag true");
+        let page_false = search_page::<FixtureExt>(
+            &mut conn,
+            &without_flag,
+            after_false.as_ref(),
+            DEFAULT_STATEMENT_BUDGET,
+        )
+        .await
+        .expect("flag false");
+        let ids_true: Vec<CoreId> = page_true.rows.iter().map(|(row, _)| row.id).collect();
+        let ids_false: Vec<CoreId> = page_false.rows.iter().map(|(row, _)| row.id).collect();
+        assert_eq!(ids_true, ids_false);
+        pages = pages.saturating_add(1);
+        match (page_true.next, page_false.next) {
+            (Some(next_true), Some(next_false)) => {
+                after_true = Some(next_true);
+                after_false = Some(next_false);
+            }
+            (None, None) => break,
+            (true_next, false_next) => {
+                panic!("page continuation differed: {true_next:?} vs {false_next:?}");
+            }
+        }
+    }
+    assert!(pages >= 2, "walked {pages} pages");
+    drop(conn);
+    db.close().await;
 }
