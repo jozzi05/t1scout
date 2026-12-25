@@ -23,6 +23,7 @@ use super::plan::{
     ExtraMerge, Incoming, NsPatch, NsWrite, RowExtra, StoredRow, WritePlan, plan_v1,
 };
 use super::*;
+use crate::doc::V3Delete;
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
 use crate::pipeline::parse::parse_body;
 

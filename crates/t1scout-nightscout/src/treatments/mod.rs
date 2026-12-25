@@ -1,4 +1,5 @@
-//! Nightscout treatments store: v1 writes with rules 1/2/P/3/4 (v1-treatments-027) and reads by `_id`.
+//! Nightscout treatments store: v1 writes with rules 1/2/P/3/4 (v1-treatments-027), reads by `_id` or identifier,
+//! and v1/v3 deletes.
 //!
 //! The store runs SQL only on `ns_treatments` and reaches `treatments` through `t1scout_core::treatments`. A write
 //! is one `BEGIN IMMEDIATE` transaction holding the lookups, the clock tick, the core rows and the ns rows: all or
@@ -13,13 +14,15 @@ use std::sync::Arc;
 
 use sqlx::SqlitePool;
 use t1scout_core::clock::{Clock, DriftWarner};
-use t1scout_core::id::IdSource;
+use t1scout_core::id::{CoreId, IdSource};
+use t1scout_core::text::BoundedText;
 use t1scout_core::treatments::{self as core, MAX_WRITE_TREATMENTS, TreatmentKey, TreatmentsError};
 
 pub(crate) use doc::{NsTreatment, V1TreatmentDoc, WrittenTreatment};
 use plan::{distinct_fallback_keys, distinct_rule1_identifiers, distinct_rule2_ids, plan_v1};
 
-use crate::ids::{NsIdSource, is_uuid};
+use crate::doc::V3Delete;
+use crate::ids::{NsIdSource, is_uuid, ns_id_lookup_key};
 
 /// Errors of the treatments store. Every variant is a 500. Logged at `error` with the variant name only, never
 /// values, ids or health data.
@@ -179,6 +182,163 @@ impl TreatmentsStore {
         tx.commit().await?;
         Ok(out)
     }
+
+    /// v3-common-051 winner. Soft-deleted rows **are returned** (v3-doc-031 needs 410 vs 404).
+    /// Empty identifier → `Ok(None)`.
+    pub(crate) async fn get_by_identifier(
+        &self,
+        identifier: &str,
+    ) -> Result<Option<NsTreatment>, NsTreatmentsError> {
+        if identifier.is_empty() {
+            return Ok(None);
+        }
+        let mut tx = self.pool.begin().await?;
+        let Some((treatment_id, ns)) =
+            sql::get_by_identifier(&mut tx, identifier, &ns_id_lookup_key(identifier)).await?
+        else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let cores = core::get_many(&mut tx, &[treatment_id]).await?;
+        let core = cores
+            .into_iter()
+            .find(|row| row.id == treatment_id)
+            .ok_or(NsTreatmentsError::MissingNsRow)?;
+        tx.commit().await?;
+        Ok(Some(NsTreatment { core, ns }))
+    }
+
+    /// v1-treatments-050/052. Permanent `deleteMany`. Empty id → `Ok(0)`. Unknown → `Ok(0)`.
+    /// UUID: every row whose `identifier` or `ns_id_match` equals the path. Otherwise `ns_id_match` of
+    /// `ns_id_lookup_key(id)` (at most one row). No read-only check. Includes already soft-deleted.
+    /// No clock tick.
+    pub(crate) async fn delete_v1_by_id(&self, id: &str) -> Result<u64, NsTreatmentsError> {
+        if id.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let ids = if is_uuid(id) {
+            let ids = sql::v1_delete_uuid_ids(&mut tx, id).await?;
+            if ids.len() > MAX_WRITE_TREATMENTS {
+                return Err(NsTreatmentsError::Core(TreatmentsError::TooMany));
+            }
+            ids
+        } else {
+            match sql::v1_delete_match(&mut tx, &ns_id_lookup_key(id)).await? {
+                Some(treatment_id) => vec![treatment_id],
+                None => {
+                    tx.commit().await?;
+                    return Ok(0);
+                }
+            }
+        };
+        if ids.is_empty() {
+            tx.commit().await?;
+            return Ok(0);
+        }
+        // The audit entry is the core's (#161).
+        let n = core::delete(&mut tx, &ids).await?;
+        let n = expect_all(n, ids.len())?;
+        tx.commit().await?;
+        Ok(n)
+    }
+
+    /// v3-doc-060/061/070. Empty identifier → `NotFound`. Winner none → `NotFound`.
+    /// Winner read-only → `ReadOnly` (no tick, no write). every-form rows empty → `NotFound`.
+    /// Soft-deletes every-form ids after sorting by `treatment_id`. `modified_by` is written on those
+    /// ns rows when `Some`; `None` leaves the stored value (v3-common-055).
+    pub(crate) async fn soft_delete(
+        &self,
+        identifier: &str,
+        modified_by: Option<&BoundedText<256>>,
+    ) -> Result<V3Delete, NsTreatmentsError> {
+        if identifier.is_empty() {
+            return Ok(V3Delete::NotFound);
+        }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let ids = match v3_delete_prep(&mut tx, identifier).await? {
+            V3Prep::Early(outcome) => {
+                tx.commit().await?;
+                return Ok(outcome);
+            }
+            V3Prep::Ids(ids) => ids,
+        };
+        // The audit entry is the core's (#161).
+        let stamps = core::soft_delete(&mut tx, self.clock.now(), &self.warner, &ids).await?;
+        if let Some(name) = modified_by {
+            let affected = sql::update_modified_by(&mut tx, name.as_str(), &ids).await?;
+            expect_all(affected, ids.len())?;
+        }
+        let n = u64::try_from(stamps.len()).map_err(|_| NsTreatmentsError::Internal)?;
+        tx.commit().await?;
+        Ok(V3Delete::Deleted(n))
+    }
+
+    /// v3-doc-060/062/070. Same lookup as `soft_delete`. Permanent: `core::delete`. `modified_by` is
+    /// not written. No clock tick.
+    pub(crate) async fn delete_permanently(
+        &self,
+        identifier: &str,
+    ) -> Result<V3Delete, NsTreatmentsError> {
+        if identifier.is_empty() {
+            return Ok(V3Delete::NotFound);
+        }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let ids = match v3_delete_prep(&mut tx, identifier).await? {
+            V3Prep::Early(outcome) => {
+                tx.commit().await?;
+                return Ok(outcome);
+            }
+            V3Prep::Ids(ids) => ids,
+        };
+        // The audit entry is the core's (#161).
+        let n = core::delete(&mut tx, &ids).await?;
+        let n = expect_all(n, ids.len())?;
+        tx.commit().await?;
+        Ok(V3Delete::Deleted(n))
+    }
+}
+
+/// Shared count check for the three write paths. A mismatch is `Core(Missing)` so the caller rolls back.
+fn expect_all(n: u64, len: usize) -> Result<u64, NsTreatmentsError> {
+    let expected = u64::try_from(len).map_err(|_| NsTreatmentsError::Internal)?;
+    if n != expected {
+        return Err(NsTreatmentsError::Core(TreatmentsError::Missing));
+    }
+    Ok(n)
+}
+
+enum V3Prep {
+    Early(V3Delete),
+    Ids(Vec<CoreId>),
+}
+
+/// Shared v3 DELETE step: lookup, cap, winner, read-only, every-form ids sorted. The caller opened
+/// `BEGIN IMMEDIATE`. Does not take a `permanent` flag.
+async fn v3_delete_prep(
+    conn: &mut sqlx::SqliteConnection,
+    identifier: &str,
+) -> Result<V3Prep, NsTreatmentsError> {
+    let rows = sql::delete_lookup(conn, identifier, &ns_id_lookup_key(identifier)).await?;
+    if rows.len() > MAX_WRITE_TREATMENTS {
+        return Err(NsTreatmentsError::Core(TreatmentsError::TooMany));
+    }
+    let Some(winner) = rows.first() else {
+        return Ok(V3Prep::Early(V3Delete::NotFound));
+    };
+    if winner.read_only_flag() {
+        return Ok(V3Prep::Early(V3Delete::ReadOnly));
+    }
+    let mut ids: Vec<CoreId> = rows
+        .iter()
+        .filter(|row| row.every_form)
+        .map(|row| row.treatment_id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(V3Prep::Early(V3Delete::NotFound));
+    }
+    ids.sort_unstable();
+    Ok(V3Prep::Ids(ids))
 }
 
 #[cfg(test)]
