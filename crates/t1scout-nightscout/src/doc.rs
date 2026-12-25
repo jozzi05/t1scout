@@ -1,5 +1,7 @@
 //! Shared Nightscout document pieces: a field as the client sent it, and a stored `_id`.
 
+use serde::Deserialize;
+use serde::Deserializer;
 use t1scout_core::text::{BoundedText, TextTooLong};
 
 use crate::ids::parse_object_id;
@@ -18,6 +20,21 @@ impl<T> Sent<T> {
         match self {
             Self::Value(v) => Some(v),
             Self::Absent | Self::Null => None,
+        }
+    }
+}
+
+/// JSON `null` → `Null`, any other value → `Value(T::deserialize)`, missing field → `Absent` via
+/// `#[serde(default)]` on the DTO field. Every `Sent` DTO field MUST carry `#[serde(default)]`;
+/// without it a missing key deserialises as `Null`, not `Absent`. Implemented as
+/// `Option::<T>::deserialize` mapped to `Null`/`Value`. No hand-written visitor. `T` is a cast
+/// adapter (`Real`, `Integer`, `Bool`, `Text<MAX>`). `date` / `dateString` are not DTO fields, so
+/// `T` is never `Instant`.
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Sent<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Option::<T>::deserialize(deserializer)? {
+            None => Ok(Self::Null),
+            Some(value) => Ok(Self::Value(value)),
         }
     }
 }
