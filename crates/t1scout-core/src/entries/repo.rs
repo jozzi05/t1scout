@@ -59,7 +59,7 @@ fn patch_columns(p: &EntryPatch) -> [(&'static str, Change<Bind<'_>>); 18] {
     ]
 }
 
-static VALUE_COLUMNS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+pub(super) static VALUE_COLUMNS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     patch_columns(&EntryPatch::default())
         .iter()
         .map(|(name, _)| *name)
@@ -304,7 +304,7 @@ fn enumerated<T: Copy>(
         .transpose()
 }
 
-fn entry_from_row(row: &SqliteRow) -> Result<Entry, sqlx::Error> {
+pub(super) fn entry_from_row(row: &SqliteRow) -> Result<Entry, sqlx::Error> {
     let utc_offset = row
         .try_get::<Option<i64>, _>("utc_offset_min")?
         .map(|m| {

@@ -45,7 +45,7 @@ pub const MAX_LIMIT: u32 = 1_000;
 /// match 100k+ rows; an unbounded statement would hit the 10 s budget, roll back, and hold the
 /// writer (`busy_timeout` 5 s). The collection service loops until a chunk returns fewer than
 /// `max_rows`.
-pub(crate) const MAX_DELETE_ROWS: u32 = 5_000;
+pub const MAX_DELETE_ROWS: u32 = 5_000;
 /// Default per-statement deadline (ADR 0006 §7). SQLite invokes the progress handler between VM
 /// opcodes, so a single long opcode (e.g. `SorterSort` of a large temp B-tree) can overshoot the
 /// budget by that opcode's time; acceptable at single-user scale.
@@ -178,11 +178,7 @@ pub async fn search_page<X: QueryExtension>(
 /// `BEGIN IMMEDIATE` transaction. A statement run on the same connection after the interrupt,
 /// still through the stale `Transaction`, would autocommit; dropping the transaction is
 /// required.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "called by the entries delete service (#126.4)")
-)]
-pub(crate) async fn delete_where<X: QueryExtension>(
+pub async fn delete_where<X: QueryExtension>(
     conn: &mut SqliteConnection,
     filter: &Filter<FieldOf<X>>,
     max_rows: u32,
