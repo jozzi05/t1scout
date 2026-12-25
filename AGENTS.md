@@ -40,6 +40,11 @@ and the ADRs in [docs/adr/](docs/adr/).
 
 ## Code rules
 
+- **Use what exists before writing code.** For each piece of a change, use the standard library, the framework
+  (axum, tower-http, sqlx, SQLite; React, React Aria, the router, the i18n library) or a widely used, maintained
+  crate or package. Check their docs first. Write custom code only when none fits, and say in the plan which
+  ones were checked and why they don't fit. Handle the edge cases this product actually meets (one user's
+  self-hosted server), not every case a general-purpose server would.
 - **UI: component catalog first.** Check [web/src/components/README.md](web/src/components/README.md) before
   writing UI; features only assemble catalog components. Missing building block? Implement it as its own issue +
   PR. Style with theme tokens only (`web/src/styles.css`). See [docs/process/ui.md](docs/process/ui.md) and

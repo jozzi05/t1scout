@@ -24,6 +24,9 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - Fits the ADRs and the existing modules; layering HTTP ↔ domain ↔ storage.
    - One error type per module, converted to HTTP in one place (`IntoResponse`).
    - Small public surface; no trait with a single implementation; no configuration nobody asked for.
+   - Each piece in the plan names the std feature, framework feature or crate that does it. Custom code needs a
+     written reason (which crates were checked, why they don't fit). A hand-rolled piece an existing crate covers is
+     a major (examples: HTTP accept loops, forwarding-header parsing, request tracing, id/clock/retry helpers).
    - The Nightscout behaviour in [docs/api/](../api/) is covered, including its quirks.
    - When Nightscout's behaviour comes from a dependency, cite the exact artefact the pinned Nightscout installs (npm tarball version and integrity), not a repository head.
    - Layering as in [ADR 0006](../adr/0006-storage-schema.md) §1: `t1scout-core` never depends on
@@ -76,6 +79,9 @@ mise run test:server
 
 Set Cargo's own lints, including `unused_dependencies`, to `deny` in `[workspace.lints.cargo]`.
 Clippy's `-D warnings` does not cover them.
+
+**Libraries first:** no hand-written code for what std, the framework or a maintained crate already does, and no
+handling of edge cases the product does not face. Either is a major, with the replacement or the cut named.
 
 **Errors**
 - No `unwrap`, `expect`, `panic!`, panicking indexing or truncating `as` outside tests (clippy enforces this;
