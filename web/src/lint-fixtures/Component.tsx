@@ -2,6 +2,12 @@
 
 // eslint-disable-next-line no-restricted-imports -- fixture: lucide-react outside Icon
 import { Check } from 'lucide-react';
+// eslint-disable-next-line no-restricted-imports -- fixture: uPlot outside the chart component
+import uPlot from 'uplot';
+// eslint-disable-next-line no-restricted-imports -- fixture: uPlot stylesheet outside the chart component
+import 'uplot/dist/uPlot.min.css';
+
+export const PlotFixture = () => <span data-version={typeof uPlot} />;
 
 export const IconFixture = () => <Check />;
 

@@ -319,6 +319,20 @@ fn permission_set_iter_follows_all_order_and_len_matches_count() {
 }
 
 #[test]
+fn nightscout_admin_is_all_minus_t1scout_only() {
+    let admin = PermissionSet::nightscout_admin();
+    for p in Permission::ALL {
+        assert_eq!(admin.contains(p), !p.is_t1scout_only(), "{}", p.as_str());
+    }
+    assert!(admin.contains(Permission::TokensDelete));
+    assert!(admin.contains(Permission::RolesUpdate));
+    assert!(!admin.contains(Permission::SiteSettingsRead));
+    assert!(!admin.contains(Permission::UsersCreate));
+    assert!(!admin.contains(Permission::AuditLogRead));
+    assert!(!admin.contains(Permission::ImportRun));
+}
+
+#[test]
 fn permission_set_debug_lists_permission_strings() {
     let set = PermissionSet::empty()
         .with(Permission::EntriesRead)

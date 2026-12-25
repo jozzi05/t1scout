@@ -1,0 +1,40 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": [
+    {
+      "_id": "65a4f0000000000000000001",
+      "eventType": "Bolus",
+      "created_at": "2026-01-15T08:00:05.000Z",
+      "syncIdentifier": "s-1",
+      "insulin": 1.1,
+      "enteredBy": "synthetic-tester",
+      "utcOffset": 0,
+      "srvModified": "<server-time>",
+      "srvCreated": "<server-time>"
+    },
+    {
+      "eventType": "Bolus",
+      "created_at": "2026-01-15T08:00:00.000Z",
+      "syncIdentifier": "s-1",
+      "insulin": 1.2,
+      "enteredBy": "synthetic-tester",
+      "utcOffset": 0,
+      "srvModified": "<server-time>",
+      "srvCreated": "<server-time>",
+      "_id": "<id:1>"
+    },
+    {
+      "eventType": "Bolus",
+      "created_at": "2026-01-15T08:00:05.000Z",
+      "syncIdentifier": "s-1",
+      "insulin": 1.3,
+      "enteredBy": "synthetic-tester",
+      "utcOffset": 0,
+      "srvModified": "<server-time>",
+      "srvCreated": "<server-time>"
+    }
+  ]
+}

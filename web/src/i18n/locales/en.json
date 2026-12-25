@@ -277,7 +277,9 @@
       "radioGroupOptionSoftDescription": "Lower-volume tone for quiet environments.",
       "radioGroupOptionOff": "Off",
       "radioGroupOptionOffDescription": "Visual alerts only; no sound is played.",
-      "radioGroupServerError": "Could not save this alarm setting on the server."
+      "radioGroupServerError": "Could not save this alarm setting on the server.",
+      "glucoseChartLabel": "Glucose over time",
+      "glucoseChartEmpty": "No readings in this time range"
     }
   },
   "pill": {
@@ -332,5 +334,57 @@
       "RATE OUT OF RANGE": "Rate out of range"
     },
     "justNow": "just now"
+  },
+  "chart": {
+    "unavailable": "The chart could not be loaded. The summary and the tables still show the readings."
+  },
+  "glucoseChart": {
+    "timeRange": "Time range",
+    "readings": "Readings",
+    "readingCount_one": "{{count}} reading",
+    "readingCount_other": "{{count}} readings",
+    "lastReading": "Last reading",
+    "atTime": "at {{time}}",
+    "lowest": "Lowest",
+    "highest": "Highest",
+    "timeInRange": "Time in range",
+    "rangeShare": "{{range}}: {{percent}}",
+    "sensorErrors": "Sensor errors",
+    "noSensorReadings": "No sensor readings in this time range",
+    "presets": "Show the last",
+    "preset": {
+      "3h": "3 hours",
+      "24h": "24 hours",
+      "14d": "14 days"
+    },
+    "reset": "Reset zoom",
+    "navigation": "Move and zoom",
+    "earlier": "Earlier",
+    "later": "Later",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out",
+    "legend": "Legend",
+    "legendItem": {
+      "targetRange": "Target range",
+      "urgentLimits": "Urgent low and urgent high limits",
+      "carbs": "Carbs",
+      "insulin": "Insulin",
+      "note": "Note",
+      "night": "Night ({{from}}–{{to}})",
+      "now": "Now"
+    },
+    "readingsTitle": "Readings in this time range",
+    "treatmentsTitle": "Treatments in this time range",
+    "noReadingsInWindow": "No readings in this time range",
+    "noTreatmentsInWindow": "No treatments in this time range",
+    "column": {
+      "time": "Time",
+      "glucose": "Glucose",
+      "trend": "Trend",
+      "amount": "Amount",
+      "notes": "Notes"
+    },
+    "carbsAmount": "Carbs: {{amount}} {{unit}}",
+    "insulinAmount": "Insulin: {{amount}} {{unit}}"
   }
 }

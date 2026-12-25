@@ -458,7 +458,10 @@ touches.
   that is not 24 hex characters becomes `identifier`, rule 1 also matches a string `_id` equal to the identifier,
   and `find[_id]=<UUID>` matches `identifier`.
 - **KD-26** Of several stored treatments that match one upsert key, the oldest (smallest core id) is replaced;
-  Nightscout replaces the first in natural order.
+  Nightscout replaces the first in natural order. The treatments dedup compares `created_at` as an instant
+  (upstream compares the stored ISO string; the two differ only for imported or v3 documents with another
+  spelling). Amounts compare as numbers; imported string amounts (mig-doc-011) match their numeric value
+  (upstream type-sensitive `$eq` would insert a duplicate).
 - **KD-27** A v1 treatments write is all or nothing. Upstream's ordered `bulkWrite` keeps the documents before a
   failing one. The preBolus path also keeps the documents before the failing one and never writes those after it;
   the failing document's main row may stay when only its companion failed.
@@ -470,7 +473,10 @@ touches.
   write cap is 20 000 rows.
 - **KD-30** In-request carry: t1scout carries `srvCreated` and `identifier` from the planned state of a row written
   earlier in the same request. Upstream carries from the pre-request stored state.
-- **KD-31 reserved for #127.**
+- **KD-31** t1scout skips the preBolus companion when the parent has no carbs. Upstream still creates it and
+  stores `carbs: ""`, with no `utcOffset` and no `isAnnouncement`. Careportal sends carbs; skipping stops a
+  no-carbs parent overwriting an unrelated row at `created_at + preBolus` with `carbs: ""`. Withdraw only on a
+  client-source citation.
 - **KD-32** an unparsable v1 entry `date` or `dateString` answers 400 naming that field. Nightscout writes
   `sysTime` null / `utcOffset` NaN and does not fall back from a truthy bad `dateString` to `date`. With KD-17 one
   bad document fails the whole batch; Juggluco retries a non-200 forever (§7).

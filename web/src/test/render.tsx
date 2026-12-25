@@ -93,9 +93,23 @@ export async function renderApp(options: RenderAppOptions = {}) {
 
 /**
  * Saves a screenshot of the page for reviewing the change (test-results/screenshots/, not committed, never
- * compared). Waits for web fonts first so the picture shows the real typography.
+ * compared). Waits for web fonts first so the picture shows the real typography. The test frame paints only
+ * its viewport, so a taller page is captured by growing the viewport to the page height for the shot (same
+ * width) and restoring it afterwards. `viewportOnly` captures just what is on screen without resizing, for a
+ * state a resize would undo (a hover tooltip, which the re-laid-out chart closes).
  */
-export async function screenshot() {
+export async function screenshot({ viewportOnly = false }: { viewportOnly?: boolean } = {}) {
   await document.fonts.ready;
-  await page.screenshot();
+  const { innerWidth: width, innerHeight: height } = window;
+  const pageHeight = document.documentElement.scrollHeight;
+  if (viewportOnly || pageHeight <= height) {
+    await page.screenshot();
+    return;
+  }
+  await page.viewport(width, pageHeight);
+  try {
+    await page.screenshot();
+  } finally {
+    await page.viewport(width, height);
+  }
 }

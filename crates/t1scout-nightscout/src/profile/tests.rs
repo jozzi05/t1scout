@@ -16,13 +16,14 @@ use t1scout_core::time::{DocInstant, EpochMillis};
 
 use super::sql::{
     build_load_query, build_lookup_query, build_schedule_load_query, build_store_load_query,
-    build_tie_rank_query, ids_json, insert_rows_per_chunk, keys_json, schedule_rows_per_chunk,
+    build_tie_rank_query, insert_rows_per_chunk, keys_json, schedule_rows_per_chunk,
     store_rows_per_chunk,
 };
 use super::*;
 use crate::doc::NsId;
 use crate::ids::NsIdSource;
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
+use crate::sql::ids_json;
 
 const T: i64 = 1_768_464_000_000;
 const DAY_MS: i64 = 86_400_000;

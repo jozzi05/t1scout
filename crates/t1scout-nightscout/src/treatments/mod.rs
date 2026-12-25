@@ -1,4 +1,4 @@
-//! Nightscout treatments store: v1 writes with rules 1 and 2 (v1-treatments-027) and reads by `_id`.
+//! Nightscout treatments store: v1 writes with rules 1/2/P/3/4 (v1-treatments-027) and reads by `_id`.
 //!
 //! The store runs SQL only on `ns_treatments` and reaches `treatments` through `t1scout_core::treatments`. A write
 //! is one `BEGIN IMMEDIATE` transaction holding the lookups, the clock tick, the core rows and the ns rows: all or
@@ -8,13 +8,15 @@ mod doc;
 mod plan;
 mod sql;
 
+use std::collections::HashSet;
+
 use sqlx::SqlitePool;
 use t1scout_core::clock::Clock;
 use t1scout_core::id::IdSource;
-use t1scout_core::treatments::{self as core, MAX_WRITE_TREATMENTS, TreatmentsError};
+use t1scout_core::treatments::{self as core, MAX_WRITE_TREATMENTS, TreatmentKey, TreatmentsError};
 
 pub(crate) use doc::{NsTreatment, V1TreatmentDoc, WrittenTreatment};
-use plan::{distinct_rule1_identifiers, distinct_rule2_ids, plan_v1};
+use plan::{distinct_fallback_keys, distinct_rule1_identifiers, distinct_rule2_ids, plan_v1};
 
 use crate::ids::{NsIdSource, is_uuid};
 
@@ -78,10 +80,38 @@ impl TreatmentsStore {
         let ident_hits = sql::lookup_identifiers(&mut tx, &identifiers).await?;
         let object_ids = distinct_rule2_ids(&docs);
         let object_hits = sql::lookup_object_ids(&mut tx, &object_ids).await?;
+        let fallback_keys = distinct_fallback_keys(&docs);
+        let key_refs: Vec<TreatmentKey<'_>> = fallback_keys
+            .iter()
+            .map(|key| TreatmentKey {
+                occurred_at: key.occurred_at,
+                event_type: key.event_type.as_deref(),
+            })
+            .collect();
+        let key_hits = core::find_keys(&mut tx, &key_refs).await?;
+        let mut key_ids = Vec::new();
+        let mut seen_key_id = HashSet::new();
+        for hit in &key_hits {
+            if seen_key_id.insert(hit.id) {
+                key_ids.push(hit.id);
+            }
+        }
+        let key_ns = sql::fetch_keys(&mut tx, &key_ids).await?;
+        if key_ns.len() != key_ids.len() {
+            return Err(NsTreatmentsError::MissingNsRow);
+        }
 
         let (core_ids, ns_ids) = (self.ids.clone(), self.ns_ids.clone());
         let (docs, plan) = tokio::task::spawn_blocking(move || {
-            let plan = plan_v1(&docs, ident_hits, object_hits, &core_ids, &ns_ids);
+            let plan = plan_v1(
+                &docs,
+                ident_hits,
+                object_hits,
+                key_hits,
+                key_ns,
+                &core_ids,
+                &ns_ids,
+            );
             (docs, plan)
         })
         .await

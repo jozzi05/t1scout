@@ -1,8 +1,25 @@
-//! Typed errors from v1 query-string decode and `count` validation.
+//! Typed errors from v1 query-string decode, `count` validation and `find` building.
 //!
-//! Display and Debug never include field values, `token` or `secret`.
+//! Display and Debug never include field values, regex source, `token` or `secret`.
 
-/// Why a v1 query string or `count` was refused. HTTP mapping is the endpoint's.
+use t1scout_core::query::InvalidQuery;
+
+/// Where an unsupported operator appeared (v1-query-042).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OperatorWhere {
+    Query,
+    FieldFilter,
+}
+
+/// Nightscout v1 JSON error body. Query-validation errors omit `description`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ErrorBody {
+    pub status: u16,
+    pub message: String,
+    pub description: Option<String>,
+}
+
+/// Why a v1 query string, `count` or `find` was refused. HTTP mapping is the endpoint's.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ParseError {
     #[error("query string is longer than 16384 bytes")]
@@ -27,6 +44,18 @@ pub(crate) enum ParseError {
     DuplicateFindLeaf,
     #[error("mixed find array forms")]
     MixedFindArray,
+    #[error("Server-side JavaScript is not allowed in database queries")]
+    JavaScript,
+    #[error("{}", operator_message(.op, *.at))]
+    UnsupportedOperator { op: String, at: OperatorWhere },
+    #[error("unknown or unsupported field")]
+    UnknownField,
+    #[error("bad value in find")]
+    BadValue,
+    #[error("invalid or unsupported regular expression")]
+    BadRegex,
+    #[error(transparent)]
+    Invalid(#[from] InvalidQuery),
 }
 
 impl ParseError {
@@ -36,6 +65,52 @@ impl ParseError {
         } else {
             Self::BadCountRead
         }
+    }
+
+    pub(crate) fn unsupported(op: &str, at: OperatorWhere) -> Self {
+        Self::UnsupportedOperator {
+            op: echo_op(op),
+            at,
+        }
+    }
+
+    /// v1-query-110 for `Bad count`; v1-query-111 (no `description`) for every other refusal.
+    pub(crate) fn body(&self) -> ErrorBody {
+        match self {
+            Self::BadCountRead | Self::BadCountDelete => ErrorBody {
+                status: 400,
+                message: "Bad count".to_owned(),
+                description: Some(self.to_string()),
+            },
+            other => ErrorBody {
+                status: 400,
+                message: other.to_string(),
+                description: None,
+            },
+        }
+    }
+}
+
+fn operator_message(op: &str, at: OperatorWhere) -> String {
+    let place = match at {
+        OperatorWhere::Query => "query",
+        OperatorWhere::FieldFilter => "field filter",
+    };
+    format!(
+        "Query operator {op} is not supported by the Nightscout API v1 {place}. Supported operators: $and $or (top level), $eq $ne $gt $gte $lt $lte $in $nin $regex $options $exists $type (on a field)."
+    )
+}
+
+/// Echo `op` only when it is ≤ 32 chars of `[A-Za-z0-9_$.]`; otherwise `?`.
+fn echo_op(op: &str) -> String {
+    if op.chars().count() <= 32
+        && op
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'.'))
+    {
+        op.to_owned()
+    } else {
+        "?".to_owned()
     }
 }
 

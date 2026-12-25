@@ -495,6 +495,7 @@ fn x5_extension_fields_are_always_nullable() {
         FixtureColumn::Device,
         FixtureColumn::IsCal,
         FixtureColumn::DeletedAt,
+        FixtureColumn::IsLive,
         FixtureColumn::HasParts,
     ] {
         assert_eq!(
