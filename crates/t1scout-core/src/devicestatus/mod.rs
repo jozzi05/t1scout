@@ -21,6 +21,7 @@ pub use crate::row::Validity;
 /// Documents per write request (ADR 0006 §7, v1-query-101). Checked here too, so a caller bug can't move the change
 /// clock far ahead. The pipeline answers a larger body with 400 before it gets here.
 pub const MAX_WRITE_DEVICESTATUS: usize = 10_000;
+const _: () = assert!(MAX_WRITE_DEVICESTATUS <= crate::clock::MAX_STAMPS_PER_TICK as usize);
 
 /// Which of the four presence child rows a document carries. A child row exists iff that subtree was stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +81,7 @@ impl From<TickError> for DeviceStatusError {
     fn from(err: TickError) -> Self {
         match err {
             TickError::Exhausted => Self::ClockExhausted,
+            TickError::TooMany { .. } => Self::TooMany,
             TickError::Db(err) => Self::Db(err),
         }
     }

@@ -55,13 +55,20 @@ impl Clock {
     }
 }
 
-/// Why [`tick`] failed. Callers map every variant to an internal server error (500), never to 404 or 400: the write
-/// failed, not the request.
+/// Largest stamp count [`tick`] accepts. Equal to the largest per-request row cap (treatments: two rows per v1
+/// document, KD-29). A new `tick` caller must add the same compile-time assertion as the repositories.
+pub(crate) const MAX_STAMPS_PER_TICK: u32 = 20_000;
+
+/// Why [`tick`] failed. Callers map every variant (`Exhausted`, `TooMany`, `Db`) to an internal server error (500),
+/// never to 404 or 400: the write failed, not the request.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum TickError {
     /// The block would reach [`EpochMillis::HTTP_DATE_LIMIT`]; `last` is unchanged.
     #[error("change clock exhausted: stamps must stay below 10000-01-01")]
     Exhausted,
+    /// A caller bug: `n` is above [`MAX_STAMPS_PER_TICK`]. `last` is unchanged and no SQL ran.
+    #[error("{n} change stamps requested in one tick, more than {MAX_STAMPS_PER_TICK}")]
+    TooMany { n: NonZeroU32 },
     #[error(transparent)]
     Db(#[from] sqlx::Error),
 }
@@ -158,8 +165,10 @@ impl ExactSizeIterator for StampsIter {}
 /// safe direction for clients polling with `lastModified`: they may get a row again, never miss one. Since the
 /// cursor never goes back, `n` must be the real row count.
 ///
-/// `n` is never 0: an empty request writes nothing and never reaches `tick`. The per-request document cap is checked
-/// earlier with a 400; a document count that then fails to convert to `NonZeroU32` is a bug (500).
+/// `n` is never 0: an empty request writes nothing and never reaches `tick`. `n` must be at most
+/// [`MAX_STAMPS_PER_TICK`]; a larger count is a caller bug and returns [`TickError::TooMany`] without running SQL
+/// or changing `last`. The per-request document cap is checked earlier with a 400; a document count that then fails
+/// to convert to `NonZeroU32` is a bug (500).
 ///
 /// When the block would reach [`EpochMillis::HTTP_DATE_LIMIT`] (a wall clock or cursor near year 10000) this returns
 /// [`TickError::Exhausted`] and leaves `last` unchanged.
@@ -168,8 +177,12 @@ pub(crate) async fn tick(
     now: EpochMillis,
     n: NonZeroU32,
 ) -> Result<Stamps, TickError> {
+    if n.get() > MAX_STAMPS_PER_TICK {
+        return Err(TickError::TooMany { n });
+    }
     // `first + n - 1 < limit` is written as `first <= limit - n` so no expression can overflow into REAL: `last + 1`
-    // is bounded by the CHECK, `limit - n` by `n <= u32::MAX`, and the SET runs only on a row where the block fits.
+    // is bounded by the CHECK, `limit - n` by `n <= MAX_STAMPS_PER_TICK`, and the SET runs only on a row where the
+    // block fits.
     let first: Option<i64> = sqlx::query_scalar(
         "UPDATE change_clock SET last = max(?1, last + 1) + ?2 - 1 \
          WHERE id = 1 AND max(?1, last + 1) <= ?3 - ?2 \
@@ -231,6 +244,17 @@ mod tests {
             .expect("transaction should begin");
         let result = tick(&mut tx, EpochMillis::new(now), n(count)).await;
         tx.rollback().await.expect("rollback should succeed");
+        result
+    }
+
+    /// Runs `tick` in a `BEGIN IMMEDIATE` transaction that is committed even if `tick` fails.
+    async fn tick_committed(pool: &SqlitePool, now: i64, count: u32) -> Result<Stamps, TickError> {
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .expect("transaction should begin");
+        let result = tick(&mut tx, EpochMillis::new(now), n(count)).await;
+        tx.commit().await.expect("commit should succeed");
         result
     }
 
@@ -321,6 +345,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tick_accepts_exactly_the_cap() {
+        let db = test_db::open().await;
+        let stamps = reserve(&db.pool, T, MAX_STAMPS_PER_TICK).await;
+        assert_eq!(stamps.first(), EpochMillis::new(T));
+        assert_eq!(
+            stamps.last(),
+            EpochMillis::new(T + i64::from(MAX_STAMPS_PER_TICK) - 1)
+        );
+        assert_eq!(stamps.count(), n(MAX_STAMPS_PER_TICK));
+        assert_eq!(last(&db.pool).await, T + i64::from(MAX_STAMPS_PER_TICK) - 1);
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn tick_rejects_above_the_cap_and_leaves_last_unchanged() {
+        let db = test_db::open().await;
+        set_last(&db.pool, T).await;
+
+        let above = tick_committed(&db.pool, T, MAX_STAMPS_PER_TICK + 1).await;
+        assert!(
+            matches!(
+                above,
+                Err(TickError::TooMany { n }) if n.get() == MAX_STAMPS_PER_TICK + 1
+            ),
+            "{above:?}"
+        );
+        assert_eq!(last(&db.pool).await, T);
+
+        let huge = tick_committed(&db.pool, T, u32::MAX).await;
+        assert!(
+            matches!(huge, Err(TickError::TooMany { n }) if n.get() == u32::MAX),
+            "{huge:?}"
+        );
+        assert_eq!(last(&db.pool).await, T);
+
+        assert_eq!(tick_at(&db.pool, T).await, T + 1);
+        db.close().await;
+    }
+
+    #[tokio::test]
     async fn tick_survives_backwards_wall_clock() {
         let db = test_db::open().await;
         assert_eq!(tick_at(&db.pool, T).await, T);
@@ -388,7 +452,7 @@ mod tests {
         let db = test_db::open().await;
         assert_eq!(tick_at(&db.pool, T).await, T);
         for now in [LIMIT, i64::MAX] {
-            for count in [1, u32::MAX] {
+            for count in [1, MAX_STAMPS_PER_TICK] {
                 let result = try_reserve(&db.pool, now, count).await;
                 assert!(
                     matches!(result, Err(TickError::Exhausted)),

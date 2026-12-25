@@ -314,7 +314,9 @@ targets, raw values) are REAL; INTEGER only where Nightscout says integer. **A h
   above the largest imported `srvModified` (mig-doc-007). A write request reserves the stamps of all its rows in
   **one statement** (a block `max(now, last + 1) ..= max(now, last + 1) + n − 1`), not one statement per row. Stamps stay below 10000-01-01 (v3 history sends
   them as HTTP dates); exhausting the clock is a write error (500), never a wrap or clamp, and the import must keep
-  imported `srvModified` below the same limit.
+  imported `srvModified` below the same limit. One reservation is capped at 20 000 stamps (the largest per-request
+  row cap: treatments, two rows per v1 document); a larger count is a caller bug and fails the write (500) without
+  moving the cursor.
 - **Ids.** Core ids are UUID v7. Nightscout ObjectIds come from the `bson` crate; v3 identifiers are UUID v5 in
   Nightscout's namespace (v3-common-052).
 - **Deterministic in tests:** the clock and both id sources can be fixed or sequenced; tests never sleep.

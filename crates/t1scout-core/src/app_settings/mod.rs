@@ -34,6 +34,7 @@ const _: () = {
     assert!(
         MAX_WRITE_APP_SETTINGS * SOFT_DELETE_BINDS_PER_ROW <= crate::db::WRITE_BINDS_PER_STATEMENT
     );
+    assert!(MAX_WRITE_APP_SETTINGS <= crate::clock::MAX_STAMPS_PER_TICK as usize);
 };
 
 /// Maximum Unicode scalar values in an [`AppKey`].
@@ -132,6 +133,7 @@ impl From<TickError> for AppSettingsError {
     fn from(err: TickError) -> Self {
         match err {
             TickError::Exhausted => Self::ClockExhausted,
+            TickError::TooMany { .. } => Self::TooMany,
             TickError::Db(err) => Self::Db(err),
         }
     }
