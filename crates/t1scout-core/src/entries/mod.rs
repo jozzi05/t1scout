@@ -10,7 +10,7 @@ use std::num::NonZeroU32;
 
 use sqlx::SqliteConnection;
 
-use crate::clock::{TickError, tick};
+use crate::clock::{DriftWarner, TickError, tick};
 use crate::id::CoreId;
 use crate::number::FiniteF64;
 use crate::text::BoundedText;
@@ -295,11 +295,13 @@ fn ids_are_unique(ids: &[CoreId]) -> bool {
 
 /// Writes `writes` in the caller's open `BEGIN IMMEDIATE` transaction; never commits. One clock tick for all rows:
 /// row i gets stamp `first + i`, so stamps follow slice order. Returns the stamps in slice order.
+/// `warner` gets the drift check of the tick; pass the process-wide one.
 ///
 /// Empty → `Ok(vec![])` without ticking. More than [`MAX_WRITE_ENTRIES`] → `TooMany` before any SQL.
 pub async fn write(
     conn: &mut SqliteConnection,
     now: EpochMillis,
+    warner: &DriftWarner,
     writes: &[EntryWrite],
 ) -> Result<Vec<EpochMillis>, EntriesError> {
     if writes.is_empty() {
@@ -317,7 +319,7 @@ pub async fn write(
         .ok()
         .and_then(NonZeroU32::new)
         .ok_or(EntriesError::TooMany)?;
-    let stamps: Vec<EpochMillis> = tick(conn, now, n).await?.iter().collect();
+    let stamps: Vec<EpochMillis> = tick(conn, now, n, warner).await?.iter().collect();
     // #161: one audit entry per request (collection, operation, count) in this transaction.
     repo::insert(conn, writes, &stamps)
         .await
@@ -343,12 +345,12 @@ pub async fn get(conn: &mut SqliteConnection, id: CoreId) -> Result<Option<Entry
 /// Soft delete (v3-doc-061): one tick; `modified_at = stamp`, `deleted_at = coalesce(deleted_at, stamp)`. Distinct
 /// ids; any unknown id → `Missing`. Returns the stamps in `ids` order. Empty → `Ok(vec![])` with no SQL. More than
 /// [`MAX_WRITE_ENTRIES`] → `TooMany` before the tick.
-///
-/// If #329 merges first, this takes `warner: &DriftWarner` after `now`, matching `write`. Whichever of #329 and
-/// this change merges second adapts. `delete` has no tick and stays warner-free.
+/// `warner` gets the drift check of the tick; pass the process-wide one.
+/// `delete` has no tick and stays warner-free.
 pub async fn soft_delete(
     conn: &mut SqliteConnection,
     now: EpochMillis,
+    warner: &DriftWarner,
     ids: &[CoreId],
 ) -> Result<Vec<EpochMillis>, EntriesError> {
     if ids.is_empty() {
@@ -366,7 +368,7 @@ pub async fn soft_delete(
         .ok()
         .and_then(NonZeroU32::new)
         .ok_or(EntriesError::TooMany)?;
-    let stamps: Vec<EpochMillis> = tick(conn, now, n).await?.iter().collect();
+    let stamps: Vec<EpochMillis> = tick(conn, now, n, warner).await?.iter().collect();
     // #161: one audit entry per request (collection, operation, count) in this transaction.
     let affected = repo::soft_delete(conn, ids, &stamps)
         .await

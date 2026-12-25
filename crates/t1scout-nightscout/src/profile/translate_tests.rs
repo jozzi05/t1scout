@@ -1,10 +1,11 @@
 //! Nightscout profile translation tests (#129). One behaviour per test. Synthetic ids and payloads only.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
-use t1scout_core::clock::Clock;
+use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::IdSource;
 use t1scout_core::profile::Validity;
@@ -129,6 +130,7 @@ async fn fx() -> Fx {
     let store = NsProfileStore::new(
         db.pool.clone(),
         clock.clone(),
+        Arc::new(DriftWarner::new()),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
     );

@@ -9,9 +9,10 @@ mod plan;
 mod sql;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use sqlx::SqlitePool;
-use t1scout_core::clock::Clock;
+use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::id::IdSource;
 use t1scout_core::treatments::{self as core, MAX_WRITE_TREATMENTS, TreatmentKey, TreatmentsError};
 
@@ -48,15 +49,23 @@ impl From<sqlx::Error> for NsTreatmentsError {
 pub(crate) struct TreatmentsStore {
     pool: SqlitePool,
     clock: Clock,
+    warner: Arc<DriftWarner>,
     ids: IdSource,
     ns_ids: NsIdSource,
 }
 
 impl TreatmentsStore {
-    pub(crate) fn new(pool: SqlitePool, clock: Clock, ids: IdSource, ns_ids: NsIdSource) -> Self {
+    pub(crate) fn new(
+        pool: SqlitePool,
+        clock: Clock,
+        warner: Arc<DriftWarner>,
+        ids: IdSource,
+        ns_ids: NsIdSource,
+    ) -> Self {
         Self {
             pool,
             clock,
+            warner,
             ids,
             ns_ids,
         }
@@ -118,7 +127,7 @@ impl TreatmentsStore {
         .map_err(NsTreatmentsError::Plan)?;
         let plan = plan?;
 
-        let written = core::write(&mut tx, self.clock.now(), &plan.core).await?;
+        let written = core::write(&mut tx, self.clock.now(), &self.warner, &plan.core).await?;
         sql::insert_rows(&mut tx, &plan.ns, &docs).await?;
         sql::replace_rows(&mut tx, &plan.ns, &docs).await?;
 

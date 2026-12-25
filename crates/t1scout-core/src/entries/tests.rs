@@ -6,6 +6,7 @@ use super::repo::{
     soft_delete_binds_per_row, soft_delete_rows_per_chunk,
 };
 use super::*;
+use crate::clock::DriftWarner;
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::id::IdSource;
 use crate::test_db;
@@ -92,7 +93,7 @@ async fn write_at(
     writes: &[EntryWrite],
 ) -> Result<Vec<i64>, EntriesError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    let result = write(&mut tx, EpochMillis::new(now), writes).await;
+    let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
     match result {
         Ok(stamps) => {
             tx.commit().await.expect("commit");
@@ -712,13 +713,43 @@ async fn migration_creates_only_used_indexes() {
     db.close().await;
 }
 
+#[tokio::test]
+async fn entries_write_shares_the_callers_warner() {
+    let db = test_db::open().await;
+    let ids = ids();
+    write_at(
+        &db.pool,
+        T + 600_000,
+        &[insert(ids.next_id(), values(100.0))],
+    )
+    .await
+    .expect("advance clock");
+
+    let warner = DriftWarner::new();
+    let now = EpochMillis::new(T);
+    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let stamps = write(
+        &mut tx,
+        now,
+        &warner,
+        &[insert(ids.next_id(), values(101.0))],
+    )
+    .await
+    .expect("write");
+    tx.commit().await.expect("commit");
+    let last = *stamps.last().expect("stamp");
+    assert!(DriftWarner::new().maybe_warn(last, now));
+    assert!(!warner.maybe_warn(last, now));
+    db.close().await;
+}
+
 async fn soft_delete_at(
     pool: &SqlitePool,
     now: i64,
     ids: &[CoreId],
 ) -> Result<Vec<i64>, EntriesError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    let result = soft_delete(&mut tx, EpochMillis::new(now), ids).await;
+    let result = soft_delete(&mut tx, EpochMillis::new(now), &DriftWarner::new(), ids).await;
     match result {
         Ok(stamps) => {
             tx.commit().await.expect("commit");
@@ -896,5 +927,27 @@ async fn soft_delete_and_delete_explain() {
         .await
         .expect("ANALYZE");
     assert_delete_plans(&db.pool).await;
+    db.close().await;
+}
+
+#[tokio::test]
+async fn entries_soft_delete_shares_the_callers_warner() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let id = ids.next_id();
+    write_at(&db.pool, T + 600_000, &[insert(id, values(100.0))])
+        .await
+        .expect("advance clock");
+
+    let warner = DriftWarner::new();
+    let now = EpochMillis::new(T);
+    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let stamps = soft_delete(&mut tx, now, &warner, &[id])
+        .await
+        .expect("soft_delete");
+    tx.commit().await.expect("commit");
+    let last = *stamps.last().expect("stamp");
+    assert!(DriftWarner::new().maybe_warn(last, now));
+    assert!(!warner.maybe_warn(last, now));
     db.close().await;
 }

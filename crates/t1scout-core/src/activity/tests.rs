@@ -8,6 +8,7 @@ use super::repo::{
     replace_rows_per_chunk,
 };
 use super::*;
+use crate::clock::DriftWarner;
 use crate::db;
 use crate::entries::{self, EntryValues, EntryWrite};
 use crate::id::IdSource;
@@ -82,7 +83,7 @@ async fn write_at(
     writes: &[ActivityWrite],
 ) -> Result<Vec<ActivityWritten>, ActivityError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    let result = write(&mut tx, EpochMillis::new(now), writes).await;
+    let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
     match result {
         Ok(written) => {
             tx.commit().await.expect("commit");
@@ -341,7 +342,7 @@ async fn empty_write_and_cap_skip_the_clock() {
     let db = test_db::open().await;
     let mut conn = db.pool.acquire().await.expect("acquire");
     assert_eq!(
-        write(&mut conn, EpochMillis::new(T), &[])
+        write(&mut conn, EpochMillis::new(T), &DriftWarner::new(), &[])
             .await
             .expect("empty"),
         Vec::<ActivityWritten>::new()
@@ -386,10 +387,21 @@ async fn duplicate_insert_is_db_error_and_rolls_back() {
     let db = test_db::open().await;
     let id = ids().next_id();
     let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    write(&mut tx, EpochMillis::new(T), &[insert(id, vals(T))])
-        .await
-        .expect("first insert");
-    let second = write(&mut tx, EpochMillis::new(T), &[insert(id, vals(T + 1))]).await;
+    write(
+        &mut tx,
+        EpochMillis::new(T),
+        &DriftWarner::new(),
+        &[insert(id, vals(T))],
+    )
+    .await
+    .expect("first insert");
+    let second = write(
+        &mut tx,
+        EpochMillis::new(T),
+        &DriftWarner::new(),
+        &[insert(id, vals(T + 1))],
+    )
+    .await;
     assert!(matches!(second, Err(ActivityError::Db(_))), "{second:?}");
     tx.rollback().await.expect("rollback");
     assert_eq!(count(&db.pool).await, 0);
@@ -696,6 +708,7 @@ async fn activity_migration_keeps_existing_rows() {
     entries::write(
         &mut tx,
         EpochMillis::new(T),
+        &DriftWarner::new(),
         &[EntryWrite::Insert {
             id: entry_id,
             values: EntryValues {
@@ -726,6 +739,7 @@ async fn activity_migration_keeps_existing_rows() {
     treatments::write(
         &mut tx,
         EpochMillis::new(T),
+        &DriftWarner::new(),
         &[TreatmentWrite::Insert {
             id: treatment_id,
             values: TreatmentValues {
@@ -844,6 +858,28 @@ async fn write_10000_inserts_and_replaces_timing() {
 
     eprintln!("10 000 inserts: {insert_ms:.1} ms; 10 000 replaces: {replace_ms:.1} ms");
     assert_eq!(count(&db.pool).await, MAX_WRITE_ACTIVITY as i64);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn activity_write_shares_the_callers_warner() {
+    let db = test_db::open().await;
+    let ids = ids();
+    write_at(&db.pool, T + 600_000, &[insert(ids.next_id(), vals(T))])
+        .await
+        .expect("advance clock");
+
+    let warner = DriftWarner::new();
+    let now = EpochMillis::new(T);
+    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let written = write(&mut tx, now, &warner, &[insert(ids.next_id(), vals(T))])
+        .await
+        .expect("write");
+    tx.commit().await.expect("commit");
+    let stamps: Vec<EpochMillis> = written.into_iter().map(|row| row.stamp).collect();
+    let last = *stamps.last().expect("stamp");
+    assert!(DriftWarner::new().maybe_warn(last, now));
+    assert!(!warner.maybe_warn(last, now));
     db.close().await;
 }
 

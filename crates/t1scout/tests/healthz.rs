@@ -3,6 +3,10 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
+use sqlx::Connection;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+use t1scout::config::DATABASE_FILE_NAME;
+use t1scout_core::clock::Clock;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -90,5 +94,45 @@ async fn server_serves_healthz_and_shuts_down_gracefully() {
         .await
         .expect("server task should not panic")
         .expect("server should shut down cleanly");
+    env.store.close().await;
+}
+
+#[tokio::test]
+async fn healthz_does_not_expose_change_clock() {
+    let env = TestEnv::new().await;
+    // A cursor about a day ahead of the wall clock, as after a backwards clock jump.
+    let ahead = Clock::System.now().get() + 86_400_000;
+    let mut conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(env.dir.path().join(DATABASE_FILE_NAME)),
+    )
+    .await
+    .expect("direct sqlite connection should open");
+    sqlx::query("UPDATE change_clock SET last = ?1 WHERE id = 1")
+        .bind(ahead)
+        .execute(&mut conn)
+        .await
+        .expect("cursor should be set");
+    conn.close().await.expect("connection should close");
+
+    let response = env
+        .router()
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .body(Body::empty())
+                .expect("request should build"),
+        )
+        .await
+        .expect("router should respond");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body should read")
+        .to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("body should be valid JSON");
+    assert_eq!(json, serde_json::json!({ "status": "ok" }));
     env.store.close().await;
 }

@@ -13,9 +13,10 @@ mod v1;
 mod v1_norm;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use sqlx::SqlitePool;
-use t1scout_core::clock::Clock;
+use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::entries::{self as core, EntriesError, MAX_WRITE_ENTRIES};
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::text::BoundedText;
@@ -67,15 +68,23 @@ impl From<sqlx::Error> for NsEntriesError {
 pub(crate) struct EntriesStore {
     pool: SqlitePool,
     clock: Clock,
+    warner: Arc<DriftWarner>,
     ids: IdSource,
     ns_ids: NsIdSource,
 }
 
 impl EntriesStore {
-    pub(crate) fn new(pool: SqlitePool, clock: Clock, ids: IdSource, ns_ids: NsIdSource) -> Self {
+    pub(crate) fn new(
+        pool: SqlitePool,
+        clock: Clock,
+        warner: Arc<DriftWarner>,
+        ids: IdSource,
+        ns_ids: NsIdSource,
+    ) -> Self {
         Self {
             pool,
             clock,
+            warner,
             ids,
             ns_ids,
         }
@@ -148,7 +157,7 @@ impl EntriesStore {
             sql::update_extra(&mut tx, &merged?).await?;
         }
 
-        let stamps = core::write(&mut tx, self.clock.now(), &plan.core).await?;
+        let stamps = core::write(&mut tx, self.clock.now(), &self.warner, &plan.core).await?;
         sql::insert_rows(&mut tx, &plan.ns, &docs).await?;
         sql::patch_rows(&mut tx, &plan.ns).await?;
 
@@ -255,7 +264,7 @@ impl EntriesStore {
         let n = if permanent {
             core::delete(&mut tx, &ids).await?
         } else {
-            let stamps = core::soft_delete(&mut tx, self.clock.now(), &ids).await?;
+            let stamps = core::soft_delete(&mut tx, self.clock.now(), &self.warner, &ids).await?;
             if let Some(name) = modified_by {
                 sql::update_modified_by(&mut tx, name.as_str(), &ids).await?;
             }

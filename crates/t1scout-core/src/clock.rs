@@ -9,6 +9,10 @@
 //! Stamps stay below [`EpochMillis::HTTP_DATE_LIMIT`] (year 10000): v3 history sends the largest stamp as an HTTP
 //! date. The UPDATE only matches when the whole block fits, and the table's CHECK rejects any other writer that goes
 //! past it. An exhausted clock is an error, never a wrap or a clamp.
+//!
+//! [`clock_health`] measures how far the cursor runs ahead of the wall clock and how much room is left below the
+//! limit; [`DriftWarner`] turns that into a rate-limited operator warning, at startup and on every reservation.
+//! These numbers go to the log only: they reveal the last write time, so no unauthenticated route may show them.
 
 use std::num::NonZeroU32;
 use std::ops::Range;
@@ -16,7 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use sqlx::SqliteConnection;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::time::EpochMillis;
 
@@ -58,6 +62,107 @@ impl Clock {
 /// Largest stamp count [`tick`] accepts. Equal to the largest per-request row cap (treatments: two rows per v1
 /// document, KD-29). A new `tick` caller must add the same compile-time assertion as the repositories.
 pub(crate) const MAX_STAMPS_PER_TICK: u32 = 20_000;
+
+/// Drift above this (one minute) is worth a warning: a reservation moves the cursor one millisecond per stamp, so
+/// normal traffic stays far below it.
+pub const DRIFT_WARN_THRESHOLD_MS: i64 = 60_000;
+
+/// While the drift stays above the threshold, warn again at most this often (15 minutes).
+pub const DRIFT_WARN_INTERVAL_MS: i64 = 900_000;
+
+/// How the change cursor stands against the wall clock, from [`clock_health`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockHealth {
+    /// `last - now`: positive when the cursor is ahead of the wall clock.
+    pub drift_ms: i64,
+    /// `HTTP_DATE_LIMIT - last`: milliseconds of stamps left before the clock is exhausted.
+    pub headroom_ms: i64,
+}
+
+/// Measures the cursor `last` against the wall clock `now`. Saturating, so any pair of values is safe.
+pub fn clock_health(last: EpochMillis, now: EpochMillis) -> ClockHealth {
+    ClockHealth {
+        drift_ms: last.get().saturating_sub(now.get()),
+        headroom_ms: EpochMillis::HTTP_DATE_LIMIT
+            .get()
+            .saturating_sub(last.get()),
+    }
+}
+
+/// Reads the change cursor: the last stamp handed out, or 0 on a fresh database. One primary-key read.
+pub async fn last_stamp(pool: &SqlitePool) -> Result<EpochMillis, sqlx::Error> {
+    let last: i64 = sqlx::query_scalar("SELECT last FROM change_clock WHERE id = 1")
+        .fetch_one(pool)
+        .await?;
+    Ok(EpochMillis::new(last))
+}
+
+/// Logs a warning when the change cursor runs more than [`DRIFT_WARN_THRESHOLD_MS`] ahead of the wall clock: "change
+/// clock is ahead of the wall clock; expected briefly after large uploads, otherwise check the system time (NTP)".
+/// Large uploads and imports reserve one stamp per document and can push the cursor ahead for a while; that is
+/// harmless and shrinks as the wall clock catches up. Drift that stays, or that is there at startup, usually means
+/// the system clock went backwards (no RTC, NTP not yet synced) or the database came from a host with a wrong clock.
+///
+/// It warns at once on every crossing of the threshold, then at most every [`DRIFT_WARN_INTERVAL_MS`] while the
+/// drift stays above it, and at once again if the wall clock moved back since the last warning. The log carries
+/// only `drift_ms`, `headroom_ms` and `threshold_ms`.
+///
+/// One warner serves the whole process so startup and all writers share one rate limit. Core writers take it by
+/// reference; Nightscout stores hold the same `Arc<DriftWarner>`. The cloneable `AppState` will hold that Arc
+/// (#126). Parameter order for core writers is `(conn, now, warner, payload)`. Writers are serialised by
+/// `BEGIN IMMEDIATE`, so the single atomic needs no compare-and-swap.
+#[derive(Debug)]
+pub struct DriftWarner {
+    /// Wall time of the last warning; [`Self::NOT_LATCHED`] while the drift is at or below the threshold.
+    last_logged_at: AtomicI64,
+}
+
+impl Default for DriftWarner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DriftWarner {
+    const NOT_LATCHED: i64 = i64::MIN;
+
+    pub fn new() -> Self {
+        Self {
+            last_logged_at: AtomicI64::new(Self::NOT_LATCHED),
+        }
+    }
+
+    /// Measures `last` against `now` and warns if due. Returns true only when it logged a warning.
+    pub fn maybe_warn(&self, last: EpochMillis, now: EpochMillis) -> bool {
+        self.warn_if_due(clock_health(last, now), now)
+    }
+
+    /// Like [`Self::maybe_warn`] for a [`ClockHealth`] already measured at `now`, as the startup check has.
+    pub fn warn_if_due(&self, health: ClockHealth, now: EpochMillis) -> bool {
+        if health.drift_ms <= DRIFT_WARN_THRESHOLD_MS {
+            self.last_logged_at
+                .store(Self::NOT_LATCHED, Ordering::Relaxed);
+            return false;
+        }
+        let now = now.get();
+        let logged_at = self.last_logged_at.load(Ordering::Relaxed);
+        let due = logged_at == Self::NOT_LATCHED
+            || now < logged_at
+            || now.saturating_sub(logged_at) >= DRIFT_WARN_INTERVAL_MS;
+        if !due {
+            return false;
+        }
+        self.last_logged_at.store(now, Ordering::Relaxed);
+        tracing::warn!(
+            drift_ms = health.drift_ms,
+            headroom_ms = health.headroom_ms,
+            threshold_ms = DRIFT_WARN_THRESHOLD_MS,
+            "change clock is ahead of the wall clock; expected briefly after large uploads, otherwise check the \
+             system time (NTP)"
+        );
+        true
+    }
+}
 
 /// Why [`tick`] failed. Callers map every variant (`Exhausted`, `TooMany`, `Db`) to an internal server error (500),
 /// never to 404 or 400: the write failed, not the request.
@@ -172,10 +277,14 @@ impl ExactSizeIterator for StampsIter {}
 ///
 /// When the block would reach [`EpochMillis::HTTP_DATE_LIMIT`] (a wall clock or cursor near year 10000) this returns
 /// [`TickError::Exhausted`] and leaves `last` unchanged.
+///
+/// After a successful reservation it hands the new cursor and `now` to `warner` (see [`DriftWarner`]); no extra SQL.
+/// The warning describes the reservation even if the caller later rolls it back.
 pub(crate) async fn tick(
     conn: &mut SqliteConnection,
     now: EpochMillis,
     n: NonZeroU32,
+    warner: &DriftWarner,
 ) -> Result<Stamps, TickError> {
     if n.get() > MAX_STAMPS_PER_TICK {
         return Err(TickError::TooMany { n });
@@ -194,7 +303,9 @@ pub(crate) async fn tick(
     .fetch_optional(conn)
     .await?;
     let first = first.ok_or(TickError::Exhausted)?;
-    Ok(Stamps::new(EpochMillis::new(first), n))
+    let stamps = Stamps::new(EpochMillis::new(first), n);
+    warner.maybe_warn(stamps.last(), now);
+    Ok(stamps)
 }
 
 #[cfg(test)]
@@ -223,9 +334,14 @@ mod tests {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .expect("transaction should begin");
-        let stamps = tick(&mut tx, EpochMillis::new(now), n(count))
-            .await
-            .expect("tick should succeed");
+        let stamps = tick(
+            &mut tx,
+            EpochMillis::new(now),
+            n(count),
+            &DriftWarner::new(),
+        )
+        .await
+        .expect("tick should succeed");
         tx.commit().await.expect("commit should succeed");
         stamps
     }
@@ -242,7 +358,13 @@ mod tests {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .expect("transaction should begin");
-        let result = tick(&mut tx, EpochMillis::new(now), n(count)).await;
+        let result = tick(
+            &mut tx,
+            EpochMillis::new(now),
+            n(count),
+            &DriftWarner::new(),
+        )
+        .await;
         tx.rollback().await.expect("rollback should succeed");
         result
     }
@@ -253,7 +375,13 @@ mod tests {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .expect("transaction should begin");
-        let result = tick(&mut tx, EpochMillis::new(now), n(count)).await;
+        let result = tick(
+            &mut tx,
+            EpochMillis::new(now),
+            n(count),
+            &DriftWarner::new(),
+        )
+        .await;
         tx.commit().await.expect("commit should succeed");
         result
     }
@@ -481,9 +609,11 @@ mod tests {
         .execute(pool)
         .await
         .expect("tick_log should be created");
+        let warner = Arc::new(DriftWarner::new());
         let tasks: Vec<_> = (0..8_u32)
             .map(|k| {
                 let pool = pool.clone();
+                let warner = Arc::clone(&warner);
                 tokio::spawn(async move {
                     let mut blocks = Vec::with_capacity(50);
                     for _ in 0..50 {
@@ -491,9 +621,14 @@ mod tests {
                             .begin_with("BEGIN IMMEDIATE")
                             .await
                             .expect("transaction should begin");
-                        let stamps = tick(&mut tx, EpochMillis::new(now_of(k.into())), n(k + 1))
-                            .await
-                            .expect("tick should succeed");
+                        let stamps = tick(
+                            &mut tx,
+                            EpochMillis::new(now_of(k.into())),
+                            n(k + 1),
+                            &warner,
+                        )
+                        .await
+                        .expect("tick should succeed");
                         sqlx::query("INSERT INTO tick_log (first, last) VALUES (?1, ?2)")
                             .bind(stamps.first().get())
                             .bind(stamps.last().get())
@@ -566,6 +701,148 @@ mod tests {
         let db = test_db::open().await;
         let (per_task, in_commit_order) = concurrent_blocks(&db.pool, |k| T - k * 60_000).await;
         assert_ordered_and_disjoint(&db.pool, &per_task, &in_commit_order).await;
+        db.close().await;
+    }
+
+    const THRESHOLD: i64 = DRIFT_WARN_THRESHOLD_MS;
+    const INTERVAL: i64 = DRIFT_WARN_INTERVAL_MS;
+
+    fn ms(value: i64) -> EpochMillis {
+        EpochMillis::new(value)
+    }
+
+    #[test]
+    fn clock_health_reports_drift_as_last_minus_now() {
+        assert_eq!(clock_health(ms(T + 5_000), ms(T)).drift_ms, 5_000);
+        assert_eq!(clock_health(ms(T - 5_000), ms(T)).drift_ms, -5_000);
+        assert_eq!(clock_health(ms(T), ms(T)).drift_ms, 0);
+    }
+
+    #[test]
+    fn clock_health_headroom_counts_down_to_the_http_date_limit() {
+        assert_eq!(clock_health(ms(LIMIT - 1000), ms(T)).headroom_ms, 1000);
+        assert_eq!(clock_health(ms(0), ms(T)).headroom_ms, LIMIT);
+    }
+
+    #[test]
+    fn no_warn_at_or_below_threshold() {
+        let warner = DriftWarner::new();
+        assert!(!warner.maybe_warn(ms(T + THRESHOLD), ms(T)));
+        assert!(!warner.maybe_warn(ms(T + THRESHOLD - 1), ms(T)));
+        assert!(!warner.maybe_warn(ms(T), ms(T)));
+        assert!(!warner.maybe_warn(ms(T - 3_600_000), ms(T)));
+    }
+
+    #[test]
+    fn warns_on_crossing_then_stays_quiet_within_interval() {
+        let warner = DriftWarner::new();
+        assert!(warner.maybe_warn(ms(T + THRESHOLD + 1), ms(T)));
+        assert!(!warner.maybe_warn(ms(T + THRESHOLD + 2), ms(T)));
+        assert!(!warner.maybe_warn(ms(T + INTERVAL + THRESHOLD), ms(T + INTERVAL - 1)));
+    }
+
+    #[test]
+    fn warns_again_after_interval_while_still_ahead() {
+        let warner = DriftWarner::new();
+        let last = T + 2 * INTERVAL;
+        assert!(warner.maybe_warn(ms(last), ms(T)));
+        assert!(warner.maybe_warn(ms(last), ms(T + INTERVAL)));
+        assert!(!warner.maybe_warn(ms(last), ms(T + INTERVAL + 1)));
+    }
+
+    #[test]
+    fn warns_again_when_wall_clock_moves_back_while_latched() {
+        let warner = DriftWarner::new();
+        let last = T + 2 * THRESHOLD;
+        assert!(warner.maybe_warn(ms(last), ms(T)));
+        assert!(warner.maybe_warn(ms(last), ms(T - 3_600_000)));
+    }
+
+    #[test]
+    fn drop_below_threshold_rearms_immediate_warning() {
+        let warner = DriftWarner::new();
+        assert!(warner.maybe_warn(ms(T + 2 * THRESHOLD), ms(T)));
+        assert!(!warner.maybe_warn(ms(T + 2 * THRESHOLD), ms(T + THRESHOLD + 1)));
+        assert!(warner.maybe_warn(ms(T + 4 * THRESHOLD), ms(T + THRESHOLD + 2)));
+    }
+
+    #[test]
+    fn extreme_values_do_not_panic() {
+        let ahead = clock_health(ms(LIMIT - 1), ms(0));
+        assert_eq!(
+            ahead,
+            ClockHealth {
+                drift_ms: LIMIT - 1,
+                headroom_ms: 1
+            }
+        );
+        assert!(DriftWarner::new().maybe_warn(ms(LIMIT - 1), ms(0)));
+
+        let far_future_now = clock_health(ms(0), ms(i64::MAX));
+        assert_eq!(far_future_now.drift_ms, -i64::MAX);
+        assert!(!DriftWarner::new().maybe_warn(ms(0), ms(i64::MAX)));
+
+        // A backwards clock at `i64::MIN` equals the not-latched sentinel; it must still warn, saturate and re-warn.
+        let warner = DriftWarner::new();
+        assert_eq!(clock_health(ms(T), ms(i64::MIN)).drift_ms, i64::MAX);
+        assert!(warner.maybe_warn(ms(T), ms(i64::MIN)));
+        assert!(warner.maybe_warn(ms(T), ms(i64::MIN)));
+        assert!(!warner.maybe_warn(ms(T), ms(T)));
+    }
+
+    #[tokio::test]
+    async fn last_stamp_reads_the_single_row() {
+        let db = test_db::open().await;
+        assert_eq!(
+            last_stamp(&db.pool).await.expect("cursor should read"),
+            ms(0)
+        );
+        let stamps = reserve(&db.pool, T, 3).await;
+        assert_eq!(
+            last_stamp(&db.pool).await.expect("cursor should read"),
+            stamps.last()
+        );
+        db.close().await;
+    }
+
+    /// Reserves `count` stamps through `warner` in a committed transaction.
+    async fn reserve_with(pool: &SqlitePool, now: i64, count: u32, warner: &DriftWarner) -> Stamps {
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .expect("transaction should begin");
+        let stamps = tick(&mut tx, ms(now), n(count), warner)
+            .await
+            .expect("tick should succeed");
+        tx.commit().await.expect("commit should succeed");
+        stamps
+    }
+
+    #[tokio::test]
+    async fn tick_warns_through_the_warner_when_cursor_is_ahead() {
+        let db = test_db::open().await;
+        let warner = DriftWarner::new();
+        assert_eq!(tick_at(&db.pool, T).await, T);
+        let backwards = T - 3_600_000;
+        let stamps = reserve_with(&db.pool, backwards, 1, &warner).await;
+        assert_eq!(stamps.last(), ms(T + 1));
+        assert!(
+            !warner.maybe_warn(stamps.last(), ms(backwards)),
+            "tick should already have warned and latched"
+        );
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn tick_does_not_warn_when_cursor_follows_the_wall_clock() {
+        let db = test_db::open().await;
+        let warner = DriftWarner::new();
+        let stamps = reserve_with(&db.pool, T, 5, &warner).await;
+        assert_eq!(stamps.last(), ms(T + 4));
+        assert!(
+            warner.maybe_warn(ms(T + 2 * THRESHOLD), ms(T)),
+            "tick should not have latched the warner"
+        );
         db.close().await;
     }
 

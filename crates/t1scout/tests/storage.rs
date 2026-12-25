@@ -18,6 +18,7 @@ use tower::ServiceExt;
 use t1scout::AppState;
 use t1scout::config::DATABASE_FILE_NAME;
 use t1scout::store::{Store, StoreError};
+use t1scout_core::time::EpochMillis;
 
 async fn raw_connection(path: &Path) -> SqliteConnection {
     let options = SqliteConnectOptions::new().filename(path);
@@ -375,4 +376,31 @@ async fn healthz_returns_200_when_healthy_and_503_after_close() {
     let fail_json: serde_json::Value =
         serde_json::from_slice(&fail_body).expect("body should be valid JSON");
     assert_eq!(fail_json, serde_json::json!({ "status": "unavailable" }));
+}
+
+#[tokio::test]
+async fn store_reports_change_clock_health_for_a_given_now() {
+    const NOW: i64 = 1_768_464_000_000;
+    let dir = TempDir::new().expect("temp dir should be created");
+    let path = dir.path().join(DATABASE_FILE_NAME);
+    let store = Store::open(&path).await.expect("store should open");
+
+    let mut conn = raw_connection(&path).await;
+    sqlx::query("UPDATE change_clock SET last = ?1 WHERE id = 1")
+        .bind(NOW + 90_000)
+        .execute(&mut conn)
+        .await
+        .expect("cursor should be set");
+    conn.close().await.expect("connection should close");
+
+    let health = store
+        .clock_health(EpochMillis::new(NOW))
+        .await
+        .expect("change clock should read");
+    assert_eq!(health.drift_ms, 90_000);
+    assert_eq!(
+        health.headroom_ms,
+        EpochMillis::HTTP_DATE_LIMIT.get() - (NOW + 90_000)
+    );
+    store.close().await;
 }
