@@ -1,10 +1,12 @@
 //! Treatments store tests. Store tests run on the shared migrated test database; each planner rule also has a
 //! pure `plan_v1` twin.
 
+use std::sync::Arc;
+
 use bson::oid::ObjectId;
 use serde_json::json;
 use sqlx::{Row, SqlitePool};
-use t1scout_core::clock::Clock;
+use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::db::WRITE_BINDS_PER_STATEMENT;
 use t1scout_core::glucose::{Glucose, GlucoseUnit};
 use t1scout_core::id::{CoreId, IdSource};
@@ -134,6 +136,7 @@ async fn fx() -> Fx {
     let store = TreatmentsStore::new(
         db.pool.clone(),
         clock.clone(),
+        Arc::new(DriftWarner::new()),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
     );
@@ -2201,6 +2204,7 @@ async fn p2_write_v1_timings() {
     let store = TreatmentsStore::new(
         db.pool.clone(),
         clock.clone(),
+        Arc::new(DriftWarner::new()),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
     );
@@ -2305,6 +2309,28 @@ async fn p2_write_v1_timings() {
         "after ANALYZE id 10000 retry {} ms",
         time_batch(&store, ids("65a4f4", 10_000)).await
     );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn write_v1_uses_the_stores_drift_warner() {
+    let db = test_db::open().await;
+    let clock = Clock::fixed(EpochMillis::new(T + 600_000));
+    let warner = Arc::new(DriftWarner::new());
+    let store = TreatmentsStore::new(
+        db.pool.clone(),
+        clock.clone(),
+        Arc::clone(&warner),
+        IdSource::sequence(T as u64, 1),
+        NsIdSource::sequence(1_768_464_000, 1),
+    );
+    store.write_v1(vec![doc(T)]).await.expect("advance clock");
+    clock.set(EpochMillis::new(T));
+    let written = store.write_v1(vec![doc(T + 60_000)]).await.expect("write");
+    let last = written.last().expect("written").modified_at;
+    let now = EpochMillis::new(T);
+    assert!(DriftWarner::new().maybe_warn(last, now));
+    assert!(!warner.maybe_warn(last, now));
     db.close().await;
 }
 
@@ -4104,6 +4130,7 @@ async fn p3_write_v1_fallback_timings() {
     let store = TreatmentsStore::new(
         db.pool.clone(),
         clock.clone(),
+        Arc::new(DriftWarner::new()),
         IdSource::System,
         NsIdSource::sequence(1_768_464_000, 1),
     );

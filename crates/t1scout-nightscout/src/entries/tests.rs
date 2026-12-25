@@ -1,10 +1,12 @@
 //! Entries store tests (#126 REQUIRED TESTS). Store tests run on the shared migrated test database; the planner's
 //! rules also have a pure `plan_v1` twin named `plan_<test>`.
 
+use std::sync::Arc;
+
 use bson::oid::ObjectId;
 use serde_json::{Map, Value, json};
 use sqlx::{Connection, SqlitePool};
-use t1scout_core::clock::Clock;
+use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::db::WRITE_BINDS_PER_STATEMENT;
 use t1scout_core::entries::{
     Change, Direction, EntriesError, EntryKind, EntryWrite, MAX_WRITE_ENTRIES, Validity,
@@ -139,6 +141,7 @@ async fn fx() -> Fx {
     let store = EntriesStore::new(
         db.pool.clone(),
         clock.clone(),
+        Arc::new(DriftWarner::new()),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
     );
@@ -1608,7 +1611,7 @@ async fn ns_full_and_partial_chunks_write_and_only_full_ones_stay_cached() {
         .collect();
     let p = plan(&docs, vec![]).expect("plan");
     let mut tx = fx.pool().begin().await.expect("begin");
-    t1scout_core::entries::write(&mut tx, EpochMillis::new(T), &p.core)
+    t1scout_core::entries::write(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &p.core)
         .await
         .expect("core rows");
 
@@ -1662,7 +1665,7 @@ async fn extra_full_and_partial_chunks_write_and_only_full_ones_stay_cached() {
         .collect();
     let p = plan(&docs, vec![]).expect("plan");
     let mut tx = fx.pool().begin().await.expect("begin");
-    t1scout_core::entries::write(&mut tx, EpochMillis::new(T), &p.core)
+    t1scout_core::entries::write(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &p.core)
         .await
         .expect("core rows");
     sql::insert_rows(&mut tx, &p.ns, &docs)
@@ -2286,6 +2289,7 @@ async fn ns_id_text_matches_the_checks() {
     t1scout_core::entries::write(
         &mut tx,
         EpochMillis::new(T),
+        &DriftWarner::new(),
         &[EntryWrite::Insert {
             id,
             values,
@@ -2355,6 +2359,35 @@ async fn ns_patch_keeps_unsent_columns() {
     let after = (fx.row(D1_ID).await.ns, fx.extra_bytes().await);
     assert_eq!(after, before);
     fx.db.close().await;
+}
+
+#[tokio::test]
+async fn write_v1_uses_the_stores_drift_warner() {
+    let db = test_db::open().await;
+    let clock = Clock::fixed(EpochMillis::new(T));
+    let warner = Arc::new(DriftWarner::new());
+    let store = EntriesStore::new(
+        db.pool.clone(),
+        clock.clone(),
+        Arc::clone(&warner),
+        IdSource::sequence(T as u64, 1),
+        NsIdSource::sequence(1_768_464_000, 1),
+    );
+    clock.set(EpochMillis::new(T + 600_000));
+    store
+        .write_v1(vec![sgv(T, 100.0)])
+        .await
+        .expect("advance clock");
+    clock.set(EpochMillis::new(T));
+    let written = store
+        .write_v1(vec![sgv(T + 60_000, 101.0)])
+        .await
+        .expect("write");
+    let last = written.last().expect("written").modified_at;
+    let now = EpochMillis::new(T);
+    assert!(DriftWarner::new().maybe_warn(last, now));
+    assert!(!warner.maybe_warn(last, now));
+    db.close().await;
 }
 
 fn eid(n: u8) -> [u8; 16] {
@@ -2920,4 +2953,39 @@ async fn modified_by_update_count_mismatch_fails() {
         .expect("modified_by");
     assert_eq!(stored, "old");
     fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_soft_delete_uses_the_stores_drift_warner() {
+    let db = test_db::open().await;
+    let clock = Clock::fixed(EpochMillis::new(T));
+    let warner = Arc::new(DriftWarner::new());
+    let store = EntriesStore::new(
+        db.pool.clone(),
+        clock.clone(),
+        Arc::clone(&warner),
+        IdSource::sequence(T as u64, 1),
+        NsIdSource::sequence(1_768_464_000, 1),
+    );
+    clock.set(EpochMillis::new(T + 600_000));
+    let written = store
+        .write_v1(vec![sgv(T, 100.0)])
+        .await
+        .expect("advance clock");
+    let ns_id = written.last().expect("written").ns_id.clone();
+    clock.set(EpochMillis::new(T));
+    assert_eq!(
+        store.delete_v3(&ns_id, false, None).await.expect("delete"),
+        V3Delete::Deleted(1)
+    );
+    let stored = store
+        .get_by_ns_id(&ns_id)
+        .await
+        .expect("get")
+        .expect("stored");
+    let modified_at = stored.core.modified_at.expect("modified_at");
+    let now = EpochMillis::new(T);
+    assert!(DriftWarner::new().maybe_warn(modified_at, now));
+    assert!(!warner.maybe_warn(modified_at, now));
+    db.close().await;
 }

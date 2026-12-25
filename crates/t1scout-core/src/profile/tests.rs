@@ -6,6 +6,7 @@ use super::repo::{
     schedule_rows_per_chunk, store_rows_per_chunk,
 };
 use super::*;
+use crate::clock::DriftWarner;
 use crate::glucose::{Glucose, GlucoseUnit};
 use crate::id::IdSource;
 use crate::number::FiniteF64;
@@ -128,7 +129,7 @@ async fn write_at(
     writes: &[ProfileInsert],
 ) -> Result<Vec<EpochMillis>, ProfileError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    let result = write(&mut tx, EpochMillis::new(now), writes).await;
+    let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
     match result {
         Ok(written) => {
             tx.commit().await.expect("commit");
@@ -273,7 +274,13 @@ async fn a4_cross_call_duplicate() {
     let before = get_ids(&db.pool, &[a]).await;
 
     let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    let result = write(&mut tx, EpochMillis::new(T), &[insert(a, vals())]).await;
+    let result = write(
+        &mut tx,
+        EpochMillis::new(T),
+        &DriftWarner::new(),
+        &[insert(a, vals())],
+    )
+    .await;
     assert!(
         matches!(result, Err(ProfileError::DuplicateId)),
         "{result:?}"
@@ -584,6 +591,27 @@ async fn a12_indexes() {
         indexes,
         ["profile_visible_valid_from", "sqlite_autoindex_profile_1"]
     );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn profile_write_shares_the_callers_warner() {
+    let db = test_db::open().await;
+    let ids = id_source();
+    write_at(&db.pool, T + 600_000, &[insert(ids.next_id(), vals())])
+        .await
+        .expect("advance clock");
+
+    let warner = DriftWarner::new();
+    let now = EpochMillis::new(T);
+    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let stamps = write(&mut tx, now, &warner, &[insert(ids.next_id(), vals())])
+        .await
+        .expect("write");
+    tx.commit().await.expect("commit");
+    let last = *stamps.last().expect("stamp");
+    assert!(DriftWarner::new().maybe_warn(last, now));
+    assert!(!warner.maybe_warn(last, now));
     db.close().await;
 }
 

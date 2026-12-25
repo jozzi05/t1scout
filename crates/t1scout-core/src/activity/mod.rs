@@ -15,7 +15,7 @@ use std::num::NonZeroU32;
 
 use sqlx::SqliteConnection;
 
-use crate::clock::{TickError, tick};
+use crate::clock::{DriftWarner, TickError, tick};
 use crate::id::CoreId;
 use crate::number::FiniteF64;
 use crate::text::BoundedText;
@@ -128,9 +128,11 @@ fn tick_count(len: usize) -> Result<NonZeroU32, ActivityError> {
 /// Writes `writes` in the caller's open `BEGIN IMMEDIATE` transaction; never commits. One clock tick for all rows:
 /// row i gets stamp `first + i`. Empty → `Ok(vec![])` with no SQL. More than [`MAX_WRITE_ACTIVITY`] → `TooMany`
 /// before any SQL. Returns one [`ActivityWritten`] per write, in slice order.
+/// `warner` gets the drift check of the tick; pass the process-wide one.
 pub async fn write(
     conn: &mut SqliteConnection,
     now: EpochMillis,
+    warner: &DriftWarner,
     writes: &[ActivityWrite],
 ) -> Result<Vec<ActivityWritten>, ActivityError> {
     if writes.is_empty() {
@@ -144,7 +146,7 @@ pub async fn write(
         write_ids_are_unique(writes),
         "write ids must be unique within a write"
     );
-    let stamps: Vec<EpochMillis> = tick(conn, now, tick_count(writes.len())?)
+    let stamps: Vec<EpochMillis> = tick(conn, now, tick_count(writes.len())?, warner)
         .await?
         .iter()
         .collect();

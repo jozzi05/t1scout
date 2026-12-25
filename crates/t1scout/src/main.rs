@@ -1,4 +1,5 @@
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -8,9 +9,7 @@ use t1scout::AppState;
 use t1scout::config::Config;
 use t1scout::keys::{KeySources, Keys};
 use t1scout::store::Store;
-
-// Keep the ADR 0006 §1 layering until the binary uses the core directly.
-use t1scout_core as _;
+use t1scout_core::clock::{Clock, DriftWarner};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -53,6 +52,22 @@ async fn main() -> ExitCode {
         }
     };
 
+    let drift_warner = Arc::new(DriftWarner::new());
+    // Catch a wrong boot clock, or stamps from the future left by a restore or import, before the first write.
+    let now = Clock::System.now();
+    match store.clock_health(now).await {
+        Ok(health) => {
+            drift_warner.warn_if_due(health, now);
+        }
+        Err(err) => {
+            let detail = report(&err);
+            tracing::error!(error = %detail, "failed to read the change clock");
+            eprintln!("{detail}");
+            store.close().await;
+            return ExitCode::FAILURE;
+        }
+    }
+
     let state = match AppState::load(store.clone()).await {
         Ok(state) => state,
         Err(err) => {
@@ -89,6 +104,8 @@ async fn main() -> ExitCode {
     let result = t1scout::serve(listener, state, shutdown).await;
 
     store.close().await;
+    // Held for the server's lifetime; #126 moves it into `AppState` and hands it to the stores.
+    drop(drift_warner);
     // Held for the server's lifetime; the first consumer (#142) moves it into `AppState`.
     drop(keys);
 

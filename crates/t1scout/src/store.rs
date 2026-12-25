@@ -15,7 +15,9 @@ use std::time::Duration;
 
 use sqlx::SqlitePool;
 use sqlx::migrate::MigrateError;
+use t1scout_core::clock::{self, ClockHealth};
 use t1scout_core::db;
+use t1scout_core::time::EpochMillis;
 
 const PING_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -47,6 +49,8 @@ pub enum StoreError {
     },
     #[error("database is unavailable")]
     Unavailable,
+    #[error("cannot read the change clock")]
+    ReadClock(#[source] sqlx::Error),
 }
 
 /// Handle to the SQLite database pool. Cheap to clone and passed through axum state.
@@ -98,6 +102,15 @@ impl Store {
                 Err(StoreError::Unavailable)
             }
         }
+    }
+
+    /// Measures the change cursor against the wall time `now` (one primary-key read). Callers log the result, never
+    /// serve it on an unauthenticated route: it reveals the last write time.
+    pub async fn clock_health(&self, now: EpochMillis) -> Result<ClockHealth, StoreError> {
+        let last = clock::last_stamp(&self.pool)
+            .await
+            .map_err(StoreError::ReadClock)?;
+        Ok(clock::clock_health(last, now))
     }
 
     /// Close the connection pool cleanly on shutdown so SQLite can checkpoint the WAL.

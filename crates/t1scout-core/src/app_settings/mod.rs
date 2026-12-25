@@ -11,7 +11,7 @@ use std::num::NonZeroU32;
 
 use sqlx::SqliteConnection;
 
-use crate::clock::{TickError, tick};
+use crate::clock::{DriftWarner, TickError, tick};
 use crate::id::CoreId;
 use crate::time::EpochMillis;
 
@@ -169,9 +169,11 @@ fn tick_count(len: usize) -> Result<NonZeroU32, AppSettingsError> {
 /// row i gets stamp `first + i`. At most one INSERT and one UPDATE. Empty → `Ok(vec![])` with no SQL. More than
 /// [`MAX_WRITE_APP_SETTINGS`] → `TooMany` before any SQL. Returns one [`AppSettingsWritten`] per write, in slice
 /// order.
+/// `warner` gets the drift check of the tick; pass the process-wide one.
 pub async fn write(
     conn: &mut SqliteConnection,
     now: EpochMillis,
+    warner: &DriftWarner,
     writes: &[AppSettingsWrite],
 ) -> Result<Vec<AppSettingsWritten>, AppSettingsError> {
     if writes.is_empty() {
@@ -185,7 +187,7 @@ pub async fn write(
         write_ids_are_unique(writes),
         "write ids must be unique within a write"
     );
-    let stamps: Vec<EpochMillis> = tick(conn, now, tick_count(writes.len())?)
+    let stamps: Vec<EpochMillis> = tick(conn, now, tick_count(writes.len())?, warner)
         .await?
         .iter()
         .collect();
@@ -231,9 +233,11 @@ pub async fn get(
 /// Soft delete: one tick; `modified_at = stamp`, `deleted_at = coalesce(deleted_at, stamp)`. Distinct ids; any
 /// unknown id → `Missing`. Returns the stamps in `ids` order. Empty → `Ok(vec![])` with no SQL. More than
 /// [`MAX_WRITE_APP_SETTINGS`] → `TooMany` before the tick.
+/// `warner` gets the drift check of the tick; pass the process-wide one.
 pub async fn soft_delete(
     conn: &mut SqliteConnection,
     now: EpochMillis,
+    warner: &DriftWarner,
     ids: &[CoreId],
 ) -> Result<Vec<EpochMillis>, AppSettingsError> {
     if ids.is_empty() {
@@ -247,7 +251,7 @@ pub async fn soft_delete(
         ids_are_unique(ids),
         "soft_delete ids must be unique within a call"
     );
-    let stamps: Vec<EpochMillis> = tick(conn, now, tick_count(ids.len())?)
+    let stamps: Vec<EpochMillis> = tick(conn, now, tick_count(ids.len())?, warner)
         .await?
         .iter()
         .collect();

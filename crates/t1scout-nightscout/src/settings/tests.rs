@@ -1,10 +1,12 @@
 //! Settings PUT and permanent-delete store tests (#131.2, #131.3). One behaviour per test. Synthetic ids
 //! and payloads only.
 
+use std::sync::Arc;
+
 use serde_json::{Map, Value, json};
 use sqlx::{Row, SqlitePool};
 use t1scout_core::app_settings::{self as core};
-use t1scout_core::clock::Clock;
+use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::test_db::{self, TestDb};
 use t1scout_core::time::EpochMillis;
@@ -30,6 +32,7 @@ async fn fx() -> Fx {
     let store = SettingsStore::new(
         db.pool.clone(),
         clock.clone(),
+        Arc::new(DriftWarner::new()),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
     );
@@ -165,7 +168,7 @@ async fn set_is_read_only(pool: &SqlitePool, ns_id: &str) {
 
 async fn soft_delete_id(pool: &SqlitePool, id: CoreId) {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    core::soft_delete(&mut tx, EpochMillis::new(T + 1), &[id])
+    core::soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &[id])
         .await
         .expect("soft delete");
     tx.commit().await.expect("commit");
@@ -513,7 +516,7 @@ async fn put_soft_deleted_is_gone_and_row_stays_deleted() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .expect("begin");
-    core::soft_delete(&mut tx, EpochMillis::new(T + 1), &[id])
+    core::soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &[id])
         .await
         .expect("soft delete");
     tx.commit().await.expect("commit");
@@ -1199,7 +1202,7 @@ async fn put_soft_deleted_and_read_only_is_gone() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .expect("begin");
-    core::soft_delete(&mut tx, EpochMillis::new(T + 1), &[id])
+    core::soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &[id])
         .await
         .expect("soft delete");
     tx.commit().await.expect("commit");
@@ -1451,6 +1454,34 @@ async fn put_string_app_against_stored_non_string_app_is_immutable() {
     assert_eq!(ns_by_identifier(fx.pool(), "aaps").await.extra, before);
     assert_eq!(last(fx.pool()).await, clock);
     fx.close().await;
+}
+
+#[tokio::test]
+async fn put_uses_the_stores_drift_warner() {
+    let db = test_db::open().await;
+    let clock = Clock::fixed(EpochMillis::new(T + 600_000));
+    let warner = Arc::new(DriftWarner::new());
+    let store = SettingsStore::new(
+        db.pool.clone(),
+        clock.clone(),
+        Arc::clone(&warner),
+        IdSource::sequence(T as u64, 1),
+        NsIdSource::sequence(1_768_464_000, 1),
+    );
+    store
+        .put("aaps".to_owned(), body())
+        .await
+        .expect("advance clock");
+    clock.set(EpochMillis::new(T));
+    let SettingsPutResult::Created { modified_at, .. } =
+        store.put("loop".to_owned(), body()).await.expect("write")
+    else {
+        panic!("created");
+    };
+    let now = EpochMillis::new(T);
+    assert!(DriftWarner::new().maybe_warn(modified_at, now));
+    assert!(!warner.maybe_warn(modified_at, now));
+    db.close().await;
 }
 
 #[tokio::test]

@@ -17,7 +17,7 @@ use sqlx::Connection;
 use sqlx::SqliteConnection;
 use sqlx::error::DatabaseError;
 
-use crate::clock::{TickError, tick};
+use crate::clock::{DriftWarner, TickError, tick};
 use crate::glucose::{Glucose, GlucoseUnit};
 use crate::id::CoreId;
 use crate::number::FiniteF64;
@@ -250,9 +250,11 @@ fn insert_error(err: sqlx::Error) -> ProfileError {
 /// tick: parents, then stores, then schedules.
 /// Returns one stamp per write, in slice order. Insert: `modified_at = server_created_at = stamp`; `Deleted` →
 /// `deleted_at = stamp`. A UNIQUE failure on store names is [`ProfileError::Db`], never `DuplicateId`.
+/// `warner` gets the drift check of the tick; pass the process-wide one.
 pub async fn write(
     conn: &mut SqliteConnection,
     now: EpochMillis,
+    warner: &DriftWarner,
     writes: &[ProfileInsert],
 ) -> Result<Vec<EpochMillis>, ProfileError> {
     if writes.is_empty() {
@@ -265,7 +267,7 @@ pub async fn write(
         return Err(ProfileError::DuplicateId);
     }
     check_children(writes)?;
-    let stamps: Vec<EpochMillis> = tick(conn, now, tick_count(writes.len())?)
+    let stamps: Vec<EpochMillis> = tick(conn, now, tick_count(writes.len())?, warner)
         .await?
         .iter()
         .collect();

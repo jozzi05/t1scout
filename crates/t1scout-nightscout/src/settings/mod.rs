@@ -9,12 +9,14 @@
 
 mod sql;
 
+use std::sync::Arc;
+
 use serde_json::{Map, Value};
 use sqlx::SqlitePool;
 use t1scout_core::app_settings::{
     self as core, AppKey, AppSettingsError, AppSettingsValues, AppSettingsWrite, Validity,
 };
-use t1scout_core::clock::Clock;
+use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::EpochMillis;
@@ -194,15 +196,23 @@ impl SettingsStoreError {
 pub(crate) struct SettingsStore {
     pool: SqlitePool,
     clock: Clock,
+    warner: Arc<DriftWarner>,
     ids: IdSource,
     ns_ids: NsIdSource,
 }
 
 impl SettingsStore {
-    pub(crate) fn new(pool: SqlitePool, clock: Clock, ids: IdSource, ns_ids: NsIdSource) -> Self {
+    pub(crate) fn new(
+        pool: SqlitePool,
+        clock: Clock,
+        warner: Arc<DriftWarner>,
+        ids: IdSource,
+        ns_ids: NsIdSource,
+    ) -> Self {
         Self {
             pool,
             clock,
+            warner,
             ids,
             ns_ids,
         }
@@ -402,7 +412,7 @@ impl SettingsStore {
             values: AppSettingsValues { app_key },
             validity: Validity::Valid,
         }];
-        let written = core::write(tx, self.clock.now(), &writes).await?;
+        let written = core::write(tx, self.clock.now(), &self.warner, &writes).await?;
         let stamp = written
             .first()
             .map(|w| w.stamp)
@@ -446,7 +456,7 @@ impl SettingsStore {
             },
             validity: Validity::Valid,
         }];
-        let written = core::write(tx, self.clock.now(), &writes).await?;
+        let written = core::write(tx, self.clock.now(), &self.warner, &writes).await?;
         let stamp = written
             .first()
             .map(|w| w.stamp)

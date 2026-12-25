@@ -3,9 +3,10 @@
 //!
 //! The store runs SQL only on `ns_profile`, `ns_profile_store` and `ns_profile_schedule`, and reaches `profile`
 //! through `t1scout_core::profile` (ADR 0006 §1). A write is one `BEGIN IMMEDIATE` transaction holding the `_id`
-//! lookup, the clock tick, the core rows and the ns rows: all or nothing. Document translation pins units, maps
-//! `startDate` and schedule times, and builds [`NsProfileWrite`]. Posted 24-hex `_id`s of either case are one id
-//! (ADR 0006 §2); the store takes an already-built [`NsId`].
+//! lookup, the clock tick, the core rows and the ns rows: all or nothing. The tick goes through the store's shared
+//! [`DriftWarner`] (one per process, #319). Document translation pins units, maps `startDate` and schedule times,
+//! and builds [`NsProfileWrite`]. Posted 24-hex `_id`s of either case are one id (ADR 0006 §2); the store takes an
+//! already-built [`NsId`].
 //!
 //! Every production profile row is written through [`NsProfileStore::write`], in the same transaction as its
 //! `ns_profile` row. Nightscout `current` and `get_many` treat a core row without an `ns_profile` row as
@@ -16,9 +17,10 @@ mod sql;
 mod translate;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use sqlx::{Connection, SqliteConnection, SqlitePool};
-use t1scout_core::clock::Clock;
+use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::number::FiniteF64;
@@ -386,15 +388,23 @@ struct NsScheduleCompanionRow {
 pub(crate) struct NsProfileStore {
     pool: SqlitePool,
     clock: Clock,
+    warner: Arc<DriftWarner>,
     ids: IdSource,
     ns_ids: NsIdSource,
 }
 
 impl NsProfileStore {
-    pub(crate) fn new(pool: SqlitePool, clock: Clock, ids: IdSource, ns_ids: NsIdSource) -> Self {
+    pub(crate) fn new(
+        pool: SqlitePool,
+        clock: Clock,
+        warner: Arc<DriftWarner>,
+        ids: IdSource,
+        ns_ids: NsIdSource,
+    ) -> Self {
         Self {
             pool,
             clock,
+            warner,
             ids,
             ns_ids,
         }
@@ -402,6 +412,7 @@ impl NsProfileStore {
 
     /// Insert profiles. Empty → `Ok(vec![])` with no `BEGIN`. Cap and same-batch duplicate `_id` run in Rust
     /// before any SQL. Duplicate stored `_id` (including soft-deleted) → `DuplicateId` before the tick.
+    /// The tick reports clock drift to the store's shared warner.
     pub(crate) async fn write(
         &self,
         writes: Vec<NsProfileWrite>,
@@ -479,7 +490,7 @@ impl NsProfileStore {
             });
         }
 
-        let stamps = core::write(&mut tx, self.clock.now(), &inserts).await?;
+        let stamps = core::write(&mut tx, self.clock.now(), &self.warner, &inserts).await?;
         let ns_rows: Vec<sql::NsInsert<'_>> = assigned
             .iter()
             .map(|row| sql::NsInsert {

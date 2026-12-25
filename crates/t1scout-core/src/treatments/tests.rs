@@ -9,7 +9,7 @@ use super::repo::{
     replace_rows_per_chunk, soft_delete_binds_per_row, soft_delete_rows_per_chunk,
 };
 use super::*;
-use crate::clock::TickError;
+use crate::clock::{DriftWarner, TickError};
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::glucose::{Glucose, GlucoseTargets, GlucoseUnit};
 use crate::id::IdSource;
@@ -125,7 +125,7 @@ async fn write_at(
     writes: &[TreatmentWrite],
 ) -> Result<Vec<TreatmentWritten>, TreatmentsError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    let result = write(&mut tx, EpochMillis::new(now), writes).await;
+    let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
     match result {
         Ok(written) => {
             tx.commit().await.expect("commit");
@@ -485,7 +485,7 @@ async fn soft_delete_cap_and_empty() {
     let ids = ids();
     let over: Vec<CoreId> = (0..=MAX_WRITE_TREATMENTS).map(|_| ids.next_id()).collect();
     let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    let result = soft_delete(&mut tx, EpochMillis::new(T), &over).await;
+    let result = soft_delete(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &over).await;
     tx.rollback().await.expect("rollback");
     assert!(
         matches!(result, Err(TreatmentsError::TooMany)),
@@ -494,7 +494,7 @@ async fn soft_delete_cap_and_empty() {
     assert_eq!(last(&db.pool).await, 0);
 
     let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    let empty = soft_delete(&mut tx, EpochMillis::new(T), &[])
+    let empty = soft_delete(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &[])
         .await
         .expect("empty");
     tx.commit().await.expect("commit");
@@ -600,15 +600,21 @@ async fn writes_at_the_bind_limit() {
     write(
         &mut tx,
         EpochMillis::new(T),
+        &DriftWarner::new(),
         &[insert(a, vals(T)), insert(b, vals(T))],
     )
     .await
     .expect("insert in tx");
     let mut replaced = vals(T + 1);
     replaced.notes = Some(text16384("replaced-in-same-tx"));
-    write(&mut tx, EpochMillis::new(T), &[replace(a, replaced)])
-        .await
-        .expect("replace rows inserted earlier in the same transaction");
+    write(
+        &mut tx,
+        EpochMillis::new(T),
+        &DriftWarner::new(),
+        &[replace(a, replaced)],
+    )
+    .await
+    .expect("replace rows inserted earlier in the same transaction");
     tx.commit().await.expect("commit");
     let stored = get_ids(&db.pool, &[a, b]).await;
     assert_eq!(
@@ -767,9 +773,14 @@ async fn soft_delete_ticks_once_and_keeps_first_deletion() {
         .expect("pre-delete row 2");
 
     let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    let stamps = soft_delete(&mut tx, EpochMillis::new(T + 100), &rows)
-        .await
-        .expect("soft_delete");
+    let stamps = soft_delete(
+        &mut tx,
+        EpochMillis::new(T + 100),
+        &DriftWarner::new(),
+        &rows,
+    )
+    .await
+    .expect("soft_delete");
     tx.commit().await.expect("commit");
     assert_eq!(
         stamps.iter().map(|s| s.get()).collect::<Vec<_>>(),
@@ -785,7 +796,13 @@ async fn soft_delete_ticks_once_and_keeps_first_deletion() {
 
     let unknown = ids.next_id();
     let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    let missing = soft_delete(&mut tx, EpochMillis::new(T + 200), &[unknown]).await;
+    let missing = soft_delete(
+        &mut tx,
+        EpochMillis::new(T + 200),
+        &DriftWarner::new(),
+        &[unknown],
+    )
+    .await;
     tx.rollback().await.expect("rollback");
     assert!(
         matches!(missing, Err(TreatmentsError::Missing)),
@@ -1200,9 +1217,14 @@ async fn soft_delete_crosses_a_chunk_boundary() {
     .await
     .expect("insert");
     let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    let stamps = soft_delete(&mut tx, EpochMillis::new(T + 10_000), &rows)
-        .await
-        .expect("soft_delete");
+    let stamps = soft_delete(
+        &mut tx,
+        EpochMillis::new(T + 10_000),
+        &DriftWarner::new(),
+        &rows,
+    )
+    .await
+    .expect("soft_delete");
     tx.commit().await.expect("commit");
     assert_eq!(stamps.len(), 4_097);
     assert_eq!(stamps[0].get(), T + 10_000);
@@ -1254,7 +1276,13 @@ async fn duplicate_ids_are_caller_bugs_soft_delete() {
         .await
         .expect("insert");
     let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    let _ = soft_delete(&mut tx, EpochMillis::new(T + 1), &[id, id]).await;
+    let _ = soft_delete(
+        &mut tx,
+        EpochMillis::new(T + 1),
+        &DriftWarner::new(),
+        &[id, id],
+    )
+    .await;
 }
 
 #[cfg(debug_assertions)]
@@ -1268,4 +1296,48 @@ async fn duplicate_ids_are_caller_bugs_find_keys() {
     };
     let mut conn = db.pool.acquire().await.expect("acquire");
     let _ = find_keys(&mut conn, &[key, key]).await;
+}
+
+#[tokio::test]
+async fn treatments_write_shares_the_callers_warner() {
+    let db = test_db::open().await;
+    let ids = ids();
+    write_at(&db.pool, T + 600_000, &[insert(ids.next_id(), vals(T))])
+        .await
+        .expect("advance clock");
+
+    let warner = DriftWarner::new();
+    let now = EpochMillis::new(T);
+    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let written = write(&mut tx, now, &warner, &[insert(ids.next_id(), vals(T))])
+        .await
+        .expect("write");
+    tx.commit().await.expect("commit");
+    let stamps: Vec<EpochMillis> = written.into_iter().map(|row| row.stamp).collect();
+    let last = *stamps.last().expect("stamp");
+    assert!(DriftWarner::new().maybe_warn(last, now));
+    assert!(!warner.maybe_warn(last, now));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn treatments_soft_delete_shares_the_callers_warner() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let id = ids.next_id();
+    write_at(&db.pool, T + 600_000, &[insert(id, vals(T))])
+        .await
+        .expect("advance clock");
+
+    let warner = DriftWarner::new();
+    let now = EpochMillis::new(T);
+    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let stamps = soft_delete(&mut tx, now, &warner, &[id])
+        .await
+        .expect("soft_delete");
+    tx.commit().await.expect("commit");
+    let last = *stamps.last().expect("stamp");
+    assert!(DriftWarner::new().maybe_warn(last, now));
+    assert!(!warner.maybe_warn(last, now));
+    db.close().await;
 }

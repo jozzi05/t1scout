@@ -3,7 +3,9 @@
 use bson::oid::ObjectId;
 use serde_json::json;
 use sqlx::SqlitePool;
-use t1scout_core::clock::Clock;
+use std::sync::Arc;
+
+use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::profile::{
@@ -122,6 +124,7 @@ async fn fx() -> Fx {
     let store = NsProfileStore::new(
         db.pool.clone(),
         clock.clone(),
+        Arc::new(DriftWarner::new()),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
     );
@@ -843,6 +846,7 @@ async fn c19_missing_ns_row() {
     core::write(
         &mut tx,
         EpochMillis::new(T + 1),
+        &DriftWarner::new(),
         &[ProfileInsert {
             id: orphan,
             values: values(Some(T), GlucoseUnit::MmolL),
@@ -887,6 +891,34 @@ async fn too_many_is_rejected_before_begin() {
     assert_eq!(count(fx.pool(), "profile").await, 0);
     assert_eq!(last(fx.pool()).await, 0);
     fx.close().await;
+}
+
+#[tokio::test]
+async fn write_uses_the_stores_drift_warner() {
+    let db = test_db::open().await;
+    let clock = Clock::fixed(EpochMillis::new(T + 600_000));
+    let warner = Arc::new(DriftWarner::new());
+    let store = NsProfileStore::new(
+        db.pool.clone(),
+        clock.clone(),
+        Arc::clone(&warner),
+        IdSource::sequence(T as u64, 1),
+        NsIdSource::sequence(1_768_464_000, 1),
+    );
+    store
+        .write(vec![write_with(None, Some(T))])
+        .await
+        .expect("advance clock");
+    clock.set(EpochMillis::new(T));
+    let written = store
+        .write(vec![write_with(None, Some(T))])
+        .await
+        .expect("write");
+    let modified_at = written.last().expect("written").modified_at;
+    let now = EpochMillis::new(T);
+    assert!(DriftWarner::new().maybe_warn(modified_at, now));
+    assert!(!warner.maybe_warn(modified_at, now));
+    db.close().await;
 }
 
 fn item_with_time(time_text: &str) -> NsItemWrite {
