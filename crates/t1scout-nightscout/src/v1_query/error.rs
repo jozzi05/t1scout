@@ -52,6 +52,8 @@ pub(crate) enum ParseError {
     UnknownField,
     #[error("bad value in find")]
     BadValue,
+    #[error("invalid date in find")]
+    BadDate,
     #[error("invalid or unsupported regular expression")]
     BadRegex,
     #[error(transparent)]

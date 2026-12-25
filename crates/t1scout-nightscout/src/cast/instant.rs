@@ -109,6 +109,87 @@ impl Instant {
     }
 }
 
+/// Query-string Instant text for NsDate fields (v1-query-063, then v1 date rules).
+///
+/// Unlike [`Instant::from_str`], a numeric string is **not** TimeClip-truncated: the caller
+/// applies operator rounding. A numeric string below 2000-01-01 is still KD-1 (`NotADate`).
+/// ISO / RFC 2822 results are whole milliseconds.
+pub(crate) fn parse_query_ns_date(s: &str) -> Result<f64, CastError> {
+    let repaired = repair_space_offset(s);
+    let text = repaired.as_ref();
+    if let Ok(n) = js_number(text) {
+        if n < MIN_NUMERIC_MS as f64 {
+            return Err(CastError::NotADate);
+        }
+        return Ok(n);
+    }
+    parse_date_string(text).map(|parsed| parsed.at.get() as f64)
+}
+
+/// `2026-01-15T10:00:00 02:00` → `2026-01-15T10:00:00+02:00` (v1-query-063).
+///
+/// Upstream `lib/server/query.js:100-101`:
+/// `value.replace(/([T ]\d[\d:.,]*) (\d{2}:\d{2}|\d{4}|\d{2})$/, '$1+$2')`.
+/// Repair only when the head is ISO-shaped `YYYY-MM-DD[Tt]HH:MM…`.
+fn repair_space_offset(s: &str) -> std::borrow::Cow<'_, str> {
+    let Some((head, tail)) = s.rsplit_once(' ') else {
+        return std::borrow::Cow::Borrowed(s);
+    };
+    if head.is_empty() || !decoded_plus_offset(head, tail) {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    out.push_str(head);
+    out.push('+');
+    out.push_str(tail);
+    std::borrow::Cow::Owned(out)
+}
+
+fn decoded_plus_offset(head: &str, tail: &str) -> bool {
+    if !head.as_bytes().last().is_some_and(u8::is_ascii_digit) {
+        return false;
+    }
+    if !iso_shaped_datetime_head(head) {
+        return false;
+    }
+    matches_unsigned_offset(tail)
+}
+
+/// `YYYY-MM-DD[Tt]HH:MM` at the start of `head`, with optional seconds / fraction after.
+fn iso_shaped_datetime_head(head: &str) -> bool {
+    let b = head.as_bytes();
+    let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+    digit(0)
+        && digit(1)
+        && digit(2)
+        && digit(3)
+        && b.get(4) == Some(&b'-')
+        && digit(5)
+        && digit(6)
+        && b.get(7) == Some(&b'-')
+        && digit(8)
+        && digit(9)
+        && matches!(b.get(10), Some(b'T' | b't'))
+        && digit(11)
+        && digit(12)
+        && b.get(13) == Some(&b':')
+        && digit(14)
+        && digit(15)
+}
+
+fn matches_unsigned_offset(tail: &str) -> bool {
+    let bytes = tail.as_bytes();
+    match bytes {
+        [h1, h2, b':', m1, m2] | [h1, h2, m1, m2]
+            if [*h1, *h2, *m1, *m2].iter().all(u8::is_ascii_digit) =>
+        {
+            true
+        }
+        [h1, h2] if h1.is_ascii_digit() && h2.is_ascii_digit() => true,
+        _ => false,
+    }
+}
+
 impl V3Instant {
     /// v3 rule 4: range check, truncate, then seconds → ms below 2000 (`dateTools.js:43-55`). Rule 1 (falsy `0`,
     /// `-0`, `dateTools.js:26`) needs no branch of its own: 0 × 1 000 is below 2000, so it is `NotADate` here too.
@@ -1083,5 +1164,37 @@ mod tests {
         // Still usable: #126 reads `date`, then `created_at`, from the same document.
         assert_eq!(number.as_i64(), Some(T));
         assert_eq!(text.as_str(), Some("2026-01-15T10:00:00+02:00"));
+    }
+
+    #[test]
+    fn query_063_repairs_iso_space_offset() {
+        assert_eq!(
+            repair_space_offset("2026-01-15T10:00:00 02").as_ref(),
+            "2026-01-15T10:00:00+02"
+        );
+        assert_eq!(
+            repair_space_offset("2026-01-15T10:00:00 0200").as_ref(),
+            "2026-01-15T10:00:00+0200"
+        );
+        assert_eq!(
+            parse_query_ns_date("2026-01-15T10:00:00 02").expect("repaired +02"),
+            T as f64
+        );
+        assert_eq!(
+            parse_query_ns_date("2026-01-15T10:00:00 0200").expect("repaired +0200"),
+            T as f64
+        );
+    }
+
+    #[test]
+    fn query_063_leaves_non_space_offset_untouched() {
+        for raw in [
+            "2026-01-15T10:00:00 -02:00",
+            "2026-01-15 10:00",
+            "2026-01-15T10:00:00 2",
+            "2026-01-15T10:00:00 02:0",
+        ] {
+            assert_eq!(repair_space_offset(raw).as_ref(), raw, "{raw}");
+        }
     }
 }
