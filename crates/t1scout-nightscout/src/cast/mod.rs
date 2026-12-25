@@ -12,9 +12,7 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 
-pub(crate) use instant::Instant;
-#[cfg(test)]
-use instant::V3Instant;
+pub(crate) use instant::{Instant, V3Instant};
 pub(crate) use number::{Integer, Real};
 pub(crate) use units::NsUnits;
 
@@ -102,7 +100,7 @@ pub(crate) fn is_js_whitespace(c: char) -> bool {
 /// at both ends; reject empty; accept only `[0-9+\-.eE]` (so 0x/0b/0o, Infinity, inf, NaN, `_` separators and
 /// non-ASCII digits are rejected); then `f64::from_str` (whose grammar for these characters equals
 /// StrDecimalLiteral: "1.", ".5", "1.e5" ok; "1e", ".", "+-1" error); then finite, else NotFinite.
-fn js_number(s: &str) -> Result<f64, CastError> {
+pub(crate) fn js_number(s: &str) -> Result<f64, CastError> {
     let trimmed = s.trim_matches(is_js_whitespace);
     if trimmed.is_empty() {
         return Err(CastError::NotANumber);
