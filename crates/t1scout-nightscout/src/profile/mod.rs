@@ -1,15 +1,17 @@
-//! Nightscout profile store (#129c-1): `ns_profile` rows, `_id` dedup, Nightscout `current`.
+//! Nightscout profile store (#129): `ns_profile` rows, `_id` dedup, Nightscout `current`.
 //!
 //! The store runs SQL only on `ns_profile` and reaches `profile` through `t1scout_core::profile` (ADR 0006 §1). A
 //! write is one `BEGIN IMMEDIATE` transaction holding the `_id` lookup, the clock tick, the core rows and the ns
-//! rows: all or nothing. Document translation (posted `_id` text, unit pinning, `timeAsSeconds`, unknown keys) is
-//! 129c-2. Posted 24-hex `_id`s of either case are one id (ADR 0006 §2); this slice stores an already-built [`NsId`].
+//! rows: all or nothing. Document translation pins units, maps `startDate` and schedule times, and builds
+//! [`NsProfileWrite`]. Posted 24-hex `_id`s of either case are one id (ADR 0006 §2); the store takes an
+//! already-built [`NsId`].
 //!
 //! Every production profile row is written through [`NsProfileStore::write`], in the same transaction as its
 //! `ns_profile` row. Nightscout `current` and `get_many` treat a core row without an `ns_profile` row as
 //! [`NsProfileError::MissingNsRow`].
 
 mod sql;
+mod translate;
 
 use std::collections::{HashMap, HashSet};
 
@@ -41,7 +43,7 @@ struct NsAssigned {
     extra: Extra,
 }
 
-/// Already-pinned write of one profile. 129c-2 builds this from a Nightscout document.
+/// Already-pinned write of one profile, built from a Nightscout document.
 #[derive(Debug)]
 pub(crate) struct NsProfileWrite {
     pub values: ProfileValues,
@@ -240,8 +242,8 @@ impl NsProfileStore {
     }
 
     /// Nightscout `current`: newest visible `valid_from`, then `_id` DESC (ObjectId before string). Soft-deleted
-    /// rows are skipped. `None` when none are visible. Core `current` stays the 129a primitive and may pick a
-    /// different row on a `startDate` tie.
+    /// rows are skipped. `None` when none are visible. Core `current` stays `valid_from DESC`, core `id DESC`
+    /// and may pick a different row on a `startDate` tie.
     pub(crate) async fn current(&self) -> Result<Option<NsProfile>, NsProfileError> {
         let mut conn = self.pool.acquire().await?;
         current_on(&mut conn).await
@@ -354,3 +356,5 @@ pub(super) async fn get_many_on(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod translate_tests;
