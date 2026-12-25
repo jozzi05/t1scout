@@ -1,7 +1,8 @@
-//! SQL on `ns_app_settings`: PUT lookup (`identifyingFilter`), insert, replace, get.
+//! SQL on `ns_app_settings`: PUT lookup (`identifyingFilter`), `find_one` (`filterForOne`), every-form
+//! SELECT, insert, replace.
 //!
 //! SQL text is built only from `'static` names; every value is bound. Production and EXPLAIN tests share the
-//! lookup statement. The lookup reads the immutable JSON paths (`date`, `utcOffset`, `eventType`, `device`,
+//! lookup statements. PUT lookup reads the immutable JSON paths (`date`, `utcOffset`, `eventType`, `device`,
 //! and `app` / `subject` / `modifiedBy` when those columns are NULL); it never loads the whole `extra` document.
 
 use serde_json::Value;
@@ -9,7 +10,7 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
 use t1scout_core::id::CoreId;
 
-use super::{NsAppSettings, SettingsStoreError};
+use super::{FoundSettings, NsAppSettings, SettingsStoreError, flags_read_only};
 use crate::doc::NsId;
 use crate::pipeline::extra::Extra;
 
@@ -29,6 +30,23 @@ pub(crate) const PUT_LOOKUP_SQL: &str = "SELECT app_settings_id, ns_id, id_kind,
         OR (identifier IS NULL AND ns_id_match = ?2) \
      ORDER BY (identifier IS NOT NULL) DESC, id_kind ASC, ns_id DESC \
      LIMIT 1";
+
+/// Read / DELETE lookup (`filterForOne`). Bound `?1` = path identifier, `?2` = `ns_id_lookup_key(?1)`.
+/// Soft-deleted rows are returned (`deleted_at` lives on the core row). SQLite `ORDER BY identifier DESC`
+/// puts NULL last and `''` above NULL, like Mongo; `TEXT` compares as BINARY. `id_kind ASC` then
+/// `ns_id DESC` is ObjectId before string, then larger `_id`.
+pub(crate) const FIND_ONE_SQL: &str = "SELECT app_settings_id, is_read_only, read_only, readonly \
+     FROM ns_app_settings \
+     WHERE identifier = ?1 OR ns_id_match = ?2 \
+     ORDER BY identifier DESC, id_kind ASC, ns_id DESC \
+     LIMIT 1";
+
+/// Every stored form of a document (`filterForEveryForm`). Bound `?1` = path identifier,
+/// `?2` = `ns_id_lookup_key(?1)`. Soft-deleted rows are included. A non-string identifier is never
+/// stored, so `identifier IS NULL OR identifier = ''` covers Nightscout's empty-identifier set.
+pub(crate) const EVERY_FORM_SQL: &str = "SELECT app_settings_id FROM ns_app_settings \
+     WHERE identifier = ?1 \
+        OR ((identifier IS NULL OR identifier = '') AND ns_id_match = ?2)";
 
 const INSERT_SQL: &str = "INSERT INTO ns_app_settings \
      (app_settings_id, ns_id, id_kind, identifier, subject, modified_by, app, \
@@ -108,6 +126,51 @@ fn ns_from_row(row: &SqliteRow) -> Result<NsAppSettings, SettingsStoreError> {
 
 fn flag_bind(value: Option<bool>) -> Option<i64> {
     value.map(i64::from)
+}
+
+fn found_from_row(row: &SqliteRow) -> Result<FoundSettings, sqlx::Error> {
+    Ok(FoundSettings {
+        app_settings_id: core_id(row, "app_settings_id")?,
+        read_only: flags_read_only(
+            flag(row, "is_read_only")?,
+            flag(row, "read_only")?,
+            flag(row, "readonly")?,
+        ),
+    })
+}
+
+/// Nightscout `findOne` (`filterForOne`). Production and EXPLAIN tests share [`FIND_ONE_SQL`].
+pub(super) async fn find_one(
+    conn: &mut SqliteConnection,
+    identifier: &str,
+    ns_id_match: &str,
+) -> Result<Option<FoundSettings>, SettingsStoreError> {
+    let row = sqlx::query(FIND_ONE_SQL)
+        .bind(identifier)
+        .bind(ns_id_match)
+        .fetch_optional(conn)
+        .await?;
+    row.map(|row| found_from_row(&row))
+        .transpose()
+        .map_err(Into::into)
+}
+
+/// Every stored form (`filterForEveryForm`). Production and EXPLAIN tests share [`EVERY_FORM_SQL`].
+pub(super) async fn every_form(
+    conn: &mut SqliteConnection,
+    identifier: &str,
+    ns_id_match: &str,
+) -> Result<Vec<CoreId>, SettingsStoreError> {
+    let rows = sqlx::query(EVERY_FORM_SQL)
+        .bind(identifier)
+        .bind(ns_id_match)
+        .fetch_all(conn)
+        .await?;
+    let mut ids = Vec::with_capacity(rows.len());
+    for row in rows {
+        ids.push(core_id(&row, "app_settings_id")?);
+    }
+    Ok(ids)
 }
 
 /// PUT lookup. Production and EXPLAIN tests share [`PUT_LOOKUP_SQL`].

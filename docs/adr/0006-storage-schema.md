@@ -482,7 +482,10 @@ touches.
 - **KD-61** PUT `_id` fallback matches a row whose stored identifier is SQL NULL, including a source JSON `null`
   (Nightscout `identifyingFilter` requires the field not to exist). PUT of a lowercase path against an
   identifier-less uppercase 24-hex string `_id` finds the row (`ns_id_match`, one id) and answers 400 `Immutable`
-  on `identifier`; Nightscout would not match that string `_id` and would insert.
+  on `identifier`; Nightscout would not match that string `_id` and would insert. On v3 read and DELETE, a
+  lowercase hex path finds (and permanent delete removes) an identifier-less uppercase 24-hex **string** `_id`;
+  Nightscout `idForms` matches the ObjectId, the lowercase string and the spelling asked for, so that path
+  answers 404.
 - **KD-62** a v3 settings PUT body `_id` that is not a non-empty string of at most 1 024 characters answers 400.
   `_id: null` is treated as absent and gets a generated ObjectId. Nightscout v3 insert stores a client `_id` as
   given (`generic/create/insert.js:35`, `storage/mongoCollection/modify.js:14`): a number, boolean, `""` or
