@@ -11,8 +11,22 @@ const RULES = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22a', 'wcag22aa'
  * Runs axe-core on the rendered page (or `context`) and checks for horizontal overflow (WCAG 1.4.10).
  * Fails with a readable list of violations. Use in every component and page test after rendering each state.
  */
-export async function expectNoAxeViolations(context: axe.ElementContext = document) {
-  const { violations } = await axe.run(context, { runOnly: { type: 'tag', values: RULES } });
+export async function expectNoAxeViolations(
+  context: axe.ElementContext = document,
+  {
+    disableRules = [],
+  }: {
+    /**
+     * Rules to skip, each with a stated reason at the call site. Only for emulated modes axe cannot read, e.g.
+     * `color-contrast` under Chromium's forced-colours emulation (docs/process/review-frontend.md).
+     */
+    disableRules?: readonly string[];
+  } = {},
+) {
+  const { violations } = await axe.run(context, {
+    runOnly: { type: 'tag', values: RULES },
+    rules: Object.fromEntries(disableRules.map((id) => [id, { enabled: false }])),
+  });
   const found = violations.map(
     (v) => `${v.id}: ${v.help} (${v.nodes.map((n) => n.target.join(' ')).join(', ')})`,
   );

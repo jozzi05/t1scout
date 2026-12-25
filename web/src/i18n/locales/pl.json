@@ -287,7 +287,9 @@
       "radioGroupOptionSoftDescription": "Ciszej odtwarzany dźwięk do spokojnych miejsc.",
       "radioGroupOptionOff": "Wyłączony",
       "radioGroupOptionOffDescription": "Tylko alerty wizualne, bez dźwięku.",
-      "radioGroupServerError": "Nie udało się zapisać tego ustawienia alarmu na serwerze."
+      "radioGroupServerError": "Nie udało się zapisać tego ustawienia alarmu na serwerze.",
+      "glucoseChartLabel": "Glukoza w czasie",
+      "glucoseChartEmpty": "Brak odczytów w tym zakresie czasu"
     }
   },
   "pill": {
@@ -342,5 +344,59 @@
       "RATE OUT OF RANGE": "Tempo poza zakresem"
     },
     "justNow": "przed chwilą"
+  },
+  "chart": {
+    "unavailable": "Nie udało się wczytać wykresu. Podsumowanie i tabele nadal pokazują odczyty."
+  },
+  "glucoseChart": {
+    "timeRange": "Zakres czasu",
+    "readings": "Odczyty",
+    "readingCount_one": "{{count}} odczyt",
+    "readingCount_few": "{{count}} odczyty",
+    "readingCount_many": "{{count}} odczytów",
+    "readingCount_other": "{{count}} odczytu",
+    "lastReading": "Ostatni odczyt",
+    "atTime": "o {{time}}",
+    "lowest": "Najniższy",
+    "highest": "Najwyższy",
+    "timeInRange": "Czas w zakresie",
+    "rangeShare": "{{range}}: {{percent}}",
+    "sensorErrors": "Błędy czujnika",
+    "noSensorReadings": "Brak odczytów czujnika w tym zakresie czasu",
+    "presets": "Pokaż ostatnie",
+    "preset": {
+      "3h": "3 godziny",
+      "24h": "24 godziny",
+      "14d": "14 dni"
+    },
+    "reset": "Przywróć widok",
+    "navigation": "Przesuwanie i powiększanie",
+    "earlier": "Wcześniej",
+    "later": "Później",
+    "zoomIn": "Powiększ",
+    "zoomOut": "Pomniejsz",
+    "legend": "Legenda",
+    "legendItem": {
+      "targetRange": "Zakres docelowy",
+      "urgentLimits": "Granice pilnie niskiej i pilnie wysokiej glukozy",
+      "carbs": "Węglowodany",
+      "insulin": "Insulina",
+      "note": "Notatka",
+      "night": "Noc ({{from}}–{{to}})",
+      "now": "Teraz"
+    },
+    "readingsTitle": "Odczyty w tym zakresie czasu",
+    "treatmentsTitle": "Zdarzenia w tym zakresie czasu",
+    "noReadingsInWindow": "Brak odczytów w tym zakresie czasu",
+    "noTreatmentsInWindow": "Brak zdarzeń w tym zakresie czasu",
+    "column": {
+      "time": "Czas",
+      "glucose": "Glukoza",
+      "trend": "Trend",
+      "amount": "Ilość",
+      "notes": "Notatki"
+    },
+    "carbsAmount": "Węglowodany: {{amount}} {{unit}}",
+    "insulinAmount": "Insulina: {{amount}} {{unit}}"
   }
 }

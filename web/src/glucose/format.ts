@@ -37,6 +37,30 @@ export type GlucoseReading =
 
 export type DeltaResult = { kind: 'value'; value: number; text: string } | { kind: 'none' };
 
+const numberFormats = new Map<string, Intl.NumberFormat>();
+
+/**
+ * A cached number format with fixed fraction digits: building one is far slower than using it, and charts format
+ * every reading in the visible window on each frame.
+ */
+function glucoseNumberFormat(
+  locale: string | undefined,
+  fractionDigits: number,
+  signed: boolean,
+): Intl.NumberFormat {
+  const key = `${locale ?? ''}|${String(fractionDigits)}|${String(signed)}`;
+  let format = numberFormats.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: fractionDigits,
+      maximumFractionDigits: fractionDigits,
+      ...(signed ? { signDisplay: 'always' as const } : {}),
+    });
+    numberFormats.set(key, format);
+  }
+  return format;
+}
+
 /**
  * Converts mg/dL to the display unit using Nightscout's single rounding path:
  * mg/dL rounds to integer (`lib/sandbox.js:304`), mmol/L rounds to 1 decimal (`lib/units.js:5-7`).
@@ -78,10 +102,7 @@ export function readGlucose(
 
   const display = toDisplay(mgdl, unit);
   const fractionDigits = unit === 'mmol/L' ? 1 : 0;
-  const text = new Intl.NumberFormat(locale, {
-    minimumFractionDigits: fractionDigits,
-    maximumFractionDigits: fractionDigits,
-  }).format(display);
+  const text = glucoseNumberFormat(locale, fractionDigits, false).format(display);
 
   return { kind: 'value', mgdl, display, text };
 }
@@ -138,11 +159,7 @@ export function formatDelta(
     : Math.round(currentMgdl - previousMgdl);
   const value = Object.is(raw, -0) ? 0 : raw;
   const fractionDigits = isMmol ? 1 : 0;
-  const text = new Intl.NumberFormat(locale, {
-    minimumFractionDigits: fractionDigits,
-    maximumFractionDigits: fractionDigits,
-    signDisplay: 'always',
-  }).format(value);
+  const text = glucoseNumberFormat(locale, fractionDigits, true).format(value);
 
   return { kind: 'value', value, text };
 }
