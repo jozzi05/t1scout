@@ -41,7 +41,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Sent<T> {
     }
 }
 
-/// One v1 entry after write-pipeline steps 1-7 (built by the v1 body conversion; by tests until then), with the
+/// One v1 entry after write-pipeline steps 1-7 (built by the v1 body conversion), with the
 /// server-computed fields (`sysTime`, normalised `dateString`, `utcOffset`) applied.
 ///
 /// It is also the source of the POST answer (v1-entries-055): the route renders every `Sent::Value` under its
