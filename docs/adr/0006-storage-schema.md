@@ -139,6 +139,15 @@ tables. Each holds what only Nightscout needs:
 - **`ns_profile`** (#129) is 1:1 with `profile` (`ON DELETE CASCADE`). It holds `ns_id` / `id_kind` /
   `ns_id_match`, `identifier` (not unique; no identifier index in this slice), `subject`, `modifiedBy`, `app`, the
   read-only flags, `units_text` (`units` as sent; NULL = absent) and `extra`. Index: unique `ns_id_match` only.
+- **`ns_profile_store`** (#129) is optional 1:1 with `profile_store` (`ON DELETE CASCADE`). It holds
+  `units_text` (store `units` as sent; NULL = absent), `dia_text` / `carbs_hr_text` / `delay_text` (posted
+  string when the value was not a JSON number) and `extra`. Rowid `STRICT` table: `extra` can be large. PK
+  `(profile_id, position)` is the FK index. No extra indexes. A row is written only when at least one
+  Nightscout column is non-NULL.
+- **`ns_profile_schedule`** (#129) is optional 1:1 with `profile_schedule` (`ON DELETE CASCADE`). It holds
+  `time_text` (posted `time` when it differs from canonical `HH:MM` of stored seconds), `value_text` /
+  `time_as_seconds_text` (posted string when the value was not a JSON number) and `extra`. Rowid `STRICT`
+  table. PK `(profile_id, store_position, kind, position)` is the FK index. No extra indexes.
 - **`identifier` is not unique**: duplicates are possible through v1 (mig-id-007). **Read and DELETE** address by
   identifier with Nightscout `filterForOne`: `identifier` equals the path, or `_id` equals it in any form, whatever
   the stored identifier. **PUT, PATCH and POST dedup** use `identifyingFilter`: `identifier` equals the path, or
@@ -161,7 +170,10 @@ tables. Each holds what only Nightscout needs:
   `EXPLAIN QUERY PLAN` test. Plus `subject`, `modifiedBy`, `app` and the read-only flags.
 - **Companion rows at every modelled level.** Each modelled object level that can carry unknown keys (a profile
   store, a schedule item, each devicestatus subtree) has an optional companion `ns_*` row with its own `extra`.
-  Unmodelled subtrees go into the nearest modelled level's `extra` (e.g. `openaps.suggested`).
+  Unmodelled subtrees go into the nearest modelled level's `extra` (e.g. `openaps.suggested`). Profile store
+  and schedule item companions exist (`ns_profile_store`, `ns_profile_schedule`). No backfill: no production
+  writer of `ns_profile` exists yet. A future core path that replaces stores would cascade these companions
+  away, so store replacement must go through the Nightscout layer.
 - **`extra`** is a JSONB column (`jsonb()`, written from text, read back as text with `json()`) holding only fields
   t1scout doesn't model. It is never in a `WHERE`, `ORDER BY` or index. Round-trips compare JSON values; key order
   is not significant (mig-doc-001).
@@ -499,7 +511,10 @@ touches.
   when `timeAsSeconds` is valid. `"24:00"` and `parseInt` leftovers answer 400. When a valid `time` and a valid
   `timeAsSeconds` disagree, t1scout uses `time`; Nightscout's server and web do the same, but Loop and Trio
   schedule from `timeAsSeconds`, so against Nightscout they would keep the posted `timeAsSeconds`. Every known
-  uploader sends matching pairs.
+  uploader sends matching pairs. Posted `time` text is stored on `ns_profile_schedule.time_text` only when it
+  differs from the canonical `HH:MM` of the stored seconds (`"{:02}:{:02}"` of hours and minutes). Canonical
+  `"00:00"` is omitted; `"0:00"`, `"01:00:30"` and `"00:00:00"` are kept. The stored seconds stay the single
+  source of the instant.
 - **KD-56** `startDate` that is not a string, finite number, or `null` answers 400; Nightscout `validateStartDate`
   throws (500, v1-profile-022). An unparsable string answers 400; Nightscout stores the string.
 - **KD-57** a posted profile `_id` that is not 24-hex answers 400 `Invalid _id format`; t1scout omits Nightscout's
