@@ -1,13 +1,16 @@
 //! Nightscout entries store (#126): v1 writes with Nightscout's dedup (v1-entries-052…055), reads by `_id` or
-//! identifier, and v1/v3 deletes.
+//! identifier, v1/v3 deletes, and allow-listed search / count / delete-by-filter / history.
 //!
 //! The store runs SQL only on `ns_entries` and reaches `entries` through `t1scout_core::entries` (ADR 0006 §1). A
 //! write is one `BEGIN IMMEDIATE` transaction holding the lookups, the `extra` merges, the clock tick, the core rows
-//! and the ns rows: all or nothing (KD-17).
+//! and the ns rows: all or nothing (KD-17). Search, count, page and history run one statement on an acquired
+//! connection. Delete-by-filter commits chunks of at most [`EntriesStore::delete_chunk_rows`]
+//! matching rows.
 
 mod doc;
 mod extra;
 mod plan;
+mod query;
 mod sql;
 mod v1;
 mod v1_norm;
@@ -19,11 +22,20 @@ use sqlx::SqlitePool;
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::entries::{self as core, EntriesError, MAX_WRITE_ENTRIES};
 use t1scout_core::id::{CoreId, IdSource};
+use t1scout_core::query::{
+    DEFAULT_STATEMENT_BUDGET, Filter, MAX_DELETE_ROWS, Page, PageQuery, Query, QueryError,
+    Visibility, count, delete_where, search, search_page, validate_delete,
+};
 use t1scout_core::text::BoundedText;
+use t1scout_core::time::EpochMillis;
 
 pub(crate) use doc::{NsEntry, V1EntryDoc, WrittenEntry};
 use extra::{EXTRA_GROUP_BYTES, extra_groups, merge_group};
 use plan::plan_v1;
+pub(crate) use query::{
+    EntryField, NsEntriesExt, NsEntryHit, hinted_count_filter, hinted_delete_filter,
+    hinted_page_query, hinted_search_query, history_query,
+};
 
 use crate::ids::{NsIdSource, ns_id_lookup_key};
 use crate::pipeline::extra::ExtraError;
@@ -31,8 +43,9 @@ use crate::pipeline::extra::ExtraError;
 /// Errors of the entries store.
 ///
 /// Logging, done where the route converts this to HTTP: `Extra` and `MissingDate` at `warn` with the variant name and
-/// `doc` only (an uploader stuck retrying a 400 must be visible to the operator); every other variant at `error` with
-/// the variant name only. Never values, ids or health data.
+/// `doc` only (an uploader stuck retrying a 400 must be visible to the operator); query `Invalid` at `warn` with the
+/// variant only; every other variant at `error` with the variant name only. A delete-chunk failure also logs
+/// `deleted_so_far` (count only). Never values, ids or health data.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NsEntriesError {
     /// 400. The merged unknown fields of a row exceed a cap; `doc` is the last document folded into the row.
@@ -56,6 +69,9 @@ pub(crate) enum NsEntriesError {
     /// 500.
     #[error("write planning failed")]
     Plan(#[source] tokio::task::JoinError),
+    /// Invalid → later 400; Timeout / Db / Cursor → later 500.
+    #[error(transparent)]
+    Query(#[from] QueryError),
 }
 
 impl From<sqlx::Error> for NsEntriesError {
@@ -71,6 +87,8 @@ pub(crate) struct EntriesStore {
     warner: Arc<DriftWarner>,
     ids: IdSource,
     ns_ids: NsIdSource,
+    /// Rows per delete-by-filter chunk. Production uses [`MAX_DELETE_ROWS`]; tests may set 2.
+    pub(crate) delete_chunk_rows: u32,
 }
 
 impl EntriesStore {
@@ -87,6 +105,7 @@ impl EntriesStore {
             warner,
             ids,
             ns_ids,
+            delete_chunk_rows: MAX_DELETE_ROWS,
         }
     }
 
@@ -289,6 +308,132 @@ impl EntriesStore {
         tx.commit().await?;
         Ok(n)
     }
+
+    /// One SELECT, `limit` ≤ [`t1scout_core::query::MAX_LIMIT`]. Applies the kind hint first.
+    pub(crate) async fn search(
+        &self,
+        q: &Query<EntryField>,
+    ) -> Result<Vec<NsEntryHit>, NsEntriesError> {
+        let q = hinted_search_query(q);
+        let mut conn = self.pool.acquire().await?;
+        let rows = search::<NsEntriesExt>(&mut conn, &q, DEFAULT_STATEMENT_BUDGET).await?;
+        drop(conn);
+        Ok(rows.into_iter().map(NsEntryHit::from_row).collect())
+    }
+
+    /// Keyset page for large v1 reads.
+    pub(crate) async fn search_page(
+        &self,
+        q: &PageQuery<EntryField>,
+        after: Option<&t1scout_core::query::Cursor>,
+    ) -> Result<Page<NsEntryHit>, NsEntriesError> {
+        let q = hinted_page_query(q);
+        let mut conn = self.pool.acquire().await?;
+        let page =
+            search_page::<NsEntriesExt>(&mut conn, &q, after, DEFAULT_STATEMENT_BUDGET).await?;
+        drop(conn);
+        Ok(Page {
+            rows: page.rows.into_iter().map(NsEntryHit::from_row).collect(),
+            next: page.next,
+        })
+    }
+
+    /// Counts rows matching `filter` under `visibility`, after the kind hint.
+    pub(crate) async fn count(
+        &self,
+        filter: &Filter<EntryField>,
+        visibility: Visibility,
+    ) -> Result<u64, NsEntriesError> {
+        let filter = hinted_count_filter(filter);
+        let mut conn = self.pool.acquire().await?;
+        let n =
+            count::<NsEntriesExt>(&mut conn, &filter, visibility, DEFAULT_STATEMENT_BUDGET).await?;
+        drop(conn);
+        Ok(n)
+    }
+
+    /// v1-entries-071/072. Loops [`delete_where`] with [`Self::delete_chunk_rows`]. Each chunk is
+    /// its own `BEGIN IMMEDIATE`; `ns_entries` cascade. Soft-deleted rows match. Partial progress
+    /// if a later chunk fails. Returns the total deleted count.
+    pub(crate) async fn delete_by_filter(
+        &self,
+        filter: &Filter<EntryField>,
+    ) -> Result<u64, NsEntriesError> {
+        let filter = hinted_delete_filter(filter, self.delete_chunk_rows);
+        validate_delete(&filter, self.delete_chunk_rows).map_err(QueryError::from)?;
+        let mut deleted_so_far = 0_u64;
+        loop {
+            match self.delete_one_chunk(&filter).await {
+                Ok(n) => {
+                    deleted_so_far = deleted_so_far.saturating_add(n);
+                    if n < u64::from(self.delete_chunk_rows) {
+                        return Ok(deleted_so_far);
+                    }
+                }
+                Err(err) => {
+                    tracing::error!(
+                        variant = delete_failure_variant(&err),
+                        deleted_so_far,
+                        "entries delete-by-filter chunk failed"
+                    );
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    async fn delete_one_chunk(&self, filter: &Filter<EntryField>) -> Result<u64, NsEntriesError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let ids = match delete_where::<NsEntriesExt>(
+            &mut tx,
+            filter,
+            self.delete_chunk_rows,
+            DEFAULT_STATEMENT_BUDGET,
+        )
+        .await
+        {
+            Ok(ids) => ids,
+            Err(err) => {
+                drop(tx);
+                return Err(err.into());
+            }
+        };
+        // #161: one audit entry (collection entries, operation delete-by-filter, count = ids.len())
+        let n = u64::try_from(ids.len()).unwrap_or(u64::MAX);
+        tx.commit().await?;
+        Ok(n)
+    }
+
+    /// v3-history-002…006. Includes soft-deleted. `exclusive`: path form `>`; header form `>=`.
+    pub(crate) async fn history(
+        &self,
+        since: EpochMillis,
+        exclusive: bool,
+        limit: u32,
+    ) -> Result<Vec<NsEntryHit>, NsEntriesError> {
+        let q = history_query(since, exclusive, limit).map_err(QueryError::from)?;
+        self.search(&q).await
+    }
+}
+
+fn sqlite_busy(err: &sqlx::Error) -> bool {
+    err.as_database_error()
+        .and_then(sqlx::error::DatabaseError::code)
+        .and_then(|code| code.parse::<i32>().ok())
+        .is_some_and(|code| matches!(code & 0xff, 5 | 6))
+}
+
+fn delete_failure_variant(err: &NsEntriesError) -> &'static str {
+    match err {
+        NsEntriesError::Query(QueryError::Timeout) => "Timeout",
+        NsEntriesError::Query(QueryError::Cursor) => "Cursor",
+        NsEntriesError::Query(QueryError::Invalid(_)) => "Invalid",
+        NsEntriesError::Query(QueryError::Db(db)) if sqlite_busy(db) => "Busy",
+        NsEntriesError::Query(QueryError::Db(_)) => "Db",
+        NsEntriesError::Db(db) if sqlite_busy(db) => "Busy",
+        NsEntriesError::Db(_) => "Db",
+        _ => "Other",
+    }
 }
 
 /// Outcome of a v3 DELETE. The route maps `NotFound` → 404, `ReadOnly` → 422, `Deleted(_)` → 200.
@@ -299,5 +444,9 @@ pub(crate) enum V3Delete {
     Deleted(u64),
 }
 
+#[cfg(test)]
+mod query_seed;
+#[cfg(test)]
+mod query_tests;
 #[cfg(test)]
 mod tests;

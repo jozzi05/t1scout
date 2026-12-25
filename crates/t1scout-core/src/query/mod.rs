@@ -141,6 +141,10 @@ pub async fn count<X: QueryExtension>(
 /// Current collection leading keys (`measured_at`, `occurred_at`, `recorded_at`, `created_at`,
 /// `valid_from`) are `NOT NULL`.
 ///
+/// When [`PageQuery::residual_leading_sort`] is `true`, those range-prefix and keyset cells on
+/// the leading sort column are rendered with unary `+`. The predicates stay residual, so a
+/// filter that bounds a different column keeps that column's access path on later pages.
+///
 /// Pages acquired on separate connections are separate WAL snapshots.
 ///
 /// [`ColumnDef::nullable`]: crate::query::ColumnDef::nullable
@@ -167,6 +171,8 @@ pub async fn search_page<X: QueryExtension>(
 /// A full delete of a large match set is **not atomic**: the service commits each chunk,
 /// matching MongoDB `deleteMany` partial progress.
 ///
+/// [`validate_delete`] checks `max_rows`, the filter, and the extra `LIMIT` bind.
+///
 /// A filter not served by an index rescans the table per chunk (O(chunks × N)); accepted at
 /// single-user scale.
 ///
@@ -185,6 +191,23 @@ pub async fn delete_where<X: QueryExtension>(
     budget: Duration,
 ) -> Result<Vec<crate::id::CoreId>, QueryError> {
     sql::delete_where_rows::<X>(conn, filter, max_rows, budget).await
+}
+
+/// Checks a delete-by-filter chunk before SQL: `max_rows` in `1..=MAX_DELETE_ROWS`, the filter,
+/// and `filter_binds + 1 <= MAX_BINDS` for the `LIMIT` bind. Returns that bind count.
+pub fn validate_delete<C: Column>(
+    filter: &Filter<C>,
+    max_rows: u32,
+) -> Result<usize, InvalidQuery> {
+    if !(1..=MAX_DELETE_ROWS).contains(&max_rows) {
+        return Err(InvalidQuery::DeleteRows);
+    }
+    let filter_binds = filter.validate()?;
+    let binds = filter_binds.saturating_add(1);
+    if binds > MAX_BINDS {
+        return Err(InvalidQuery::TooManyBinds);
+    }
+    Ok(binds)
 }
 
 #[cfg(test)]

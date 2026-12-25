@@ -13,7 +13,7 @@ use super::column::{Column, ColumnDef, Shape, ValueType};
 use super::filter::{CmpOp, Dir, Filter, Query, SortKey, Value, Visibility};
 use super::page::{Cursor, KeyValue, Page, PageQuery};
 use super::table::{FieldOf, QueryExtension, RowOf, Table};
-use super::{MAX_BINDS, MAX_DELETE_ROWS, MAX_SORT_KEYS, QueryError, SQLITE_INTERRUPT};
+use super::{MAX_SORT_KEYS, QueryError, SQLITE_INTERRUPT, validate_delete};
 use crate::id::CoreId;
 
 /// How often SQLite invokes the progress handler, in virtual-machine opcodes.
@@ -246,8 +246,16 @@ pub(super) fn render_count<X: QueryExtension>(
     filter: &Filter<FieldOf<X>>,
     visibility: Visibility,
 ) -> QueryBuilder<Sqlite> {
+    render_count_prefixed::<X>("", filter, visibility)
+}
+
+fn render_count_prefixed<X: QueryExtension>(
+    prefix: &'static str,
+    filter: &Filter<FieldOf<X>>,
+    visibility: Visibility,
+) -> QueryBuilder<Sqlite> {
     type T<X> = <X as QueryExtension>::Base;
-    let mut b = QueryBuilder::<Sqlite>::new("");
+    let mut b = QueryBuilder::<Sqlite>::new(prefix);
     push_static(&mut b, "SELECT count(*)");
     render_from::<X>(&mut b);
     render_where(&mut b, T::<X>::DELETED_AT, filter, visibility);
@@ -524,8 +532,20 @@ fn render_cursor_select<X: QueryExtension>(
     Ok(())
 }
 
-fn render_eq_cell(b: &mut QueryBuilder<Sqlite>, sql: &'static str, cell: &KeyValue) {
+fn push_col(b: &mut QueryBuilder<Sqlite>, sql: &'static str, residual: bool) {
+    if residual {
+        push_static(b, "+");
+    }
     push_static(b, sql);
+}
+
+fn render_eq_cell(
+    b: &mut QueryBuilder<Sqlite>,
+    sql: &'static str,
+    cell: &KeyValue,
+    residual: bool,
+) {
+    push_col(b, sql, residual);
     match cell {
         KeyValue::Null => push_static(b, " IS NULL"),
         _ => {
@@ -539,25 +559,31 @@ fn after_omitted(dir: Dir, cell: &KeyValue) -> bool {
     matches!((dir, cell), (Dir::Desc, KeyValue::Null))
 }
 
-fn render_after_cell(b: &mut QueryBuilder<Sqlite>, sql: &'static str, dir: Dir, cell: &KeyValue) {
+fn render_after_cell(
+    b: &mut QueryBuilder<Sqlite>,
+    sql: &'static str,
+    dir: Dir,
+    cell: &KeyValue,
+    residual: bool,
+) {
     match (dir, cell) {
         (Dir::Desc, KeyValue::Null) => {}
         (Dir::Asc, KeyValue::Null) => {
-            push_static(b, sql);
+            push_col(b, sql, residual);
             push_static(b, " IS NOT NULL");
         }
         (Dir::Asc, _) => {
-            push_static(b, sql);
+            push_col(b, sql, residual);
             push_static(b, " > ");
             bind_key_value(b, cell);
         }
         (Dir::Desc, _) => {
             push_static(b, "(");
-            push_static(b, sql);
+            push_col(b, sql, residual);
             push_static(b, " < ");
             bind_key_value(b, cell);
             push_static(b, " OR ");
-            push_static(b, sql);
+            push_col(b, sql, residual);
             push_static(b, " IS NULL)");
         }
     }
@@ -576,6 +602,7 @@ fn render_range_prefix<X: QueryExtension>(
     b: &mut QueryBuilder<Sqlite>,
     sort: &[SortKey<FieldOf<X>>],
     after: &Cursor,
+    residual: bool,
 ) {
     type T<X> = <X as QueryExtension>::Base;
     if sort.is_empty() {
@@ -590,7 +617,7 @@ fn render_range_prefix<X: QueryExtension>(
     let Some(cell) = after.keys().first() else {
         return;
     };
-    push_static(b, first.col.def().sql);
+    push_col(b, first.col.def().sql, residual);
     match first.dir {
         Dir::Asc => push_static(b, " >= "),
         Dir::Desc => push_static(b, " <= "),
@@ -602,6 +629,7 @@ fn render_keyset<X: QueryExtension>(
     b: &mut QueryBuilder<Sqlite>,
     sort: &[SortKey<FieldOf<X>>],
     after: &Cursor,
+    residual_leading: bool,
 ) {
     type T<X> = <X as QueryExtension>::Base;
     let n = sort.len();
@@ -629,7 +657,7 @@ fn render_keyset<X: QueryExtension>(
                 push_static(b, " AND ");
             }
             if let (Some(key), Some(cell)) = (sort.get(i), after.keys().get(i)) {
-                render_eq_cell(b, key.col.def().sql, cell);
+                render_eq_cell(b, key.col.def().sql, cell, residual_leading && i == 0);
             }
         }
         if j > 0 {
@@ -637,7 +665,13 @@ fn render_keyset<X: QueryExtension>(
         }
         if j < n {
             if let (Some(key), Some(cell)) = (sort.get(j), after.keys().get(j)) {
-                render_after_cell(b, key.col.def().sql, key.dir, cell);
+                render_after_cell(
+                    b,
+                    key.col.def().sql,
+                    key.dir,
+                    cell,
+                    residual_leading && j == 0,
+                );
             }
         } else {
             render_after_id(b, T::<X>::ID, id_dir(sort), after.id());
@@ -662,13 +696,14 @@ fn render_search_page<X: QueryExtension>(
     render_from::<X>(&mut b);
     render_where(&mut b, T::<X>::DELETED_AT, &q.filter, q.visibility);
     if let Some(cursor) = after {
+        let residual = q.residual_leading_sort;
         if leading_not_null(&q.sort) {
             push_static(&mut b, " AND (");
-            render_range_prefix::<X>(&mut b, &q.sort, cursor);
+            render_range_prefix::<X>(&mut b, &q.sort, cursor, residual);
             push_static(&mut b, ")");
         }
         push_static(&mut b, " AND ");
-        render_keyset::<X>(&mut b, &q.sort, cursor);
+        render_keyset::<X>(&mut b, &q.sort, cursor, residual);
     }
     render_order(&mut b, &q.sort, T::<X>::ID);
     push_static(&mut b, " LIMIT ");
@@ -830,13 +865,7 @@ pub(super) async fn delete_where_rows<X: QueryExtension>(
     max_rows: u32,
     budget: std::time::Duration,
 ) -> Result<Vec<CoreId>, QueryError> {
-    if !(1..=MAX_DELETE_ROWS).contains(&max_rows) {
-        return Err(QueryError::Invalid(super::InvalidQuery::DeleteRows));
-    }
-    let filter_binds = filter.validate()?;
-    if filter_binds.saturating_add(1) > MAX_BINDS {
-        return Err(QueryError::Invalid(super::InvalidQuery::TooManyBinds));
-    }
+    validate_delete(filter, max_rows)?;
     type T<X> = <X as QueryExtension>::Base;
     let leaves = count_leaves(filter);
     let mut builder = render_delete_where::<X>("", filter, max_rows).map_err(QueryError::Db)?;
@@ -858,7 +887,11 @@ pub(super) async fn delete_where_rows<X: QueryExtension>(
     finish_deadline(conn, result, T::<X>::TABLE, leaves, start).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: EXPLAIN failures abort the calling test"
+)]
 async fn explain_plan(conn: &mut SqliteConnection, mut builder: QueryBuilder<Sqlite>) -> String {
     let rows: Vec<SqliteRow> = builder
         .build()
@@ -873,7 +906,11 @@ async fn explain_plan(conn: &mut SqliteConnection, mut builder: QueryBuilder<Sql
     details.join("\n")
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: EXPLAIN failures abort the calling test"
+)]
 pub(crate) async fn explain_search<X: QueryExtension>(
     conn: &mut SqliteConnection,
     q: &Query<FieldOf<X>>,
@@ -893,8 +930,27 @@ pub(crate) async fn explain_search<X: QueryExtension>(
     details.join("\n")
 }
 
-#[cfg(test)]
-pub(super) async fn explain_search_page<X: QueryExtension>(
+#[cfg(any(test, feature = "test-support"))]
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: EXPLAIN failures abort the calling test"
+)]
+pub(crate) async fn explain_count<X: QueryExtension>(
+    conn: &mut SqliteConnection,
+    filter: &Filter<FieldOf<X>>,
+    visibility: Visibility,
+) -> String {
+    filter.validate().expect("explain count filter validates");
+    let builder = render_count_prefixed::<X>("EXPLAIN QUERY PLAN ", filter, visibility);
+    explain_plan(conn, builder).await
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: EXPLAIN failures abort the calling test"
+)]
+pub(crate) async fn explain_search_page<X: QueryExtension>(
     conn: &mut SqliteConnection,
     q: &PageQuery<FieldOf<X>>,
     after: Option<&Cursor>,
@@ -909,8 +965,12 @@ pub(super) async fn explain_search_page<X: QueryExtension>(
     explain_plan(conn, builder).await
 }
 
-#[cfg(test)]
-pub(super) async fn explain_delete_where<X: QueryExtension>(
+#[cfg(any(test, feature = "test-support"))]
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: EXPLAIN failures abort the calling test"
+)]
+pub(crate) async fn explain_delete_where<X: QueryExtension>(
     conn: &mut SqliteConnection,
     filter: &Filter<FieldOf<X>>,
     max_rows: u32,

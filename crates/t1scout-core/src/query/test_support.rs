@@ -11,7 +11,10 @@ use std::collections::HashSet;
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
 use super::column::{Column, FieldMap, Shape};
-use super::table::{Join, QueryExtension, Table};
+use super::filter::{Filter, Query, Visibility};
+use super::page::{Cursor, PageQuery};
+use super::sql;
+use super::table::{FieldOf, Join, QueryExtension, Table};
 
 fn is_table_name(s: &str) -> bool {
     !s.is_empty()
@@ -296,4 +299,39 @@ pub fn assert_field_map_names_unique<F: Copy>(map: &FieldMap<F>) {
     for name in map.names() {
         assert!(seen.insert(name), "duplicate FieldMap name {name}");
     }
+}
+
+/// `EXPLAIN QUERY PLAN` of the production search statement.
+pub async fn explain_search<X: QueryExtension>(
+    conn: &mut SqliteConnection,
+    q: &Query<FieldOf<X>>,
+) -> String {
+    sql::explain_search::<X>(conn, q).await
+}
+
+/// `EXPLAIN QUERY PLAN` of the production count statement.
+pub async fn explain_count<X: QueryExtension>(
+    conn: &mut SqliteConnection,
+    filter: &Filter<FieldOf<X>>,
+    visibility: Visibility,
+) -> String {
+    sql::explain_count::<X>(conn, filter, visibility).await
+}
+
+/// `EXPLAIN QUERY PLAN` of the production keyset page statement.
+pub async fn explain_search_page<X: QueryExtension>(
+    conn: &mut SqliteConnection,
+    q: &PageQuery<FieldOf<X>>,
+    after: Option<&Cursor>,
+) -> String {
+    sql::explain_search_page::<X>(conn, q, after).await
+}
+
+/// `EXPLAIN QUERY PLAN` of the production delete-chunk statement.
+pub async fn explain_delete_where<X: QueryExtension>(
+    conn: &mut SqliteConnection,
+    filter: &Filter<FieldOf<X>>,
+    max_rows: u32,
+) -> String {
+    sql::explain_delete_where::<X>(conn, filter, max_rows).await
 }

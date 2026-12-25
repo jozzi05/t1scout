@@ -2323,6 +2323,8 @@ async fn migration_creates_only_used_indexes() {
     assert_eq!(
         indexes,
         [
+            "ns_entries_client_id",
+            "ns_entries_date_string",
             "ns_entries_dedup",
             "ns_entries_identifier",
             "ns_entries_ns_id",
