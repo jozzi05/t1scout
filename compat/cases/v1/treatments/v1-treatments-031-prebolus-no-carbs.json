@@ -17,9 +17,6 @@
     "status": 200
   },
   "t1scout": {
-    "differs": {
-      "reason": "t1scout skips the preBolus companion when the parent has no carbs (KD-31).",
-      "decision": "docs/adr/0006-storage-schema.md"
-    }
+    "pending": true
   }
 }
