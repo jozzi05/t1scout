@@ -40,6 +40,7 @@ pub(crate) mod settings;
     expect(dead_code, reason = "first used by the v2 roles API (#165)")
 )]
 pub(crate) mod shiro;
+pub(crate) mod sql;
 pub use shiro::nightscout_string;
 #[cfg_attr(
     not(test),

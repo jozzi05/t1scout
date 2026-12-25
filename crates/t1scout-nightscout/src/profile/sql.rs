@@ -3,7 +3,6 @@
 //! SQL text is built only from `'static` names and integer constants; every value is bound. Each statement is
 //! built in one function used by production and by the EXPLAIN tests.
 
-use std::fmt::Write;
 use std::sync::LazyLock;
 
 use sqlx::sqlite::SqliteRow;
@@ -13,6 +12,7 @@ use t1scout_core::id::CoreId;
 
 use super::{NsProfileError, NsProfileRow};
 use crate::doc::NsId;
+use crate::sql::ids_json;
 
 /// profile_id, ns_id, id_kind, identifier, subject, modified_by, app, three flags, units_text, extra.
 pub(super) const NS_BINDS_PER_ROW: usize = 12;
@@ -42,23 +42,6 @@ const LOOKUP_TAIL: &str = ") AS k CROSS JOIN ns_profile AS n ON n.ns_id_match = 
 const TIE_RANK_HEAD: &str = "SELECT n.profile_id FROM json_each(";
 const TIE_RANK_TAIL: &str = ") AS k LEFT JOIN ns_profile AS n ON n.profile_id = unhex(k.value) \
      ORDER BY (n.profile_id IS NULL) DESC, n.id_kind ASC, n.ns_id DESC, n.profile_id DESC LIMIT 1";
-
-/// JSON array of lowercase hex ids for a `json_each` bind.
-pub(super) fn ids_json(ids: &[CoreId]) -> String {
-    let mut out = String::from("[");
-    for (i, id) in ids.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push('"');
-        for b in id.as_bytes() {
-            let _ = write!(out, "{b:02x}");
-        }
-        out.push('"');
-    }
-    out.push(']');
-    out
-}
 
 /// JSON array of lookup keys. `serde_json` escapes quotes, backslashes and control characters.
 #[expect(clippy::expect_used, reason = "Vec<String> serialises")]

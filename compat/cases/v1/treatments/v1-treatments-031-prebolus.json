@@ -1,0 +1,37 @@
+{
+  "id": "v1-treatments-031-prebolus",
+  "title": "A preBolus companion matches created_at plus preBolus minutes and eventType",
+  "spec": "docs/api/v1/treatments.md",
+  "setup": {
+    "treatments": [
+      {
+        "eventType": "Meal Bolus",
+        "created_at": "2026-01-15T08:00:00.000Z",
+        "carbs": 30,
+        "insulin": 1,
+        "preBolus": 15,
+        "enteredBy": "synthetic-tester",
+        "notes": "first"
+      }
+    ]
+  },
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/treatments",
+    "body": {
+      "eventType": "Meal Bolus",
+      "created_at": "2026-01-15T08:00:00.000Z",
+      "carbs": 40,
+      "insulin": 1.5,
+      "preBolus": 15,
+      "enteredBy": "synthetic-tester",
+      "notes": "retry"
+    }
+  },
+  "expect": {
+    "status": 200
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

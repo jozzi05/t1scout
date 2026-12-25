@@ -18,9 +18,10 @@ use t1scout_core::time::EpochMillis;
 
 use super::NsTreatmentsError;
 use super::doc::{NsTreatmentRow, V1TreatmentDoc};
-use super::plan::{IdentHit, NsColumns, NsWrite, ObjectHit, RowExtra};
+use super::plan::{IdentHit, KeyNs, NsColumns, NsWrite, ObjectHit, RowExtra};
 use crate::doc::NsId;
 use crate::ids::ns_id_lookup_key;
+use crate::sql::ids_json;
 
 /// treatment_id, ns_id, id_kind, 20 columns, extra.
 pub(super) const NS_BINDS_PER_ROW: usize = 24;
@@ -99,6 +100,12 @@ pub(super) const GET_BY_UUID_SQL: &str = "SELECT treatment_id, ns_id, id_kind, i
 const OBJECT_LOOKUP_HEAD: &str =
     "SELECT n.treatment_id, n.ns_id, n.id_kind, n.identifier FROM json_each(";
 const OBJECT_LOOKUP_TAIL: &str = ") AS k CROSS JOIN ns_treatments AS n ON n.ns_id_match = k.value";
+
+const FETCH_KEYS_HEAD: &str = "SELECT n.treatment_id, n.ns_id, n.id_kind, n.identifier, \
+     n.sync_identifier, n.client_id, n.client_uuid, n.nsclient_id, n.client_ids_numeric \
+     FROM json_each(";
+const FETCH_KEYS_TAIL: &str =
+    ") AS k CROSS JOIN ns_treatments AS n ON n.treatment_id = unhex(k.value)";
 
 #[derive(Clone, Copy)]
 enum Bind<'a> {
@@ -212,6 +219,14 @@ pub(super) fn build_object_lookup_query(ids: &[String]) -> QueryBuilder<Sqlite> 
     query
 }
 
+/// Builds the Nightscout key fetch. Production and EXPLAIN tests share this function.
+pub(super) fn build_fetch_keys_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(FETCH_KEYS_HEAD);
+    query.push_bind(ids_json(ids));
+    query.push(FETCH_KEYS_TAIL);
+    query
+}
+
 pub(super) fn hex_json(ids: &[String]) -> String {
     let mut out = String::from("[");
     for (i, id) in ids.iter().enumerate() {
@@ -310,6 +325,33 @@ pub(super) async fn lookup_identifiers(
         }
     }
     Ok(hits)
+}
+
+/// Nightscout columns of fallback-key hits, by core id. Empty input runs no statement.
+pub(super) async fn fetch_keys(
+    conn: &mut SqliteConnection,
+    ids: &[CoreId],
+) -> Result<Vec<KeyNs>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut query = build_fetch_keys_query(ids);
+    let rows = query.build().fetch_all(conn).await?;
+    rows.iter()
+        .map(|row| {
+            Ok(KeyNs {
+                treatment_id: core_id(row, "treatment_id")?,
+                ns_id: row.try_get("ns_id")?,
+                id_kind: row.try_get("id_kind")?,
+                identifier: row.try_get("identifier")?,
+                sync_identifier: row.try_get("sync_identifier")?,
+                client_id: row.try_get("client_id")?,
+                client_uuid: row.try_get("client_uuid")?,
+                nsclient_id: row.try_get("nsclient_id")?,
+                client_ids_numeric: row.try_get("client_ids_numeric")?,
+            })
+        })
+        .collect()
 }
 
 /// ObjectId lookup. Empty input runs no statement.
