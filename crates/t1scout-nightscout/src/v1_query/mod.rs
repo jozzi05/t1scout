@@ -1,8 +1,8 @@
 //! v1 query-string decode, `count` and `find` building (issue #135).
 //!
 //! `decode` builds a bounded tree. `count` is validated with [`count::resolve`]. [`find::build`]
-//! turns `find` into a [`t1scout_core::query::Filter`], including Instant operands. The 4-day
-//! window and `_id` rewrite are slice 135c2. The parser does not log and runs no SQL.
+//! turns `find` into a [`t1scout_core::query::Filter`], including Instant operands, the 4-day
+//! window and the `_id` rewrite. The parser does not log and runs no SQL.
 //! `token` and `secret` are dropped by [`crate::querystring`] and never stored.
 
 mod coerce;
@@ -10,7 +10,9 @@ mod count;
 mod dates;
 mod error;
 mod find;
+mod id;
 mod qs;
+mod window;
 
 #[cfg(test)]
 mod tests;
@@ -18,6 +20,8 @@ mod tests;
 mod tests_build;
 #[cfg(test)]
 mod tests_dates;
+#[cfg(test)]
+mod tests_window;
 
 pub(crate) use error::ParseError;
 pub(crate) use qs::RawFind;
@@ -88,6 +92,15 @@ impl V1Params {
             Err(err.clone())
         } else {
             Ok(&self.find)
+        }
+    }
+
+    /// Mutable `find` for endpoint injection (`set_top` / `remove_top`). Shape errors surface here.
+    pub(crate) fn find_mut(&mut self) -> Result<&mut RawFind, ParseError> {
+        if let Some(err) = &self.find_error {
+            Err(err.clone())
+        } else {
+            Ok(&mut self.find)
         }
     }
 

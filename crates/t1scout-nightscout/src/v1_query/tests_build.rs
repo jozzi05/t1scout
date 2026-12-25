@@ -5,7 +5,7 @@ use t1scout_core::query::{
     CmpOp, Column, ColumnDef, Field, FieldMap, Filter, NoColumn, Shape, Value, ValueType,
     Visibility,
 };
-use t1scout_core::query::{DEFAULT_STATEMENT_BUDGET, NoExt, count};
+use t1scout_core::query::{DEFAULT_STATEMENT_BUDGET, NoExt, Query, count, search};
 use t1scout_core::test_db;
 use t1scout_core::time::EpochMillis;
 
@@ -137,13 +137,24 @@ const TREATMENTS_INSTANT: &[(&str, InstantSrc)] = &[
     ("date", InstantSrc::NsNumber),
 ];
 
-const DOTTED_NAMES: &[(&str, Col)] = &[("uploader.battery", Col::UploaderBattery)];
+const DOTTED_NAMES: &[(&str, Col)] = &[
+    ("uploader.battery", Col::UploaderBattery),
+    ("date", Col::Date),
+    ("dateString", Col::DateString),
+    ("_id", Col::NsId),
+    ("identifier", Col::Identifier),
+];
 const DOTTED_FIELDS: FieldMap<Col> = FieldMap::new(DOTTED_NAMES);
 
 pub(super) const ENTRIES: V1Collection<Col> = V1Collection {
     fields: &ENTRIES_FIELDS,
     slash_regex: &[],
     default_visibility: Visibility::Live,
+    date_field: "date",
+    date_col: Col::Date,
+    date_string_field: Some("dateString"),
+    id_col: Col::NsId,
+    identifier_col: Some(Col::Identifier),
     instant_src: ENTRIES_INSTANT,
 };
 
@@ -151,6 +162,11 @@ pub(super) const TREATMENTS: V1Collection<Col> = V1Collection {
     fields: &TREATMENTS_FIELDS,
     slash_regex: &["eventType", "notes", "enteredBy"],
     default_visibility: Visibility::Live,
+    date_field: "created_at",
+    date_col: Col::CreatedAt,
+    date_string_field: None,
+    id_col: Col::NsId,
+    identifier_col: Some(Col::Identifier),
     instant_src: TREATMENTS_INSTANT,
 };
 
@@ -158,6 +174,11 @@ pub(super) const ACTIVITY: V1Collection<Col> = V1Collection {
     fields: &ENTRIES_FIELDS,
     slash_regex: &[],
     default_visibility: Visibility::All,
+    date_field: "date",
+    date_col: Col::Date,
+    date_string_field: Some("dateString"),
+    id_col: Col::NsId,
+    identifier_col: Some(Col::Identifier),
     instant_src: ENTRIES_INSTANT,
 };
 
@@ -165,7 +186,12 @@ pub(super) const DOTTED: V1Collection<Col> = V1Collection {
     fields: &DOTTED_FIELDS,
     slash_regex: &[],
     default_visibility: Visibility::Live,
-    instant_src: &[],
+    date_field: "date",
+    date_col: Col::Date,
+    date_string_field: Some("dateString"),
+    id_col: Col::NsId,
+    identifier_col: Some(Col::Identifier),
+    instant_src: ENTRIES_INSTANT,
 };
 
 pub(super) fn decode_find(raw: &str) -> super::qs::RawFind {
@@ -202,10 +228,24 @@ pub(super) fn cmp(col: Col, op: CmpOp, value: Value) -> Filter<Col> {
     Filter::Cmp { col, op, value }
 }
 
+/// 4-day window bound: `now − 345_600_000`.
+pub(super) const WINDOW_MS: i64 = NOW_MS - 345_600_000;
+
+pub(super) fn window_on(col: Col) -> Filter<Col> {
+    cmp(col, CmpOp::Gte, Value::Instant(EpochMillis::new(WINDOW_MS)))
+}
+
+pub(super) fn with_window(filter: Filter<Col>, col: Col) -> Filter<Col> {
+    Filter::And(vec![filter, window_on(col)])
+}
+
 #[test]
 fn b1_bare_type_equality() {
     let (filter, vis) = built("find[type]=sgv");
-    assert_eq!(filter, cmp(Col::Kind, CmpOp::Eq, text("sgv")));
+    assert_eq!(
+        filter,
+        with_window(cmp(Col::Kind, CmpOp::Eq, text("sgv")), Col::Date)
+    );
     assert_eq!(vis, Visibility::Live);
 }
 
@@ -213,68 +253,87 @@ fn b1_bare_type_equality() {
 fn b2_allowed_operators_or_and_trio_and_ne() {
     assert_eq!(
         built("find[type][$eq]=sgv").0,
-        cmp(Col::Kind, CmpOp::Eq, text("sgv"))
+        with_window(cmp(Col::Kind, CmpOp::Eq, text("sgv")), Col::Date)
     );
     assert_eq!(
         built("find[type][$ne]=sgv").0,
-        cmp(Col::Kind, CmpOp::Ne, text("sgv"))
+        with_window(cmp(Col::Kind, CmpOp::Ne, text("sgv")), Col::Date)
     );
     assert_eq!(
         built("find[sgv][$gt]=100").0,
-        cmp(Col::Glucose, CmpOp::Gt, real(100.0))
+        with_window(cmp(Col::Glucose, CmpOp::Gt, real(100.0)), Col::Date)
     );
     assert_eq!(
         built("find[sgv][$gte]=100").0,
-        cmp(Col::Glucose, CmpOp::Gte, real(100.0))
+        with_window(cmp(Col::Glucose, CmpOp::Gte, real(100.0)), Col::Date)
     );
     assert_eq!(
         built("find[sgv][$lt]=100").0,
-        cmp(Col::Glucose, CmpOp::Lt, real(100.0))
+        with_window(cmp(Col::Glucose, CmpOp::Lt, real(100.0)), Col::Date)
     );
     assert_eq!(
         built("find[sgv][$lte]=100").0,
-        cmp(Col::Glucose, CmpOp::Lte, real(100.0))
+        with_window(cmp(Col::Glucose, CmpOp::Lte, real(100.0)), Col::Date)
     );
     assert_eq!(
         built("find[sgv][$in][]=100&find[sgv][$in][]=120").0,
-        Filter::In {
-            col: Col::Glucose,
-            values: vec![real(100.0), real(120.0)],
-            negated: false,
-        }
+        with_window(
+            Filter::In {
+                col: Col::Glucose,
+                values: vec![real(100.0), real(120.0)],
+                negated: false,
+            },
+            Col::Date
+        )
     );
     assert_eq!(
         built("find[sgv][$nin][]=100").0,
-        Filter::In {
-            col: Col::Glucose,
-            values: vec![real(100.0)],
-            negated: true,
-        }
+        with_window(
+            Filter::In {
+                col: Col::Glucose,
+                values: vec![real(100.0)],
+                negated: true,
+            },
+            Col::Date
+        )
     );
     match built("find[device][$regex]=^a&find[device][$options]=i").0 {
-        Filter::Regex { col, pattern } => {
-            assert_eq!(col, Col::Device);
-            assert_eq!(pattern.as_str(), "(?i)^a");
-        }
+        Filter::And(parts) => match &parts[..] {
+            [Filter::Regex { col, pattern }, window] => {
+                assert_eq!(*col, Col::Device);
+                assert_eq!(pattern.as_str(), "(?i)^a");
+                assert_eq!(window, &window_on(Col::Date));
+            }
+            other => panic!("expected regex and window, got {other:?}"),
+        },
         other => panic!("expected regex, got {other:?}"),
     }
     assert_eq!(
         built("find[sgv][$exists]=true").0,
-        Filter::Exists {
-            col: Col::Glucose,
-            exists: true,
-        }
+        with_window(
+            Filter::Exists {
+                col: Col::Glucose,
+                exists: true,
+            },
+            Col::Date
+        )
     );
     assert_eq!(
         built("find[$or][0][type]=sgv&find[$or][1][type]=mbg").0,
-        Filter::Or(vec![
-            cmp(Col::Kind, CmpOp::Eq, text("sgv")),
-            cmp(Col::Kind, CmpOp::Eq, text("mbg")),
-        ])
+        with_window(
+            Filter::Or(vec![
+                cmp(Col::Kind, CmpOp::Eq, text("sgv")),
+                cmp(Col::Kind, CmpOp::Eq, text("mbg")),
+            ]),
+            Col::Date
+        )
     );
     assert_eq!(
         built("find[$and][0][enteredBy][$ne]=Trio").0,
-        Filter::And(vec![cmp(Col::EnteredBy, CmpOp::Ne, text("Trio"))])
+        Filter::And(vec![
+            cmp(Col::EnteredBy, CmpOp::Ne, text("Trio")),
+            window_on(Col::Date),
+        ])
     );
 }
 
@@ -299,19 +358,19 @@ fn b4_where_is_javascript() {
 fn b5_coercion_by_column_type() {
     assert_eq!(
         built("find[sgv]=100.5").0,
-        cmp(Col::Glucose, CmpOp::Eq, real(100.5))
+        with_window(cmp(Col::Glucose, CmpOp::Eq, real(100.5)), Col::Date)
     );
     assert_eq!(
         built("find[trend][$gte]=1.5").0,
-        cmp(Col::Trend, CmpOp::Gte, real(1.5))
+        with_window(cmp(Col::Trend, CmpOp::Gte, real(1.5)), Col::Date)
     );
     assert_eq!(
         built("find[is_cal]=TRUE").0,
-        cmp(Col::IsCal, CmpOp::Eq, Value::Bool(true))
+        with_window(cmp(Col::IsCal, CmpOp::Eq, Value::Bool(true)), Col::Date)
     );
     assert_eq!(
         built("find[type]=5").0,
-        cmp(Col::Kind, CmpOp::Eq, text("5"))
+        with_window(cmp(Col::Kind, CmpOp::Eq, text("5")), Col::Date)
     );
 }
 
@@ -329,10 +388,13 @@ fn b6_exists_spellings_and_bare_exists() {
     for (raw, exists) in cases {
         assert_eq!(
             built(raw).0,
-            Filter::Exists {
-                col: Col::Glucose,
-                exists,
-            },
+            with_window(
+                Filter::Exists {
+                    col: Col::Glucose,
+                    exists,
+                },
+                Col::Date
+            ),
             "{raw}"
         );
     }
@@ -346,7 +408,10 @@ fn b7_type_refused() {
 #[test]
 fn b9_dotted_modelled_and_unmodelled() {
     let filter = build_ok("find[uploader.battery][$lt]=20", &DOTTED);
-    assert_eq!(filter, cmp(Col::UploaderBattery, CmpOp::Lt, real(20.0)));
+    assert_eq!(
+        filter,
+        with_window(cmp(Col::UploaderBattery, CmpOp::Lt, real(20.0)), Col::Date)
+    );
     assert_eq!(
         build(
             &decode_find("find[loop.failureReason]=x"),
@@ -372,7 +437,7 @@ fn b10_unsupported_operator_body_is_400_message_only() {
 fn b11_stray_quote_kept() {
     assert_eq!(
         built("find[type]=Temp%20Basal'").0,
-        cmp(Col::Kind, CmpOp::Eq, text("Temp Basal'"))
+        with_window(cmp(Col::Kind, CmpOp::Eq, text("Temp Basal'")), Col::Date)
     );
 }
 
@@ -380,18 +445,28 @@ fn b11_stray_quote_kept() {
 fn b12_b13_f5_slash_regex_and_caps() {
     let filter = build_ok("find[eventType]=/Note/i", &TREATMENTS);
     match filter {
-        Filter::Regex { col, pattern } => {
-            assert_eq!(col, Col::EventType);
-            assert_eq!(pattern.as_str(), "(?i)Note");
-        }
+        Filter::And(parts) => match &parts[..] {
+            [Filter::Regex { col, pattern }, window] => {
+                assert_eq!(*col, Col::EventType);
+                assert_eq!(pattern.as_str(), "(?i)Note");
+                assert_eq!(window, &window_on(Col::CreatedAt));
+            }
+            other => panic!("expected regex and window, got {other:?}"),
+        },
         other => panic!("expected regex, got {other:?}"),
     }
 
     let filter = build_ok("find[eventType][$ne]=/x/", &TREATMENTS);
     match filter {
-        Filter::Not(inner) => match *inner {
-            Filter::Regex { pattern, .. } => assert_eq!(pattern.as_str(), "x"),
-            other => panic!("expected regex, got {other:?}"),
+        Filter::And(parts) => match &parts[..] {
+            [Filter::Not(inner), window] => {
+                match inner.as_ref() {
+                    Filter::Regex { pattern, .. } => assert_eq!(pattern.as_str(), "x"),
+                    other => panic!("expected regex, got {other:?}"),
+                }
+                assert_eq!(window, &window_on(Col::CreatedAt));
+            }
+            other => panic!("expected not and window, got {other:?}"),
         },
         other => panic!("expected not, got {other:?}"),
     }
@@ -401,14 +476,18 @@ fn b12_b13_f5_slash_regex_and_caps() {
         &TREATMENTS,
     );
     match filter {
-        Filter::Or(parts) => {
-            assert_eq!(parts.len(), 2);
-            match &parts[0] {
-                Filter::Regex { pattern, .. } => assert_eq!(pattern.as_str(), "a"),
-                other => panic!("expected regex, got {other:?}"),
+        Filter::And(outer) => match &outer[..] {
+            [Filter::Or(parts), window] => {
+                assert_eq!(parts.len(), 2);
+                match &parts[0] {
+                    Filter::Regex { pattern, .. } => assert_eq!(pattern.as_str(), "a"),
+                    other => panic!("expected regex, got {other:?}"),
+                }
+                assert_eq!(parts[1], cmp(Col::EventType, CmpOp::Eq, text("Note")));
+                assert_eq!(window, &window_on(Col::CreatedAt));
             }
-            assert_eq!(parts[1], cmp(Col::EventType, CmpOp::Eq, text("Note")));
-        }
+            other => panic!("expected or and window, got {other:?}"),
+        },
         other => panic!("expected or, got {other:?}"),
     }
 
@@ -503,6 +582,7 @@ fn f1_trio_t2_and_without_created_at() {
                 col: Col::Carbs,
                 exists: true,
             },
+            window_on(Col::Date),
         ])
     );
 }
@@ -513,10 +593,13 @@ fn f2_or_coerces_inside_branch_visibility_stays_default() {
     assert_eq!(vis, Visibility::Live);
     assert_eq!(
         filter,
-        Filter::Or(vec![
-            cmp(Col::Glucose, CmpOp::Gte, real(100.0)),
-            cmp(Col::IsLive, CmpOp::Eq, Value::Bool(false)),
-        ])
+        with_window(
+            Filter::Or(vec![
+                cmp(Col::Glucose, CmpOp::Gte, real(100.0)),
+                cmp(Col::IsLive, CmpOp::Eq, Value::Bool(false)),
+            ]),
+            Col::Date
+        )
     );
 }
 
@@ -725,6 +808,46 @@ pub(super) async fn count_built(
     count::<NoExt<FixtureTable>>(&mut conn, &mapped, visibility, DEFAULT_STATEMENT_BUDGET)
         .await
         .expect("count")
+}
+
+pub(super) async fn search_built(
+    db: &test_db::TestDb,
+    raw: &str,
+    collection: &V1Collection<Col>,
+    method: Method,
+) -> Vec<u8> {
+    let (filter, visibility) = build(&decode_find(raw), collection, method, NOW).expect("build");
+    let q = Query {
+        filter: map_core_filter(filter),
+        visibility,
+        sort: vec![],
+        limit: 100,
+        skip: 0,
+    };
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let rows = search::<NoExt<FixtureTable>>(&mut conn, &q, DEFAULT_STATEMENT_BUDGET)
+        .await
+        .expect("search");
+    rows.into_iter()
+        .map(|(row, _)| *row.id.last().unwrap_or(&0))
+        .collect()
+}
+
+pub(super) async fn insert_live_at(db: &test_db::TestDb, n: u8, at: i64) {
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let mut id = [0u8; 16];
+    id[15] = n;
+    let ns_id = format!("{n:024x}");
+    sqlx::query(
+        "INSERT INTO fixture_items (id, modified_at, deleted_at, measured_at, kind, glucose, trend, device, is_cal, ns_id, identifier, date_string_at)
+         VALUES (?1, 1, NULL, ?2, 'sgv', 110.0, 1, 'dev', 0, ?3, NULL, ?2)",
+    )
+    .bind(id.as_slice())
+    .bind(at)
+    .bind(ns_id)
+    .execute(&mut *conn)
+    .await
+    .expect("insert old");
 }
 
 pub(super) fn map_core_filter(filter: Filter<Col>) -> Filter<Field<Col, NoColumn>> {

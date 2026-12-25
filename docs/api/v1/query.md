@@ -181,16 +181,30 @@ These notes apply once a v1 list route calls the `find` parser. Nightscout rows 
 - Unparsable `find[date]` (`NaN`) and unparsable date operands answer **400**, not Nightscout's 500 (v1-entries-008, v1-query-064). The message does not include the raw value.
 - `created_at`, `dateString` and other NsDate fields are compared as **instants**, not as ISO strings (v1-query-065, v1-query-066).
 
-Known differences recorded with this slice (window, `_id` rewrite and the remaining 135b rows land with 135c2):
+Known differences:
 
 | Difference | Test |
 |---|---|
+| Typed columns are coerced at every depth, including `$and` / `$or` branches. | F1, F2, F2b |
 | A non-finite number (`Infinity`, `1e400`) answers 400. | F4 |
+| A boolean other than `true`/`false` answers 400. | b15 |
+| `$type` answers 400. | b7 |
+| Parameter, depth and array caps answer 400. | a12, b12 |
 | Fractional Instant bounds: `$gte`/`$lt` ceil, `$gt`/`$lte` floor; `$eq`/`$in` drop the item; `$ne`/`$nin` drop the item. | F4, C35 |
 | `created_at` equality is an Instant compare. | F7 |
 | KD-1 on NsDate query operands: a numeric string is epoch ms only at or after `946684800000`. Upstream compares a numeric string on `created_at` as a string (`query.js:96-97`). `find[created_at][$gte]=120` → 400. NsNumber `date` has no 2000 floor. | F7 |
 | Date operands are still coerced and range-checked when `_id` is present. Upstream skips date normalisation when `_id` is set (`query.js:308`). | F7 |
 | `dateString` is compared as Instant. | C25 |
-| `find[dateString]=abc` and `find[dateString][$gte]=abc` answer 400 `BadDate`. Nightscout answers 200 `[]`. | C25 |
+| `find[dateString]=abc` and `find[dateString][$gte]=abc` answer 400 `BadDate`. Nightscout answers 200 `[]`. | C25, C36 |
 | `$regex` on an Instant field answers 400 (`InvalidQuery::Operator`, KD-23). | C40 |
-| `$exists` on `date` is emitted as `Exists` (upstream 500: `normalizeDate` throws). | C41 |
+| `$exists` on `date` is emitted as `Exists` (upstream 500: `normalizeDate` throws). The 4-day window is not added. | C41 |
+| The default window bound is `Value::Instant` (`date >= now − 345600000`). Falsy top-level date-field equality (`find[date]=`, `find[date]=0`, `find[date]=abc`, empty `created_at`) is dropped and the window is added. Empty top-level `find[_id]=` and `find[dateString]=` keep the window and match nothing (`Or[]`), as upstream. | C20, C36, F6 |
+| `$or` that mentions `date` or `dateString` only inside a branch still gets the window (U-trio-1). | F2b, C34 |
+| UUID `_id` `$eq` becomes `Or[identifier Eq, _id Eq]`, including the operator form `find[_id][$eq]=<uuid>` (Nightscout widens only the bare string). A user top-level `$or` is ANDed with that rewrite. | C28, F6 |
+| 24-hex `_id` is compared on the case-folded lookup key. | C27, F6 |
+| Empty value on a typed non-date field (`find[sgv]=`, `find[is_cal]=`) answers 400 `BadValue`. | K1 |
+| `isValid: true` means live rows. `find[isValid][$exists]=true` lists every row (`Visibility::All`). | K2 |
+| Treatments slash-regex under `$eq` / `$ne` becomes `Regex` / `Not(Regex)`. Flags other than `i` answer 400. | K3 |
+| JavaScript-operator refusal walks `$eq` / `$ne` / `$in` / `$nin` values. | K4 |
+| A predicate object with only plain keys (`find[a][b]=1`) answers 400 `UnknownField`. | K5 |
+| Unclosed `find[a][b` and leftover `find[a]x` are ignored. `find[constructor]` / `find[toString]` are kept (Nightscout `qs` drops the prototype names). | a13 |
