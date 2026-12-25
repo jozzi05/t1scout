@@ -18,7 +18,7 @@ function SampleForm({ isPending = false }: { isPending?: boolean }) {
     >
       <TextField label={t('catalog.sample.textFieldLabel')} />
       <Button type="submit" isPending={isPending}>
-        {t('catalog.sample.save')}
+        {t('common.action.save')}
       </Button>
     </Form>
   );

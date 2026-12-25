@@ -65,18 +65,23 @@
   "skeleton": {
     "loading": "Loading…"
   },
+  "common": {
+    "action": {
+      "save": "Save",
+      "cancel": "Cancel",
+      "close": "Close",
+      "delete": "Delete",
+      "retry": "Try again"
+    },
+    "tone": {
+      "info": "Information:",
+      "success": "Success:",
+      "warning": "Warning:",
+      "critical": "Critical:"
+    }
+  },
   "errorState": {
-    "title": "Couldn't load this data",
-    "retry": "Try again"
-  },
-  "dialog": {
-    "cancel": "Cancel"
-  },
-  "tone": {
-    "info": "Information:",
-    "success": "Success:",
-    "warning": "Warning:",
-    "critical": "Critical:"
+    "title": "Couldn't load this data"
   },
   "alert": {
     "dismiss": "Dismiss alert"
@@ -132,9 +137,6 @@
       "shellPageBody": "Page content goes here.",
       "shellStatusTitle": "Server unreachable. Data is not live.",
       "shellStatusBody": "Values shown may be out of date.",
-      "save": "Save",
-      "delete": "Delete",
-      "close": "Close",
       "tabsLabel": "Report period",
       "tabDay": "Day",
       "tabDayBody": "Glucose summary for the selected day.",
@@ -280,8 +282,6 @@
   },
   "pill": {
     "tone": {
-      "success": "Success:",
-      "warning": "Warning:",
       "danger": "Problem:"
     }
   },

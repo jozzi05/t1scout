@@ -44,7 +44,7 @@ describe('Checkbox', () => {
     const label = en('catalog.sample.checkboxLabel');
     const { container, locator } = await renderWithProviders(
       <div>
-        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="before-button">{en('common.action.close')}</Button>
         <Checkbox label={label} isDisabled onChange={onChange} />
       </div>,
     );
@@ -72,7 +72,7 @@ describe('Checkbox', () => {
     const label = en('catalog.sample.checkboxLabel');
     const { container, locator } = await renderWithProviders(
       <div>
-        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="before-button">{en('common.action.close')}</Button>
         <Checkbox label={label} isDisabled defaultSelected onChange={onChange} />
       </div>,
     );
@@ -129,12 +129,12 @@ describe('Checkbox', () => {
     const { container, locator } = await renderWithProviders(
       <Form onSubmit={onSubmit}>
         <Checkbox label={label} name="rememberDevice" isRequired />
-        <Button type="submit">{en('catalog.sample.save')}</Button>
+        <Button type="submit">{en('common.action.save')}</Button>
       </Form>,
     );
 
     const checkbox = CheckboxObject.find(locator);
-    const submit = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    const submit = ButtonObject.find(locator, { name: en('common.action.save') });
     await submit.press();
 
     expect(onSubmit).not.toHaveBeenCalled();
@@ -190,7 +190,7 @@ describe('Checkbox', () => {
     const { container, locator } = await renderWithProviders(
       <Form onSubmit={onSubmit}>
         <Checkbox label={label} name="includeTreatments" />
-        <Button type="submit">{en('catalog.sample.save')}</Button>
+        <Button type="submit">{en('common.action.save')}</Button>
       </Form>,
     );
 
@@ -241,11 +241,11 @@ describe('Checkbox', () => {
           value="yes"
           label={en('catalog.sample.checkboxRequiredLabel')}
         />
-        <Button type="submit">{en('catalog.sample.save')}</Button>
+        <Button type="submit">{en('common.action.save')}</Button>
       </Form>,
     );
 
-    await ButtonObject.find(locator, { name: en('catalog.sample.save') }).press();
+    await ButtonObject.find(locator, { name: en('common.action.save') }).press();
 
     expect(submitted).toEqual([['includeTreatments', 'yes']]);
   });

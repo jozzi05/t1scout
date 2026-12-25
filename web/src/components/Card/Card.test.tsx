@@ -9,7 +9,7 @@ import { CardObject } from './Card.po';
 
 const headingName = en('catalog.sample.cardHeading');
 const bodyText = en('catalog.sample.cardBody');
-const saveName = en('catalog.sample.save');
+const saveName = en('common.action.save');
 
 describe('Card', () => {
   test('heading: renders card with default heading level 4 accessibly', async () => {

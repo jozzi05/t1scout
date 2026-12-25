@@ -14,7 +14,7 @@ export class ErrorStateObject extends ComponentObject {
   private readonly empty = new EmptyStateObject(this.root);
   readonly retryButton = ButtonObject.find(this.root, {
     testId: 'error-state-retry',
-    name: en('errorState.retry'),
+    name: en('common.action.retry'),
   });
 
   static find(container: Container = page, { testId = 'error-state' }: ErrorStateFindOptions = {}) {
@@ -39,7 +39,7 @@ export class ErrorStateObject extends ComponentObject {
 
   async expectRetry(): Promise<void> {
     await this.retryButton.expectAccessible();
-    await this.retryButton.expectName(en('errorState.retry'));
+    await this.retryButton.expectName(en('common.action.retry'));
   }
 
   async expectNoRetry(): Promise<void> {

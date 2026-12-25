@@ -7,10 +7,10 @@ import { ButtonObject } from '../Button/Button.po';
 import type { ToastTone } from './useToast';
 
 const toneWords: Record<ToastTone, string> = {
-  info: en('tone.info'),
-  success: en('tone.success'),
-  warning: en('tone.warning'),
-  critical: en('tone.critical'),
+  info: en('common.tone.info'),
+  success: en('common.tone.success'),
+  warning: en('common.tone.warning'),
+  critical: en('common.tone.critical'),
 };
 
 export class ToastObject extends ComponentObject {

@@ -438,12 +438,12 @@ describe('NumberField', () => {
     const { locator } = await renderWithProviders(
       <form onSubmit={onSubmit}>
         <NumberField label={label} unit={unit} minValue={40} maxValue={400} step={1} />
-        <Button type="submit">{en('catalog.sample.save')}</Button>
+        <Button type="submit">{en('common.action.save')}</Button>
       </form>,
     );
 
     const field = NumberFieldObject.find(locator, { label, unit });
-    const submit = ButtonObject.find(locator, { name: en('catalog.sample.save') });
+    const submit = ButtonObject.find(locator, { name: en('common.action.save') });
     await field.type('20');
     await field.blur();
     await submit.press();
@@ -477,7 +477,7 @@ describe('NumberField', () => {
     const secondUnit = en('unit.mmol');
     const screen = await renderWithProviders(
       <div>
-        <Button data-testid="before-button">{en('catalog.sample.close')}</Button>
+        <Button data-testid="before-button">{en('common.action.close')}</Button>
         <NumberField
           data-testid="low-field"
           label={firstLabel}

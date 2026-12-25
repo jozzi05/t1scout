@@ -7,12 +7,12 @@ import { Button, type ButtonProps } from './Button';
 
 function SaveButtonSample(props: Omit<ButtonProps, 'children'>) {
   const { t } = useTranslation();
-  return <Button {...props}>{t('catalog.sample.save')}</Button>;
+  return <Button {...props}>{t('common.action.save')}</Button>;
 }
 
 function DeleteButtonSample(props: Omit<ButtonProps, 'children'>) {
   const { t } = useTranslation();
-  return <Button {...props}>{t('catalog.sample.delete')}</Button>;
+  return <Button {...props}>{t('common.action.delete')}</Button>;
 }
 
 export default {
