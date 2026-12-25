@@ -50,6 +50,7 @@ impl Table for FixtureTable {
             FixtureColumn::Device,
             FixtureColumn::IsCal,
             FixtureColumn::DeletedAt,
+            FixtureColumn::IsLive,
             FixtureColumn::HasParts,
         ]
     }

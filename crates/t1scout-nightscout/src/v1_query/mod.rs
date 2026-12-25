@@ -1,15 +1,20 @@
-//! v1 query-string decode and `count` (issue #135 slice 135a).
+//! v1 query-string decode, `count` and `find` building (issue #135 slices 135a–135b).
 //!
-//! `decode` builds a bounded tree. `count` is validated with [`count::resolve`]. Building a
-//! [`t1scout_core::query::Filter`] is slice 135b. The parser does not log. `token` and `secret`
-//! are dropped by [`crate::querystring`] and never stored.
+//! `decode` builds a bounded tree. `count` is validated with [`count::resolve`]. [`find::build`]
+//! turns `find` into a [`t1scout_core::query::Filter`]. Dates, the default window and `_id`
+//! widening are slice 135c. The parser does not log. `token` and `secret` are dropped by
+//! [`crate::querystring`] and never stored.
 
+mod coerce;
 mod count;
 mod error;
+mod find;
 mod qs;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_build;
 
 pub(crate) use error::ParseError;
 pub(crate) use qs::RawFind;

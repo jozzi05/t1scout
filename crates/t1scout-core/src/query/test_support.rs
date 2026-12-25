@@ -110,24 +110,30 @@ pub async fn assert_table_contract<T: Table>(
         let def = col.def();
         match def.shape {
             Shape::Plain => {
-                let (col_alias, name) = split_qualified(def.sql)
-                    .unwrap_or_else(|| panic!("plain column SQL {}", def.sql));
-                assert_eq!(col_alias, alias, "column alias {}", def.sql);
-                assert!(
-                    cols.contains(name),
-                    "column {name} missing from {}",
-                    T::TABLE
-                );
-                if !def.nullable {
-                    let notnull = xinfo
-                        .iter()
-                        .find(|(col_name, _)| col_name == name)
-                        .map(|(_, flag)| *flag)
-                        .unwrap_or(0);
-                    assert_eq!(
-                        notnull, 1,
-                        "Plain column {name} has nullable: false but pragma_table_xinfo.notnull is {notnull}"
+                if let Some((col_alias, name)) = split_qualified(def.sql) {
+                    assert_eq!(col_alias, alias, "column alias {}", def.sql);
+                    assert!(
+                        cols.contains(name),
+                        "column {name} missing from {}",
+                        T::TABLE
                     );
+                    if !def.nullable {
+                        let notnull = xinfo
+                            .iter()
+                            .find(|(col_name, _)| col_name == name)
+                            .map(|(_, flag)| *flag)
+                            .unwrap_or(0);
+                        assert_eq!(
+                            notnull, 1,
+                            "Plain column {name} has nullable: false but pragma_table_xinfo.notnull is {notnull}"
+                        );
+                    }
+                } else if def.sql.starts_with('(') && def.sql.ends_with(')') {
+                    // Fixed expressions must be parenthesised.
+                    let sql = format!("SELECT 1 FROM {} WHERE {}", T::FROM, def.sql);
+                    explain_prepares(conn, &sql).await;
+                } else {
+                    panic!("plain column SQL {}", def.sql);
                 }
             }
             Shape::Presence => {

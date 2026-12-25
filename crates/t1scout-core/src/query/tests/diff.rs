@@ -348,7 +348,9 @@ fn col_of(field: ExtField) -> Col {
         Field::Core(FixtureColumn::Device) => Col::Device,
         Field::Core(FixtureColumn::IsCal) => Col::IsCal,
         Field::Core(FixtureColumn::HasParts) => Col::HasParts,
+        // DeletedAt and IsLive are not generated (absent from COLS).
         Field::Core(FixtureColumn::DeletedAt) => Col::MeasuredAt,
+        Field::Core(FixtureColumn::IsLive) => Col::MeasuredAt,
         Field::Ext(FixtureExtColumn::ExtId) => Col::ExtId,
         Field::Ext(FixtureExtColumn::ClientId) => Col::ClientId,
         Field::Ext(FixtureExtColumn::DateStringAt) => Col::DateStringAt,
