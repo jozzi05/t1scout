@@ -124,7 +124,8 @@ dependencies and tests. Check:
 
 1. **Architecture:** fits ADR 0004 and design-system-first; data through the typed API client and TanStack Query, no
    fetching in effects; state local, derived values computed; typed routes and search params; no new global state
-   library or abstraction without an ADR.
+   library or abstraction without an ADR. Each piece names the platform API, React or React Aria feature, existing
+   dependency or package that does it; custom code needs a written reason (what was checked, why it doesn't fit).
 2. **Styling:** the token rule above; dark mode is a token swap; mobile first.
 3. **Security:** no `dangerouslySetInnerHTML` or unsanitised HTML/Markdown from data (notes and treatments carry user
    text); tokens and secrets never in `localStorage`, URLs, logs or error reports ([auth.md](../api/auth.md)); no
@@ -180,6 +181,10 @@ mise run test:web    # Vitest browser mode; writes screenshots for review (not c
 mise run audit:web   # pnpm audit --audit-level high
 mise run test:ui:embedded  # runs `mise run build` first, then the CSP smoke test against the release binary
 ```
+
+**Libraries first:** no hand-written focus, keyboard or ARIA handling that React Aria provides, no date, number or
+unit formatting outside `Intl` and the i18n library, no fetch or cache wrappers the API client or router already
+handles, and no handling of edge cases the product does not face. Each is a major, with the replacement named.
 
 Then check every point above in the code and look at the screenshots. They are a review aid and are attached to
 failed CI runs; CI does not compare them (pixel comparison is flaky). Clipped or overflowing text is a finding; for
