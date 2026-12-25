@@ -1,8 +1,10 @@
-//! Typed errors from v3 search filter parsing.
+//! Typed errors from v3 search parsing.
 //!
 //! Display never includes field names, filter values, `token` or `secret`.
 
 use t1scout_core::query::InvalidQuery;
+
+use crate::v3::params::ParamError;
 
 /// Longest operator echoed in [`SearchError::UnsupportedOperator`].
 pub(crate) const MAX_OPERATOR_ECHO: usize = 32;
@@ -38,8 +40,18 @@ pub(crate) enum SearchError {
     TooManyBinds,
     #[error("more than 8 sort fields")]
     TooManySortKeys,
-    #[error("limit must be between 1 and 1000")]
-    Limit,
+    #[error("Parameters sort and sort_desc cannot be combined")]
+    SortCombined,
+    #[error("Parameter skip out of tolerance")]
+    SkipOutOfTolerance,
+    #[error("Parameter limit out of tolerance")]
+    LimitOutOfTolerance,
+    #[error("too many fields")]
+    TooManyFields,
+    #[error("query string is longer than 16384 bytes")]
+    QueryTooLong,
+    #[error("query string has more than 1000 parameters")]
+    TooManyParams,
     /// Never produced by search parsing: the delete chunk size is set by the server, not the request.
     /// Exists so the `From<InvalidQuery>` match stays exhaustive. A future v3 DELETE endpoint
     /// maps it to 500 (server bug), never to 400.
@@ -63,6 +75,16 @@ impl SearchError {
             Self::UnsupportedOperator { op: String::new() }
         }
     }
+
+    pub(crate) fn from_params(err: ParamError) -> Self {
+        match err {
+            ParamError::QueryTooLong => Self::QueryTooLong,
+            ParamError::TooManyParams => Self::TooManyParams,
+            ParamError::LimitOutOfTolerance => Self::LimitOutOfTolerance,
+            ParamError::Duplicate => Self::Duplicate,
+            ParamError::TooManyFields => Self::TooManyFields,
+        }
+    }
 }
 
 impl From<InvalidQuery> for SearchError {
@@ -80,7 +102,7 @@ impl From<InvalidQuery> for SearchError {
             InvalidQuery::TooDeep => Self::TooDeep,
             InvalidQuery::TooManyBinds => Self::TooManyBinds,
             InvalidQuery::TooManySortKeys => Self::TooManySortKeys,
-            InvalidQuery::Limit => Self::Limit,
+            InvalidQuery::Limit => Self::LimitOutOfTolerance,
             InvalidQuery::DeleteRows => Self::DeleteRows,
         }
     }

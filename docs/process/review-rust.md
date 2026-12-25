@@ -31,6 +31,7 @@ The plan names the modules, types, data flow, new crates and tests. Check:
      written reason (which crates were checked, why they don't fit). A hand-rolled piece an existing crate covers is
      a major (examples: HTTP accept loops, forwarding-header parsing, request tracing, id/clock/retry helpers).
    - The Nightscout behaviour in [docs/api/](../api/) is covered, including its quirks.
+   - A parser or service that fixes the ORDER BY of client reads lists the resulting statement shapes for the surveyed hot client queries, and the plan shows (or measures) that each is index-ordered top-N.
    - When Nightscout's behaviour comes from a dependency, cite the exact artefact the pinned Nightscout installs (npm tarball version and integrity), not a repository head.
    - Layering as in [ADR 0006](../adr/0006-storage-schema.md) §1: `t1scout-core` never depends on
      `t1scout-nightscout`; the Nightscout layer reaches core tables only through core services and runs SQL only on
