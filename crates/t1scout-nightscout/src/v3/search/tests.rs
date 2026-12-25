@@ -1075,5 +1075,8 @@ fn from_invalid_query_delete_rows_maps_to_delete_rows() {
     let err = SearchError::from(t1scout_core::query::InvalidQuery::DeleteRows);
     assert_eq!(err, SearchError::DeleteRows);
     assert_eq!(err.to_string(), "delete chunk must be between 1 and 5000");
-    assert_eq!(err.to_string(), t1scout_core::query::InvalidQuery::DeleteRows.to_string());
+    assert_eq!(
+        err.to_string(),
+        t1scout_core::query::InvalidQuery::DeleteRows.to_string()
+    );
 }
