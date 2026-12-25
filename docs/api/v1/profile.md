@@ -80,7 +80,7 @@ Returns that document as an object (not an array).
 
 ## Translation (#129)
 
-When the v1 profile write route ships, KD-50 to KD-57 (ADR 0006) apply; the HTTP rows above are unchanged until then.
+Store- and item-level unknown keys and Loop L7 / Trio T9 spellings round-trip in storage. When the v1 profile write route ships, KD-50 to KD-58 (ADR 0006) apply; the HTTP rows above are unchanged until then.
 
 ## Unknowns
 

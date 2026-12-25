@@ -90,7 +90,7 @@ impl Extra {
         self.0.as_deref()
     }
 
-    /// No unknown keys. Empty profile companions use this until translation fills store and item extra.
+    /// No unknown keys. Empty profile companions use this when a store or item has no Nightscout leftovers.
     pub(crate) fn none() -> Self {
         Self(None)
     }
