@@ -381,7 +381,9 @@
       "urgentLimits": "Granice pilnie niskiej i pilnie wysokiej glukozy",
       "carbs": "Węglowodany",
       "insulin": "Insulina",
-      "note": "Notatka"
+      "note": "Notatka",
+      "night": "Noc ({{from}}–{{to}})",
+      "now": "Teraz"
     },
     "readingsTitle": "Odczyty w tym zakresie czasu",
     "treatmentsTitle": "Zdarzenia w tym zakresie czasu",

@@ -1,4 +1,4 @@
-// Pure data preparation for `GlucoseChart`: no React, no ECharts. Unit-tested in model.test.ts.
+// Pure data preparation for `GlucoseChart`: no React, no chart library. Unit-tested in model.test.ts.
 import {
   classifyGlucose,
   readGlucose,
@@ -6,6 +6,9 @@ import {
   type GlucoseUnit,
   type Thresholds,
 } from '../../glucose/format';
+import type { TimeWindow } from '../Chart/timeWindow';
+
+export type { TimeWindow } from '../Chart/timeWindow';
 
 /** A sensor (SGV) reading. */
 export interface ChartReading {
@@ -30,11 +33,26 @@ export interface ChartTreatment {
   notes?: string;
 }
 
-/** A time window `[start, end)` in epoch ms. */
-export interface TimeWindow {
-  start: number;
-  end: number;
-}
+/** The glucose ranges from lowest to highest. */
+export const RANGES: readonly GlucoseRange[] = [
+  'urgent-low',
+  'low',
+  'in-range',
+  'high',
+  'urgent-high',
+];
+
+/** Translation key of each range (`glucose.range.<key>`). */
+export const RANGE_KEYS: Record<
+  GlucoseRange,
+  'urgentLow' | 'low' | 'inRange' | 'high' | 'urgentHigh'
+> = {
+  'urgent-low': 'urgentLow',
+  low: 'low',
+  'in-range': 'inRange',
+  high: 'high',
+  'urgent-high': 'urgentHigh',
+};
 
 export const MINUTE_MS = 60_000;
 export const HOUR_MS = 60 * MINUTE_MS;
@@ -83,38 +101,6 @@ export function windowEndingAt(span: number, loaded: TimeWindow): TimeWindow {
 
 export function presetSpan(id: PresetId): number {
   return PRESETS.find((preset) => preset.id === id)?.span ?? DAY_MS;
-}
-
-/** One `datazoom` event or action payload: percentages (gestures, slider) or values (actions). */
-export interface ZoomPayload {
-  start?: number;
-  end?: number;
-  startValue?: number;
-  endValue?: number;
-  batch?: ZoomPayload[];
-}
-
-/**
- * The visible window after a zoom. ECharts reports gestures and slider drags as percentages of the axis
- * extent (the loaded range here, as the axis min/max are fixed) and actions as values.
- */
-export function windowFromZoom(
-  payload: ZoomPayload,
-  loaded: TimeWindow,
-  previous: TimeWindow,
-): TimeWindow {
-  const zoom = payload.batch?.[0] ?? payload;
-  if (zoom.startValue !== undefined && zoom.endValue !== undefined) {
-    return { start: zoom.startValue, end: zoom.endValue };
-  }
-  if (zoom.start !== undefined && zoom.end !== undefined) {
-    const span = loaded.end - loaded.start;
-    return {
-      start: Math.round(loaded.start + (zoom.start / 100) * span),
-      end: Math.round(loaded.start + (zoom.end / 100) * span),
-    };
-  }
-  return previous;
 }
 
 /** Index of the first `at` that is >= `value` in an ascending list. */
@@ -199,18 +185,27 @@ export function plotPoints(
   return points;
 }
 
-/** `[time, mg/dL]` pairs with a `null` value inserted where a step exceeds `limit` (ECharts breaks the line there). */
-export function lineData(points: readonly PlotPoint[], limit: number): [number, number | null][] {
-  const data: [number, number | null][] = [];
+/**
+ * The line as uPlot data: times and mg/dL values, with a `null` value right after the last reading before
+ * each step longer than `limit`, so the line breaks there instead of bridging missing readings.
+ */
+export function lineData(
+  points: readonly PlotPoint[],
+  limit: number,
+): [number[], (number | null)[]] {
+  const xs: number[] = [];
+  const ys: (number | null)[] = [];
   let previous: PlotPoint | undefined;
   for (const point of points) {
     if (previous && point.at - previous.at > limit) {
-      data.push([previous.at + 1, null]);
+      xs.push(previous.at + 1);
+      ys.push(null);
     }
-    data.push([point.at, point.y]);
+    xs.push(point.at);
+    ys.push(point.y);
     previous = point;
   }
-  return data;
+  return [xs, ys];
 }
 
 /** A stretch of consecutive readings in the same range, for the time-in-range strip. */
@@ -292,4 +287,55 @@ export function carryWindow(view: TimeWindow, previous: TimeWindow, next: TimeWi
   const span = view.end - view.start;
   const followsEnd = view.end >= previous.end;
   return clampInto(followsEnd ? next.end - span : view.start, span, next);
+}
+
+/** Night hours shaded on the plot, local time. */
+export const NIGHT_FROM_HOUR = 22;
+export const NIGHT_TO_HOUR = 6;
+
+/** Night stretches (local 22:00–06:00) that overlap the loaded range, clipped to it. */
+export function nightBands(loaded: TimeWindow): TimeWindow[] {
+  const bands: TimeWindow[] = [];
+  const day = new Date(loaded.start);
+  day.setHours(0, 0, 0, 0);
+  day.setDate(day.getDate() - 1);
+  while (day.getTime() < loaded.end) {
+    const from = new Date(day);
+    from.setHours(NIGHT_FROM_HOUR);
+    const to = new Date(day);
+    to.setDate(to.getDate() + 1);
+    to.setHours(NIGHT_TO_HOUR);
+    const start = Math.max(loaded.start, from.getTime());
+    const end = Math.min(loaded.end, to.getTime());
+    if (end > start) {
+      bands.push({ start, end });
+    }
+    day.setDate(day.getDate() + 1);
+  }
+  return bands;
+}
+
+/** A hard colour stop of the range-coloured line: `offset` 0 is the top of the scale, 1 the bottom. */
+export interface RangeStop {
+  offset: number;
+  range: GlucoseRange;
+}
+
+/**
+ * Colour stops for a vertical gradient over the glucose scale `[yMin, yMax]` (mg/dL), two per range (its top
+ * and bottom), so a line stroked with it takes each range's colour between the thresholds.
+ */
+export function rangeStops(thresholds: Thresholds, yMin: number, yMax: number): RangeStop[] {
+  const at = (mgdl: number) => Math.min(1, Math.max(0, (yMax - mgdl) / (yMax - yMin)));
+  const bands: [GlucoseRange, number, number][] = [
+    ['urgent-high', yMax, thresholds.bgHigh],
+    ['high', thresholds.bgHigh, thresholds.bgTargetTop],
+    ['in-range', thresholds.bgTargetTop, thresholds.bgTargetBottom],
+    ['low', thresholds.bgTargetBottom, thresholds.bgLow],
+    ['urgent-low', thresholds.bgLow, yMin],
+  ];
+  return bands.flatMap(([range, top, bottom]) => [
+    { offset: at(top), range },
+    { offset: at(bottom), range },
+  ]);
 }

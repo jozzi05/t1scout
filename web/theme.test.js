@@ -207,3 +207,77 @@ for (const [label, tokens] of themes) {
     });
   }
 }
+
+// Canvas charts draw their lines and marks over tinted backgrounds: the target band (`glucose-in-range` at
+// `bandAlpha`) and the night shading (`muted` at `nightAlpha`), both over the surface. The canvas blends in
+// sRGB, so the blend is computed there. Alphas are read from the one place they are tuned.
+const chartTheme = readFileSync(new URL('src/components/Chart/theme.ts', import.meta.url), 'utf8');
+
+/** A numeric `CHART_SIZES` entry from src/components/Chart/theme.ts. */
+function chartSize(name) {
+  const match = new RegExp(`\\b${name}: ([\\d.]+),`).exec(chartTheme);
+  assert.ok(match, `CHART_SIZES.${name} not found`);
+  return Number(match[1]);
+}
+
+const encode = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
+const decode = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+
+/** Gamma-encoded sRGB of an OKLCH colour. */
+const srgb = (color) => oklchToLinearSrgb(color).map(clamp).map(encode);
+
+/** `top` at `alpha` over `bottom`, both gamma-encoded sRGB (canvas source-over). */
+const over = (top, alpha, bottom) => top.map((c, i) => alpha * c + (1 - alpha) * bottom[i]);
+
+const srgbLuminance = (rgb) => {
+  const [r, g, b] = rgb.map(decode);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+
+function srgbContrast(x, y) {
+  const [hi, lo] = [srgbLuminance(x), srgbLuminance(y)].sort((p, q) => q - p);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/**
+ * What the chart draws over each background. The line takes a range's colour only between that range's
+ * thresholds, so over the target band (80–180 mg/dL by default) it is `glucose-in-range`; the low and high
+ * marks next to the band's edges can reach into it; urgent colours (and their dashed limits) stay outside it.
+ * The now line (`on-surface`) crosses everything.
+ */
+const CHART_STROKES = {
+  surface: [...GLUCOSE, 'on-surface'],
+  night: [...GLUCOSE, 'on-surface'],
+  band: ['glucose-low', 'glucose-in-range', 'glucose-high', 'on-surface'],
+  'band at night': ['glucose-low', 'glucose-in-range', 'glucose-high', 'on-surface'],
+};
+
+test('the chart alphas are read from Chart/theme.ts', () => {
+  assert.ok(chartSize('bandAlpha') > 0 && chartSize('bandAlpha') < 1);
+  assert.ok(chartSize('nightAlpha') > 0 && chartSize('nightAlpha') < 1);
+});
+
+for (const [label, tokens] of themes) {
+  for (const scheme of ['light', 'dark']) {
+    test(`${label}, ${scheme}: chart lines keep 3:1 over the target band and the night shading`, () => {
+      const surface = srgb(tokens.surface[scheme]);
+      const band = (bg) =>
+        over(srgb(tokens['glucose-in-range'][scheme]), chartSize('bandAlpha'), bg);
+      const night = over(srgb(tokens.muted[scheme]), chartSize('nightAlpha'), surface);
+      const backgrounds = {
+        surface,
+        band: band(surface),
+        night,
+        'band at night': band(night),
+      };
+      const failures = [];
+      for (const [name, bg] of Object.entries(backgrounds)) {
+        for (const stroke of CHART_STROKES[name]) {
+          const ratio = srgbContrast(srgb(tokens[stroke][scheme]), bg);
+          if (ratio < NON_TEXT) failures.push(`${stroke} on ${name}: ${ratio.toFixed(2)}`);
+        }
+      }
+      assert.deepEqual(failures, []);
+    });
+  }
+}

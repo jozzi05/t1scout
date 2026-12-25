@@ -11,13 +11,14 @@ import {
   HOUR_MS,
   lineData,
   MINUTE_MS,
+  nightBands,
   plotPoints,
+  rangeStops,
   rangeRuns,
   shiftWindow,
   showsMarks,
   sortedInWindow,
   windowEndingAt,
-  windowFromZoom,
   windowLimits,
   zoomWindow,
   type ChartReading,
@@ -51,23 +52,6 @@ describe('windows', () => {
       end: DAY_MS,
     });
     expect(windowEndingAt(14 * DAY_MS, loaded)).toEqual(loaded);
-  });
-
-  test('windowFromZoom reads values, percentages and batches', () => {
-    const previous = { start: 1, end: 2 };
-    expect(windowFromZoom({ startValue: 10, endValue: 20 }, loaded, previous)).toEqual({
-      start: 10,
-      end: 20,
-    });
-    expect(windowFromZoom({ start: 50, end: 100 }, loaded, previous)).toEqual({
-      start: DAY_MS / 2,
-      end: DAY_MS,
-    });
-    expect(windowFromZoom({ batch: [{ start: 0, end: 25 }] }, loaded, previous)).toEqual({
-      start: 0,
-      end: DAY_MS / 4,
-    });
-    expect(windowFromZoom({}, loaded, previous)).toBe(previous);
   });
 
   test('shiftWindow moves by half the span and stops at the loaded edges', () => {
@@ -171,13 +155,10 @@ describe('plot data', () => {
 
   test('lineData breaks the line at gaps', () => {
     expect(lineData(points, 12.5 * MINUTE_MS)).toEqual([
-      [0, 40],
-      [5 * MINUTE_MS, 120],
-      [5 * MINUTE_MS + 1, null],
-      [20 * MINUTE_MS, 400],
-      [20 * MINUTE_MS + 1, null],
-      [60 * MINUTE_MS, 200],
+      [0, 5 * MINUTE_MS, 5 * MINUTE_MS + 1, 20 * MINUTE_MS, 20 * MINUTE_MS + 1, 60 * MINUTE_MS],
+      [40, 120, null, 400, null, 200],
     ]);
+    expect(lineData([], 12.5 * MINUTE_MS)).toEqual([[], []]);
   });
 
   test('rangeRuns reach the next reading except across a gap', () => {
@@ -194,5 +175,39 @@ describe('plot data', () => {
     expect(glucoseScaleMax(points, 260)).toBe(400);
     expect(glucoseScaleMax([{ id: 'x', at: 0, y: 390, range: 'urgent-high' }], 260)).toBe(400);
     expect(glucoseScaleMax([{ id: 'x', at: 0, y: 270, range: 'urgent-high' }], 260)).toBe(300);
+  });
+});
+
+describe('plot decoration', () => {
+  test('nightBands covers 22:00 to 06:00 local time, clipped to the loaded range', () => {
+    const start = new Date(2026, 4, 10, 12).getTime();
+    const end = new Date(2026, 4, 12, 3).getTime();
+    expect(nightBands({ start, end })).toEqual([
+      { start: new Date(2026, 4, 10, 22).getTime(), end: new Date(2026, 4, 11, 6).getTime() },
+      { start: new Date(2026, 4, 11, 22).getTime(), end },
+    ]);
+    expect(
+      nightBands({
+        start: new Date(2026, 4, 10, 7).getTime(),
+        end: new Date(2026, 4, 10, 21).getTime(),
+      }),
+    ).toEqual([]);
+  });
+
+  test('rangeStops colour each range between its thresholds, top of the scale first', () => {
+    const stops = rangeStops(DEFAULT_THRESHOLDS, 40, 400);
+    const at = (mgdl: number) => (400 - mgdl) / 360;
+    expect(stops).toEqual([
+      { offset: 0, range: 'urgent-high' },
+      { offset: at(260), range: 'urgent-high' },
+      { offset: at(260), range: 'high' },
+      { offset: at(180), range: 'high' },
+      { offset: at(180), range: 'in-range' },
+      { offset: at(80), range: 'in-range' },
+      { offset: at(80), range: 'low' },
+      { offset: at(55), range: 'low' },
+      { offset: at(55), range: 'urgent-low' },
+      { offset: 1, range: 'urgent-low' },
+    ]);
   });
 });

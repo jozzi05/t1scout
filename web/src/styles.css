@@ -107,6 +107,21 @@
   --text-2xl--line-height: 2rem;
   --text-3xl: 2.25rem;
   --text-3xl--line-height: 2.5rem;
+
+  /* Motion: a ring that pulses three times (under 5 s) and stops (WCAG 2.2.2), e.g. a new chart reading. */
+  --animate-ping-3: ping-ring 1.5s cubic-bezier(0, 0, 0.2, 1) 3;
+}
+
+/* The `animate-ping-3` keyframes. Outside `@theme`, whose colour block pwa/oklch.js reads as one flat block. */
+@keyframes ping-ring {
+  from {
+    transform: scale(1);
+    opacity: 0.75;
+  }
+  to {
+    transform: scale(2.5);
+    opacity: 0;
+  }
 }
 
 /* Keeps a portalled overlay at least as wide as its trigger. */
@@ -184,11 +199,23 @@
   }
 }
 
-/* Canvas charts read their colours from probes (components/EChart/theme.ts). In forced-colour modes every
- * token becomes CanvasText; the chart's primary line and slider window take the system highlight instead. */
+/* Canvas charts read their colours from probes (components/Chart/theme.ts). In forced-colour modes every
+ * token would read as CanvasText; these give the probes the matching system colours: the chart's primary
+ * line and slider window take the highlight, surfaces the canvas colour, muted text GrayText. */
 @media (forced-colors: active) {
-  [data-chart-probe='primary'] {
+  [data-chart-probe] {
     forced-color-adjust: none;
+    color: CanvasText;
+  }
+  [data-chart-probe='primary'] {
     color: Highlight;
+  }
+  [data-chart-probe='surface'],
+  [data-chart-probe='surfaceRaised'] {
+    color: Canvas;
+  }
+  [data-chart-probe='muted'],
+  [data-chart-probe='border'] {
+    color: GrayText;
   }
 }

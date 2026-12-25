@@ -1,7 +1,7 @@
 import {
   useCallback,
+  useDeferredValue,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -17,47 +17,41 @@ import {
   type Thresholds,
 } from '../../glucose/format';
 import { Button } from '../Button/Button';
-import { Disclosure, type DisclosureHeadingLevel } from '../Disclosure/Disclosure';
-import { LazyEChart } from '../EChart/LazyEChart';
-import type { ChartTheme } from '../EChart/theme';
-import type { ChartApi } from '../EChart/types';
-import { EmptyState } from '../EmptyState/EmptyState';
-import { GlucoseValue } from '../GlucoseValue/GlucoseValue';
+import type { DisclosureHeadingLevel } from '../Disclosure/Disclosure';
+import { sameWindow } from '../Chart/timeWindow';
 import { RANGE_MARK_PATHS, TREATMENT_MARK_PATHS, TREATMENT_MARKS } from '../Marks/glucoseMarkPaths';
 import { PathMark } from '../Marks/PathMark';
-import { Table, type TableColumn } from '../Table/Table';
-import { TrendArrow } from '../TrendArrow/TrendArrow';
 import {
   availablePresets,
   carryWindow,
-  countInWindow,
   DAY_MS,
   gapLimit,
+  glucoseScaleMax,
   isInWindow,
   lineData,
+  NIGHT_FROM_HOUR,
+  NIGHT_TO_HOUR,
+  nightBands,
   plotPoints,
   presetSpan,
+  RANGE_KEYS,
+  RANGES,
   rangeRuns,
   shiftWindow,
-  showsMarks,
   sortedInWindow,
   windowEndingAt,
-  windowFromZoom,
   windowLimits,
   zoomWindow,
   type ChartReading,
   type ChartTreatment,
   type PresetId,
   type TimeWindow,
-  type ZoomPayload,
 } from './model';
-import {
-  buildGlucoseOption,
-  marksUpdate,
-  PLOT_INSET_X,
-  type ChartText,
-  type GlucoseOptionInput,
-} from './option';
+import type { WindowRequest } from './GlucosePlot';
+import { ChartSummary } from './ChartSummary';
+import { ChartTables } from './ChartTables';
+import { LazyGlucosePlot } from './LazyGlucosePlot';
+import type { ChartText, PlotModel } from './plotOptions';
 import { spansDays, summarize } from './summary';
 
 export type { ChartReading, ChartTreatment } from './model';
@@ -75,8 +69,15 @@ export interface GlucoseChartProps {
   unit: GlucoseUnit;
   /** mg/dL, Nightscout names. Defaults to `DEFAULT_THRESHOLDS`. */
   thresholds?: Thresholds;
-  /** Caller decides; marks the newest reading when the window shows it. */
+  /** Caller decides; marks the newest reading when the window shows it (and stops its pulse). */
   isStale?: boolean;
+  /** The caller's clock (epoch ms): a "now" line when it lies in the loaded range. */
+  now?: number;
+  /**
+   * The user settled on a window: a gesture or slider drag ended, or a button was pressed. The page writes
+   * it to the URL here (history replace), never during a drag.
+   */
+  onWindowCommit?: (window: TimeWindow) => void;
   /** Shown instead of the chart when nothing lies in the loaded range (or `end <= start`). */
   emptyState: ReactNode;
   /** Accessible name of the figure, translated by the caller. */
@@ -86,13 +87,10 @@ export interface GlucoseChartProps {
   'data-testid'?: string;
 }
 
-const RANGES: readonly GlucoseRange[] = ['urgent-low', 'low', 'in-range', 'high', 'urgent-high'];
+/** The default for `treatments`: one array for every render, so the plot model stays memoized. */
+const NO_TREATMENTS: readonly ChartTreatment[] = [];
 
 const figureClasses = 'flex min-w-0 flex-col gap-4';
-const summaryClasses = 'grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2';
-const termClasses = 'text-sm text-muted';
-const detailClasses = 'flex flex-wrap items-baseline gap-x-2 text-base text-on-surface';
-const shareListClasses = 'flex flex-wrap gap-x-3 text-base text-on-surface';
 const controlsClasses = 'flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:gap-6';
 const groupClasses = 'flex flex-wrap items-center gap-2';
 const groupLabelClasses = 'w-full text-sm text-muted sm:w-auto';
@@ -101,7 +99,8 @@ const legendClasses = 'flex flex-wrap gap-x-4 gap-y-1 text-sm text-on-surface';
 const legendItemClasses = 'inline-flex items-center gap-1';
 const legendMarkClasses = 'inline-flex size-4 shrink-0';
 const legendSvgClasses = 'size-4';
-const noteCellClasses = 'max-w-prose break-words';
+/** Tints are left out under forced colours, so their legend items are too. */
+const legendTintItemClasses = 'inline-flex items-center gap-1 forced-colors:hidden';
 
 const rangeColorClasses: Record<GlucoseRange, string> = {
   'urgent-low': 'text-glucose-urgent-low',
@@ -117,34 +116,23 @@ const treatmentColorClasses = {
   note: 'text-on-surface',
 } as const;
 
-type RangeKey = 'urgentLow' | 'low' | 'inRange' | 'high' | 'urgentHigh';
-const RANGE_KEYS: Record<GlucoseRange, RangeKey> = {
-  'urgent-low': 'urgentLow',
-  low: 'low',
-  'in-range': 'inRange',
-  high: 'high',
-  'urgent-high': 'urgentHigh',
-};
-
-function sameWindow(a: TimeWindow, b: TimeWindow): boolean {
-  return a.start === b.start && a.end === b.end;
-}
-
 /**
- * Glucose over time on Apache ECharts: zoom (wheel, pinch, buttons), pan (drag, buttons), presets, an
- * overview slider with a time-in-range strip, threshold band and limits, range shapes when zoomed in, and a
- * treatment lane. The canvas is `aria-hidden`; the summary of the visible window and the tables are its
+ * Glucose over time on uPlot: a range-coloured line, zoom (Ctrl/⌘ + wheel, pinch, buttons), pan (drag,
+ * buttons), presets, an overview slider with a time-in-range strip, target band and urgent limits, night
+ * shading, a "now" line, range shapes when zoomed in, and a treatment lane. The canvas is `aria-hidden`; the summary of the visible window and the tables are its
  * accessible form. Live regions belong to the page.
  */
 export function GlucoseChart({
   readings,
-  treatments = [],
+  treatments = NO_TREATMENTS,
   start,
   end,
   initialSpan = DAY_MS,
   unit,
   thresholds = DEFAULT_THRESHOLDS,
   isStale = false,
+  now,
+  onWindowCommit,
   emptyState,
   label,
   headingLevel = 3,
@@ -171,46 +159,57 @@ export function GlucoseChart({
   // The visible window. A new initial span starts it over; a moved loaded range carries it along (a window
   // on the latest readings keeps following them), so live updates never undo the user's zoom.
   const initial = useMemo(() => windowEndingAt(initialSpan, loaded), [initialSpan, loaded]);
-  const [viewState, setViewState] = useState({ initialSpan, loaded, view: initial });
+  // `held`: the window the tables keep while a gesture moves the view (null when none does).
+  const [viewState, setViewState] = useState<{
+    initialSpan: number;
+    loaded: TimeWindow;
+    view: TimeWindow;
+    held: TimeWindow | null;
+  }>({ initialSpan, loaded, view: initial, held: null });
+  // Windows asked for by the buttons, presets and these resets; the plot eases to each one with `ease`.
+  const [request, setRequest] = useState<WindowRequest>({ window: initial, seq: 0, ease: false });
   let view = viewState.view;
-  if (viewState.initialSpan !== initialSpan) {
-    view = initial;
-    setViewState({ initialSpan, loaded, view });
-  } else if (!sameWindow(viewState.loaded, loaded)) {
-    view = carryWindow(viewState.view, viewState.loaded, loaded);
-    setViewState({ initialSpan, loaded, view });
+  if (viewState.initialSpan !== initialSpan || !sameWindow(viewState.loaded, loaded)) {
+    view =
+      viewState.initialSpan === initialSpan
+        ? carryWindow(viewState.view, viewState.loaded, loaded)
+        : initial;
+    setViewState({ initialSpan, loaded, view, held: null });
+    setRequest({ window: view, seq: request.seq + 1, ease: false });
   }
-  const viewRef = useRef(view);
-  useLayoutEffect(() => {
-    viewRef.current = view;
-  }, [view]);
-
+  // Buttons set the view at once, and the tables follow it.
   const setView = useCallback((next: TimeWindow) => {
-    setViewState((state) => (sameWindow(state.view, next) ? state : { ...state, view: next }));
+    setViewState((state) =>
+      sameWindow(state.view, next) && !state.held ? state : { ...state, view: next, held: null },
+    );
   }, []);
+  // Gestures report at most once per frame. The summary follows at lower priority; the tables (long lists) keep
+  // the window from before the gesture until it ends, so a drag stays smooth with a table open.
+  const setGestureView = useCallback((next: TimeWindow) => {
+    setViewState((state) =>
+      sameWindow(state.view, next)
+        ? state
+        : { ...state, view: next, held: state.held ?? state.view },
+    );
+  }, []);
+  const shown = useDeferredValue(view);
+  const tableWindow = viewState.held ?? shown;
 
-  // Gesture and slider events arrive many times per frame: apply the last one per animation frame.
-  const frame = useRef(0);
-  useEffect(
-    () => () => {
-      cancelAnimationFrame(frame.current);
+  const commitRef = useRef(onWindowCommit);
+  useEffect(() => {
+    commitRef.current = onWindowCommit;
+  });
+  const onCommit = useCallback((window: TimeWindow) => {
+    commitRef.current?.(window);
+  }, []);
+  const onGestureCommit = useCallback(
+    (window: TimeWindow) => {
+      setViewState((state) => (state.held ? { ...state, held: null } : state));
+      onCommit(window);
     },
-    [],
-  );
-  const onDataZoom = useCallback(
-    (payload: unknown) => {
-      viewRef.current = windowFromZoom(payload as ZoomPayload, loaded, viewRef.current);
-      if (frame.current === 0) {
-        frame.current = requestAnimationFrame(() => {
-          frame.current = 0;
-          setView(viewRef.current);
-        });
-      }
-    },
-    [loaded, setView],
+    [onCommit],
   );
 
-  const chartApi = useRef<ChartApi | null>(null);
   const earlierRef = useRef<HTMLButtonElement>(null);
   const laterRef = useRef<HTMLButtonElement>(null);
   const zoomInRef = useRef<HTMLButtonElement>(null);
@@ -230,24 +229,12 @@ export function GlucoseChart({
     focusAfterMove.current = stopsHere ? counterpart.current : null;
     show(next);
   };
-  /** Buttons: the summary updates at once, then the chart follows. */
+  /** Buttons: the summary updates at once, the plot eases to the window. */
   const show = (next: TimeWindow) => {
-    cancelAnimationFrame(frame.current);
-    frame.current = 0;
-    viewRef.current = next;
     setView(next);
-    chartApi.current?.dispatchAction({
-      type: 'dataZoom',
-      dataZoomIndex: 0,
-      startValue: next.start,
-      endValue: next.end,
-    });
+    setRequest((previous) => ({ window: next, seq: previous.seq + 1, ease: true }));
+    onCommit(next);
   };
-
-  const [plotWidth, setPlotWidth] = useState(0);
-  const onResize = useCallback((width: number) => {
-    setPlotWidth(Math.max(0, Math.round(width - PLOT_INSET_X)));
-  }, []);
 
   const text = useMemo<ChartText>(
     () => ({
@@ -275,47 +262,76 @@ export function GlucoseChart({
     [t, unit, locale],
   );
 
-  const optionInput = useMemo<Omit<GlucoseOptionInput, 'view'>>(() => {
+  const plotModel = useMemo<PlotModel>(() => {
     const limit = gapLimit(pointAts);
+    const data = lineData(points, limit);
     return {
       loaded,
+      // uPlot needs an x range to draw axes and treatments when there are no readings.
+      data:
+        data[0].length > 0
+          ? data
+          : [
+              [loaded.start, loaded.end],
+              [null, null],
+            ],
       points,
-      line: lineData(points, limit),
+      pointAts,
       runs: rangeRuns(points, limit),
       readingsByAt: new Map(sortedReadings.map((reading) => [reading.at, reading])),
       treatments: sortedTreatments,
-      unit,
+      nights: nightBands(loaded),
       thresholds,
+      scaleMax: glucoseScaleMax(points, thresholds.bgHigh),
+      unit,
       locale,
       text,
+      now,
     };
-  }, [loaded, points, pointAts, sortedReadings, sortedTreatments, unit, thresholds, locale, text]);
-
-  // Rebuilds re-state the window the user is looking at, read when the chart draws.
-  const build = useCallback(
-    (theme: ChartTheme) => buildGlucoseOption({ ...optionInput, view: viewRef.current }, theme),
-    [optionInput],
-  );
-
-  const marks = showsMarks(countInWindow(pointAts, view), plotWidth);
-  const update = useCallback(
-    (theme: ChartTheme) => marksUpdate(points, theme, marks),
-    [points, marks],
-  );
+  }, [
+    loaded,
+    points,
+    pointAts,
+    sortedReadings,
+    sortedTreatments,
+    unit,
+    thresholds,
+    locale,
+    text,
+    now,
+  ]);
 
   const windowReadings = useMemo(
-    () => sortedReadings.filter((reading) => isInWindow(reading.at, view)),
-    [sortedReadings, view],
+    () => sortedReadings.filter((reading) => isInWindow(reading.at, shown)),
+    [sortedReadings, shown],
   );
-  const windowTreatments = useMemo(
-    () => sortedTreatments.filter((item) => isInWindow(item.at, view)),
-    [sortedTreatments, view],
+  const tableReadings = useMemo(
+    () => sortedReadings.filter((reading) => isInWindow(reading.at, tableWindow)),
+    [sortedReadings, tableWindow],
+  );
+  const tableTreatments = useMemo(
+    () => sortedTreatments.filter((item) => isInWindow(item.at, tableWindow)),
+    [sortedTreatments, tableWindow],
   );
   const summary = useMemo(
     () => summarize(windowReadings, unit, thresholds),
     [windowReadings, unit, thresholds],
   );
   const newestAt = points.at(-1)?.at;
+  // Built once per locale and day span, not on each of the renders a drag causes.
+  const multiDay = spansDays(shown.start, shown.end);
+  const formats = useMemo(
+    () => ({
+      timeFormat: new Intl.DateTimeFormat(locale, {
+        ...(multiDay ? { weekday: 'short', day: 'numeric', month: 'short' } : {}),
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+      percent: new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 }),
+      clock: new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }),
+    }),
+    [locale, multiDay],
+  );
 
   const [readingsOpen, setReadingsOpen] = useState(false);
   const [treatmentsOpen, setTreatmentsOpen] = useState(false);
@@ -328,145 +344,25 @@ export function GlucoseChart({
     );
   }
 
-  const multiDay = spansDays(view.start, view.end);
-  const timeFormat = new Intl.DateTimeFormat(locale, {
-    ...(multiDay ? { weekday: 'short', day: 'numeric', month: 'short' } : {}),
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-  const formatTime = (at: number) => timeFormat.format(at);
-  const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 });
+  const { timeFormat, percent, clock } = formats;
   const limits = windowLimits(view, loaded);
+  const hourText = (hour: number) => clock.format(new Date(2000, 0, 1, hour));
+  const showsNow = now !== undefined && now >= loaded.start && now <= loaded.end;
   const presets = availablePresets(loaded);
   const rangeWord = (range: GlucoseRange) => t(`glucose.range.${RANGE_KEYS[range]}`);
   const presetLabel = (id: PresetId) => t(`glucoseChart.preset.${id}`);
-  const amountText = (item: ChartTreatment) =>
-    [
-      item.carbs !== undefined ? text.carbs(item.carbs) : null,
-      item.insulin !== undefined ? text.insulin(item.insulin) : null,
-    ]
-      .filter((part) => part !== null)
-      .join(', ');
-
-  const readingColumns: TableColumn<ChartReading>[] = [
-    { id: 'time', label: t('glucoseChart.column.time'), cell: (item) => formatTime(item.at) },
-    {
-      id: 'glucose',
-      label: t('glucoseChart.column.glucose'),
-      cell: (item) => (
-        <GlucoseValue
-          mgdl={item.mgdl}
-          unit={unit}
-          thresholds={thresholds}
-          isStale={isStale && item.at === newestAt}
-          data-testid={`glucose-chart-reading-${item.id}`}
-        />
-      ),
-    },
-    {
-      id: 'trend',
-      label: t('glucoseChart.column.trend'),
-      cell: (item) => <TrendArrow direction={item.direction} />,
-    },
-  ];
-  const treatmentColumns: TableColumn<ChartTreatment>[] = [
-    { id: 'time', label: t('glucoseChart.column.time'), cell: (item) => formatTime(item.at) },
-    { id: 'amount', label: t('glucoseChart.column.amount'), cell: amountText },
-    {
-      id: 'notes',
-      label: t('glucoseChart.column.notes'),
-      cell: (item) => <span className={noteCellClasses}>{item.notes ?? ''}</span>,
-    },
-  ];
-
   return (
     <figure aria-label={label} data-testid={testId} className={figureClasses}>
-      <figcaption>
-        <dl data-testid="glucose-chart-summary" className={summaryClasses}>
-          <div>
-            <dt className={termClasses}>{t('glucoseChart.timeRange')}</dt>
-            <dd data-testid="glucose-chart-time-range" className={detailClasses}>
-              {timeFormat.formatRange(view.start, view.end)}
-            </dd>
-          </div>
-          <div>
-            <dt className={termClasses}>{t('glucoseChart.readings')}</dt>
-            <dd data-testid="glucose-chart-reading-count" className={detailClasses}>
-              {summary.readingCount > 0
-                ? t('glucoseChart.readingCount', { count: summary.readingCount })
-                : t('glucoseChart.noSensorReadings')}
-            </dd>
-          </div>
-          {summary.last && (
-            <div>
-              <dt className={termClasses}>{t('glucoseChart.lastReading')}</dt>
-              <dd className={detailClasses}>
-                <GlucoseValue
-                  mgdl={summary.last.mgdl}
-                  unit={unit}
-                  thresholds={thresholds}
-                  isStale={isStale && summary.last.at === newestAt}
-                  data-testid="glucose-chart-last"
-                />
-                <span data-testid="glucose-chart-last-time">
-                  {t('glucoseChart.atTime', { time: formatTime(summary.last.at) })}
-                </span>
-              </dd>
-            </div>
-          )}
-          {summary.lowest && (
-            <div>
-              <dt className={termClasses}>{t('glucoseChart.lowest')}</dt>
-              <dd className={detailClasses}>
-                <GlucoseValue
-                  mgdl={summary.lowest.mgdl}
-                  unit={unit}
-                  thresholds={thresholds}
-                  data-testid="glucose-chart-lowest"
-                />
-              </dd>
-            </div>
-          )}
-          {summary.highest && (
-            <div>
-              <dt className={termClasses}>{t('glucoseChart.highest')}</dt>
-              <dd className={detailClasses}>
-                <GlucoseValue
-                  mgdl={summary.highest.mgdl}
-                  unit={unit}
-                  thresholds={thresholds}
-                  data-testid="glucose-chart-highest"
-                />
-              </dd>
-            </div>
-          )}
-          {summary.readingCount > 0 && (
-            <div>
-              <dt className={termClasses}>{t('glucoseChart.timeInRange')}</dt>
-              <dd>
-                <ul data-testid="glucose-chart-time-in-range" className={shareListClasses}>
-                  {RANGES.map((range) => (
-                    <li key={range} data-testid={`glucose-chart-share-${range}`}>
-                      {t('glucoseChart.rangeShare', {
-                        range: rangeWord(range),
-                        percent: percent.format(summary.rangeCounts[range] / summary.readingCount),
-                      })}
-                    </li>
-                  ))}
-                </ul>
-              </dd>
-            </div>
-          )}
-          {summary.sensorErrorCount > 0 && (
-            <div>
-              <dt className={termClasses}>{t('glucoseChart.sensorErrors')}</dt>
-              <dd data-testid="glucose-chart-sensor-errors" className={detailClasses}>
-                {new Intl.NumberFormat(locale).format(summary.sensorErrorCount)}
-              </dd>
-            </div>
-          )}
-        </dl>
-      </figcaption>
+      <ChartSummary
+        window={shown}
+        summary={summary}
+        unit={unit}
+        thresholds={thresholds}
+        lastIsStale={isStale && summary.last?.at === newestAt}
+        timeFormat={timeFormat}
+        percent={percent}
+        locale={locale}
+      />
 
       <div className={controlsClasses}>
         <div
@@ -560,14 +456,14 @@ export function GlucoseChart({
         </div>
       </div>
 
-      <LazyEChart
+      <LazyGlucosePlot
         sizeClassName={plotClassName}
         data-testid="glucose-chart-plot"
-        build={build}
-        update={update}
-        onDataZoom={onDataZoom}
-        onResize={onResize}
-        apiRef={chartApi}
+        model={plotModel}
+        request={request}
+        isStale={isStale}
+        onWindowChange={setGestureView}
+        onWindowCommit={onGestureCommit}
       />
 
       <ul
@@ -583,7 +479,7 @@ export function GlucoseChart({
             {rangeWord(range)}
           </li>
         ))}
-        <li className={legendItemClasses}>
+        <li className={legendTintItemClasses} data-testid="glucose-chart-legend-target">
           <span className={`${legendMarkClasses} ${rangeColorClasses['in-range']}`}>
             <svg
               viewBox="0 0 20 20"
@@ -610,6 +506,37 @@ export function GlucoseChart({
           </span>
           {t('glucoseChart.legendItem.urgentLimits')}
         </li>
+        <li className={legendTintItemClasses} data-testid="glucose-chart-legend-night">
+          <span className={`${legendMarkClasses} text-muted`}>
+            <svg
+              viewBox="0 0 20 20"
+              className={legendSvgClasses}
+              aria-hidden="true"
+              focusable="false"
+            >
+              <rect x="1" y="1" width="18" height="18" rx="2" fill="currentColor" opacity="0.25" />
+            </svg>
+          </span>
+          {t('glucoseChart.legendItem.night', {
+            from: hourText(NIGHT_FROM_HOUR),
+            to: hourText(NIGHT_TO_HOUR),
+          })}
+        </li>
+        {showsNow && (
+          <li className={legendItemClasses} data-testid="glucose-chart-legend-now">
+            <span className={`${legendMarkClasses} text-on-surface`}>
+              <svg
+                viewBox="0 0 20 20"
+                className={legendSvgClasses}
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d="M10 1V19" stroke="currentColor" strokeWidth="2" strokeDasharray="4 3" />
+              </svg>
+            </span>
+            {t('glucoseChart.legendItem.now')}
+          </li>
+        )}
         {sortedTreatments.length > 0 &&
           TREATMENT_MARKS.map((mark) => (
             <li key={mark} className={legendItemClasses}>
@@ -621,42 +548,21 @@ export function GlucoseChart({
           ))}
       </ul>
 
-      <Disclosure
-        title={t('glucoseChart.readingsTitle')}
+      <ChartTables
+        readings={tableReadings}
+        treatments={tableTreatments}
+        hasTreatments={sortedTreatments.length > 0}
+        unit={unit}
+        thresholds={thresholds}
+        staleAt={isStale ? newestAt : undefined}
+        timeFormat={timeFormat}
+        text={text}
         headingLevel={headingLevel}
-        isExpanded={readingsOpen}
-        onExpandedChange={setReadingsOpen}
-        data-testid="glucose-chart-readings"
-      >
-        {readingsOpen && (
-          <Table
-            aria-label={t('glucoseChart.readingsTitle')}
-            columns={readingColumns}
-            items={windowReadings.toReversed()}
-            emptyState={<EmptyState title={t('glucoseChart.noReadingsInWindow')} />}
-            data-testid="glucose-chart-readings-table"
-          />
-        )}
-      </Disclosure>
-      {sortedTreatments.length > 0 && (
-        <Disclosure
-          title={t('glucoseChart.treatmentsTitle')}
-          headingLevel={headingLevel}
-          isExpanded={treatmentsOpen}
-          onExpandedChange={setTreatmentsOpen}
-          data-testid="glucose-chart-treatments"
-        >
-          {treatmentsOpen && (
-            <Table
-              aria-label={t('glucoseChart.treatmentsTitle')}
-              columns={treatmentColumns}
-              items={windowTreatments.toReversed()}
-              emptyState={<EmptyState title={t('glucoseChart.noTreatmentsInWindow')} />}
-              data-testid="glucose-chart-treatments-table"
-            />
-          )}
-        </Disclosure>
-      )}
+        readingsOpen={readingsOpen}
+        onReadingsOpenChange={setReadingsOpen}
+        treatmentsOpen={treatmentsOpen}
+        onTreatmentsOpenChange={setTreatmentsOpen}
+      />
     </figure>
   );
 }

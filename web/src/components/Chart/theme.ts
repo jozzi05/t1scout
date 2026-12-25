@@ -1,7 +1,7 @@
 import type { GlucoseRange } from '../../glucose/format';
 
 /**
- * Theme tokens resolved to concrete colours for the canvas. ECharts draws on a canvas and cannot read CSS
+ * Theme tokens resolved to concrete colours for the canvas. A canvas chart cannot read CSS
  * variables, `light-dark()` or `oklch()`, so each token is read as the computed `color` of a probe inside
  * the element the chart sits in (that picks up a forced light/dark scheme on any ancestor, the contrast
  * theme and forced colours) and converted to `rgba()`.
@@ -55,30 +55,27 @@ export const CHART_SIZES = {
   stroke: 1.5,
   /** The glucose line. */
   line: 2,
-  /** Target band fill alpha. */
+  /** Target band fill alpha (theme.test.js reads it for the line's contrast). */
   bandAlpha: 0.16,
-  /** Slider window fill alpha. */
-  windowAlpha: 0.14,
-  /** Time-in-range strip thickness. */
+  /** Night shading fill alpha (theme.test.js reads it for the line's contrast). */
+  nightAlpha: 0.1,
+  /** Dash and gap of the threshold and "now" lines. */
+  dash: 4,
+  /** Time-in-range strip thickness under the overview. */
   strip: 4,
-  /** Overview and slider height; the grips are as tall. */
+  /** Overview slider height (>= 44 px: the grips are as tall). */
   overview: 44,
+  /** Gap between the plot and the overview. */
+  gap: 8,
   /** One row of the treatment lane. */
   laneRow: 16,
-  /** Pointer guide line. */
-  pointer: 1,
-  /** Corner radius of the overview frame. */
-  radius: 4,
-  /** Room for the y labels left of the plots, and padding right of them. */
+  /** Room for the y labels left of the plots, and padding right of them (room for the slider grip). */
   insetLeft: 48,
-  insetRight: 16,
-  /** Gaps between stacked parts (overview, labels, lane, plot) and around axis names. */
-  gapSmall: 4,
-  gap: 8,
-  gapLarge: 12,
-  /** Animation of the first draw and of updates, only without reduced motion. */
-  animation: 300,
-  animationUpdate: 200,
+  insetRight: 24,
+  /** Space above the plot area. */
+  insetTop: 8,
+  /** Gap between the tooltip and the reading it describes. */
+  tooltipOffset: 12,
 } as const;
 
 /** Media queries whose change can change a resolved colour or the motion preference. */
@@ -108,29 +105,25 @@ export function resolveChartTheme(host: HTMLElement): ChartTheme {
   const probe = document.createElement('span');
   probe.hidden = true;
   host.appendChild(probe);
-  const read = (className: string): string => {
+  // Every probe names its token, so styles.css can give it a system colour under forced colours (Canvas for
+  // surfaces, GrayText for muted, Highlight for primary); otherwise every token reads as CanvasText.
+  const read = (token: string, className: string): string => {
+    probe.dataset.chartProbe = token;
     probe.className = className;
     return toRgba(getComputedStyle(probe).color);
   };
-  // Under forced colours every token reads as CanvasText; a rule in styles.css gives this probe the system
-  // highlight, so the line and the slider window stay apart from text and axes.
-  probe.dataset.chartProbe = 'primary';
-  const primary = read(tokenProbeClasses.primary);
-  delete probe.dataset.chartProbe;
+  const tokens = Object.fromEntries(
+    Object.entries(tokenProbeClasses).map(([token, className]) => [token, read(token, className)]),
+  ) as Record<ColorToken, string>;
+  const range = (key: GlucoseRange) => read(key, rangeProbeClasses[key]);
   const theme: ChartTheme = {
-    surface: read(tokenProbeClasses.surface),
-    surfaceRaised: read(tokenProbeClasses.surfaceRaised),
-    onSurface: read(tokenProbeClasses.onSurface),
-    muted: read(tokenProbeClasses.muted),
-    border: read(tokenProbeClasses.border),
-    primary,
-    accent: read(tokenProbeClasses.accent),
+    ...tokens,
     range: {
-      'urgent-low': read(rangeProbeClasses['urgent-low']),
-      low: read(rangeProbeClasses.low),
-      'in-range': read(rangeProbeClasses['in-range']),
-      high: read(rangeProbeClasses.high),
-      'urgent-high': read(rangeProbeClasses['urgent-high']),
+      'urgent-low': range('urgent-low'),
+      low: range('low'),
+      'in-range': range('in-range'),
+      high: range('high'),
+      'urgent-high': range('urgent-high'),
     },
     fontFamily: getComputedStyle(host).fontFamily,
     fontSize: hostFontSize(host),

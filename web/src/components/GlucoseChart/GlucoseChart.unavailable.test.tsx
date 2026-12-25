@@ -8,7 +8,7 @@ import { DAY_READINGS, DAY_START, FIXTURE_END } from './fixtures';
 import { GlucoseChart } from './GlucoseChart';
 import { GlucoseChartObject } from './GlucoseChart.po';
 
-vi.mock('../EChart/EChart', () => {
+vi.mock('./GlucosePlot', () => {
   throw new Error('Failed to fetch dynamically imported module');
 });
 

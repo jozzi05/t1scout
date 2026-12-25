@@ -9,6 +9,7 @@ import { GlucoseValueObject } from '../GlucoseValue/GlucoseValue.po';
 import { TableObject } from '../Table/Table.po';
 import type { GlucoseRange } from '../../glucose/format';
 import type { PresetId } from './model';
+import { PLOT_INSET_X, PLOT_LEFT } from './plotOptions';
 
 export interface GlucoseChartFindOptions {
   testId?: string;
@@ -122,10 +123,149 @@ export class GlucoseChartObject extends ComponentObject {
     await expect.element(this.surface).toBeInTheDocument();
   }
 
-  /** Scrolls the mouse wheel up over the plot (zoom in). */
+  /** Scrolls the mouse wheel up over the plot with Ctrl held (zoom in). */
   async wheelZoomIn(): Promise<void> {
     await this.waitForPlot();
+    await userEvent.keyboard('{Control>}');
     await userEvent.wheel(this.surface, { direction: 'up', times: 3 });
+    await userEvent.keyboard('{/Control}');
+  }
+
+  /** Scrolls the mouse wheel up over the plot without a modifier (the page's scroll, not a zoom). */
+  async wheelPlain(): Promise<void> {
+    await this.waitForPlot();
+    await userEvent.wheel(this.surface, { direction: 'up', times: 3 });
+    // A zoom would apply on the next animation frame: give it two before checking that none came.
+    await nextFrame();
+    await nextFrame();
+  }
+
+  /** Drags across the plot with the mouse by `dx` CSS px (positive = right, showing earlier readings). */
+  async dragPlot(dx: number): Promise<void> {
+    await this.waitForPlot();
+    const { width } = this.surface.element().getBoundingClientRect();
+    const from = width / 2 - dx / 2;
+    await userEvent.dragAndDrop(this.surface, this.surface, {
+      sourcePosition: { x: from, y: 60 },
+      targetPosition: { x: from + dx, y: 60 },
+    });
+  }
+
+  /**
+   * Presses the mouse on the plot and moves it by `dx` CSS px without releasing it: a drag still in progress.
+   * The events go to the element under the pointer (the plot's input layer), as a real mouse would send them.
+   */
+  async startPlotDrag(dx: number): Promise<void> {
+    await this.waitForPlot();
+    const box = this.surface.element().getBoundingClientRect();
+    const x = box.left + box.width / 2 - dx / 2;
+    const y = box.top + 60;
+    const target = document.elementFromPoint(x, y);
+    const send = (type: string, clientX: number) =>
+      target?.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId: 1,
+          pointerType: 'mouse',
+          button: 0,
+          clientX,
+          clientY: y,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    send('pointerdown', x);
+    send('pointermove', x + dx);
+    await nextFrame();
+    await nextFrame();
+  }
+
+  /**
+   * Drags the overview slider's window by `dx` CSS px. The drop lands on the slider itself: the window moves
+   * under the pointer, so it cannot be the drop target.
+   */
+  async dragSliderWindow(dx: number): Promise<void> {
+    await this.waitForPlot();
+    const slider = this.part('glucose-chart-slider');
+    const windowPart = this.part('glucose-chart-slider-window');
+    // A preset or button eases the window for a moment: measure where it settled.
+    let previous = -1;
+    await expect
+      .poll(async () => {
+        await nextFrame();
+        const left = windowPart.element().getBoundingClientRect().left;
+        const settled = left === previous;
+        previous = left;
+        return settled;
+      })
+      .toBe(true);
+    const sliderBox = slider.element().getBoundingClientRect();
+    const windowBox = windowPart.element().getBoundingClientRect();
+    const x = windowBox.left + windowBox.width / 2 - sliderBox.left;
+    await userEvent.dragAndDrop(windowPart, slider, {
+      sourcePosition: { x: windowBox.width / 2, y: windowBox.height / 2 },
+      targetPosition: { x: x + dx, y: sliderBox.height / 2 },
+    });
+  }
+
+  /** The plot holds one uPlot (a remount, e.g. under StrictMode, left nothing behind). */
+  async expectOnePlotInstance(): Promise<void> {
+    await this.waitForPlot();
+    expect(this.surface.element().children).toHaveLength(1);
+  }
+
+  /** Keyframe animations on the pulse ring (colour transitions do not count). */
+  private pulseAnimations(): Animation[] {
+    return this.part('glucose-chart-pulse')
+      .element()
+      .getAnimations()
+      .filter((animation) => animation instanceof CSSAnimation);
+  }
+
+  /** The newest reading's ring is pulsing (a new reading arrived). */
+  async expectPulse(): Promise<void> {
+    await expect.poll(() => this.pulseAnimations().length).toBe(1);
+  }
+
+  async expectNoPulse(): Promise<void> {
+    await this.waitForPlot();
+    expect(this.pulseAnimations()).toHaveLength(0);
+  }
+
+  /** The newest reading lies outside the window: its ring (and any pulse) is not shown. */
+  async expectPulseOutOfView(): Promise<void> {
+    await this.waitForPlot();
+    await expect.element(this.part('glucose-chart-pulse-host')).not.toBeVisible();
+  }
+
+  /** The whole tooltip card is on screen, nothing of it cut off by the viewport. */
+  async expectTooltipOnScreen(): Promise<void> {
+    await expect.element(this.tooltip).toBeInViewport({ ratio: 1 });
+  }
+
+  /** The pulse ran its course (its three rounds ended): it stays still afterwards. */
+  async endPulse(): Promise<void> {
+    this.part('glucose-chart-pulse')
+      .element()
+      .dispatchEvent(new AnimationEvent('animationend', { animationName: 'ping-ring' }));
+    await Promise.resolve();
+  }
+
+  async expectLegendItem(id: 'night' | 'now', text: string): Promise<void> {
+    await this.expectPartText(this.part(`glucose-chart-legend-${id}`), text);
+  }
+
+  /** The item is in the legend's markup but not shown (its drawing is left out in this mode). */
+  async expectLegendItemHidden(id: 'night' | 'target'): Promise<void> {
+    await expect.element(this.part(`glucose-chart-legend-${id}`)).not.toBeVisible();
+  }
+
+  /** Nothing of the chart is left in the document (after unmounting). */
+  async expectEmptied(): Promise<void> {
+    await expect.element(this.root).not.toBeInTheDocument();
+  }
+
+  async expectNoLegendItem(id: 'night' | 'now'): Promise<void> {
+    await expect.element(this.part(`glucose-chart-legend-${id}`)).not.toBeInTheDocument();
   }
 
   /** Scrolls the plot into view, e.g. before a screenshot on a phone. */
@@ -137,6 +277,15 @@ export class GlucoseChartObject extends ComponentObject {
   async hoverPlot(): Promise<void> {
     await this.waitForPlot();
     await userEvent.hover(this.surface);
+  }
+
+  /** Hovers the plot at `fraction` (0–1) of its plotting area's width, e.g. over a treatment. */
+  async hoverPlotAt(fraction: number): Promise<void> {
+    await this.waitForPlot();
+    const { width } = this.surface.element().getBoundingClientRect();
+    await userEvent.hover(this.surface, {
+      position: { x: PLOT_LEFT + fraction * (width - PLOT_INSET_X), y: 60 },
+    });
   }
 
   async expectAccessible(): Promise<void> {
@@ -168,6 +317,16 @@ export class GlucoseChartObject extends ComponentObject {
 
   async expectReadingCount(text: string): Promise<void> {
     await this.expectPartText(this.part('glucose-chart-reading-count'), text);
+  }
+
+  /** The readings table lists the reading `id`. */
+  async expectReadingRow(id: string): Promise<void> {
+    await expect.element(this.part(`glucose-chart-reading-${id}`)).toBeVisible();
+  }
+
+  /** The readings table does not list the reading `id` (it is outside the window). */
+  async expectNoReadingRow(id: string): Promise<void> {
+    await expect.element(this.part(`glucose-chart-reading-${id}`)).not.toBeInTheDocument();
   }
 
   /** Fewer readings than `count` in the window (the exact number depends on the gesture). */
@@ -236,4 +395,12 @@ export class GlucoseChartObject extends ComponentObject {
     await expect.element(unavailable).toHaveTextContent(en('chart.unavailable'));
     await expect.element(this.part('glucose-chart-summary')).toBeVisible();
   }
+}
+
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => {
+      resolve();
+    });
+  });
 }

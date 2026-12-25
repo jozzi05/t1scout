@@ -1,9 +1,12 @@
-import { onTestFinished, describe, test } from 'vitest';
+import { StrictMode } from 'react';
+import { describe, expect, onTestFinished, test, vi } from 'vitest';
+import { commands } from 'vitest/browser';
 
 import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
 import { EmptyState } from '../EmptyState/EmptyState';
 import { EmptyStateObject } from '../EmptyState/EmptyState.po';
+import { WINDOW_EASE_MS } from './animateWindow';
 import {
   BELOW_ABOVE_READINGS,
   DAY_READINGS,
@@ -23,7 +26,7 @@ import {
 } from './fixtures';
 import { GlucoseChart, type GlucoseChartProps } from './GlucoseChart';
 import { GlucoseChartObject } from './GlucoseChart.po';
-import { HOUR_MS, MINUTE_MS } from './model';
+import { HOUR_MS, MINUTE_MS, NIGHT_FROM_HOUR, NIGHT_TO_HOUR } from './model';
 
 const LABEL = 'Glucose over time';
 const EMPTY_TITLE = 'No readings in this time range';
@@ -49,6 +52,18 @@ async function renderChart(props: ChartProps) {
 
 const day = { start: DAY_START, end: FIXTURE_END };
 const threeHours = { start: THREE_HOURS_START, end: FIXTURE_END };
+/** Any day's night start and end, for the legend's local times. */
+const NIGHT_START = new Date(2000, 0, 1, NIGHT_FROM_HOUR).getTime();
+const NIGHT_END = new Date(2000, 0, 1, NIGHT_TO_HOUR).getTime();
+
+/** The day's readings plus one newer reading, as a live update brings it (the range moves on 5 minutes). */
+function withNewReading(): ChartProps {
+  return {
+    readings: [...DAY_READINGS, { id: 'r-new', at: FIXTURE_END, mgdl: 120 }],
+    start: DAY_START,
+    end: FIXTURE_END + 5 * MINUTE_MS,
+  };
+}
 
 /** The summary's time range within a day, as a reader sees it. */
 function timeRange(start: number, end: number): string {
@@ -380,6 +395,28 @@ describe('GlucoseChart', () => {
     await screenshot();
   });
 
+  test('an open readings table follows a drag of the plot once the drag ends', async () => {
+    const { glucoseChart } = await renderChart({ readings: DAY_READINGS, ...day });
+    await glucoseChart.preset('3h').press();
+    await glucoseChart.readings().toggle();
+    await glucoseChart.expectReadingRow('r-287');
+    await glucoseChart.dragPlot(200);
+    await glucoseChart.button('later').expectEnabled();
+    await glucoseChart.expectNoReadingRow('r-287');
+  });
+
+  test('a plot rebuilt during a drag ends the drag, and the open table follows the window', async () => {
+    const { rerender, glucoseChart } = await renderChart({ readings: DAY_READINGS, ...day });
+    await glucoseChart.preset('3h').press();
+    await glucoseChart.readings().toggle();
+    await glucoseChart.startPlotDrag(200);
+    await glucoseChart.button('later').expectEnabled();
+    await glucoseChart.expectReadingRow('r-287');
+    // The first treatment adds the treatment lanes, which rebuilds the plot.
+    await rerender(chart({ readings: DAY_READINGS, treatments: TREATMENTS, ...day }));
+    await glucoseChart.expectNoReadingRow('r-287');
+  });
+
   test('keyboard: Tab reaches the presets and Enter applies one', async () => {
     const { glucoseChart } = await renderChart({ readings: DAY_READINGS, ...day });
     await glucoseChart.tab();
@@ -430,9 +467,25 @@ describe('GlucoseChart', () => {
     const { glucoseChart } = await renderChart({ readings: THREE_HOURS_READINGS, ...threeHours });
     await glucoseChart.hoverPlot();
     await glucoseChart.expectTooltipIncludes(en('glucose.unit.mgdl'));
-    await screenshot();
+    await glucoseChart.expectTooltipOnScreen();
+    await screenshot({ viewportOnly: true });
     await glucoseChart.pressKey('{Escape}');
     await glucoseChart.expectTooltipHidden();
+  });
+
+  test('a long treatment note wraps inside the tooltip, which stays on screen', async () => {
+    const note = LONG_NOTE_TREATMENTS[0]?.notes ?? '';
+    const { container, glucoseChart } = await renderChart({
+      readings: THREE_HOURS_READINGS,
+      treatments: LONG_NOTE_TREATMENTS,
+      ...threeHours,
+    });
+    // The note is 100 min before the end of the 3 h window.
+    await glucoseChart.hoverPlotAt(80 / 180);
+    await glucoseChart.expectTooltipIncludes(note);
+    await glucoseChart.expectTooltipOnScreen();
+    await expectNoAxeViolations(container);
+    await screenshot({ viewportOnly: true });
   });
 
   test('pressing outside the plot closes the tooltip', async () => {
@@ -465,5 +518,148 @@ describe('GlucoseChart', () => {
     await glucoseChart.button('later').expectEnabled();
     await glucoseChart.wheelZoomIn();
     await glucoseChart.expectFewerReadingsThan(36);
+  });
+
+  test('now: the legend names the now line and the night shading', async () => {
+    const { container, glucoseChart } = await renderChart({
+      readings: DAY_READINGS,
+      ...day,
+      now: FIXTURE_END - HOUR_MS,
+    });
+    await glucoseChart.expectLegendItem(
+      'night',
+      en('glucoseChart.legendItem.night', { from: time(NIGHT_START), to: time(NIGHT_END) }),
+    );
+    await glucoseChart.expectLegendItem('now', en('glucoseChart.legendItem.now'));
+    await glucoseChart.waitForPlot();
+    await expectNoAxeViolations(container);
+    await screenshot();
+  });
+
+  test('without now, the legend has no now item', async () => {
+    const { glucoseChart } = await renderChart({ readings: DAY_READINGS, ...day });
+    await glucoseChart.expectNoLegendItem('now');
+  });
+
+  test('forced-colors: the tinted night and target items leave the legend', async () => {
+    await commands.emulateMedia({ forcedColors: 'active' });
+    onTestFinished(() => commands.emulateMedia({ forcedColors: null }));
+    const { container, glucoseChart } = await renderChart({
+      readings: THREE_HOURS_READINGS,
+      ...threeHours,
+    });
+    await glucoseChart.expectLegendItemHidden('night');
+    await glucoseChart.expectLegendItemHidden('target');
+    await glucoseChart.waitForPlot();
+    // Chromium's forced-colours emulation switches the media query but not the system colours axe reads, so
+    // its contrast verdict would describe neither mode; every other rule runs.
+    await expectNoAxeViolations(container, { disableRules: ['color-contrast'] });
+    await screenshot();
+  });
+
+  test('dragging the plot pans the window and the summary follows', async () => {
+    const { glucoseChart } = await renderChart({ readings: DAY_READINGS, ...day });
+    await glucoseChart.preset('3h').press();
+    await glucoseChart.button('later').expectDisabled();
+    await glucoseChart.dragPlot(200);
+    await glucoseChart.button('later').expectEnabled();
+    await glucoseChart.expectTimeRangeNot(timeRange(FIXTURE_END - 3 * HOUR_MS, FIXTURE_END));
+  });
+
+  test('a plain mouse wheel over the plot is left to the page and does not zoom', async () => {
+    const { glucoseChart } = await renderChart({ readings: DAY_READINGS, ...day });
+    await glucoseChart.wheelPlain();
+    await glucoseChart.button('zoom-out').expectDisabled();
+    await glucoseChart.expectTimeRange(dateTimeRange(DAY_START, FIXTURE_END));
+  });
+
+  test('a preset press reports its window once', async () => {
+    const onWindowCommit = vi.fn();
+    const { glucoseChart } = await renderChart({ readings: DAY_READINGS, ...day, onWindowCommit });
+    await glucoseChart.waitForPlot();
+    await glucoseChart.preset('3h').press();
+    await glucoseChart.expectTimeRange(timeRange(FIXTURE_END - 3 * HOUR_MS, FIXTURE_END));
+    expect(onWindowCommit).toHaveBeenCalledExactlyOnceWith({
+      start: FIXTURE_END - 3 * HOUR_MS,
+      end: FIXTURE_END,
+    });
+  });
+
+  test('dragging the overview window moves the summary and reports the window once, at the end', async () => {
+    const onWindowCommit = vi.fn();
+    const { glucoseChart } = await renderChart({ readings: DAY_READINGS, ...day, onWindowCommit });
+    await glucoseChart.preset('3h').press();
+    await glucoseChart.button('later').expectDisabled();
+    onWindowCommit.mockClear();
+    await glucoseChart.dragSliderWindow(-200);
+    await glucoseChart.button('later').expectEnabled();
+    await glucoseChart.expectTimeRangeNot(timeRange(FIXTURE_END - 3 * HOUR_MS, FIXTURE_END));
+    expect(onWindowCommit).toHaveBeenCalledOnce();
+  });
+
+  test('under StrictMode the plot is built once and unmounts cleanly', async () => {
+    const screen = await renderWithProviders(
+      <StrictMode>{chart({ readings: THREE_HOURS_READINGS, ...threeHours })}</StrictMode>,
+    );
+    const glucoseChart = GlucoseChartObject.find(screen.locator, { label: LABEL });
+    await glucoseChart.expectOnePlotInstance();
+    await screen.unmount();
+    await glucoseChart.expectEmptied();
+  });
+
+  test('a new reading pulses the newest reading three times, then it stays still', async () => {
+    const { rerender, glucoseChart } = await renderChart({ readings: DAY_READINGS, ...day });
+    await glucoseChart.expectNoPulse();
+    await rerender(chart(withNewReading()));
+    await glucoseChart.expectPulse();
+    await glucoseChart.endPulse();
+    await glucoseChart.expectNoPulse();
+  });
+
+  test('a new reading the caller marks stale does not pulse', async () => {
+    const { rerender, glucoseChart } = await renderChart({ readings: DAY_READINGS, ...day });
+    await glucoseChart.waitForPlot();
+    await rerender(chart({ ...withNewReading(), isStale: true }));
+    await glucoseChart.expectLastTime(en('glucoseChart.atTime', { time: dateTime(FIXTURE_END) }));
+    await glucoseChart.expectNoPulse();
+  });
+
+  test('a new reading outside the window shows no ring or pulse', async () => {
+    const { rerender, glucoseChart } = await renderChart({ readings: DAY_READINGS, ...day });
+    await glucoseChart.preset('3h').press();
+    await glucoseChart.button('earlier').press();
+    await glucoseChart.expectTimeRange(
+      timeRange(FIXTURE_END - 4.5 * HOUR_MS, FIXTURE_END - 1.5 * HOUR_MS),
+    );
+    await rerender(chart(withNewReading()));
+    await glucoseChart.expectTimeRange(
+      timeRange(FIXTURE_END - 4.5 * HOUR_MS, FIXTURE_END - 1.5 * HOUR_MS),
+    );
+    await glucoseChart.expectPulseOutOfView();
+  });
+
+  test('a drag during a preset transition stops it where the drag leaves the window', async () => {
+    const { glucoseChart } = await renderChart({
+      readings: TWO_WEEKS_READINGS,
+      start: TWO_WEEKS_START,
+      end: FIXTURE_END,
+    });
+    await glucoseChart.preset('3h').press();
+    await glucoseChart.button('later').expectDisabled();
+    await glucoseChart.preset('24h').press();
+    await glucoseChart.dragPlot(200);
+    // Longer than the transition: had it kept running, it would end on the latest 24 h and disable Later.
+    await new Promise((resolve) => setTimeout(resolve, 2 * WINDOW_EASE_MS));
+    await glucoseChart.button('later').expectEnabled();
+  });
+
+  test('reduced-motion: a new reading does not pulse', async () => {
+    await commands.emulateMedia({ reducedMotion: 'reduce' });
+    onTestFinished(() => commands.emulateMedia({ reducedMotion: null }));
+    const { rerender, glucoseChart } = await renderChart({ readings: DAY_READINGS, ...day });
+    await glucoseChart.waitForPlot();
+    await rerender(chart(withNewReading()));
+    await glucoseChart.expectLastTime(en('glucoseChart.atTime', { time: dateTime(FIXTURE_END) }));
+    await glucoseChart.expectNoPulse();
   });
 });

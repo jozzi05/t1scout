@@ -21,7 +21,7 @@ const LABEL = 'Glucose over time';
  * the test server serves modules in ways the release build does not, and only the chart is under test.
  */
 async function enforcePolicy(): Promise<string[]> {
-  await import('../EChart/EChart');
+  await import('./GlucosePlot');
   const meta = document.createElement('meta');
   meta.httpEquiv = 'Content-Security-Policy';
   meta.content = CSP;
@@ -46,7 +46,7 @@ function triggerControlViolation() {
 }
 
 describe('GlucoseChart under the Content Security Policy', () => {
-  test('draws, zooms, shows its tooltip and tables without a violation', async () => {
+  test('draws, zooms, pans, drags the slider, shows its tooltip and tables without a violation', async () => {
     const violations = await enforcePolicy();
     const { locator } = await renderWithProviders(
       <GlucoseChart
@@ -63,6 +63,8 @@ describe('GlucoseChart under the Content Security Policy', () => {
     await glucoseChart.hoverPlot();
     await glucoseChart.expectTooltipIncludes(en('glucose.unit.mgdl'));
     await glucoseChart.wheelZoomIn();
+    await glucoseChart.dragPlot(200);
+    await glucoseChart.dragSliderWindow(-100);
     await glucoseChart.button('zoom-out').press();
     await glucoseChart.treatments().toggle();
     await glucoseChart.treatmentsTable().expectAccessible();

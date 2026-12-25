@@ -2,7 +2,7 @@ import type { GlucoseRange } from '../../glucose/format';
 
 /**
  * Shape geometry for glucose ranges and treatment markers, in a 20×20 box. One source for the HTML marks
- * (`GlucoseValue`, the chart legend: `<path d>`) and the chart's canvas symbols (ECharts `path://`), so a
+ * (`GlucoseValue`, the chart legend: `<path d>`) and the chart's canvas symbols (`Path2D`), so a
  * shape always means the same thing wherever it appears.
  */
 export interface MarkPath {

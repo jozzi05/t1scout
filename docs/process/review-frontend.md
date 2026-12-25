@@ -155,10 +155,19 @@ dependencies and tests. Check:
    (treatments) sit outside the glucose scale. When point spacing is smaller than the mark size, use a line or
    thinned marks. Under `forced-colors: active`, every hidden legend or key graphic maps to system colours (colour
    set on an HTML wrapper or via an explicit rule; an `<svg>` with its own colour class is not forced).
-   Canvas charts (Apache ECharts) take their colours, font and motion from the shared theme resolver
-   (`components/EChart/theme.ts`) and redraw when the scheme or contrast changes; sizes come from one constant;
-   options carry no HTML strings (tooltips are DOM nodes with token classes, as `style-src 'self'` blocks inline
-   styles); dense lines use `minmax` sampling over the visible window so a short low is never sampled away.
+   Canvas charts (uPlot, ADR 0004) take their colours, font and motion from the shared theme resolver
+   (`components/Chart/theme.ts`) and redraw when the scheme or contrast changes; sizes come from one constant
+   (`CHART_SIZES`). Tooltips are DOM nodes with token classes and `textContent`, never HTML strings or a `style`
+   attribute (`style-src 'self'` blocks them). Chart code may set an element's computed position or size through
+   the CSSOM (`transform`, `width`, `left`) and nothing else: never colour, typography or spacing. Dense lines keep
+   every short low: uPlot's linear path draws the minimum and maximum of each pixel column; never thin the data
+   with LTTB or similar. `uplot` is imported only inside `components/GlucoseChart/` (lint), from the lazily loaded
+   module. Interaction uPlot lacks (wheel, drag and pinch gestures, the overview slider, eased window changes) is
+   our own code adapted from uPlot's demos: kept small, with pure window maths and browser tests of its own.
+   A drag reports at most one window per frame; the plot's props stay referentially stable (no `[]` or object
+   defaults in the signature); the summary follows through `useDeferredValue` into a `memo` component; long
+   lists (the tables) keep the window from before a gesture until it ends and sit in a layout-contained box. A
+   frame then costs one canvas redraw and a small re-render of the controls.
 
 ## Code review (before merge)
 
@@ -183,11 +192,15 @@ For data graphics, also check:
   outside the glucose scale.
 - Dense series switch to a line or thinned marks when point spacing is smaller than the mark size.
 - Canvas charts: colours, font and reduced motion from the shared theme resolver, sizes from one constant, no HTML
-  strings in options, `minmax` sampling over the visible window, and a browser test under the exact CSP.
+  strings or style attributes (CSSOM only for computed position and size), min/max per pixel column (no LTTB),
+  uPlot only from the lazy chunk, tests for our own gesture and slider code, and a browser test under the exact CSP
+  that drags and shows the tooltip.
 - Open plot screenshots at 100 % zoom. Under `forced-colors: active` with a light colour scheme (emulation with a
   dark scheme does not force colours), every hidden legend or key graphic maps to system colours (colour on an HTML
   wrapper or an explicit rule; an `<svg>` with its own colour class is not forced). The PR body states the
-  forced-colours check.
+  forced-colours check. A spec under emulated forced colours runs axe with only `color-contrast` disabled
+  (`expectNoAxeViolations(container, { disableRules: ['color-contrast'] })`): the emulation switches the media
+  query but not the system colours axe reads.
 
 Also: strict TypeScript (no `any`, unexplained `!` or `@ts-ignore`); minimal
 effects with correct dependencies; stable keys; subscriptions and timers cleaned up; lazy loading where the bundle

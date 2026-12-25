@@ -369,7 +369,9 @@
       "urgentLimits": "Urgent low and urgent high limits",
       "carbs": "Carbs",
       "insulin": "Insulin",
-      "note": "Note"
+      "note": "Note",
+      "night": "Night ({{from}}–{{to}})",
+      "now": "Now"
     },
     "readingsTitle": "Readings in this time range",
     "treatmentsTitle": "Treatments in this time range",
