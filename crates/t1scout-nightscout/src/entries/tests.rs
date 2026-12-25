@@ -6,7 +6,9 @@ use serde_json::{Map, Value, json};
 use sqlx::{Connection, SqlitePool};
 use t1scout_core::clock::Clock;
 use t1scout_core::db::WRITE_BINDS_PER_STATEMENT;
-use t1scout_core::entries::{Change, Direction, EntriesError, EntryKind, EntryWrite, Validity};
+use t1scout_core::entries::{
+    Change, Direction, EntriesError, EntryKind, EntryWrite, MAX_WRITE_ENTRIES, Validity,
+};
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::number::FiniteF64;
 use t1scout_core::test_db::{self, TestDb};
@@ -2318,6 +2320,7 @@ async fn migration_creates_only_used_indexes() {
         indexes,
         [
             "ns_entries_dedup",
+            "ns_entries_identifier",
             "ns_entries_ns_id",
             "sqlite_autoindex_ns_entries_1"
         ]
@@ -2351,5 +2354,570 @@ async fn ns_patch_keeps_unsent_columns() {
     fx.ok(T + 2000, vec![sgv(T, 101.0)]).await;
     let after = (fx.row(D1_ID).await.ns, fx.extra_bytes().await);
     assert_eq!(after, before);
+    fx.db.close().await;
+}
+
+fn eid(n: u8) -> [u8; 16] {
+    let mut bytes = [0_u8; 16];
+    bytes[15] = n;
+    bytes
+}
+
+fn core_of(bytes: [u8; 16]) -> CoreId {
+    CoreId::from_bytes(bytes)
+}
+
+impl Fx {
+    async fn put(&self, entry: [u8; 16], ns_id: &str, kind: i64, identifier: Option<&str>) {
+        self.raw(entry, ns_id, kind, Some(T), Some("sgv")).await;
+        sqlx::query("UPDATE ns_entries SET identifier = ?1 WHERE entry_id = ?2")
+            .bind(identifier)
+            .bind(entry.to_vec())
+            .execute(self.pool())
+            .await
+            .expect("identifier");
+    }
+
+    async fn ident(&self, identifier: &str) -> Option<NsEntry> {
+        self.store
+            .get_by_identifier(identifier)
+            .await
+            .expect("get_by_identifier")
+    }
+
+    async fn soft_v3(&self, identifier: &str, modified_by: Option<&BoundedText<256>>) -> V3Delete {
+        self.clock.set(EpochMillis::new(T + 2000));
+        self.store
+            .delete_v3(identifier, false, modified_by)
+            .await
+            .expect("delete_v3")
+    }
+}
+
+const FORM_X: &str = "65a4f00000000000000000aa";
+const FORM_V: &str = "65a4f00000000000000000bb";
+const FORM_Y: &str = "65a4f00000000000000000cc";
+const FORM_X2: &str = "65a4f00000000000000000dd";
+
+#[tokio::test]
+async fn get_by_identifier_prefers_identifier_row() {
+    let fx = fx().await;
+    fx.put(eid(1), "65a4f0000000000000000001", 0, Some("same"))
+        .await;
+    fx.put(eid(2), "same", 1, None).await;
+    let got = fx.ident("same").await.expect("found");
+    assert_eq!(got.ns.ns_id, "65a4f0000000000000000001");
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn get_by_identifier_mongo_identifier_order() {
+    let fx = fx().await;
+    fx.put(eid(1), "other-a", 1, Some("aaa")).await;
+    fx.put(eid(2), "aaa", 1, Some("zzz")).await;
+    let got = fx.ident("aaa").await.expect("found");
+    assert_eq!(got.ns.ns_id, "aaa");
+    assert_eq!(got.ns.identifier.as_deref(), Some("zzz"));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn get_by_identifier_objectid_before_string() {
+    let fx = fx().await;
+    fx.put(eid(1), "65a4f00000000000000000aa", 0, Some("dup"))
+        .await;
+    fx.put(eid(2), "zzzz", 1, Some("dup")).await;
+    let got = fx.ident("dup").await.expect("found");
+    assert_eq!(got.ns.ns_id, "65a4f00000000000000000aa");
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn get_by_identifier_larger_id() {
+    let fx = fx().await;
+    fx.put(eid(1), "65a4f0000000000000000001", 0, Some("dup"))
+        .await;
+    fx.put(eid(2), "65a4f0000000000000000002", 0, Some("dup"))
+        .await;
+    let got = fx.ident("dup").await.expect("found");
+    assert_eq!(got.ns.ns_id, "65a4f0000000000000000002");
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn get_by_identifier_hex_forms() {
+    let fx = fx().await;
+    fx.put(eid(1), X, 0, None).await;
+    assert_eq!(fx.ident(X_UPPER).await.expect("upper").ns.ns_id, X);
+    fx.put(eid(2), "65a4f0000000000000000002", 1, None).await;
+    assert_eq!(
+        fx.ident("65A4F0000000000000000002")
+            .await
+            .expect("string upper")
+            .ns
+            .ns_id,
+        "65a4f0000000000000000002"
+    );
+    assert_eq!(
+        fx.ident("65a4f0000000000000000002")
+            .await
+            .expect("string lower")
+            .ns
+            .ns_id,
+        "65a4f0000000000000000002"
+    );
+    fx.put(eid(3), "other-hex", 1, Some("ABC")).await;
+    assert!(fx.ident("abc").await.is_none());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn get_by_identifier_non_hex_exact() {
+    let fx = fx().await;
+    fx.put(eid(1), "custom-id", 1, None).await;
+    assert_eq!(
+        fx.ident("custom-id").await.expect("exact").ns.ns_id,
+        "custom-id"
+    );
+    assert!(fx.ident("custom-id ").await.is_none());
+    assert!(fx.ident("CUSTOM-ID").await.is_none());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn get_by_identifier_not_found() {
+    let fx = fx().await;
+    fx.put(eid(1), "empty-ident", 1, Some("")).await;
+    assert!(fx.ident("no-such").await.is_none());
+    assert!(fx.ident("").await.is_none());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn get_by_identifier_returns_soft_deleted() {
+    let fx = fx().await;
+    fx.put(eid(1), "soft-id", 1, Some("soft-id")).await;
+    sqlx::query("UPDATE entries SET deleted_at = ?1 WHERE id = ?2")
+        .bind(T + 1500)
+        .bind(eid(1).to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("soft delete");
+    let got = fx.ident("soft-id").await.expect("deleted still returned");
+    assert_eq!(got.core.deleted_at, Some(EpochMillis::new(T + 1500)));
+    fx.store
+        .delete_v3("soft-id", true, None)
+        .await
+        .expect("permanent");
+    assert!(fx.ident("soft-id").await.is_none());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_soft_delete_every_form() {
+    let fx = fx().await;
+    // Unique ns_id_match makes upstream's ObjectId-and-string copy pair impossible here (KD-21).
+    // V = eid(2) with identifier X; W = eid(1) with identifier NULL. Lookup order [V, W]
+    // differs from entry_id order [W, V], so stamps prove the sort before core::soft_delete.
+    fx.put(eid(2), FORM_V, 0, Some(FORM_X)).await;
+    fx.put(eid(1), FORM_X, 0, None).await;
+    fx.put(eid(3), FORM_Y, 0, Some("other")).await;
+    sqlx::query("UPDATE ns_entries SET extra = jsonb(?1), app = 'keep-app' WHERE entry_id = ?2")
+        .bind(r#"{"k":1}"#)
+        .bind(eid(2).to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("extra V");
+    sqlx::query("UPDATE ns_entries SET extra = jsonb(?1), app = 'keep-app' WHERE entry_id = ?2")
+        .bind(r#"{"k":2}"#)
+        .bind(eid(1).to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("extra W");
+    let pat = txt::<256>("pat");
+    assert_eq!(fx.soft_v3(FORM_X, Some(&pat)).await, V3Delete::Deleted(2));
+    let v = fx.row(FORM_V).await;
+    let w = fx.row(FORM_X).await;
+    let r = fx.row(FORM_Y).await;
+    assert_eq!(w.core.modified_at, Some(EpochMillis::new(T + 2000)));
+    assert_eq!(v.core.modified_at, Some(EpochMillis::new(T + 2001)));
+    assert_eq!(w.core.deleted_at, Some(EpochMillis::new(T + 2000)));
+    assert_eq!(v.core.deleted_at, Some(EpochMillis::new(T + 2001)));
+    assert_eq!(v.ns.modified_by.as_deref(), Some("pat"));
+    assert_eq!(w.ns.modified_by.as_deref(), Some("pat"));
+    assert_eq!(v.ns.app.as_deref(), Some("keep-app"));
+    assert_eq!(w.ns.app.as_deref(), Some("keep-app"));
+    assert_eq!(v.ns.extra.as_deref(), Some(r#"{"k":1}"#));
+    assert_eq!(w.ns.extra.as_deref(), Some(r#"{"k":2}"#));
+    assert!(r.core.deleted_at.is_none());
+    assert!(r.ns.modified_by.is_none());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_soft_delete_empty_identifier_form() {
+    let fx = fx().await;
+    fx.put(eid(4), FORM_X2, 0, Some("")).await;
+    let pat = txt::<256>("pat");
+    assert_eq!(fx.soft_v3(FORM_X2, Some(&pat)).await, V3Delete::Deleted(1));
+    let w2 = fx.row(FORM_X2).await;
+    assert_eq!(w2.core.deleted_at, Some(EpochMillis::new(T + 2000)));
+    assert_eq!(w2.ns.modified_by.as_deref(), Some("pat"));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_soft_delete_identifier_mismatch_not_found() {
+    let fx = fx().await;
+    fx.put(eid(1), FORM_X, 0, Some("other")).await;
+    let before = fx.last().await;
+    assert_eq!(fx.soft_v3(FORM_X, None).await, V3Delete::NotFound);
+    assert!(fx.row(FORM_X).await.core.deleted_at.is_none());
+    assert_eq!(fx.last().await, before);
+    fx.db.close().await;
+}
+
+async fn assert_read_only_flag(column: &'static str) {
+    let fx = fx().await;
+    fx.put(eid(1), FORM_X, 0, Some(FORM_X)).await;
+    let sql = format!("UPDATE ns_entries SET {column} = 1");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(fx.pool())
+        .await
+        .expect("flag");
+    let before = fx.last().await;
+    assert_eq!(fx.soft_v3(FORM_X, None).await, V3Delete::ReadOnly);
+    assert!(fx.row(FORM_X).await.core.deleted_at.is_none());
+    assert_eq!(fx.last().await, before);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_soft_delete_read_only_winner() {
+    assert_read_only_flag("is_read_only").await;
+}
+
+#[tokio::test]
+async fn v3_soft_delete_read_only_winner_read_only() {
+    assert_read_only_flag("read_only").await;
+}
+
+#[tokio::test]
+async fn v3_soft_delete_read_only_winner_readonly() {
+    assert_read_only_flag("readonly").await;
+}
+
+#[tokio::test]
+async fn v3_soft_delete_already_deleted_moves_modified_at() {
+    let fx = fx().await;
+    fx.put(eid(1), FORM_X, 0, Some(FORM_X)).await;
+    fx.clock.set(EpochMillis::new(T + 1000));
+    assert_eq!(
+        fx.store
+            .delete_v3(FORM_X, false, None)
+            .await
+            .expect("first"),
+        V3Delete::Deleted(1)
+    );
+    fx.clock.set(EpochMillis::new(T + 2000));
+    assert_eq!(
+        fx.store
+            .delete_v3(FORM_X, false, None)
+            .await
+            .expect("again"),
+        V3Delete::Deleted(1)
+    );
+    let row = fx.row(FORM_X).await;
+    assert_eq!(row.core.modified_at, Some(EpochMillis::new(T + 2000)));
+    assert_eq!(row.core.deleted_at, Some(EpochMillis::new(T + 1000)));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_soft_delete_modified_by_none_keeps_stored() {
+    let fx = fx().await;
+    fx.put(eid(1), FORM_X, 0, Some(FORM_X)).await;
+    sqlx::query("UPDATE ns_entries SET modified_by = 'old'")
+        .execute(fx.pool())
+        .await
+        .expect("modified_by");
+    assert_eq!(fx.soft_v3(FORM_X, None).await, V3Delete::Deleted(1));
+    assert_eq!(fx.row(FORM_X).await.ns.modified_by.as_deref(), Some("old"));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_delete_permanent_every_form() {
+    let fx = fx().await;
+    fx.put(eid(1), FORM_V, 0, Some(FORM_X)).await;
+    fx.put(eid(2), FORM_X, 0, None).await;
+    fx.put(eid(3), FORM_Y, 0, Some("other")).await;
+    let before = fx.last().await;
+    assert_eq!(
+        fx.store
+            .delete_v3(FORM_X, true, None)
+            .await
+            .expect("permanent"),
+        V3Delete::Deleted(2)
+    );
+    assert!(fx.store.get_by_ns_id(FORM_V).await.expect("V").is_none());
+    assert!(fx.store.get_by_ns_id(FORM_X).await.expect("W").is_none());
+    assert!(fx.store.get_by_ns_id(FORM_Y).await.expect("R").is_some());
+    assert_eq!(fx.last().await, before);
+    assert_eq!(
+        fx.store
+            .delete_v3(FORM_X, true, None)
+            .await
+            .expect("second"),
+        V3Delete::NotFound
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_delete_permanent_includes_soft_deleted() {
+    let fx = fx().await;
+    fx.put(eid(1), FORM_X, 0, Some(FORM_X)).await;
+    sqlx::query("UPDATE entries SET deleted_at = ?1")
+        .bind(T + 1500)
+        .execute(fx.pool())
+        .await
+        .expect("soft");
+    assert_eq!(
+        fx.store
+            .delete_v3(FORM_X, true, None)
+            .await
+            .expect("permanent"),
+        V3Delete::Deleted(1)
+    );
+    assert!(fx.store.get_by_ns_id(FORM_X).await.expect("gone").is_none());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_delete_empty_identifier() {
+    let fx = fx().await;
+    fx.put(eid(1), "empty-ident", 1, Some("")).await;
+    assert_eq!(
+        fx.store.delete_v3("", false, None).await.expect("empty"),
+        V3Delete::NotFound
+    );
+    assert!(
+        fx.store
+            .get_by_ns_id("empty-ident")
+            .await
+            .expect("kept")
+            .is_some()
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_delete_cap() {
+    let fx = fx().await;
+    let n = i64::try_from(MAX_WRITE_ENTRIES + 1).expect("cap");
+    sqlx::query(
+        "INSERT INTO entries (id, measured_at, kind, sgv_mgdl)
+         WITH RECURSIVE seq(i) AS (
+           SELECT 0
+           UNION ALL
+           SELECT i + 1 FROM seq WHERE i + 1 < ?1
+         )
+         SELECT unhex(printf('%032x', i + 1)), ?2, 'sgv', 100.0 FROM seq",
+    )
+    .bind(n)
+    .bind(T)
+    .execute(fx.pool())
+    .await
+    .expect("core rows");
+    sqlx::query(
+        "INSERT INTO ns_entries (entry_id, ns_id, id_kind, identifier)
+         SELECT id, lower(hex(id)), 1, 'cap-shared' FROM entries",
+    )
+    .execute(fx.pool())
+    .await
+    .expect("ns rows");
+    let before = fx.last().await;
+    let err = fx
+        .store
+        .delete_v3("cap-shared", false, None)
+        .await
+        .expect_err("cap");
+    assert!(
+        matches!(err, NsEntriesError::Core(EntriesError::TooMany)),
+        "{err:?}"
+    );
+    assert_eq!(fx.rows().await, n);
+    assert_eq!(fx.last().await, before);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_delete_by_id_either_case_cascades() {
+    let fx = fx().await;
+    fx.put(eid(1), X, 0, None).await;
+    fx.put(eid(2), "other-id", 1, Some(X)).await;
+    fx.put(eid(3), "65a4f0000000000000000003", 0, None).await;
+    fx.put(eid(4), "65a4f0000000000000000004", 0, None).await;
+    sqlx::query("UPDATE ns_entries SET is_read_only = 1 WHERE entry_id = ?1")
+        .bind(eid(3).to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("read only");
+    sqlx::query("UPDATE entries SET deleted_at = ?1 WHERE id = ?2")
+        .bind(T + 1500)
+        .bind(eid(4).to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("soft delete");
+    let before = fx.last().await;
+    assert_eq!(fx.store.delete_v1_by_id(X_UPPER).await.expect("upper"), 1);
+    assert!(fx.store.get_by_ns_id(X).await.expect("gone").is_none());
+    assert!(
+        fx.store
+            .get_by_ns_id("other-id")
+            .await
+            .expect("identifier survivor")
+            .is_some()
+    );
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id("65a4f00000000000000000ff")
+            .await
+            .expect("unknown"),
+        0
+    );
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id("65a4f0000000000000000003")
+            .await
+            .expect("read-only deleted"),
+        1
+    );
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id("65a4f0000000000000000004")
+            .await
+            .expect("already soft-deleted"),
+        1
+    );
+    assert!(
+        fx.store
+            .get_by_ns_id("65a4f0000000000000000004")
+            .await
+            .expect("soft-deleted gone")
+            .is_none()
+    );
+    assert_eq!(fx.store.delete_v1_by_id("").await.expect("empty"), 0);
+    assert_eq!(fx.last().await, before);
+    fx.db.close().await;
+}
+
+async fn query_plan_text(pool: &SqlitePool, sql: &str, a: &str, b: Option<&str>) -> String {
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")));
+    query = query.bind(a.to_owned());
+    if let Some(b) = b {
+        query = query.bind(b.to_owned());
+    }
+    let rows = query.fetch_all(pool).await.expect("EXPLAIN QUERY PLAN");
+    let details: Vec<String> = rows
+        .iter()
+        .map(|row| sqlx::Row::get(row, "detail"))
+        .collect();
+    details.join("\n")
+}
+
+async fn populate_identifier_mix(pool: &SqlitePool, n: i64) {
+    populate_ns_entries(pool, n).await;
+    sqlx::query(
+        "UPDATE ns_entries SET identifier = CASE (rowid % 3)
+           WHEN 0 THEN NULL
+           WHEN 1 THEN ''
+           ELSE 'ident-' || ns_id
+         END",
+    )
+    .execute(pool)
+    .await
+    .expect("mix identifiers");
+}
+
+fn assert_identifier_or_plan(plan: &str) {
+    assert!(plan.contains("ns_entries_identifier"), "{plan}");
+    assert!(plan.contains("ns_entries_ns_id"), "{plan}");
+    assert!(
+        !plan.lines().any(|line| line.starts_with("SCAN ns_entries")),
+        "{plan}"
+    );
+}
+
+async fn plan_modified_by(pool: &SqlitePool, n: usize) -> String {
+    let ids: Vec<CoreId> = (0..n).map(dummy_id).collect();
+    let query = sql::modified_by_query("pat", &ids);
+    query_plan(pool, query.sql(), 2).await
+}
+
+async fn assert_identifier_plans(pool: &SqlitePool) {
+    assert_identifier_or_plan(
+        &query_plan_text(
+            pool,
+            sql::GET_BY_IDENTIFIER_SQL,
+            "ident-lookup",
+            Some("ident-lookup"),
+        )
+        .await,
+    );
+    assert_identifier_or_plan(
+        &query_plan_text(
+            pool,
+            sql::DELETE_LOOKUP_SQL,
+            "ident-lookup",
+            Some("ident-lookup"),
+        )
+        .await,
+    );
+    assert_pk_search(&plan_modified_by(pool, 1).await);
+    assert_pk_search(&plan_modified_by(pool, 1_000).await);
+}
+
+#[tokio::test]
+async fn explain_identifier_lookup() {
+    let fx = fx().await;
+    populate_identifier_mix(fx.pool(), 2_000).await;
+    assert_identifier_plans(fx.pool()).await;
+    sqlx::query("ANALYZE")
+        .execute(fx.pool())
+        .await
+        .expect("ANALYZE");
+    assert_identifier_plans(fx.pool()).await;
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn modified_by_update_count_mismatch_fails() {
+    let fx = fx().await;
+    fx.put(eid(1), FORM_X, 0, Some(FORM_X)).await;
+    sqlx::query("UPDATE ns_entries SET modified_by = 'old'")
+        .execute(fx.pool())
+        .await
+        .expect("modified_by");
+    let mut tx = fx
+        .pool()
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .expect("begin");
+    let unknown = core_of(eid(9));
+    let err = sql::update_modified_by(&mut tx, "pat", &[unknown])
+        .await
+        .expect_err("mismatch");
+    tx.rollback().await.expect("rollback");
+    assert!(
+        matches!(err, NsEntriesError::Core(EntriesError::Missing)),
+        "{err:?}"
+    );
+    let stored: String = sqlx::query_scalar("SELECT modified_by FROM ns_entries")
+        .fetch_one(fx.pool())
+        .await
+        .expect("modified_by");
+    assert_eq!(stored, "old");
     fx.db.close().await;
 }

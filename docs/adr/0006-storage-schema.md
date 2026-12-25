@@ -144,7 +144,7 @@ tables. Each holds what only Nightscout needs:
   the stored identifier. **PUT, PATCH and POST dedup** use `identifyingFilter`: `identifier` equals the path, or
   `identifier` does not exist and `_id` equals it. When several match, sort `{identifier:-1, _id:-1}`: the largest
   stored identifier wins (byte order, absent/null last), then the larger `_id` (ObjectId before string). This
-  answers U-mig-7.
+  answers U-mig-7. Index `ns_entries_identifier` (`WHERE identifier IS NOT NULL`) serves the entries lookup (#126.2).
 - **`ns_app_settings`** (#131) is 1:1 with `app_settings` (`ON DELETE CASCADE`). It holds `ns_id` / `id_kind` /
   `ns_id_match`, `identifier` (NULL = absent and JSON `null`; `""` is stored as sent), `subject`, `modifiedBy`,
   `app`, the read-only flags and `extra`. Indexes: unique `ns_id_match`, and `identifier`. PUT lookup reads
@@ -479,6 +479,8 @@ touches.
   rejects it (`sysTime` null). KD-1 was written for v1 `created_at`; this row applies the same product rule to
   entries `dateString`.
 - **KD-37 unused.**
+- **KD-38** a v3 delete of several stored forms of one entry gives each written row its own `srvModified`.
+  Nightscout writes one `srvDates.next()` onto every form.
 - **KD-50** a profile write of more than 10 000 documents answers 400. Nightscout has no such cap. The JSON-values
   cap of 1 048 576 allows about 350 000 schedule items and about 1 s of writer lock (review measurement); there is
   no extra total-row cap at single-user scale. The pipeline answers 400 before core.
