@@ -247,6 +247,16 @@ pub async fn permissions_of_token(
     repo::permissions_of_token(conn, token_id).await
 }
 
+/// Permissions of one role, in a single statement. Missing role → `None`. A role with no
+/// permission rows yields [`PermissionSet::empty`]. An unknown stored permission is
+/// [`AccessModelError::Corrupt`] `{ column: "permission" }`.
+pub async fn permissions_of_role(
+    conn: &mut SqliteConnection,
+    role_id: CoreId,
+) -> Result<Option<PermissionSet>, AccessModelError> {
+    repo::permissions_of_role(conn, role_id).await
+}
+
 #[cfg(test)]
 mod storage_tests;
 #[cfg(test)]

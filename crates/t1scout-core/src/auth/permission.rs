@@ -266,6 +266,38 @@ impl PermissionSet {
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
+
+    /// Nightscout `*` / API-secret grant: every permission except the t1scout-only ones
+    /// (`site-settings`, `users`, `audit-log`, `import`). Includes `tokens:*` and `roles:*`
+    /// (ADR 0005 §4).
+    pub const fn nightscout_admin() -> Self {
+        let mut set = Self::empty();
+        let mut rest = Permission::ALL.as_slice();
+        while let Some((p, tail)) = rest.split_first() {
+            if !p.is_t1scout_only() {
+                set = set.with(*p);
+            }
+            rest = tail;
+        }
+        set
+    }
+}
+
+impl Permission {
+    /// Resources that no Nightscout string grants (ADR 0005 §1).
+    pub const fn is_t1scout_only(self) -> bool {
+        matches!(
+            self,
+            Self::SiteSettingsRead
+                | Self::SiteSettingsUpdate
+                | Self::UsersRead
+                | Self::UsersCreate
+                | Self::UsersUpdate
+                | Self::UsersDelete
+                | Self::AuditLogRead
+                | Self::ImportRun
+        )
+    }
 }
 
 impl fmt::Debug for PermissionSet {

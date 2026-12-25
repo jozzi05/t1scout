@@ -1221,3 +1221,191 @@ async fn empty_role_permissions() {
     drop(conn);
     db.close().await;
 }
+
+#[tokio::test]
+async fn permissions_of_role_missing_is_none() {
+    let db = test_db::open().await;
+    let missing = ids().next_id();
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let set = permissions_of_role(&mut conn, missing)
+        .await
+        .expect("permissions");
+    assert_eq!(set, None);
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn permissions_of_role_without_permissions_is_empty() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let mut tx = begin(&db.pool).await;
+    let role = create_named_role(
+        &mut tx,
+        &ids,
+        "empty-role",
+        Origin::T1scout,
+        None,
+        PermissionSet::empty(),
+    )
+    .await;
+    tx.commit().await.expect("commit");
+
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let set = permissions_of_role(&mut conn, role.id)
+        .await
+        .expect("permissions")
+        .expect("role exists");
+    assert!(set.is_empty());
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn permissions_of_role_returns_only_that_roles_permissions() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let mut tx = begin(&db.pool).await;
+    let role = create_named_role(
+        &mut tx,
+        &ids,
+        "reader-role",
+        Origin::T1scout,
+        None,
+        perms(&[Permission::EntriesRead, Permission::StatusRead]),
+    )
+    .await;
+    create_named_role(
+        &mut tx,
+        &ids,
+        "other-role",
+        Origin::T1scout,
+        None,
+        perms(&[Permission::TreatmentsCreate]),
+    )
+    .await;
+    tx.commit().await.expect("commit");
+
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let set = permissions_of_role(&mut conn, role.id)
+        .await
+        .expect("permissions")
+        .expect("role exists");
+    assert_eq!(
+        set,
+        perms(&[Permission::EntriesRead, Permission::StatusRead])
+    );
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn permissions_of_role_corrupt_permission_fails_closed() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let mut tx = begin(&db.pool).await;
+    let role = create_named_role(
+        &mut tx,
+        &ids,
+        "role-corrupt",
+        Origin::T1scout,
+        None,
+        perms(&[Permission::EntriesRead]),
+    )
+    .await;
+    tx.commit().await.expect("commit");
+
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    sqlx::query("PRAGMA ignore_check_constraints = ON")
+        .execute(&mut *conn)
+        .await
+        .expect("ignore checks");
+    sqlx::query("UPDATE role_permissions SET permission = 'entries:fly' WHERE role_id = ?1")
+        .bind(role.id.as_bytes().to_vec())
+        .execute(&mut *conn)
+        .await
+        .expect("corrupt permission");
+    let err = permissions_of_role(&mut conn, role.id)
+        .await
+        .expect_err("fail closed");
+    assert!(matches!(
+        err,
+        AccessModelError::Corrupt {
+            column: "permission"
+        }
+    ));
+    assert!(!err.to_string().contains("entries:fly"));
+    drop(conn);
+    db.close().await;
+}
+
+async fn role_query_plan(pool: &SqlitePool, role_id: CoreId) -> String {
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        repo::PERMISSIONS_OF_ROLE_SQL
+    )))
+    .bind(role_id.as_bytes().to_vec())
+    .fetch_all(pool)
+    .await
+    .expect("EXPLAIN QUERY PLAN");
+    rows.iter()
+        .map(|row| row.get::<String, _>("detail"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn assert_role_permissions_plan(plan: &str) {
+    assert!(
+        plan.lines()
+            .any(|line| line.contains("SEARCH r USING ") && line.contains("(id=?)")),
+        "{plan}"
+    );
+    assert!(
+        plan.lines()
+            .any(|line| line.contains("SEARCH rp USING ") && line.contains("(role_id=?)")),
+        "{plan}"
+    );
+    assert!(
+        plan.lines().all(|line| {
+            !line.starts_with("SCAN r")
+                && !line.starts_with("SCAN rp")
+                && !line.starts_with("SCAN roles")
+                && !line.starts_with("SCAN role_permissions")
+        }),
+        "{plan}"
+    );
+}
+
+#[tokio::test]
+async fn permissions_of_role_query_plan() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let mut tx = begin(&db.pool).await;
+    let mut first_role = None;
+    for i in 0..40 {
+        let role = create_named_role(
+            &mut tx,
+            &ids,
+            &format!("role-plan-{i}"),
+            Origin::T1scout,
+            None,
+            perms(&[Permission::EntriesRead, Permission::StatusRead]),
+        )
+        .await;
+        if first_role.is_none() {
+            first_role = Some(role.id);
+        }
+    }
+    tx.commit().await.expect("commit");
+    let role_id = first_role.expect("seeded role");
+
+    let plan = role_query_plan(&db.pool, role_id).await;
+    assert_role_permissions_plan(&plan);
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+    let plan = role_query_plan(&db.pool, role_id).await;
+    assert_role_permissions_plan(&plan);
+    db.close().await;
+}
