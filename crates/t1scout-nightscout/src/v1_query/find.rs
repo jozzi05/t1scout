@@ -30,6 +30,11 @@ pub(crate) struct V1Collection<C: Column> {
     pub fields: &'static FieldMap<C>,
     pub slash_regex: &'static [&'static str],
     pub default_visibility: Visibility,
+    pub date_field: &'static str,
+    pub date_col: C,
+    pub date_string_field: Option<&'static str>,
+    pub id_col: C,
+    pub identifier_col: Option<C>,
     pub instant_src: &'static [(&'static str, InstantSrc)],
 }
 
@@ -39,18 +44,23 @@ pub(crate) fn check_operators(find: &RawFind) -> Result<(), ParseError> {
     allow_list_find(find)
 }
 
-/// Build a filter and visibility, including Instant coercion. Window and `_id` rewrite are 135c2.
+/// Build a filter and visibility, including Instant coercion, `_id` rewrite and the 4-day window.
 pub(crate) fn build<C: Column>(
     find: &RawFind,
     collection: &V1Collection<C>,
     method: Method,
-    _now: EpochMillis,
+    now: EpochMillis,
 ) -> Result<(Filter<C>, Visibility), ParseError> {
     check_operators(find)?;
+    let mut find = find.clone();
+    super::window::drop_falsy_tops(&mut find, collection);
     let mut budget = RegexBudget::new();
-    let filter = build_document(find.iter(), collection, &mut budget, true)?;
+    let mut filter = build_document(find.iter(), collection, &mut budget, true)?;
+    if super::window::should_add(&find, collection) {
+        filter = super::window::add(filter, super::window::filter(collection, now));
+    }
     filter.validate()?;
-    Ok((filter, visibility_of(find, collection, method)))
+    Ok((filter, visibility_of(&find, collection, method)))
 }
 
 fn instant_src<C: Column>(
@@ -195,7 +205,11 @@ where
         } else if key == "$or" {
             parts.push(build_logical(node, collection, budget, false)?);
         } else {
-            parts.push(build_field(key, node, collection, budget, top_level)?);
+            let mut part = build_field(key, node, collection, budget, top_level)?;
+            if top_level && key == "_id" {
+                part = super::id::rewrite(part, collection);
+            }
+            parts.push(part);
         }
     }
     Ok(and_all(parts))
@@ -240,6 +254,9 @@ fn build_field<C: Column>(
         .fields
         .get(name)
         .map_err(|_| ParseError::UnknownField)?;
+    if top_level && empty_top_matches_nothing(name, node, collection) {
+        return Ok(Filter::Or(Vec::new()));
+    }
     match node {
         RawNode::Leaf(value) => equality_or_slash(name, col, value, collection, budget, top_level),
         RawNode::List(_) => Err(ParseError::BadValue),
@@ -542,6 +559,16 @@ fn and_all<C>(mut parts: Vec<Filter<C>>) -> Filter<C> {
         1 => parts.pop().unwrap_or(Filter::And(Vec::new())),
         _ => Filter::And(parts),
     }
+}
+
+/// Empty top-level `_id` / `dateString` stay as predicates that match no row.
+fn empty_top_matches_nothing<C: Column>(
+    name: &str,
+    node: &RawNode,
+    collection: &V1Collection<C>,
+) -> bool {
+    node.as_leaf().is_some_and(str::is_empty)
+        && (name == "_id" || collection.date_string_field == Some(name))
 }
 
 fn map_pattern(err: t1scout_core::query::InvalidQuery) -> ParseError {

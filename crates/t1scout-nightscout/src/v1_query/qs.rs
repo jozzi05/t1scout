@@ -76,6 +76,16 @@ impl RawFind {
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &RawNode)> {
         self.root.iter().map(|(k, v)| (k.as_str(), v))
     }
+
+    /// Insert or replace a top-level `find` field. Used by `/entries/{type}` and `DELETE …/{id}`.
+    pub(crate) fn set_top(&mut self, field: &str, node: RawNode) {
+        self.root.insert(field.to_owned(), node);
+    }
+
+    /// Drop a top-level `find` field. Used by `DELETE …/*` to clear an injected `_id`.
+    pub(crate) fn remove_top(&mut self, field: &str) {
+        self.root.remove(field);
+    }
 }
 
 #[derive(Debug)]
