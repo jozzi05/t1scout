@@ -18,12 +18,12 @@ use serde_json::{Map, Value};
 use t1scout_core::glucose::{Glucose, GlucoseUnit};
 use t1scout_core::profile::{
     GlucosePoint, MAX_SCHEDULE_ITEMS, MAX_STORES_PER_PROFILE, ProfileSchedules, ProfileStore,
-    ProfileValues, SchedulePoint, SecondOfDay, Validity,
+    SchedulePoint, SecondOfDay, Validity,
 };
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::DocInstant;
 
-use super::NsProfileWrite;
+use super::{NsProfileWrite, NsStorePart};
 use crate::cast::{Bool, CastError, Instant, Integer, NsUnits, Real, Text};
 use crate::doc::NsId;
 use crate::ids::{ns_id_lookup_key, parse_object_id};
@@ -336,7 +336,10 @@ fn convert_document(
         .default_profile
         .map(|text| bounded(text.0, 256, doc_index, "defaultProfile"))
         .transpose()?;
-    let stores = convert_stores(dto.store, units, doc_index)?;
+    let stores = convert_stores(dto.store, units, doc_index)?
+        .into_iter()
+        .map(NsStorePart::from_core)
+        .collect();
     let extra =
         Extra::check(dto.extra, "", &mut ExtraBudget::new(&EXTRA_LIMITS)).map_err(|err| {
             PipelineError::Extra {
@@ -347,13 +350,11 @@ fn convert_document(
 
     Ok(Converted {
         write: NsProfileWrite {
-            values: ProfileValues {
-                recorded_at,
-                valid_from,
-                default_store,
-                units,
-                stores,
-            },
+            recorded_at,
+            valid_from,
+            default_store,
+            units,
+            stores,
             validity,
             ns_id,
             identifier: optional_text(dto.identifier, 1024, doc_index, "identifier")?,

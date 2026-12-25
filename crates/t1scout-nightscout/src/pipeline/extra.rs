@@ -90,6 +90,11 @@ impl Extra {
         self.0.as_deref()
     }
 
+    /// No unknown keys. Empty profile companions use this until translation fills store and item extra.
+    pub(crate) fn none() -> Self {
+        Self(None)
+    }
+
     /// The checked text, moved out (a merged `extra` is written once and dropped).
     pub(crate) fn into_text(self) -> Option<String> {
         self.0

@@ -109,7 +109,7 @@ fn v1_status_desc(err: &ProfileTranslateError) -> (u16, String) {
 }
 
 fn basal_seconds(write: &NsProfileWrite) -> u32 {
-    write.values.stores[0].schedules.basal[0].seconds.get()
+    write.stores[0].basal[0].0.seconds.get()
 }
 
 fn import_id(doc: &mut Value, id: &str) {
@@ -355,7 +355,7 @@ async fn c11_1_omitted_units_pin_site() {
     let mut doc = profile_p();
     doc.as_object_mut().expect("object").shift_remove("units");
     let write = posted(doc);
-    assert_eq!(write.values.units, GlucoseUnit::MmolL);
+    assert_eq!(write.units, GlucoseUnit::MmolL);
     assert!(write.units_text.is_none());
     let fx = fx().await;
     let written = fx.write(vec![write]).await;
@@ -371,9 +371,9 @@ fn c11_2_mgdl_units_keep_sens_value() {
     doc["units"] = json!("mg/dL");
     doc["store"]["Synthetic"]["units"] = json!("mg/dL");
     let write = posted(doc);
-    assert_eq!(write.values.units, GlucoseUnit::MgDl);
+    assert_eq!(write.units, GlucoseUnit::MgDl);
     assert_eq!(write.units_text.as_ref().map(|t| t.as_str()), Some("mg/dL"));
-    let sens = write.values.stores[0].schedules.sens[0].value;
+    let sens = write.stores[0].sens[0].0.value;
     assert_eq!(sens.unit(), GlucoseUnit::MgDl);
     assert_eq!(sens.value().get().to_bits(), 2.5f64.to_bits());
 }
@@ -381,7 +381,7 @@ fn c11_2_mgdl_units_keep_sens_value() {
 #[test]
 fn c11_3_mmol_spelling_pins_mmol() {
     let write = posted(profile_p());
-    assert_eq!(write.values.units, GlucoseUnit::MmolL);
+    assert_eq!(write.units, GlucoseUnit::MmolL);
     assert_eq!(write.units_text.as_ref().map(|t| t.as_str()), Some("mmol"));
 }
 
@@ -396,7 +396,7 @@ fn c11_4_import_omitted_units_use_source_site() {
     import_id(&mut doc, AAAA);
     let mut seen = HashSet::new();
     let accepted = translate_import(doc, &ctx_mgdl(), 0, &mut seen).expect("import");
-    assert_eq!(accepted.write.values.units, GlucoseUnit::MgDl);
+    assert_eq!(accepted.write.units, GlucoseUnit::MgDl);
     assert!(accepted.write.units_text.is_none());
 }
 
@@ -420,7 +420,7 @@ async fn c11_6_empty_units_pin_site_keep_text() {
     let mut doc = profile_p();
     doc["units"] = json!("");
     let write = posted(doc);
-    assert_eq!(write.values.units, GlucoseUnit::MmolL);
+    assert_eq!(write.units, GlucoseUnit::MmolL);
     assert_eq!(write.units_text.as_ref().map(|t| t.as_str()), Some(""));
     let fx = fx().await;
     let written = fx.write(vec![write]).await;
@@ -447,7 +447,7 @@ fn c11_8_empty_store_units_pin_profile() {
     doc.as_object_mut().expect("object").shift_remove("units");
     doc["store"]["Synthetic"]["units"] = json!("");
     let write = posted(doc);
-    assert_eq!(write.values.stores[0].units, GlucoseUnit::MmolL);
+    assert_eq!(write.stores[0].units, GlucoseUnit::MmolL);
 }
 
 #[test]
@@ -566,18 +566,18 @@ fn t3_missing_dates() {
         .expect("object")
         .shift_remove("startDate");
     let write = posted(doc);
-    assert_eq!(write.values.recorded_at, instant(T));
-    assert!(write.values.valid_from.is_none());
+    assert_eq!(write.recorded_at, instant(T));
+    assert!(write.valid_from.is_none());
 }
 
 #[test]
 fn t3b_created_at_falsy_and_unparsable() {
     let mut zero = profile_p();
     zero["created_at"] = json!(0);
-    assert_eq!(posted(zero).values.recorded_at, instant(T));
+    assert_eq!(posted(zero).recorded_at, instant(T));
     let mut flag = profile_p();
     flag["created_at"] = json!(false);
-    assert_eq!(posted(flag).values.recorded_at, instant(T));
+    assert_eq!(posted(flag).recorded_at, instant(T));
     let mut bad = profile_p();
     bad["created_at"] = json!("nope");
     let err = posted_err(bad);
@@ -612,8 +612,8 @@ fn t5_profile_extra_unknown_keys() {
             "mills": "1768464000000"
         }),
     );
-    assert_eq!(write.values.units, GlucoseUnit::MmolL);
-    assert_eq!(write.values.stores[0].name.as_str(), "Synthetic");
+    assert_eq!(write.units, GlucoseUnit::MmolL);
+    assert_eq!(write.stores[0].name.as_str(), "Synthetic");
 }
 
 #[test]
@@ -655,15 +655,11 @@ fn t8_loop_string_numbers() {
     doc["store"]["Synthetic"]["delay"] = json!("0");
     let write = posted(doc);
     assert_eq!(
-        write.values.stores[0]
-            .carbs_hr
-            .expect("carbs")
-            .get()
-            .to_bits(),
+        write.stores[0].carbs_hr.expect("carbs").get().to_bits(),
         0.0f64.to_bits()
     );
     assert_eq!(
-        write.values.stores[0].delay.expect("delay").get().to_bits(),
+        write.stores[0].delay.expect("delay").get().to_bits(),
         0.0f64.to_bits()
     );
 }
@@ -784,7 +780,7 @@ fn t15b_start_date_bool_and_number() {
     assert_eq!(field_at(&err), "startDate");
     let mut num = profile_p();
     num["startDate"] = json!(T);
-    assert_eq!(posted(num).values.valid_from, Some(instant(T)));
+    assert_eq!(posted(num).valid_from, Some(instant(T)));
 }
 
 #[test]
@@ -871,7 +867,7 @@ async fn t20_store_shape_and_order() {
         .as_object_mut()
         .expect("object")
         .shift_remove("store");
-    assert!(posted(absent).values.stores.is_empty());
+    assert!(posted(absent).stores.is_empty());
 
     let mut long = profile_p();
     let name = "n".repeat(257);
@@ -911,8 +907,8 @@ async fn t20_store_shape_and_order() {
         }
     });
     let write = posted(ordered);
-    assert_eq!(write.values.stores[0].name.as_str(), "B");
-    assert_eq!(write.values.stores[1].name.as_str(), "A");
+    assert_eq!(write.stores[0].name.as_str(), "B");
+    assert_eq!(write.stores[1].name.as_str(), "A");
     let fx = fx().await;
     let written = fx.write(vec![write]).await;
     let stored = load_one(&fx, written[0].id).await;
@@ -926,7 +922,7 @@ fn t21_units_case_and_whitespace() {
     let mut upper = profile_p();
     upper["units"] = json!("MMOL");
     let write = posted(upper);
-    assert_eq!(write.values.units, GlucoseUnit::MmolL);
+    assert_eq!(write.units, GlucoseUnit::MmolL);
     assert_eq!(write.units_text.as_ref().map(|t| t.as_str()), Some("MMOL"));
     let mut spaced = profile_p();
     spaced["units"] = json!(" mmol");
