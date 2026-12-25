@@ -65,8 +65,11 @@ pub(crate) fn coerce_value(raw: &str, ty: ValueType) -> Result<Value, ParseError
         ValueType::Real | ValueType::Integer => coerce_number(raw),
         ValueType::Bool => coerce_bool(raw),
         ValueType::Text => Ok(Value::Text(raw.to_owned())),
-        // Instant operands are 135c.
-        ValueType::Instant => Err(ParseError::UnknownField),
+        // Instant operands need [`super::dates`] (`InstantSrc` and the operator).
+        ValueType::Instant => {
+            debug_assert!(false, "Instant operands are coerced in dates");
+            Err(ParseError::BadValue)
+        }
     }
 }
 

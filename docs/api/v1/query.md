@@ -169,3 +169,28 @@ permission as well as the write one** (e.g. `lib/api/entries/index.js:58`).
 - U-query-3: Exact `description` content of 500 `Mongo Error` responses for real database errors (serialised
   driver error). Treat as opaque; cases should only assert status and `message`.
 - U-query-4: Response when a `count` is accepted but exceeds MongoDB's 32-bit limit (`count=3000000000`).
+- `$in` / `$nin` with 21–50 items: Nightscout's `qs` `arrayLimit` 20 is U-query-2 / U-xdrip4ios-1. t1scout accepts up to 100 items.
+
+## t1scout query language
+
+These notes apply once a v1 list route calls the `find` parser. Nightscout rows above stay the compatibility baseline.
+
+- `+` in a query value is decoded as a space (Trio `Temporary+Target`, urchin `Temp+Basal`).
+- A stray `'` in a value is kept. `find[device]=a'` does not match `a`.
+- `$not` is refused with v1-query-042 (**400**). ADR 0006 §4 still mentions `loop.failureReason $not $exists`; that narrowing is for the maintainer.
+- Unparsable `find[date]` (`NaN`) and unparsable date operands answer **400**, not Nightscout's 500 (v1-entries-008, v1-query-064). The message does not include the raw value.
+- `created_at`, `dateString` and other NsDate fields are compared as **instants**, not as ISO strings (v1-query-065, v1-query-066).
+
+Known differences recorded with this slice (window, `_id` rewrite and the remaining 135b rows land with 135c2):
+
+| Difference | Test |
+|---|---|
+| A non-finite number (`Infinity`, `1e400`) answers 400. | F4 |
+| Fractional Instant bounds: `$gte`/`$lt` ceil, `$gt`/`$lte` floor; `$eq`/`$in` drop the item; `$ne`/`$nin` drop the item. | F4, C35 |
+| `created_at` equality is an Instant compare. | F7 |
+| KD-1 on NsDate query operands: a numeric string is epoch ms only at or after `946684800000`. Upstream compares a numeric string on `created_at` as a string (`query.js:96-97`). `find[created_at][$gte]=120` → 400. NsNumber `date` has no 2000 floor. | F7 |
+| Date operands are still coerced and range-checked when `_id` is present. Upstream skips date normalisation when `_id` is set (`query.js:308`). | F7 |
+| `dateString` is compared as Instant. | C25 |
+| `find[dateString]=abc` and `find[dateString][$gte]=abc` answer 400 `BadDate`. Nightscout answers 200 `[]`. | C25 |
+| `$regex` on an Instant field answers 400 (`InvalidQuery::Operator`, KD-23). | C40 |
+| `$exists` on `date` is emitted as `Exists` (upstream 500: `normalizeDate` throws). | C41 |

@@ -7,14 +7,20 @@ use t1scout_core::query::{
 };
 use t1scout_core::query::{DEFAULT_STATEMENT_BUDGET, NoExt, count};
 use t1scout_core::test_db;
+use t1scout_core::time::EpochMillis;
 
 use super::coerce::parse_float;
+use super::dates::InstantSrc;
 use super::error::OperatorWhere;
 use super::find::{V1Collection, build, check_operators};
 use super::{Method, ParseError, V1Params};
 
+/// 2026-01-15T08:00:00Z, same instant as the core fixture clock.
+pub(super) const NOW_MS: i64 = 1_768_464_000_000;
+pub(super) const NOW: EpochMillis = EpochMillis::new(NOW_MS);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Col {
+pub(super) enum Col {
     Kind,
     Glucose,
     Trend,
@@ -26,19 +32,23 @@ enum Col {
     Notes,
     Carbs,
     UploaderBattery,
+    Date,
+    DateString,
+    CreatedAt,
+    NsId,
+    Identifier,
 }
 
 impl Column for Col {
     fn def(self) -> ColumnDef {
         match self {
-            Self::Kind | Self::Device | Self::EventType | Self::EnteredBy | Self::Notes => {
-                ColumnDef {
-                    sql: "i.kind",
-                    ty: ValueType::Text,
-                    nullable: true,
-                    shape: Shape::Plain,
-                }
-            }
+            Self::Kind => text_col("i.kind"),
+            Self::Device => text_col("i.device"),
+            Self::EventType => text_col("i.kind"),
+            Self::EnteredBy => text_col("i.device"),
+            Self::Notes => text_col("i.kind"),
+            Self::NsId => text_col("i.ns_id"),
+            Self::Identifier => text_col("i.identifier"),
             Self::Glucose | Self::Carbs => ColumnDef {
                 sql: "i.glucose",
                 ty: ValueType::Real,
@@ -63,7 +73,28 @@ impl Column for Col {
                 nullable: false,
                 shape: Shape::Plain,
             },
+            Self::Date | Self::CreatedAt => ColumnDef {
+                sql: "i.measured_at",
+                ty: ValueType::Instant,
+                nullable: false,
+                shape: Shape::Plain,
+            },
+            Self::DateString => ColumnDef {
+                sql: "i.date_string_at",
+                ty: ValueType::Instant,
+                nullable: true,
+                shape: Shape::Plain,
+            },
         }
+    }
+}
+
+const fn text_col(sql: &'static str) -> ColumnDef {
+    ColumnDef {
+        sql,
+        ty: ValueType::Text,
+        nullable: true,
+        shape: Shape::Plain,
     }
 }
 
@@ -78,37 +109,66 @@ const ENTRIES_NAMES: &[(&str, Col)] = &[
     ("enteredBy", Col::EnteredBy),
     ("notes", Col::Notes),
     ("carbs", Col::Carbs),
+    ("date", Col::Date),
+    ("dateString", Col::DateString),
+    ("_id", Col::NsId),
+    ("identifier", Col::Identifier),
 ];
 const ENTRIES_FIELDS: FieldMap<Col> = FieldMap::new(ENTRIES_NAMES);
+const ENTRIES_INSTANT: &[(&str, InstantSrc)] = &[
+    ("date", InstantSrc::NsNumber),
+    ("dateString", InstantSrc::NsDate),
+];
+
+const TREATMENTS_NAMES: &[(&str, Col)] = &[
+    ("eventType", Col::EventType),
+    ("enteredBy", Col::EnteredBy),
+    ("notes", Col::Notes),
+    ("carbs", Col::Carbs),
+    ("created_at", Col::CreatedAt),
+    ("date", Col::Date),
+    ("isValid", Col::IsLive),
+    ("_id", Col::NsId),
+    ("identifier", Col::Identifier),
+];
+const TREATMENTS_FIELDS: FieldMap<Col> = FieldMap::new(TREATMENTS_NAMES);
+const TREATMENTS_INSTANT: &[(&str, InstantSrc)] = &[
+    ("created_at", InstantSrc::NsDate),
+    ("date", InstantSrc::NsNumber),
+];
 
 const DOTTED_NAMES: &[(&str, Col)] = &[("uploader.battery", Col::UploaderBattery)];
 const DOTTED_FIELDS: FieldMap<Col> = FieldMap::new(DOTTED_NAMES);
 
-const ENTRIES: V1Collection<Col> = V1Collection {
+pub(super) const ENTRIES: V1Collection<Col> = V1Collection {
     fields: &ENTRIES_FIELDS,
     slash_regex: &[],
     default_visibility: Visibility::Live,
+    instant_src: ENTRIES_INSTANT,
 };
 
-const TREATMENTS: V1Collection<Col> = V1Collection {
-    fields: &ENTRIES_FIELDS,
+pub(super) const TREATMENTS: V1Collection<Col> = V1Collection {
+    fields: &TREATMENTS_FIELDS,
     slash_regex: &["eventType", "notes", "enteredBy"],
     default_visibility: Visibility::Live,
+    instant_src: TREATMENTS_INSTANT,
 };
 
-const ACTIVITY: V1Collection<Col> = V1Collection {
+pub(super) const ACTIVITY: V1Collection<Col> = V1Collection {
     fields: &ENTRIES_FIELDS,
     slash_regex: &[],
     default_visibility: Visibility::All,
+    instant_src: ENTRIES_INSTANT,
 };
 
-const DOTTED: V1Collection<Col> = V1Collection {
+pub(super) const DOTTED: V1Collection<Col> = V1Collection {
     fields: &DOTTED_FIELDS,
     slash_regex: &[],
     default_visibility: Visibility::Live,
+    instant_src: &[],
 };
 
-fn decode_find(raw: &str) -> super::qs::RawFind {
+pub(super) fn decode_find(raw: &str) -> super::qs::RawFind {
     V1Params::decode(raw)
         .expect("decode")
         .find()
@@ -117,14 +177,20 @@ fn decode_find(raw: &str) -> super::qs::RawFind {
 }
 
 fn built(raw: &str) -> (Filter<Col>, Visibility) {
-    build(&decode_find(raw), &ENTRIES, Method::Read).expect("build")
+    build(&decode_find(raw), &ENTRIES, Method::Read, NOW).expect("build")
 }
 
 fn built_err(raw: &str) -> ParseError {
-    build(&decode_find(raw), &ENTRIES, Method::Read).expect_err("build err")
+    build(&decode_find(raw), &ENTRIES, Method::Read, NOW).expect_err("build err")
 }
 
-fn text(s: &str) -> Value {
+fn build_ok(raw: &str, collection: &V1Collection<Col>) -> Filter<Col> {
+    build(&decode_find(raw), collection, Method::Read, NOW)
+        .expect("build")
+        .0
+}
+
+pub(super) fn text(s: &str) -> Value {
     Value::Text(s.to_owned())
 }
 
@@ -132,7 +198,7 @@ fn real(x: f64) -> Value {
     Value::Real(FiniteF64::try_from(x).expect("finite"))
 }
 
-fn cmp(col: Col, op: CmpOp, value: Value) -> Filter<Col> {
+pub(super) fn cmp(col: Col, op: CmpOp, value: Value) -> Filter<Col> {
     Filter::Cmp { col, op, value }
 }
 
@@ -279,18 +345,14 @@ fn b7_type_refused() {
 
 #[test]
 fn b9_dotted_modelled_and_unmodelled() {
-    let (filter, _) = build(
-        &decode_find("find[uploader.battery][$lt]=20"),
-        &DOTTED,
-        Method::Read,
-    )
-    .expect("dotted");
+    let filter = build_ok("find[uploader.battery][$lt]=20", &DOTTED);
     assert_eq!(filter, cmp(Col::UploaderBattery, CmpOp::Lt, real(20.0)));
     assert_eq!(
         build(
             &decode_find("find[loop.failureReason]=x"),
             &DOTTED,
-            Method::Read
+            Method::Read,
+            NOW
         )
         .expect_err("unmodelled"),
         ParseError::UnknownField
@@ -316,12 +378,7 @@ fn b11_stray_quote_kept() {
 
 #[test]
 fn b12_b13_f5_slash_regex_and_caps() {
-    let (filter, _) = build(
-        &decode_find("find[eventType]=/Note/i"),
-        &TREATMENTS,
-        Method::Read,
-    )
-    .expect("slash");
+    let filter = build_ok("find[eventType]=/Note/i", &TREATMENTS);
     match filter {
         Filter::Regex { col, pattern } => {
             assert_eq!(col, Col::EventType);
@@ -330,12 +387,7 @@ fn b12_b13_f5_slash_regex_and_caps() {
         other => panic!("expected regex, got {other:?}"),
     }
 
-    let (filter, _) = build(
-        &decode_find("find[eventType][$ne]=/x/"),
-        &TREATMENTS,
-        Method::Read,
-    )
-    .expect("ne slash");
+    let filter = build_ok("find[eventType][$ne]=/x/", &TREATMENTS);
     match filter {
         Filter::Not(inner) => match *inner {
             Filter::Regex { pattern, .. } => assert_eq!(pattern.as_str(), "x"),
@@ -344,12 +396,10 @@ fn b12_b13_f5_slash_regex_and_caps() {
         other => panic!("expected not, got {other:?}"),
     }
 
-    let (filter, _) = build(
-        &decode_find("find[eventType][$in][]=/a/&find[eventType][$in][]=Note"),
+    let filter = build_ok(
+        "find[eventType][$in][]=/a/&find[eventType][$in][]=Note",
         &TREATMENTS,
-        Method::Read,
-    )
-    .expect("in mixed");
+    );
     match filter {
         Filter::Or(parts) => {
             assert_eq!(parts.len(), 2);
@@ -366,7 +416,8 @@ fn b12_b13_f5_slash_regex_and_caps() {
         build(
             &decode_find("find[eventType]=openaps://AndroidAPS"),
             &TREATMENTS,
-            Method::Read
+            Method::Read,
+            NOW
         )
         .expect_err("bad flags"),
         ParseError::BadRegex
@@ -375,7 +426,8 @@ fn b12_b13_f5_slash_regex_and_caps() {
         build(
             &decode_find("find[eventType]=/x/g"),
             &TREATMENTS,
-            Method::Read
+            Method::Read,
+            NOW
         )
         .expect_err("g flag"),
         ParseError::BadRegex
@@ -571,10 +623,11 @@ fn f9_client_corpus_operators_except_urchin_not() {
 
 const FIXTURE_SQL: &str = "
 CREATE TABLE fixture_items (id BLOB PRIMARY KEY CHECK (length(id) = 16), modified_at INTEGER, deleted_at INTEGER,
-  measured_at INTEGER NOT NULL, kind TEXT, glucose REAL, trend INTEGER, device TEXT, is_cal INTEGER);
+  measured_at INTEGER NOT NULL, kind TEXT, glucose REAL, trend INTEGER, device TEXT, is_cal INTEGER,
+  ns_id TEXT, identifier TEXT, date_string_at INTEGER);
 ";
 
-struct FixtureTable;
+pub(super) struct FixtureTable;
 
 impl t1scout_core::query::Table for FixtureTable {
     const TABLE: &'static str = "fixture_items";
@@ -594,6 +647,10 @@ impl t1scout_core::query::Table for FixtureTable {
             Col::Device,
             Col::IsCal,
             Col::IsLive,
+            Col::Date,
+            Col::DateString,
+            Col::NsId,
+            Col::Identifier,
         ]
     }
 
@@ -602,8 +659,8 @@ impl t1scout_core::query::Table for FixtureTable {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct FixtureRow {
-    id: Vec<u8>,
+pub(super) struct FixtureRow {
+    pub(super) id: Vec<u8>,
 }
 
 impl<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> for FixtureRow {
@@ -615,24 +672,39 @@ impl<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow> for FixtureRow {
     }
 }
 
-async fn open_local_fixture() -> test_db::TestDb {
+pub(super) async fn open_local_fixture() -> test_db::TestDb {
     let db = test_db::open().await;
     let mut conn = db.pool.acquire().await.expect("acquire");
     sqlx::raw_sql(FIXTURE_SQL)
         .execute(&mut *conn)
         .await
         .expect("schema");
-    for i in 0..7u8 {
+    // ids 1,2,5 live glucose 100, 120.5, 250; id 3 live mbg device "a"; id 7 deleted glucose 150.
+    let rows: [(u8, &str, f64, &str, Option<i64>); 7] = [
+        (1, "sgv", 100.0, "dev", None),
+        (2, "sgv", 120.5, "dev", None),
+        (3, "mbg", 99.0, "a", None),
+        (4, "cal", 80.0, "dev", None),
+        (5, "sgv", 250.0, "dev", None),
+        (6, "other", 40.0, "dev", None),
+        (7, "sgv", 150.0, "deleted", Some(1)),
+    ];
+    for (i, (n, kind, glucose, device, deleted)) in rows.into_iter().enumerate() {
         let mut id = [0u8; 16];
-        id[15] = i.saturating_add(1);
-        let deleted = if i == 6 { Some(1_i64) } else { None };
+        id[15] = n;
+        let at = NOW_MS.saturating_add(i64::try_from(i).unwrap_or(0).saturating_mul(60_000));
+        let ns_id = format!("{n:024x}");
         sqlx::query(
-            "INSERT INTO fixture_items (id, modified_at, deleted_at, measured_at, kind, glucose, trend, device, is_cal)
-             VALUES (?1, 1, ?2, ?3, 'sgv', 100.0, 1, 'dev', 0)",
+            "INSERT INTO fixture_items (id, modified_at, deleted_at, measured_at, kind, glucose, trend, device, is_cal, ns_id, identifier, date_string_at)
+             VALUES (?1, 1, ?2, ?3, ?4, ?5, 1, ?6, 0, ?7, NULL, ?3)",
         )
         .bind(id.as_slice())
         .bind(deleted)
-        .bind(i64::from(i))
+        .bind(at)
+        .bind(kind)
+        .bind(glucose)
+        .bind(device)
+        .bind(ns_id)
         .execute(&mut *conn)
         .await
         .expect("insert");
@@ -641,13 +713,13 @@ async fn open_local_fixture() -> test_db::TestDb {
     db
 }
 
-async fn count_built(
+pub(super) async fn count_built(
     db: &test_db::TestDb,
     raw: &str,
     collection: &V1Collection<Col>,
     method: Method,
 ) -> u64 {
-    let (filter, visibility) = build(&decode_find(raw), collection, method).expect("build");
+    let (filter, visibility) = build(&decode_find(raw), collection, method, NOW).expect("build");
     let mapped = map_core_filter(filter);
     let mut conn = db.pool.acquire().await.expect("acquire");
     count::<NoExt<FixtureTable>>(&mut conn, &mapped, visibility, DEFAULT_STATEMENT_BUDGET)
@@ -655,7 +727,7 @@ async fn count_built(
         .expect("count")
 }
 
-fn map_core_filter(filter: Filter<Col>) -> Filter<Field<Col, NoColumn>> {
+pub(super) fn map_core_filter(filter: Filter<Col>) -> Filter<Field<Col, NoColumn>> {
     match filter {
         Filter::Cmp { col, op, value } => Filter::Cmp {
             col: Field::Core(col),

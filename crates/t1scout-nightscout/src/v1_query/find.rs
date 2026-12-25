@@ -1,17 +1,18 @@
 //! Build a query-engine [`Filter`] from a decoded v1 `find` object.
 //!
-//! Dates, the 4-day window and `_id` widening are slice 135c. `$regex` is compiled here with one
-//! [`RegexBudget`] created inside [`build`]. The call is sync and belongs in the endpoint's
-//! `spawn_blocking`.
+//! `$regex` is compiled here with one [`RegexBudget`] created inside [`build`]. The call is sync
+//! and belongs in the endpoint's `spawn_blocking`. The parser runs no SQL.
 
 use std::collections::BTreeMap;
 
 use t1scout_core::query::{
     CmpOp, Column, FieldMap, Filter, Pattern, RegexBudget, Value, ValueType, Visibility,
 };
+use t1scout_core::time::EpochMillis;
 
 use super::Method;
 use super::coerce::{coerce_value, exists_flag, slash_parts};
+use super::dates::{InstantBound, InstantSrc, coerce_instant};
 use super::error::{OperatorWhere, ParseError};
 use super::qs::{RawFind, RawNode};
 
@@ -29,6 +30,7 @@ pub(crate) struct V1Collection<C: Column> {
     pub fields: &'static FieldMap<C>,
     pub slash_regex: &'static [&'static str],
     pub default_visibility: Visibility,
+    pub instant_src: &'static [(&'static str, InstantSrc)],
 }
 
 /// Walk operators only (JS refusal, then the allow-list). Used by the client corpus.
@@ -37,17 +39,29 @@ pub(crate) fn check_operators(find: &RawFind) -> Result<(), ParseError> {
     allow_list_find(find)
 }
 
-/// Build a filter and visibility. No date rewrite, window or `_id` widening.
+/// Build a filter and visibility, including Instant coercion. Window and `_id` rewrite are 135c2.
 pub(crate) fn build<C: Column>(
     find: &RawFind,
     collection: &V1Collection<C>,
     method: Method,
+    _now: EpochMillis,
 ) -> Result<(Filter<C>, Visibility), ParseError> {
     check_operators(find)?;
     let mut budget = RegexBudget::new();
     let filter = build_document(find.iter(), collection, &mut budget, true)?;
     filter.validate()?;
     Ok((filter, visibility_of(find, collection, method)))
+}
+
+fn instant_src<C: Column>(
+    collection: &V1Collection<C>,
+    name: &str,
+) -> Result<InstantSrc, ParseError> {
+    if let Some((_, src)) = collection.instant_src.iter().find(|(n, _)| *n == name) {
+        return Ok(*src);
+    }
+    debug_assert!(false, "Instant field missing from instant_src");
+    Err(ParseError::BadValue)
 }
 
 fn visibility_of<C: Column>(
@@ -247,11 +261,10 @@ fn equality_or_slash<C: Column>(
     {
         return Ok(filter);
     }
-    Ok(Filter::Cmp {
-        col,
-        op: CmpOp::Eq,
-        value: coerce_for(col, value)?,
-    })
+    match coerce_cmp(name, col, CmpOp::Eq, value, collection)? {
+        Some(filter) => Ok(filter),
+        None => Ok(Filter::Or(Vec::new())),
+    }
 }
 
 fn build_field_ops<C: Column>(
@@ -278,19 +291,19 @@ fn build_field_ops<C: Column>(
             "$eq" => {
                 let value = leaf_of(node)?;
                 parts.push(eq_or_slash(
-                    name, col, value, collection, budget, top_level, false,
+                    name, col, value, collection, budget, top_level,
                 )?);
             }
             "$ne" => {
                 let value = leaf_of(node)?;
-                parts.push(eq_or_slash(
-                    name, col, value, collection, budget, top_level, true,
+                parts.push(ne_or_slash(
+                    name, col, value, collection, budget, top_level,
                 )?);
             }
-            "$gt" => parts.push(cmp_leaf(col, CmpOp::Gt, node)?),
-            "$gte" => parts.push(cmp_leaf(col, CmpOp::Gte, node)?),
-            "$lt" => parts.push(cmp_leaf(col, CmpOp::Lt, node)?),
-            "$lte" => parts.push(cmp_leaf(col, CmpOp::Lte, node)?),
+            "$gt" => parts.push(cmp_leaf(name, col, CmpOp::Gt, node, collection)?),
+            "$gte" => parts.push(cmp_leaf(name, col, CmpOp::Gte, node, collection)?),
+            "$lt" => parts.push(cmp_leaf(name, col, CmpOp::Lt, node, collection)?),
+            "$lte" => parts.push(cmp_leaf(name, col, CmpOp::Lte, node, collection)?),
             "$in" => parts.push(in_list(
                 name, col, node, collection, budget, top_level, false,
             )?),
@@ -317,28 +330,76 @@ fn eq_or_slash<C: Column>(
     collection: &V1Collection<C>,
     budget: &mut RegexBudget,
     top_level: bool,
-    negated: bool,
 ) -> Result<Filter<C>, ParseError> {
     if top_level
         && collection.slash_regex.contains(&name)
-        && let Some(filter) = slash_filter(col, value, budget, negated)?
+        && let Some(filter) = slash_filter(col, value, budget, false)?
     {
         return Ok(filter);
     }
-    Ok(Filter::Cmp {
-        col,
-        op: if negated { CmpOp::Ne } else { CmpOp::Eq },
-        value: coerce_for(col, value)?,
-    })
+    match coerce_cmp(name, col, CmpOp::Eq, value, collection)? {
+        Some(filter) => Ok(filter),
+        None => Ok(Filter::Or(Vec::new())),
+    }
 }
 
-fn cmp_leaf<C: Column>(col: C, op: CmpOp, node: &RawNode) -> Result<Filter<C>, ParseError> {
+fn ne_or_slash<C: Column>(
+    name: &str,
+    col: C,
+    value: &str,
+    collection: &V1Collection<C>,
+    budget: &mut RegexBudget,
+    top_level: bool,
+) -> Result<Filter<C>, ParseError> {
+    if top_level
+        && collection.slash_regex.contains(&name)
+        && let Some(filter) = slash_filter(col, value, budget, true)?
+    {
+        return Ok(filter);
+    }
+    match coerce_cmp(name, col, CmpOp::Ne, value, collection)? {
+        Some(filter) => Ok(filter),
+        None => Ok(Filter::And(Vec::new())),
+    }
+}
+
+fn cmp_leaf<C: Column>(
+    name: &str,
+    col: C,
+    op: CmpOp,
+    node: &RawNode,
+    collection: &V1Collection<C>,
+) -> Result<Filter<C>, ParseError> {
     let value = leaf_of(node)?;
-    Ok(Filter::Cmp {
+    match coerce_cmp(name, col, op, value, collection)? {
+        Some(filter) => Ok(filter),
+        None => {
+            // Range ops never drop a fractional Instant; `$eq` / `$ne` use their own arms.
+            debug_assert!(false, "range Instant bound dropped a fraction");
+            Ok(Filter::Or(Vec::new()))
+        }
+    }
+}
+
+fn coerce_cmp<C: Column>(
+    name: &str,
+    col: C,
+    op: CmpOp,
+    raw: &str,
+    collection: &V1Collection<C>,
+) -> Result<Option<Filter<C>>, ParseError> {
+    if col.def().ty == ValueType::Instant {
+        let src = instant_src(collection, name)?;
+        return match coerce_instant(raw, src, InstantBound::Cmp(op))? {
+            Some(value) => Ok(Some(Filter::Cmp { col, op, value })),
+            None => Ok(None),
+        };
+    }
+    Ok(Some(Filter::Cmp {
         col,
         op,
-        value: coerce_for(col, value)?,
-    })
+        value: coerce_value(raw, col.def().ty)?,
+    }))
 }
 
 fn in_list<C: Column>(
@@ -384,6 +445,25 @@ fn in_list<C: Column>(
             Filter::Not(Box::new(combined))
         } else {
             combined
+        });
+    }
+    if col.def().ty == ValueType::Instant {
+        let src = instant_src(collection, name)?;
+        let bound = if negated {
+            InstantBound::Nin
+        } else {
+            InstantBound::In
+        };
+        let mut values = Vec::with_capacity(items.len());
+        for item in items {
+            if let Some(value) = coerce_instant(item, src, bound)? {
+                values.push(value);
+            }
+        }
+        return Ok(Filter::In {
+            col,
+            values,
+            negated,
         });
     }
     let mut values = Vec::with_capacity(items.len());
