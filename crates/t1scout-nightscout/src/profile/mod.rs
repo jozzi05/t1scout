@@ -11,6 +11,7 @@
 //! `ns_profile` row. Nightscout `current` and `get_many` treat a core row without an `ns_profile` row as
 //! [`NsProfileError::MissingNsRow`]. A companion without its core child is [`NsProfileError::OrphanCompanion`].
 
+mod document;
 mod sql;
 mod translate;
 
@@ -108,7 +109,7 @@ pub(crate) struct NsStorePart {
 }
 
 impl NsStorePart {
-    /// Core store with empty Nightscout leftovers. Translation fills leftovers in the next slice.
+    /// Core store with empty Nightscout leftovers. Translation fills leftovers on the write path.
     pub(crate) fn from_core(store: ProfileStore) -> Self {
         Self {
             name: store.name,

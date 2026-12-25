@@ -135,7 +135,8 @@ Notes:
   `updateRemoteRecommendation` decision after **every** loop cycle, so Nightscout gets one status per cycle
   (`Loop/Managers/LoopDataManager.swift:457-460`, `LoopCore/Managers/LoopCycle.swift:503-526`).
 - L7 has no `_id`, so pinned Nightscout inserts a new profile document each time (`v1-profile-023`). Loop skips
-  the upload when nothing but `startDate`/`mills` changed (`NSV:382-394`, `NSV:411-419`).
+  the upload when nothing but `startDate`/`mills` changed (`NSV:382-394`, `NSV:411-419`). Storage round-trip of
+  L7, including `carbs_hr`/`delay` as `"0"` and `mills` as a string, is covered; HTTP POST remains the route issue.
 - Remote commands depend on L7: without `loopSettings.deviceToken` and `bundleIdentifier` in the newest
   profile, pinned Nightscout can't push commands to Loop (`lib/server/loop.js:31-45`).
 

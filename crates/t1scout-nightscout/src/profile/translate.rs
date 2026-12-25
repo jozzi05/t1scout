@@ -2,10 +2,11 @@
 //! already-pinned [`super::NsProfileWrite`]. No SQL. The later route sanitises, then calls
 //! [`translate_posted_batch`]; this module assumes that step is done (ADR 0006 §3 step 2).
 //!
-//! Store- and item-level unknown keys, schedule `time` text and store `units_text` wait for the store
-//! companions. Profile-level unknown keys go to `extra` now. The v1 profile POST/PUT route and the import
-//! runner do not ship before those companions exist; import also needs a write path that keeps source
-//! `srvCreated` / `srvModified`.
+//! Store- and item-level unknown keys, store `units` text, non-canonical schedule `time` text and posted
+//! string spellings of modelled numbers go to the store and schedule companions. Profile-level unknown keys
+//! go to document `extra`. [`super::document::to_document`] rebuilds the Nightscout object from a stored
+//! profile. The v1 profile POST/PUT route and the import runner do not ship in this slice; import also
+//! needs a write path that keeps source `srvCreated` / `srvModified`.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -16,14 +17,15 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use t1scout_core::glucose::{Glucose, GlucoseUnit};
+use t1scout_core::number::FiniteF64;
 use t1scout_core::profile::{
-    GlucosePoint, MAX_SCHEDULE_ITEMS, MAX_STORES_PER_PROFILE, ProfileSchedules, ProfileStore,
-    SchedulePoint, SecondOfDay, Validity,
+    GlucosePoint, MAX_SCHEDULE_ITEMS, MAX_STORES_PER_PROFILE, SchedulePoint, SecondOfDay, Validity,
 };
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::DocInstant;
 
-use super::{NsProfileWrite, NsStorePart};
+use super::document::canonical_hhmm;
+use super::{NsItemWrite, NsProfileWrite, NsStorePart, NsStoreWrite};
 use crate::cast::{Bool, CastError, Instant, Integer, NsUnits, Real, Text};
 use crate::doc::NsId;
 use crate::ids::{ns_id_lookup_key, parse_object_id};
@@ -162,11 +164,11 @@ struct StoreDto {
     #[serde(default)]
     units: Option<Value>,
     #[serde(default)]
-    dia: Option<Real>,
+    dia: Option<Value>,
     #[serde(default)]
-    carbs_hr: Option<Real>,
+    carbs_hr: Option<Value>,
     #[serde(default)]
-    delay: Option<Real>,
+    delay: Option<Value>,
     #[serde(default)]
     timezone: Option<Text<1024>>,
     #[serde(default)]
@@ -179,15 +181,19 @@ struct StoreDto {
     target_low: Vec<ItemDto>,
     #[serde(default)]
     target_high: Vec<ItemDto>,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ItemDto {
-    value: Real,
+    value: Value,
     #[serde(default)]
     time: Option<Value>,
     #[serde(default, rename = "timeAsSeconds")]
     time_as_seconds: Option<Value>,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 enum UnitsPin {
@@ -336,17 +342,12 @@ fn convert_document(
         .default_profile
         .map(|text| bounded(text.0, 256, doc_index, "defaultProfile"))
         .transpose()?;
-    let stores = convert_stores(dto.store, units, doc_index)?
-        .into_iter()
-        .map(NsStorePart::from_core)
-        .collect();
-    let extra =
-        Extra::check(dto.extra, "", &mut ExtraBudget::new(&EXTRA_LIMITS)).map_err(|err| {
-            PipelineError::Extra {
-                doc: doc_index,
-                err,
-            }
-        })?;
+    let mut budget = ExtraBudget::new(&EXTRA_LIMITS);
+    let extra = Extra::check(dto.extra, "", &mut budget).map_err(|err| PipelineError::Extra {
+        doc: doc_index,
+        err,
+    })?;
+    let stores = convert_stores(dto.store, units, doc_index, &mut budget)?;
 
     Ok(Converted {
         write: NsProfileWrite {
@@ -494,7 +495,8 @@ fn convert_stores(
     store: Option<IndexMap<String, StoreDto>>,
     profile_units: GlucoseUnit,
     doc_index: Option<usize>,
-) -> Result<Vec<ProfileStore>, ProfileTranslateError> {
+    budget: &mut ExtraBudget,
+) -> Result<Vec<NsStorePart>, ProfileTranslateError> {
     let Some(store) = store else {
         return Ok(Vec::new());
     };
@@ -503,7 +505,7 @@ fn convert_stores(
     }
     let mut stores = Vec::with_capacity(store.len());
     for (name, dto) in store {
-        stores.push(convert_store(name, dto, profile_units, doc_index)?);
+        stores.push(convert_store(name, dto, profile_units, doc_index, budget)?);
     }
     Ok(stores)
 }
@@ -513,80 +515,142 @@ fn convert_store(
     dto: StoreDto,
     profile_units: GlucoseUnit,
     doc_index: Option<usize>,
-) -> Result<ProfileStore, ProfileTranslateError> {
+    budget: &mut ExtraBudget,
+) -> Result<NsStorePart, ProfileTranslateError> {
     let name_text = BoundedText::<256>::new(name.clone())
         .map_err(|_| field_cast(doc_index, "store", CastError::TooLong { max: 256 }))?;
-    let units = match pin_units(dto.units.as_ref()) {
-        UnitsPin::Known { unit, .. } => unit,
-        UnitsPin::Absent | UnitsPin::Empty => profile_units,
+    let units_path = format!("store.{name}.units");
+    let (units, units_text) = match pin_units(dto.units.as_ref()) {
+        UnitsPin::Known { unit, text } => {
+            (unit, Some(bounded(text, 1024, doc_index, &units_path)?))
+        }
+        UnitsPin::Empty => (
+            profile_units,
+            Some(bounded(String::new(), 1024, doc_index, &units_path)?),
+        ),
+        UnitsPin::Absent => (profile_units, None),
         UnitsPin::Unknown => {
-            return Err(field_cast(
-                doc_index,
-                &format!("store.{name}.units"),
-                CastError::UnknownUnit,
-            )
-            .into());
+            return Err(field_cast(doc_index, &units_path, CastError::UnknownUnit).into());
         }
     };
     let timezone = dto
         .timezone
         .map(|text| bounded(text.0, 1024, doc_index, &format!("store.{name}.timezone")))
         .transpose()?;
-    Ok(ProfileStore {
+    let (dia, dia_text) = optional_real(dto.dia.as_ref(), doc_index, &format!("store.{name}.dia"))?;
+    let (carbs_hr, carbs_hr_text) = optional_real(
+        dto.carbs_hr.as_ref(),
+        doc_index,
+        &format!("store.{name}.carbs_hr"),
+    )?;
+    let (delay, delay_text) = optional_real(
+        dto.delay.as_ref(),
+        doc_index,
+        &format!("store.{name}.delay"),
+    )?;
+    let extra = Extra::check(dto.extra, &format!("store.{name}"), budget).map_err(|err| {
+        PipelineError::Extra {
+            doc: doc_index,
+            err,
+        }
+    })?;
+    Ok(NsStorePart {
         name: name_text,
         units,
-        dia: dto.dia.map(|real| real.0),
-        carbs_hr: dto.carbs_hr.map(|real| real.0),
-        delay: dto.delay.map(|real| real.0),
+        dia,
+        carbs_hr,
+        delay,
         timezone,
-        schedules: ProfileSchedules {
-            basal: convert_plain(&dto.basal, &name, "basal", doc_index)?,
-            carbratio: convert_plain(&dto.carbratio, &name, "carbratio", doc_index)?,
-            sens: convert_glucose(&dto.sens, &name, "sens", units, doc_index)?,
-            target_low: convert_glucose(&dto.target_low, &name, "target_low", units, doc_index)?,
-            target_high: convert_glucose(&dto.target_high, &name, "target_high", units, doc_index)?,
+        ns: NsStoreWrite {
+            units_text,
+            dia_text,
+            carbs_hr_text,
+            delay_text,
+            extra,
         },
+        basal: convert_plain(dto.basal, &name, "basal", doc_index, budget)?,
+        carbratio: convert_plain(dto.carbratio, &name, "carbratio", doc_index, budget)?,
+        sens: convert_glucose(dto.sens, &name, "sens", units, doc_index, budget)?,
+        target_low: convert_glucose(
+            dto.target_low,
+            &name,
+            "target_low",
+            units,
+            doc_index,
+            budget,
+        )?,
+        target_high: convert_glucose(
+            dto.target_high,
+            &name,
+            "target_high",
+            units,
+            doc_index,
+            budget,
+        )?,
     })
 }
 
 fn convert_plain(
-    items: &[ItemDto],
+    items: Vec<ItemDto>,
     store: &str,
     kind: &str,
     doc_index: Option<usize>,
-) -> Result<Vec<SchedulePoint>, ProfileTranslateError> {
+    budget: &mut ExtraBudget,
+) -> Result<Vec<(SchedulePoint, NsItemWrite)>, ProfileTranslateError> {
     cap_schedule(items.len(), store, kind, doc_index)?;
     items
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(i, item)| {
-            Ok(SchedulePoint {
-                seconds: item_seconds(item, store, kind, i, doc_index)?,
-                value: item.value.0,
-            })
+            let path = format!("store.{store}.{kind}[{i}].value");
+            let (value, value_text) = spelled_real(&item.value, doc_index, &path)?;
+            let seconds = item_seconds(&item, store, kind, i, doc_index)?;
+            let ns = item_write(
+                item,
+                value_text,
+                &format!("store.{store}.{kind}[{i}]"),
+                seconds,
+                doc_index,
+                budget,
+            )?;
+            Ok((
+                SchedulePoint {
+                    seconds,
+                    value: value.0,
+                },
+                ns,
+            ))
         })
         .collect()
 }
 
 fn convert_glucose(
-    items: &[ItemDto],
+    items: Vec<ItemDto>,
     store: &str,
     kind: &str,
     units: GlucoseUnit,
     doc_index: Option<usize>,
-) -> Result<Vec<GlucosePoint>, ProfileTranslateError> {
+    budget: &mut ExtraBudget,
+) -> Result<Vec<(GlucosePoint, NsItemWrite)>, ProfileTranslateError> {
     cap_schedule(items.len(), store, kind, doc_index)?;
     items
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(i, item)| {
             let path = format!("store.{store}.{kind}[{i}].value");
-            let value = Glucose::new(item.value.0, units)
+            let (real, value_text) = spelled_real(&item.value, doc_index, &path)?;
+            let value = Glucose::new(real.0, units)
                 .map_err(|_| field_cast(doc_index, &path, CastError::GlucoseOutOfRange))?;
-            Ok(GlucosePoint {
-                seconds: item_seconds(item, store, kind, i, doc_index)?,
-                value,
-            })
+            let seconds = item_seconds(&item, store, kind, i, doc_index)?;
+            let ns = item_write(
+                item,
+                value_text,
+                &format!("store.{store}.{kind}[{i}]"),
+                seconds,
+                doc_index,
+                budget,
+            )?;
+            Ok((GlucosePoint { seconds, value }, ns))
         })
         .collect()
 }
@@ -623,11 +687,14 @@ fn item_seconds(
         Some(time) if js_falsy(time) => {
             fallback_seconds(item.time_as_seconds.as_ref(), doc_index, &tas_path)
         }
-        Some(Value::String(text)) => match parse_hhmm(text) {
-            Some(seconds) => SecondOfDay::new(seconds)
-                .map_err(|_| field_cast(doc_index, &time_path, CastError::BadTime).into()),
-            None => Err(field_cast(doc_index, &time_path, CastError::BadTime).into()),
-        },
+        Some(Value::String(text)) => {
+            check_text_len(text, 1024, doc_index, &time_path)?;
+            match parse_hhmm(text) {
+                Some(seconds) => SecondOfDay::new(seconds)
+                    .map_err(|_| field_cast(doc_index, &time_path, CastError::BadTime).into()),
+                None => Err(field_cast(doc_index, &time_path, CastError::BadTime).into()),
+            }
+        }
         Some(_) => Err(field_cast(doc_index, &time_path, CastError::BadTime).into()),
     }
 }
@@ -640,10 +707,110 @@ fn fallback_seconds(
     let Some(value) = value else {
         return Err(field_missing(doc_index, path, "timeAsSeconds").into());
     };
+    if let Value::String(text) = value {
+        check_text_len(text, 1024, doc_index, path)?;
+    }
     let integer =
         cast_value::<Integer>(value).map_err(|reason| field_at(doc_index, path, reason))?;
     SecondOfDay::try_from(integer.0)
         .map_err(|_| field_cast(doc_index, path, CastError::OutOfRange).into())
+}
+
+fn item_write(
+    item: ItemDto,
+    value_text: Option<BoundedText<1024>>,
+    level: &str,
+    seconds: SecondOfDay,
+    doc_index: Option<usize>,
+    budget: &mut ExtraBudget,
+) -> Result<NsItemWrite, ProfileTranslateError> {
+    let extra = Extra::check(item.extra, level, budget).map_err(|err| PipelineError::Extra {
+        doc: doc_index,
+        err,
+    })?;
+    Ok(NsItemWrite {
+        time_text: kept_time_text(item.time.as_ref(), seconds, doc_index, level)?,
+        value_text,
+        time_as_seconds_text: kept_time_as_seconds_text(
+            item.time_as_seconds.as_ref(),
+            seconds,
+            doc_index,
+            &format!("{level}.timeAsSeconds"),
+        )?,
+        extra,
+    })
+}
+
+fn kept_time_text(
+    time: Option<&Value>,
+    seconds: SecondOfDay,
+    doc_index: Option<usize>,
+    level: &str,
+) -> Result<Option<BoundedText<1024>>, ProfileTranslateError> {
+    let Some(Value::String(text)) = time else {
+        return Ok(None);
+    };
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let path = format!("{level}.time");
+    let bounded = bounded(text.clone(), 1024, doc_index, &path)?;
+    if text == &canonical_hhmm(seconds.get()) {
+        Ok(None)
+    } else {
+        Ok(Some(bounded))
+    }
+}
+
+/// Keep a string `timeAsSeconds` only when it casts to the stored seconds. A conflicting or junk
+/// spelling is dropped; output then derives `timeAsSeconds` from those seconds.
+fn kept_time_as_seconds_text(
+    value: Option<&Value>,
+    seconds: SecondOfDay,
+    doc_index: Option<usize>,
+    path: &str,
+) -> Result<Option<BoundedText<1024>>, ProfileTranslateError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let Value::String(text) = value else {
+        return Ok(None);
+    };
+    let Ok(integer) = cast_value::<Integer>(value) else {
+        return Ok(None);
+    };
+    if integer.0 != i64::from(seconds.get()) {
+        return Ok(None);
+    }
+    Ok(Some(bounded(text.clone(), 1024, doc_index, path)?))
+}
+
+fn optional_real(
+    value: Option<&Value>,
+    doc_index: Option<usize>,
+    path: &str,
+) -> Result<(Option<FiniteF64>, Option<BoundedText<1024>>), ProfileTranslateError> {
+    match value {
+        None | Some(Value::Null) => Ok((None, None)),
+        Some(value) => {
+            let (real, spelling) = spelled_real(value, doc_index, path)?;
+            Ok((Some(real.0), spelling))
+        }
+    }
+}
+
+/// Cap a string spelling first, then cast. The kept [`BoundedText`] is the posted spelling.
+fn spelled_real(
+    value: &Value,
+    doc_index: Option<usize>,
+    path: &str,
+) -> Result<(Real, Option<BoundedText<1024>>), ProfileTranslateError> {
+    let spelling = match value {
+        Value::String(text) => Some(bounded(text.clone(), 1024, doc_index, path)?),
+        _ => None,
+    };
+    let real = cast_value::<Real>(value).map_err(|reason| field_at(doc_index, path, reason))?;
+    Ok((real, spelling))
 }
 
 /// `H{1,2}:MM[:SS]`; minutes and seconds `00..=59`; hours such that the total is `0..=86399`. Seconds in
@@ -699,6 +866,19 @@ fn optional_text<const MAX: usize>(
 ) -> Result<Option<BoundedText<MAX>>, ProfileTranslateError> {
     text.map(|text| bounded(text.0, max, doc_index, path))
         .transpose()
+}
+
+fn check_text_len(
+    text: &str,
+    max: usize,
+    doc_index: Option<usize>,
+    path: &str,
+) -> Result<(), ProfileTranslateError> {
+    if text.len() > max && text.chars().count() > max {
+        Err(field_cast(doc_index, path, CastError::TooLong { max }).into())
+    } else {
+        Ok(())
+    }
 }
 
 fn bounded<const MAX: usize>(

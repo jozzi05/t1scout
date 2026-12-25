@@ -108,7 +108,8 @@ Dates are encoded as ISO-8601 UTC **with milliseconds** (`2026-01-15T08:00:00.00
 Notes:
 
 - T6 has no `created_at`, so pinned Nightscout sets it to the time it receives the status (`v1-devicestatus-022`).
-- T9 has no `_id`, so every upload inserts a new profile document (`v1-profile-023`).
+- T9 has no `_id`, so every upload inserts a new profile document (`v1-profile-023`). Storage round-trip of T9,
+  including Trio extra keys and numeric `carbs_hr`/`delay`, is covered; HTTP POST remains the route issue.
 - Re-uploads of treatments with the same `id` replace the stored one, matched by `created_at` + `eventType` +
   `id` (`v1-treatments-027`, rule 3). Overrides carry no id and fall back to rule 4 (`created_at` + `eventType`
   + same `carbs`/`insulin`).

@@ -11,6 +11,7 @@ use t1scout_core::profile::Validity;
 use t1scout_core::test_db::{self, TestDb};
 use t1scout_core::time::{DocInstant, EpochMillis};
 
+use super::document::to_document;
 use super::translate::{
     ImportSkipReason, ProfileTranslateCtx, ProfileTranslateError, translate_import,
     translate_import_batch, translate_posted, translate_posted_batch,
@@ -19,7 +20,7 @@ use super::*;
 use crate::cast::CastError;
 use crate::ids::NsIdSource;
 use crate::pipeline::error::{FieldPath, MAX_ERROR_TEXT, PipelineError, Reason, cap_text};
-use crate::pipeline::extra::EXTRA_LIMITS;
+use crate::pipeline::extra::{EXTRA_LIMITS, ExtraError};
 
 const T: i64 = 1_768_464_000_000;
 const AAAA: &str = "aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -160,6 +161,8 @@ async fn count(pool: &SqlitePool, table: &'static str) -> i64 {
     let sql = match table {
         "profile" => "SELECT count(*) FROM profile",
         "ns_profile" => "SELECT count(*) FROM ns_profile",
+        "ns_profile_store" => "SELECT count(*) FROM ns_profile_store",
+        "ns_profile_schedule" => "SELECT count(*) FROM ns_profile_schedule",
         _ => panic!("table"),
     };
     sqlx::query_scalar(sql)
@@ -303,12 +306,70 @@ fn c8_10_falsy_time_uses_time_as_seconds() {
     assert_eq!(basal_seconds(&null), 7200);
 }
 
-#[test]
-fn c8_11_junk_time_as_seconds_ignored_when_time_matches() {
-    let write = posted(with_basal(
+#[tokio::test]
+async fn c8_11_junk_time_as_seconds_ignored_when_time_matches() {
+    let (fx, stored) = round_trip(with_basal(
         json!({"time": "01:00", "timeAsSeconds": "x", "value": 0.8}),
-    ));
-    assert_eq!(basal_seconds(&write), 3600);
+    ))
+    .await;
+    assert_eq!(
+        stored.core.values.stores[0].schedules.basal[0]
+            .seconds
+            .get(),
+        3600
+    );
+    assert!(
+        stored.stores_ns[0].basal[0]
+            .as_ref()
+            .is_none_or(|item| item.time_as_seconds_text.is_none())
+    );
+    let rebuilt = to_document(&stored);
+    assert_eq!(
+        rebuilt["store"]["Synthetic"]["basal"][0]["timeAsSeconds"].as_i64(),
+        Some(3600)
+    );
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn c8_11_conflicting_string_time_as_seconds_not_kept() {
+    let (fx, stored) = round_trip(with_basal(
+        json!({"time": "01:00", "timeAsSeconds": "7200", "value": 0.8}),
+    ))
+    .await;
+    assert_eq!(
+        stored.core.values.stores[0].schedules.basal[0]
+            .seconds
+            .get(),
+        3600
+    );
+    assert!(
+        stored.stores_ns[0].basal[0]
+            .as_ref()
+            .is_none_or(|item| item.time_as_seconds_text.is_none())
+    );
+    let rebuilt = to_document(&stored);
+    assert_eq!(
+        rebuilt["store"]["Synthetic"]["basal"][0]["timeAsSeconds"].as_i64(),
+        Some(3600)
+    );
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn c8_11_matching_string_time_as_seconds_kept() {
+    let (fx, stored) = round_trip(with_basal(
+        json!({"time": "01:00", "timeAsSeconds": "3600", "value": 0.8}),
+    ))
+    .await;
+    let item = stored.stores_ns[0].basal[0].as_ref().expect("item");
+    assert_eq!(item.time_as_seconds_text.as_deref(), Some("3600"));
+    let rebuilt = to_document(&stored);
+    assert_eq!(
+        rebuilt["store"]["Synthetic"]["basal"][0]["timeAsSeconds"],
+        json!("3600")
+    );
+    fx.close().await;
 }
 
 #[test]
@@ -662,6 +723,18 @@ fn t8_loop_string_numbers() {
         write.stores[0].delay.expect("delay").get().to_bits(),
         0.0f64.to_bits()
     );
+    assert_eq!(
+        write.stores[0]
+            .ns
+            .carbs_hr_text
+            .as_ref()
+            .map(|t| t.as_str()),
+        Some("0")
+    );
+    assert_eq!(
+        write.stores[0].ns.delay_text.as_ref().map(|t| t.as_str()),
+        Some("0")
+    );
 }
 
 #[test]
@@ -1002,4 +1075,498 @@ fn t25_non_object_import_doc_is_pipeline_skip() {
     let mut seen = HashSet::new();
     let skip = translate_import(json!(42), &ctx(), 3, &mut seen).expect_err("skip");
     assert!(matches!(skip.reason, ImportSkipReason::Pipeline(_)));
+}
+
+fn extra_level(err: &ProfileTranslateError) -> &str {
+    match err {
+        ProfileTranslateError::Pipeline(PipelineError::Extra {
+            err: ExtraError::LevelTooLarge { level, .. } | ExtraError::TooManyKeys { level, .. },
+            ..
+        }) => level,
+        other => panic!("expected extra level, got {other:?}"),
+    }
+}
+
+fn sized_extra(bytes: usize) -> Value {
+    let overhead = r#"{"k":""}"#.len();
+    json!({ "k": "x".repeat(bytes - overhead) })
+}
+
+async fn round_trip(doc: Value) -> (Fx, NsProfile) {
+    let write = posted(doc);
+    let fx = fx().await;
+    let written = fx.write(vec![write]).await;
+    let stored = load_one(&fx, written[0].id).await;
+    (fx, stored)
+}
+
+fn loop_l7() -> Value {
+    json!([{
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-15T08:00:00Z",
+        "mills": "1768464000000",
+        "units": "mmol",
+        "enteredBy": "loop://synthetic",
+        "timeZone": "UTC",
+        "loopSettings": {
+            "dosingEnabled": true,
+            "maximumBasalRatePerHour": 3,
+            "maximumBolus": 5,
+            "minimumBGGuard": 4,
+            "deviceToken": "synthetic-token",
+            "bundleIdentifier": "org.synthetic.loop",
+            "dosingStrategy": "automaticBolus"
+        },
+        "store": {
+            "Synthetic": {
+                "dia": 6,
+                "carbs_hr": "0",
+                "delay": "0",
+                "timezone": "UTC",
+                "units": "mmol",
+                "basal": [{"time": "00:00", "value": 0.8, "timeAsSeconds": 0}],
+                "carbratio": [{"time": "00:00", "value": 10, "timeAsSeconds": 0}],
+                "sens": [{"time": "00:00", "value": 2.5, "timeAsSeconds": 0}],
+                "target_low": [{"time": "00:00", "value": 4, "timeAsSeconds": 0}],
+                "target_high": [{"time": "00:00", "value": 7, "timeAsSeconds": 0}]
+            }
+        }
+    }])
+}
+
+fn trio_t9() -> Value {
+    json!({
+        "defaultProfile": "default",
+        "startDate": "2026-01-15T08:00:00.000Z",
+        "mills": 1_768_464_000_000i64,
+        "units": "mmol",
+        "enteredBy": "Trio",
+        "bundleIdentifier": "org.synthetic.trio",
+        "deviceToken": "synthetic-token",
+        "isAPNSProduction": false,
+        "overridePresets": [{"name": "Synthetic", "duration": 60, "percentage": 90, "target": 6}],
+        "teamID": "SYNTHETIC",
+        "expirationDate": "2026-12-31T00:00:00.000Z",
+        "store": {
+            "default": {
+                "dia": 6,
+                "carbs_hr": 20,
+                "delay": 20,
+                "timezone": "UTC",
+                "units": "mmol",
+                "basal": [{"time": "00:00", "value": 0.8, "timeAsSeconds": 0}],
+                "carbratio": [{"time": "00:00", "value": 10, "timeAsSeconds": 0}],
+                "sens": [{"time": "00:00", "value": 2.5, "timeAsSeconds": 0}],
+                "target_low": [{"time": "00:00", "value": 5, "timeAsSeconds": 0}],
+                "target_high": [{"time": "00:00", "value": 7, "timeAsSeconds": 0}]
+            }
+        }
+    })
+}
+
+fn aaps_item(hour: u32, value: Value) -> Value {
+    json!({
+        "time": format!("{hour:02}:00"),
+        "value": value,
+        "timeAsSeconds": hour * 3600
+    })
+}
+
+fn aaps_profile() -> Value {
+    let hours: Vec<u32> = (0..24).collect();
+    json!({
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-15T08:00:00.000Z",
+        "created_at": "2026-01-15T08:00:00.000Z",
+        "units": "mmol",
+        "store": {
+            "Synthetic": {
+                "dia": 6,
+                "carbs_hr": 20,
+                "delay": 20,
+                "timezone": "UTC",
+                "units": "mmol",
+                "basal": hours.iter().map(|h| aaps_item(*h, json!(0.8))).collect::<Vec<_>>(),
+                "carbratio": hours.iter().map(|h| aaps_item(*h, json!(10))).collect::<Vec<_>>(),
+                "sens": hours.iter().map(|h| aaps_item(*h, json!(2.5))).collect::<Vec<_>>(),
+                "target_low": hours.iter().map(|h| aaps_item(*h, json!(5))).collect::<Vec<_>>(),
+                "target_high": hours.iter().map(|h| aaps_item(*h, json!(7))).collect::<Vec<_>>()
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn d13_store_extra_via_translate() {
+    let mut doc = profile_p();
+    doc["store"]["Synthetic"]["insulinType"] = json!("synthetic");
+    let (fx, stored) = round_trip(doc).await;
+    json_eq(
+        stored.stores_ns[0].extra.as_deref(),
+        json!({"insulinType": "synthetic"}),
+    );
+    assert!(stored.extra.is_none());
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn d14_item_extra_via_translate() {
+    let mut doc = profile_p();
+    doc["store"]["Synthetic"]["basal"] =
+        json!([{"time": "0:00", "value": 0.8, "timeAsSeconds": 0, "note": "synthetic"}]);
+    let (fx, stored) = round_trip(doc).await;
+    let item = stored.stores_ns[0].basal[0].as_ref().expect("item");
+    json_eq(item.extra.as_deref(), json!({"note": "synthetic"}));
+    assert_eq!(item.time_text.as_deref(), Some("0:00"));
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn d15_store_units_text() {
+    let (fx, stored) = round_trip(profile_p()).await;
+    assert_eq!(stored.core.values.stores[0].units, GlucoseUnit::MmolL);
+    assert_eq!(stored.stores_ns[0].units_text.as_deref(), Some("mmol"));
+    fx.close().await;
+
+    let mut absent = profile_p();
+    absent["store"]["Synthetic"]
+        .as_object_mut()
+        .expect("store")
+        .shift_remove("units");
+    let (fx, stored) = round_trip(absent).await;
+    assert!(stored.stores_ns[0].units_text.is_none());
+    assert_eq!(stored.core.values.stores[0].units, GlucoseUnit::MmolL);
+    fx.close().await;
+
+    let mut bad = profile_p();
+    bad["store"]["Synthetic"]["units"] = json!("foo");
+    let err = posted_err(bad);
+    assert_eq!(field_at(&err), "store.Synthetic.units");
+    assert_eq!(v1_status_desc(&err).0, 400);
+}
+
+#[tokio::test]
+async fn d16_string_numbers() {
+    let mut doc = profile_p();
+    doc["store"]["Synthetic"]["carbs_hr"] = json!("0");
+    doc["store"]["Synthetic"]["delay"] = json!("0");
+    doc["store"]["Synthetic"]["dia"] = json!("6");
+    doc["store"]["Synthetic"]["basal"][0]["value"] = json!("0.8");
+    doc["store"]["Synthetic"]["basal"][0]["timeAsSeconds"] = json!("0");
+    let write = posted(doc.clone());
+    assert_eq!(
+        write.stores[0].carbs_hr.expect("carbs").get().to_bits(),
+        0.0f64.to_bits()
+    );
+    assert_eq!(
+        write.stores[0].delay.expect("delay").get().to_bits(),
+        0.0f64.to_bits()
+    );
+    assert_eq!(
+        write.stores[0].dia.expect("dia").get().to_bits(),
+        6.0f64.to_bits()
+    );
+    let (fx, stored) = round_trip(doc).await;
+    assert_eq!(stored.stores_ns[0].carbs_hr_text.as_deref(), Some("0"));
+    assert_eq!(stored.stores_ns[0].delay_text.as_deref(), Some("0"));
+    assert_eq!(stored.stores_ns[0].dia_text.as_deref(), Some("6"));
+    let item = stored.stores_ns[0].basal[0].as_ref().expect("item");
+    assert_eq!(item.value_text.as_deref(), Some("0.8"));
+    assert_eq!(item.time_as_seconds_text.as_deref(), Some("0"));
+    fx.close().await;
+
+    let mut numbered = profile_p();
+    numbered["store"]["Synthetic"]["carbs_hr"] = json!(0);
+    let write = posted(numbered);
+    assert!(write.stores[0].ns.carbs_hr_text.is_none());
+
+    let long = "0".repeat(1025);
+    let mut over_dia = profile_p();
+    over_dia["store"]["Synthetic"]["dia"] = json!(long.clone());
+    let err = posted_err(over_dia.clone());
+    assert_eq!(field_at(&err), "store.Synthetic.dia");
+    assert_eq!(v1_status_desc(&err).0, 400);
+    let mut over_value = profile_p();
+    over_value["store"]["Synthetic"]["basal"][0]["value"] = json!(long.clone());
+    let err = posted_err(over_value.clone());
+    assert_eq!(field_at(&err), "store.Synthetic.basal[0].value");
+    let mut over_carbs = profile_p();
+    over_carbs["store"]["Synthetic"]["carbs_hr"] = json!(long.clone());
+    let err = posted_err(over_carbs);
+    assert_eq!(field_at(&err), "store.Synthetic.carbs_hr");
+    assert_eq!(v1_status_desc(&err).0, 400);
+    let mut over_tas = profile_p();
+    over_tas["store"]["Synthetic"]["basal"][0] = json!({"value": 0.8, "timeAsSeconds": long});
+    let err = posted_err(over_tas);
+    assert_eq!(field_at(&err), "store.Synthetic.basal[0].timeAsSeconds");
+    assert_eq!(v1_status_desc(&err).0, 400);
+    import_id(&mut over_dia, AAAA);
+    import_id(&mut over_value, BBBB);
+    let mut good = profile_p();
+    import_id(&mut good, CCCC);
+    let mut seen = HashSet::new();
+    let batch = translate_import_batch(vec![over_dia, over_value, good], &ctx(), &mut seen);
+    assert_eq!(batch.skipped.len(), 2);
+    assert_eq!(batch.writes.len(), 1);
+}
+
+#[tokio::test]
+async fn d17_extra_caps() {
+    let mut store_over = profile_p();
+    let Value::Object(pad) = sized_extra(EXTRA_LIMITS.level_bytes + 1) else {
+        panic!("object");
+    };
+    store_over["store"]["Synthetic"]
+        .as_object_mut()
+        .expect("store")
+        .extend(pad);
+    let err = posted_err(store_over);
+    assert_eq!(extra_level(&err), "store.Synthetic");
+    assert_eq!(v1_status_desc(&err).0, 400);
+
+    let mut item_over = profile_p();
+    let item = item_over["store"]["Synthetic"]["basal"][0]
+        .as_object_mut()
+        .expect("item");
+    for i in 0..257 {
+        item.insert(format!("k{i}"), json!(0));
+    }
+    let err = posted_err(item_over);
+    assert_eq!(extra_level(&err), "store.Synthetic.basal[0]");
+    assert_eq!(v1_status_desc(&err).0, 400);
+
+    let mut budget = profile_p();
+    budget["docPad"] = sized_extra(120 * 1024);
+    budget["store"]["Synthetic"]["storePad"] = sized_extra(120 * 1024);
+    budget["store"]["Synthetic"]["basal"] = json!([
+        {"time": "00:00", "value": 0.8, "timeAsSeconds": 0, "itemPad": sized_extra(120 * 1024)["k"]},
+        {"time": "01:00", "value": 0.8, "timeAsSeconds": 3600, "itemPad": sized_extra(120 * 1024)["k"]},
+        {"time": "02:00", "value": 0.8, "timeAsSeconds": 7200, "itemPad": sized_extra(120 * 1024)["k"]}
+    ]);
+    let err = posted_err(budget.clone());
+    assert!(matches!(
+        err,
+        ProfileTranslateError::Pipeline(PipelineError::Extra {
+            err: ExtraError::DocumentTooLarge { .. },
+            ..
+        })
+    ));
+    assert_eq!(v1_status_desc(&err).0, 400);
+
+    import_id(&mut budget, AAAA);
+    let mut good = profile_p();
+    import_id(&mut good, BBBB);
+    let mut seen = HashSet::new();
+    let batch = translate_import_batch(vec![budget, good], &ctx(), &mut seen);
+    assert_eq!(batch.skipped.len(), 1);
+    assert_eq!(batch.writes.len(), 1);
+    let fx = fx().await;
+    let writes: Vec<NsProfileWrite> = batch.writes.into_iter().map(|row| row.write).collect();
+    fx.write(writes).await;
+    assert_eq!(count(fx.pool(), "profile").await, 1);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn d18_time_text() {
+    let write = posted(with_basal(json!({"time": "01:00:30", "value": 0.8})));
+    assert_eq!(basal_seconds(&write), 3600);
+    assert_eq!(
+        write.stores[0].basal[0]
+            .1
+            .time_text
+            .as_ref()
+            .map(|t| t.as_str()),
+        Some("01:00:30")
+    );
+
+    let write = posted(with_basal(json!({"timeAsSeconds": 3600, "value": 0.8})));
+    assert!(write.stores[0].basal[0].1.time_text.is_none());
+
+    let err = posted_err(with_basal(json!({"time": "t".repeat(1025), "value": 0.8})));
+    assert_eq!(field_at(&err), "store.Synthetic.basal[0].time");
+    assert_eq!(v1_status_desc(&err).0, 400);
+
+    let write = posted(with_basal(json!({"time": "0:00", "value": 0.8})));
+    assert_eq!(
+        write.stores[0].basal[0]
+            .1
+            .time_text
+            .as_ref()
+            .map(|t| t.as_str()),
+        Some("0:00")
+    );
+
+    let (fx, stored) = round_trip(with_basal(json!({"time": "00:00", "value": 0.8}))).await;
+    assert!(
+        stored.stores_ns[0].basal[0]
+            .as_ref()
+            .is_none_or(|item| item.time_text.is_none())
+    );
+    let rebuilt = to_document(&stored);
+    assert_eq!(
+        rebuilt["store"]["Synthetic"]["basal"][0]["time"],
+        json!("00:00")
+    );
+    fx.close().await;
+
+    let (fx, stored) = round_trip(with_basal(json!({"timeAsSeconds": 3630, "value": 0.8}))).await;
+    let rebuilt = to_document(&stored);
+    assert_eq!(
+        rebuilt["store"]["Synthetic"]["basal"][0]["time"],
+        json!("01:00")
+    );
+    assert_eq!(
+        rebuilt["store"]["Synthetic"]["basal"][0]["timeAsSeconds"].as_i64(),
+        Some(3630)
+    );
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn d19_loop_l7() {
+    let input = loop_l7();
+    let writes = translate_posted_batch(input.clone(), &ctx()).expect("translate");
+    let fx = fx().await;
+    let written = fx.write(writes).await;
+    let stored = load_one(&fx, written[0].id).await;
+    let rebuilt = to_document(&stored);
+    let id = rebuilt["_id"].as_str().expect("id");
+    assert_eq!(id.len(), 24);
+    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(rebuilt["mills"], json!("1768464000000"));
+    assert_eq!(rebuilt["store"]["Synthetic"]["carbs_hr"], json!("0"));
+    assert_eq!(rebuilt["store"]["Synthetic"]["delay"], json!("0"));
+    assert_eq!(rebuilt["loopSettings"], input[0]["loopSettings"]);
+    assert_eq!(rebuilt["enteredBy"], json!("loop://synthetic"));
+    assert_eq!(rebuilt["timeZone"], json!("UTC"));
+    assert_eq!(rebuilt["store"]["Synthetic"]["units"], json!("mmol"));
+    assert_eq!(rebuilt["store"]["Synthetic"]["dia"].as_i64(), Some(6));
+    for kind in ["basal", "carbratio", "sens", "target_low", "target_high"] {
+        assert_eq!(
+            rebuilt["store"]["Synthetic"][kind][0]["time"],
+            json!("00:00")
+        );
+        assert_eq!(
+            rebuilt["store"]["Synthetic"][kind][0]["timeAsSeconds"].as_i64(),
+            Some(0)
+        );
+    }
+    assert_eq!(
+        rebuilt["store"]["Synthetic"]["basal"][0]["value"].as_f64(),
+        Some(0.8)
+    );
+    assert_eq!(
+        stored.core.values.stores[0]
+            .carbs_hr
+            .expect("carbs")
+            .get()
+            .to_bits(),
+        0.0f64.to_bits()
+    );
+    assert_eq!(
+        stored.core.values.stores[0]
+            .delay
+            .expect("delay")
+            .get()
+            .to_bits(),
+        0.0f64.to_bits()
+    );
+    let mut expected = input[0].clone();
+    expected["_id"] = json!(stored.ns_id.as_str());
+    expected["created_at"] = rebuilt["created_at"].clone();
+    expected["startDate"] = json!("2026-01-15T08:00:00.000Z");
+    assert_eq!(rebuilt, expected);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn d20_trio_t9() {
+    let input = trio_t9();
+    let write = posted(input.clone());
+    let fx = fx().await;
+    let written = fx.write(vec![write]).await;
+    let stored = load_one(&fx, written[0].id).await;
+    let rebuilt = to_document(&stored);
+    let id = rebuilt["_id"].as_str().expect("id");
+    assert_eq!(id.len(), 24);
+    assert_eq!(rebuilt["defaultProfile"], json!("default"));
+    assert_eq!(rebuilt["enteredBy"], json!("Trio"));
+    assert_eq!(rebuilt["mills"].as_i64(), Some(1_768_464_000_000));
+    assert_eq!(rebuilt["store"]["default"]["carbs_hr"].as_i64(), Some(20));
+    assert_eq!(rebuilt["store"]["default"]["delay"].as_i64(), Some(20));
+    assert_eq!(rebuilt["store"]["default"]["dia"].as_i64(), Some(6));
+    let extra: Value = serde_json::from_str(stored.extra.as_deref().expect("extra")).expect("json");
+    assert_eq!(
+        extra,
+        json!({
+            "bundleIdentifier": "org.synthetic.trio",
+            "deviceToken": "synthetic-token",
+            "isAPNSProduction": false,
+            "overridePresets": [{"name": "Synthetic", "duration": 60, "percentage": 90, "target": 6}],
+            "teamID": "SYNTHETIC",
+            "expirationDate": "2026-12-31T00:00:00.000Z",
+            "mills": 1_768_464_000_000i64,
+            "enteredBy": "Trio"
+        })
+    );
+    assert_eq!(stored.core.values.stores[0].name.as_str(), "default");
+    let mut expected = input;
+    expected["_id"] = json!(stored.ns_id.as_str());
+    expected["created_at"] = rebuilt["created_at"].clone();
+    expected["startDate"] = json!("2026-01-15T08:00:00.000Z");
+    assert_eq!(rebuilt, expected);
+    fx.close().await;
+
+    let mut spelled = trio_t9();
+    spelled["store"]["default"]["carbs_hr"] = json!("20");
+    let (fx, stored) = round_trip(spelled).await;
+    let rebuilt = to_document(&stored);
+    assert_eq!(rebuilt["store"]["default"]["carbs_hr"], json!("20"));
+    assert_eq!(
+        stored.core.values.stores[0]
+            .carbs_hr
+            .expect("carbs")
+            .get()
+            .to_bits(),
+        20.0f64.to_bits()
+    );
+    fx.close().await;
+}
+
+#[test]
+fn d22_module_doc() {
+    let doc = include_str!("translate.rs");
+    assert!(!doc.contains("wait for the store"));
+    assert!(doc.contains("companions"));
+    assert!(doc.contains("route"));
+    assert!(doc.contains("import runner"));
+}
+
+#[tokio::test]
+async fn d23_canonical_elision() {
+    let input = aaps_profile();
+    let (fx, stored) = round_trip(input.clone()).await;
+    assert_eq!(count(fx.pool(), "ns_profile_schedule").await, 0);
+    assert_eq!(count(fx.pool(), "ns_profile_store").await, 1);
+    let mut expected = input;
+    expected["_id"] = json!(stored.ns_id.as_str());
+    assert_eq!(to_document(&stored), expected);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn d24_number_output() {
+    let mut doc = profile_p();
+    doc["store"]["Synthetic"]["dia"] = json!(6);
+    doc["store"]["Synthetic"]["carbs_hr"] = json!("0");
+    let (fx, stored) = round_trip(doc).await;
+    let rebuilt = to_document(&stored);
+    assert_eq!(rebuilt["store"]["Synthetic"]["dia"].as_i64(), Some(6));
+    assert_eq!(
+        rebuilt["store"]["Synthetic"]["basal"][0]["value"].as_f64(),
+        Some(0.8)
+    );
+    assert_eq!(rebuilt["store"]["Synthetic"]["carbs_hr"], json!("0"));
+    fx.close().await;
 }

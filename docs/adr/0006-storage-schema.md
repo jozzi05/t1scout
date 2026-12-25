@@ -301,7 +301,7 @@ targets, raw values) are REAL; INTEGER only where Nightscout says integer. **A h
   Nightscout row remembers that `units` was absent, so output still omits it. Import uses the **source** site's
   display units. There is no silent mg/dL default anywhere. Profile units pin the same way: the document's
   `units`, else the site's; `units: ""` is absent; import uses the source site. `units_text` keeps `units` as
-  sent.
+  sent. Store `units_text` keeps store `units` as sent, the same rule as profile `units_text`.
 - Unit spellings (`mmol`, `mmol/L`, `mg/dl`, `mg/dL`, v1-status-032) parse to one enumeration; a non-canonical
   spelling is kept in the Nightscout row so output round-trips.
 
@@ -520,11 +520,19 @@ touches.
   uploader sends matching pairs. Posted `time` text is stored on `ns_profile_schedule.time_text` only when it
   differs from the canonical `HH:MM` of the stored seconds (`"{:02}:{:02}"` of hours and minutes). Canonical
   `"00:00"` is omitted; `"0:00"`, `"01:00:30"` and `"00:00:00"` are kept. The stored seconds stay the single
-  source of the instant.
+  source of the instant. Output emits stored `time` text when it was sent, and `HH:MM` from `seconds` when
+  `time` was absent. Output adds keys the input lacked: `time` absent or falsy becomes `HH:MM`; `timeAsSeconds`
+  absent is filled from `seconds`; when `seconds % 60 != 0` and `time` was absent, `time` is minute-truncated
+  and `timeAsSeconds` stays exact. A conflicting or junk `timeAsSeconds` is not kept; output derives it
+  from the stored seconds.
 - **KD-56** `startDate` that is not a string, finite number, or `null` answers 400; Nightscout `validateStartDate`
   throws (500, v1-profile-022). An unparsable string answers 400; Nightscout stores the string.
 - **KD-57** a posted profile `_id` that is not 24-hex answers 400 `Invalid _id format`; t1scout omits Nightscout's
   `Got: <value>` (v1-profile-021).
+- **KD-58** modelled profile numbers posted as JSON strings are stored as REAL/INTEGER; output emits the posted
+  string. Nightscout stores the value as sent. Non-numeric strings answer 400. A numeric string longer than
+  1 024 characters answers 400 on that field. Modelled store numbers posted as null are omitted on output.
+  Loop L7 posts `carbs_hr` and `delay` as `"0"`.
 - **KD-60** a v3 replace ignores a body `_id` different from the stored one (U-doc-1 Mongo 500 is not reproduced).
 - **KD-61** PUT `_id` fallback matches a row whose stored identifier is SQL NULL, including a source JSON `null`
   (Nightscout `identifyingFilter` requires the field not to exist). PUT of a lowercase path against an
