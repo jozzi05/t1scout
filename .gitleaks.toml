@@ -12,6 +12,11 @@ regex = '''(?i)\bAPI_SECRET\s*[:=]\s*["']?([^\s"'#]{12,})'''
 secretGroup = 1
 keywords = ["api_secret"]
 
+# Rust code: in `api_secret: SecretString` the type name is not a value.
+[[rules.allowlists]]
+description = "Rust secrecy::SecretString type name"
+regexes = ['''^SecretString\b''']
+
 # Nightscout access tokens look like `<subject>-<16 hex>`.
 [[rules]]
 id = "nightscout-access-token"
