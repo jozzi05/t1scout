@@ -268,6 +268,32 @@ async fn replace_validity_clears_or_keeps_deleted_at() {
     db.close().await;
 }
 
+/// Replace as Deleted at frozen `T`: the stamp is `T+1`, so stored `deleted_at` cannot come from `now`.
+#[tokio::test]
+async fn replace_as_deleted_stores_deleted_at_from_stamp() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, vals(T))])
+        .await
+        .expect("insert");
+    write_at(
+        &db.pool,
+        T,
+        &[ActivityWrite::Replace {
+            id,
+            values: vals(T),
+            validity: Validity::Deleted,
+        }],
+    )
+    .await
+    .expect("replace deleted");
+    let stored = get_ids(&db.pool, &[id]).await;
+    assert_eq!(stored[0].deleted_at, Some(EpochMillis::new(T + 1)));
+    assert_eq!(stored[0].modified_at, Some(EpochMillis::new(T + 1)));
+    assert_eq!(stored[0].server_created_at, Some(EpochMillis::new(T)));
+    db.close().await;
+}
+
 /// 4. Insert `Deleted`: `deleted_at = stamp`; `get_many` still returns the row.
 #[tokio::test]
 async fn insert_deleted_sets_deleted_at() {
@@ -310,6 +336,12 @@ async fn batch_stamps_and_mixed_written_follow_slice_order() {
         );
         let got = get_ids(&db.pool, &[*id]).await;
         assert_eq!(got[0].modified_at, Some(EpochMillis::new(T + i as i64)));
+        // Create stamps: stored `server_created_at` equals the row stamp (v3-common-053).
+        assert_eq!(
+            got[0].server_created_at,
+            Some(EpochMillis::new(T + i as i64))
+        );
+        assert_eq!(got[0].deleted_at, None);
     }
 
     let fresh = ids.next_id();

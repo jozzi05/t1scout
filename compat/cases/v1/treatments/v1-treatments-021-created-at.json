@@ -1,0 +1,25 @@
+{
+  "id": "v1-treatments-021-created-at",
+  "title": "Missing created_at is set to now",
+  "spec": "docs/api/v1/treatments.md",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/treatments",
+    "body": {
+      "eventType": "Note",
+      "notes": "synthetic created_at",
+      "enteredBy": "synthetic-tester"
+    }
+  },
+  "expect": {
+    "status": 200
+  },
+  "normalise": {
+    "ignoreKeys": [
+      "created_at"
+    ]
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

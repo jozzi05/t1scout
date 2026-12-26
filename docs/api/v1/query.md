@@ -16,6 +16,15 @@ All citations are `path:line` in `nightscout/cgm-remote-monitor` at **v15.0.9**
 | v1-query-003 | Path matching is express default: case-insensitive, trailing slash optional (`/entries` = `/entries/`). | express 4.22.2 defaults (`package.json`); routes such as `lib/api/entries/index.js:864` |
 | v1-query-004 | When the `cors` feature is enabled, every response gets `Access-Control-Allow-Origin` (default `*`), `-Methods: GET,PUT,POST,DELETE,OPTIONS`, `-Headers: Content-Type, Authorization, Content-Length, X-Requested-With`; `OPTIONS` answers 200 immediately. | `lib/server/app.js:210-223` |
 
+Compatibility cases `v1-query-004-get` and `v1-query-004-options` pin Nightscout's recording. On t1scout they stay `t1scout.pending` until t1scout serves the v1 DELETE routes the harness resets with (entries, treatments, devicestatus). Then they switch to `t1scout.differs` with decision `docs/api/v1/query.md`. t1scout's CORS is proven by the router tests `cors_get_sets_allow_origin` and `cors_options_returns_200_with_three_headers_no_credentials`. Known differences:
+
+| Difference | Nightscout | t1scout |
+|---|---|---|
+| CORS always on | only when `cors` is in `ENABLE` | always on. A LAN-only server with public read turned on can be read by any website the user visits in a browser without Private Network Access (Firefox, Safari). |
+| Methods and headers | every response | only on `OPTIONS` preflight |
+| Header-list spelling | `GET,PUT,POST,DELETE,OPTIONS` and `Content-Type, Authorization, Content-Length, X-Requested-With` | methods keep HTTP names; header names are lowercase; comma, no spaces |
+| `OPTIONS` body | `"OK"`, `text/plain; charset=utf-8` | empty, no Content-Type |
+
 ## Format suffixes (`.json`, `.csv`, `.tsv`, `.txt`, …)
 
 A suffix on the last path segment is stripped and turned into an `Accept` header before routing
@@ -112,8 +121,8 @@ using `lib/server/count.js`.
 
 | ID | Behaviour | Source |
 |---|---|---|
-| v1-query-100 | Bodies are parsed as JSON (`application/json`; limit 50 MB for entries and treatments, 1 MB elsewhere), URL-encoded (1 MB, `extended`), or raw (1 MB). | `lib/middleware/index.js:14-32`, `lib/api/entries/index.js:47-49`, `lib/api/treatments/index.js:17-19` |
-| v1-query-101 | Entries, activity, devicestatus and food accept one object or an array of objects, at most 10 000 items: more → **400** `Too many <entries\|activity records\|devicestatus records\|food records>` (`Too many activity records` for activity), description `Maximum records per request: 10000`; a body that is neither → **400** `Invalid <entries\|activity\|devicestatus\|food> payload` (`Invalid activity payload` for activity), description `Expected an object or array of objects`. Treatments and profile do not apply this check. | `lib/api/shared/write-payload.js:6,24-42`, `lib/api/activity/index.js:77-83` |
+| v1-query-100 | Bodies are parsed as JSON (`application/json`; limit 50 MB for entries and treatments, 1 MB elsewhere), URL-encoded (1 MB, `extended`), or raw (1 MB). Gzip (`Content-Encoding: gzip`) is inflated first: body-parser 1.20.6 `lib/read.js` `contentstream` (npm tarball `https://registry.npmjs.org/body-parser/-/body-parser-1.20.6.tgz`, integrity `sha512-p5tAzS57i5MV9fZFDj9LeIiTZEufbSe2eDozP+ElheSUq1m74CRq1jI4mYNDdVs9vQztXFLuk/Gd6BWTdwRJ5g==`) lower-cases the encoding, accepts `deflate`, `gzip` and `identity`, and answers anything else with **415** `unsupported content encoding "<enc>"`. | `lib/middleware/index.js:14-32`, `lib/api/entries/index.js:47-49`, `lib/api/treatments/index.js:17-19`; body-parser 1.20.6 `lib/read.js` |
+| v1-query-101 | Entries, activity, devicestatus and food accept one object or an array of objects, at most 10 000 items: more → **400** `Too many <entries\|activity records\|devicestatus records\|food records>` (`Too many activity records` for activity), description `Maximum records per request: 10000`; a body that is neither → **400** `Invalid <entries\|activity\|devicestatus\|food> payload` (`Invalid activity payload` for activity), description `Expected an object or array of objects`. Nightscout treatments and profile do not apply this check. t1scout applies the 10 000 cap to treatments as well (KD-29): more → **400** `Too many treatments`. | `lib/api/shared/write-payload.js:6,24-42`, `lib/api/activity/index.js:77-83` |
 | v1-query-102 | String leaves of every stored document pass an HTML sanitiser (`sanitize-html`, default allow-list plus `img`); strings without markup are unchanged. A document exceeding 10 240 objects / 51 200 properties / depth 1024, or 64 KiB of markup-bearing text, is rejected (error → the resource's 500). | `lib/server/purifier.js:48-58,85-104,136-193`, `lib/server/storage-purifier.js:6-21` |
 | v1-query-103 | The server stamps `srvModified` (epoch ms, strictly increasing per process) on every write and `srvCreated` when it inserts. Client-sent values are replaced. | `lib/server/srv-dates.js:61-75,82-97` |
 | v1-query-104 | Malformed JSON → **400** from the body parser via the final error handler: `{"error":{"message":"<parser message>","status":400}}` when JSON is acceptable, otherwise HTML or text. Body over the limit → **413** the same way. | `lib/server/error-handler.js:14-31,60-78`, `lib/server/app.js:390` |
@@ -129,10 +138,24 @@ KD-10…KD-16). `[i]` is the document's index in an array body; a single-object 
 | Error | Answer |
 |---|---|
 | Malformed JSON, a scalar or whitespace-only body, a body that isn't valid UTF-8 (KD-15; Nightscout reads bad bytes as U+FFFD), or a number beyond the double range such as `1e400` (KD-16; Nightscout reads ±Infinity) | **400** `{"error":{"message":"malformed JSON at line 1 column 9","status":400}}`: v1-query-104's shape with t1scout's own message (KD-13) |
+| Body that cannot be read (corrupt or truncated gzip, or an aborted upload) | **400** `{"error":{"message":"invalid request body","status":400}}`: v1-query-104's shape with t1scout's own message, listed next to KD-13. The cases are not distinguished. |
+| Inflated body over 16 MiB, or a chunked stream over the 16 MiB wire cap | **413** `{"error":{"message":"request entity too large","status":413}}` (Nightscout raw-body text, v1-query-104 shape) |
 | More than 1 048 576 JSON values in the body (ADR §7) | **400** `{"status":400,"message":"Bad Request","description":"request body has more than 1048576 JSON values"}` |
 | Depth / objects / properties per document (ADR §7; Nightscout's 500 in v1-query-102) | **400** `…,"description":"document [3] nests deeper than 32 levels"}` (`has more than 10240 objects`, `has more than 51200 properties`) |
 | `extra` caps (ADR §7) | **400** `…,"description":"document [2]: unknown fields in loop exceed 131072 bytes"}` |
 | A modelled field that can't be cast | **400** `…,"description":"bad value in field [0].sgv: expected a number"}`; `bad value in field [3]: invalid value` when array element 3 isn't an object (treatments and profile, which skip v1-query-101's check), `bad value in field [0]: required field <name> is missing` for a field the DTO requires |
+
+t1scout request-layer known differences (gzip, body size, encoding):
+
+| Difference | Nightscout | t1scout |
+|---|---|---|
+| Body size after inflate | 50 MB entries/treatments, 1 MB elsewhere (v1-query-100) | 16 MiB on every route (ADR 0006 §7) |
+| Wire `Content-Length` over the cap | Nightscout's JSON 413 | **413** `text/plain` `length limit exceeded` |
+| `Content-Encoding: deflate` | accepted | **415** |
+| `Content-Encoding` spelling | case-insensitive (`GZIP` accepted) | exact `gzip` / `identity`; `GZIP` is **415** |
+| Unknown `Content-Encoding` body | `unsupported content encoding "<enc>"` | empty body, `Accept-Encoding` listing `gzip` |
+
+The 16 MiB cap and gzip inflate are router-wide on purpose (one user, one place for the layers). Later native routes with small bodies (sign-in, settings) set a smaller route-level body limit in their own issues.
 
 These notes apply once POST `/api/v1/entries` is served by t1scout:
 
@@ -141,6 +164,15 @@ These notes apply once POST `/api/v1/entries` is served by t1scout:
 | More than 10 000 entries (v1-query-101) | **400** `{"status":400,"message":"Too many entries","description":"Maximum records per request: 10000"}` |
 | Body that is neither one object nor an array of objects (v1-query-101) | **400** `{"status":400,"message":"Invalid entries payload","description":"Expected an object or array of objects"}` |
 | Unparsable or out-of-range entries `date` / `dateString` (KD-32, KD-8) | **400** `…,"description":"bad value in field dateString: expected a date"}` (array: `[i].dateString`) |
+
+These notes apply once POST/PUT `/api/v1/treatments` is served by t1scout:
+
+| Error | Answer |
+|---|---|
+| More than 10 000 posted treatments (KD-29) | **400** `{"status":400,"message":"Too many treatments","description":"Maximum records per request: 10000"}` |
+| A modelled field that can't be cast, including uncastable `Number()` fields (KD-71) | **400** v1-query-110 `bad value in field …` |
+| Unparsable or out-of-range treatment `date` (KD-33, KD-8) | **400** `…,"description":"bad value in field date: expected a date"}` (array: `[i].date`) |
+| PUT body that is an array (KD-74) | **400** `bad value in the document: invalid value` |
 
 ## Errors and status codes (common)
 

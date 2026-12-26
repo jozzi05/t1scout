@@ -1,0 +1,23 @@
+{
+  "id": "v1-query-004-get",
+  "title": "CORS Allow-Origin on a GET both servers answer with the same status",
+  "spec": "docs/api/v1/query.md",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/compat-cors-probe",
+    "headers": {
+      "origin": "https://compat.example"
+    }
+  },
+  "expect": {
+    "status": 404
+  },
+  "compareHeaders": [
+    "access-control-allow-origin",
+    "access-control-allow-methods",
+    "access-control-allow-headers"
+  ],
+  "t1scout": {
+    "pending": true
+  }
+}

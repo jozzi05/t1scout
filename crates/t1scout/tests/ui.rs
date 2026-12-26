@@ -279,7 +279,8 @@ async fn head_has_headers_and_an_empty_body() {
 
 #[tokio::test]
 async fn other_methods_are_405() {
-    for method in [Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS] {
+    // OPTIONS is answered by the router-wide CORS layer (200) before the UI sees it.
+    for method in [Method::POST, Method::PUT, Method::DELETE] {
         for path in ["/", "/settings/x"] {
             let response = send(method.clone(), path, &[]).await;
             assert_eq!(

@@ -182,6 +182,31 @@ async fn write_stamps_follow_slice_order() {
     db.close().await;
 }
 
+/// Create after the wall clock moves back stores `modified_at` and `server_created_at` from the stamp (v3-common-053).
+#[tokio::test]
+async fn insert_after_backwards_clock_stores_created_and_modified_from_stamp() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let first = ids.next_id();
+    write_at(&db.pool, T, &[insert(first, values(100.0))])
+        .await
+        .expect("first write");
+    let second = ids.next_id();
+    let now = T - 3_600_000;
+    assert_eq!(
+        write_at(&db.pool, now, &[insert(second, values(101.0))])
+            .await
+            .expect("insert after backwards clock"),
+        vec![T + 1]
+    );
+    let stored = read(&db.pool, second).await.expect("stored");
+    assert_eq!(stored.modified_at, Some(EpochMillis::new(T + 1)));
+    assert_eq!(stored.server_created_at, Some(EpochMillis::new(T + 1)));
+    assert_eq!(stored.deleted_at, None);
+    assert!(T + 1 > now);
+    db.close().await;
+}
+
 #[tokio::test]
 async fn mixed_slice_stamps_by_slice_index() {
     let db = test_db::open().await;
@@ -836,6 +861,29 @@ async fn soft_delete_again_keeps_first_deleted_at() {
     assert_eq!(stored_a.deleted_at, Some(EpochMillis::new(T + 100)));
     assert_eq!(stored_b.modified_at, Some(EpochMillis::new(T + 101)));
     assert_eq!(stored_b.deleted_at, Some(EpochMillis::new(T - 5)));
+    db.close().await;
+}
+
+/// Soft delete after the wall clock moves back stores `deleted_at` from the stamp (v3-doc-061).
+#[tokio::test]
+async fn soft_delete_after_backwards_clock_stores_deleted_at_from_stamp() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, values(100.0))])
+        .await
+        .expect("insert");
+    let now = T - 3_600_000;
+    assert_eq!(
+        soft_delete_at(&db.pool, now, &[id])
+            .await
+            .expect("soft_delete"),
+        vec![T + 1]
+    );
+    let stored = read(&db.pool, id).await.expect("stored");
+    assert_eq!(stored.modified_at, Some(EpochMillis::new(T + 1)));
+    assert_eq!(stored.deleted_at, Some(EpochMillis::new(T + 1)));
+    assert_eq!(stored.server_created_at, Some(EpochMillis::new(T)));
+    assert!(T + 1 > now);
     db.close().await;
 }
 

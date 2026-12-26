@@ -6,6 +6,8 @@
 //! document: a 5 000-entry upload costs one round trip for its stamps. SQLite's single writer serialises concurrent
 //! writers, so block order is commit order, and a rollback hands the whole block back.
 //!
+//! `now` is only the input of [`tick`]; every timestamp column a write sets comes from the row's stamp (ADR 0006 §2).
+//!
 //! Stamps stay below [`EpochMillis::HTTP_DATE_LIMIT`] (year 10000): v3 history sends the largest stamp as an HTTP
 //! date. The UPDATE only matches when the whole block fits, and the table's CHECK rejects any other writer that goes
 //! past it. An exhausted clock is an error, never a wrap or a clamp.

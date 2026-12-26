@@ -29,6 +29,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 # Field path of a step-5 deserialisation error (ADR 0006 §3 step 5).
 serde_path_to_error = "0.1.20"
+# `LengthLimitError` on the v1 body extractor when axum wraps the wire-cap error too deeply to classify.
+http-body-util = "0.1"
 # Same SQLite driver as the core, without REGEXP: this crate runs SQL only on `ns_*` tables.
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
 t1scout-core = { path = "../t1scout-core" }

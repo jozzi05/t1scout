@@ -25,6 +25,19 @@ const MIN_NUMERIC_MS: i64 = 946_684_800_000;
 const JS_DATE_MAX_MS: i64 = 8_640_000_000_000_000;
 const JS_DATE_MAX_MS_F64: f64 = 8.64e15;
 
+/// ECMA-262 TimeClip on an f64: `None` when NaN or `|n| > 8.64e15`, else truncated toward zero.
+/// Same Float arm as [`JsonNumber::clip`].
+pub(crate) fn time_clip(n: f64) -> Option<i64> {
+    if n.is_nan() || n.abs() > JS_DATE_MAX_MS_F64 {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "|n| ≤ 8.64e15 checked above"
+    )]
+    Some(n.trunc() as i64)
+}
+
 /// A parsed Nightscout date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ParsedInstant {
@@ -36,9 +49,8 @@ pub(crate) struct ParsedInstant {
 }
 
 /// Nightscout v1 date rules (`moment(x).isValid() ? moment.parseZone(x) : moment()`). Used for the v1 `created_at`
-/// of treatments (`treatments.js:499`) and devicestatus (`devicestatus.js:110`), and for v1 entries `date` and
-/// `dateString` (#126). The treatment `eventTime` (`new Date(eventTime)`, #127) follows other Nightscout code; that
-/// issue defines its own rules and KD rows.
+/// of treatments (`treatments.js:499`) and devicestatus (`devicestatus.js:110`), for v1 entries `date` and
+/// `dateString` (#126), and for treatment `eventTime` (#127; KD-1, KD-2, KD-3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Instant(pub ParsedInstant);
 
@@ -61,16 +73,7 @@ impl JsonNumber {
         match self {
             Self::Int(n) => (-JS_DATE_MAX_MS..=JS_DATE_MAX_MS).contains(&n).then_some(n),
             Self::UInt(n) => i64::try_from(n).ok().filter(|n| *n <= JS_DATE_MAX_MS),
-            Self::Float(n) => {
-                if n.is_nan() || n.abs() > JS_DATE_MAX_MS_F64 {
-                    return None;
-                }
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "|n| ≤ 8.64e15 checked above"
-                )]
-                Some(n.trunc() as i64)
-            }
+            Self::Float(n) => time_clip(n),
         }
     }
 }

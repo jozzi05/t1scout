@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 
 export const CASE_ID = /^((?:v\d-[a-z]+|rt-(?:proto|legacy|delta|storage|alarm))-\d{3})(-[a-z0-9]+(?:-[a-z0-9]+)*)?$/;
-const METHODS = ['GET', 'POST', 'PUT', 'DELETE'];
+const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'];
 const T1SCOUT_KEYS = ['pending', 'differs'];
 const DIFFERS_KEYS = ['reason', 'decision'];
 

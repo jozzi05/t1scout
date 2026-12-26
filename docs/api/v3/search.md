@@ -104,6 +104,28 @@ GET /api/v3/entries?sgv$like=1
 {"status":400,"message":"Unsupported filter operator like"}
 ```
 
+## Known differences (t1scout)
+
+Nightscout behaviour stays in the tables above. t1scout differs as follows.
+
+- **v3-search-024 KD** — `created_at` is compared as an instant, not as an ISO string.
+- Ties on the sort key, and the order when `sort` is absent, use the core row `id` (insertion order). Nightscout appends `identifier`, `created_at`, `date`, `_id` (v3-search-031).
+- Filter and sort values are cast to the column type. A text `identifier=123` searches for the string `"123"`. Nightscout turns a numeric-looking string into a number first (v3-search-020).
+- `0x10` and `1e400` on a numeric filter value answer 400. Nightscout's `parseFloat` accepts them.
+- A quoted numeric value (`sgv='100'`) answers 400. Nightscout keeps a quoted value as a string.
+- `in` / `nin` / `re` keep numeric-looking text as written on text columns. Nightscout coerces `1e2` to `100` before the split. On a numeric column, `sgv$in=100|120` matches numbers; Nightscout matches only string values (v3-search-025).
+- An identical repeated query key answers 400 `duplicate query parameter`. Duplicate `limit` / `skip` keep Nightscout's out-of-tolerance messages. `filter_parameters` may still repeat.
+- More than 1000 query parameters answers 400. Nightscout's `qs` drops the rest.
+- Bracket keys (`sgv[$gte]=1`) are literal names and fail the allow-list.
+- An unknown sort or filter field answers 400 `unknown or unsupported field`. Nightscout sorts or filters on the name as given (v3-search-012).
+- `fields` accepts at most 100 names; more answers 400 `too many fields`.
+- A `+` offset that arrived as a space on a v3 date operand is repaired before parsing, matching v1-query-063.
+- A user `isValid` filter is ignored; search always hides `isValid = false`.
+- An invalid `re` answers 400 (KD-22). Nightscout is expected to answer 500 `Database error` (U-search-2, still open).
+- `re` on a non-text column answers 400 (KD-23).
+- An unparsable non-numeric Instant operand (`date$gt=nope`) answers 400. Nightscout keeps the string. A numeric Instant fallback (`date$gt=0`) is accepted as epoch milliseconds.
+- `skip=Infinity`, `skip=.5` and a whitespace-only `skip` answer 400. Nightscout can pass `NaN` on.
+
 ## Unknowns
 
 - U-search-1: A repeated filter parameter (`type=sgv&type=mbg`) reaches `parseValue` as an array (express `qs`
