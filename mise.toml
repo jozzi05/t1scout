@@ -34,6 +34,7 @@ run = [
   "node --test '.claude/hooks/*.test.mjs' scripts/commitlint-config.test.mjs",
   "scripts/test-web-docker.test.sh",
   "scripts/hooks/pre-push-scan.test.sh",
+  "scripts/hooks/gitleaks-rules.test.sh",
 ]
 
 [tasks."dev:web"]
