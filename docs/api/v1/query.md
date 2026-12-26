@@ -202,6 +202,7 @@ Known differences:
 | Fractional Instant bounds: `$gte`/`$lt` ceil, `$gt`/`$lte` floor; `$eq`/`$in` drop the item; `$ne`/`$nin` drop the item. | F4, C35 |
 | `created_at` equality is an Instant compare. | F7 |
 | KD-1 on NsDate query operands: a numeric string is epoch ms only at or after `946684800000`. Upstream compares a numeric string on `created_at` as a string (`query.js:96-97`). `find[created_at][$gte]=120` → 400. NsNumber `date` has no 2000 floor. | F7 |
+| RFC 2822 NsDate operands follow KD-5 (civil year below 1950 answers 400) and KD-75 (jiff parse of malformed and obsolete forms). Well-formed HTTP dates keep Nightscout's instant. | c22 |
 | Date operands are still coerced and range-checked when `_id` is present. Upstream skips date normalisation when `_id` is set (`query.js:308`). | F7 |
 | `dateString` is compared as Instant. | C25 |
 | `find[dateString]=abc` and `find[dateString][$gte]=abc` answer 400 `BadDate`. Nightscout answers 200 `[]`. | C25, C36 |

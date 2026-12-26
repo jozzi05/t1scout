@@ -1,4 +1,4 @@
-//! Nightscout dates (ADR 0006 §5; known differences KD-1…KD-8 in §8).
+//! Nightscout dates (ADR 0006 §5; known differences KD-1…KD-8 and KD-75 in §8).
 //!
 //! Expected results follow Nightscout 15.0.9 (`lib/api3/shared/dateTools.js`, `lib/server/treatments.js:499`,
 //! `lib/server/devicestatus.js:110`) and moment 2.30.1 (`src/lib/create/from-string.js`, `from-anything.js`,
@@ -7,7 +7,7 @@
 use std::fmt;
 
 use jiff::Timestamp;
-use jiff::civil::{Date, DateTime, Time, Weekday};
+use jiff::civil::{DateTime, Time};
 use jiff::fmt::temporal::{Pieces, PiecesOffset};
 use jiff::tz::Offset;
 use serde::Deserialize;
@@ -220,21 +220,26 @@ impl V3Instant {
     }
 }
 
-/// Step S: ISO 8601 as moment reads it, else RFC 2822 as moment reads it, else `NotADate`.
-/// A v3 date string pushed beyond the supported range by its offset answers `OutOfRange` (still 400), not `NotADate`.
+/// Step S: ISO 8601 as moment reads it, else RFC 2822 via `jiff::fmt::rfc2822` (KD-5, KD-75), else `NotADate`.
+/// An ISO civil datetime whose offset pushes the instant outside the supported range answers `OutOfRange`
+/// (still 400), not `NotADate`.
 fn parse_date_string(s: &str) -> Result<ParsedInstant, CastError> {
-    let (datetime, offset) = parse_iso(s.trim_start_matches(is_js_whitespace))
-        .or_else(|| parse_rfc2822(s).map(|(dt, off)| (dt, Some(off))))
-        .ok_or(CastError::NotADate)?;
-    let minutes = offset.map_or(0, UtcOffsetMinutes::get);
-    let jiff_offset =
-        Offset::from_seconds(i32::from(minutes) * 60).map_err(|_| CastError::NotADate)?;
-    let timestamp = jiff_offset
-        .to_timestamp(datetime)
-        .map_err(|_| CastError::OutOfRange)?;
+    if let Some((datetime, offset)) = parse_iso(s.trim_start_matches(is_js_whitespace)) {
+        let minutes = offset.map_or(0, UtcOffsetMinutes::get);
+        let jiff_offset =
+            Offset::from_seconds(i32::from(minutes) * 60).map_err(|_| CastError::NotADate)?;
+        let timestamp = jiff_offset
+            .to_timestamp(datetime)
+            .map_err(|_| CastError::OutOfRange)?;
+        return Ok(ParsedInstant {
+            at: in_range(timestamp.as_millisecond())?,
+            offset,
+        });
+    }
+    let (timestamp, offset) = parse_rfc2822(s)?;
     Ok(ParsedInstant {
         at: in_range(timestamp.as_millisecond())?,
-        offset,
+        offset: Some(offset),
     })
 }
 
@@ -296,142 +301,17 @@ fn ends_with_moment_offset(s: &str) -> bool {
     }
 }
 
-/// Step S3: moment's RFC 2822 (`from-string.js:46,141-219`). The whole normalised text must match moment's pattern
-/// `^(?:(Mon|…|Sun),?\s)?(\d{1,2})\s(Jan|…|Dec)\s(\d{2,4})\s(\d\d):(\d\d)(?::(\d\d))?\s(?:(UT|GMT|[ECMP][SD]T)|([Zz])|([+-]\d{4}))$`
-/// (case-sensitive). The instant is built from the fields, as moment does; jiff's own RFC 2822 parser accepts
-/// lowercase names and requires the comma.
-fn parse_rfc2822(s: &str) -> Option<(DateTime, UtcOffsetMinutes)> {
-    let normalised = remove_rfc2822_comments(s);
-    // `(\s\s+)` → one space and trimming, as moment; a single `\s` matches either way.
-    let tokens: Vec<&str> = normalised
-        .split(is_js_whitespace)
-        .filter(|t| !t.is_empty())
-        .collect();
-    let (weekday, fields) = match tokens.as_slice() {
-        [weekday, fields @ ..] if fields.len() == 5 => (Some(parse_weekday(weekday)?), fields),
-        fields => (None, fields),
-    };
-    let [day, month, year, time, zone] = fields else {
-        return None;
-    };
-    let date = Date::new(
-        parse_year(year)?,
-        parse_month(month)?,
-        i8::try_from(parse_digits(day, 1..=2)?).ok()?,
-    )
-    .ok()?;
-    // moment: `weekdayMismatch` (`from-string.js:160-176`).
-    if weekday.is_some_and(|weekday| weekday != date.weekday()) {
-        return None;
+/// RFC 2822 after JavaScript-whitespace trim. A civil year below 1950 is `NotADate` (KD-5).
+/// A timestamp jiff cannot represent (`Fri, 31 Dec 9999 23:00:00 GMT`) is `NotADate` (D23).
+fn parse_rfc2822(s: &str) -> Result<(Timestamp, UtcOffsetMinutes), CastError> {
+    let s = s.trim_matches(is_js_whitespace);
+    let zdt = jiff::fmt::rfc2822::parse(s).map_err(|_| CastError::NotADate)?;
+    if zdt.year() < 1950 {
+        return Err(CastError::NotADate);
     }
-    let datetime = DateTime::from_parts(date, parse_rfc2822_time(time)?);
-    Some((datetime, parse_rfc2822_zone(zone)?))
-}
-
-/// `s.replace(/\([^()]*\)|[\n\t]/g, ' ')` (`from-string.js:151-158`), comments only: tab and newline are
-/// whitespace, which the caller collapses anyway.
-fn remove_rfc2822_comments(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(c) = rest.chars().next() {
-        let tail = rest.get(c.len_utf8()..).unwrap_or_default();
-        if c == '('
-            && let Some(end) = tail.find(['(', ')'])
-            && tail.as_bytes().get(end) == Some(&b')')
-        {
-            out.push(' ');
-            rest = tail.get(end + 1..).unwrap_or_default();
-            continue;
-        }
-        out.push(c);
-        rest = tail;
-    }
-    out
-}
-
-/// `[0-9]{len}` as a number.
-fn parse_digits(s: &str, len: std::ops::RangeInclusive<usize>) -> Option<u16> {
-    if !len.contains(&s.len()) || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    s.parse().ok()
-}
-
-fn parse_weekday(s: &str) -> Option<Weekday> {
-    Some(match s.strip_suffix(',').unwrap_or(s) {
-        "Mon" => Weekday::Monday,
-        "Tue" => Weekday::Tuesday,
-        "Wed" => Weekday::Wednesday,
-        "Thu" => Weekday::Thursday,
-        "Fri" => Weekday::Friday,
-        "Sat" => Weekday::Saturday,
-        "Sun" => Weekday::Sunday,
-        _ => return None,
-    })
-}
-
-fn parse_month(s: &str) -> Option<i8> {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let index = MONTHS.iter().position(|m| *m == s)?;
-    i8::try_from(index + 1).ok()
-}
-
-/// Two digits: ≤ 49 → 20xx, else 19xx (`untruncateYear`, `from-string.js:141-149`). Four digits from 1000. Three
-/// digits and four below 1000 are rejected (KD-5; moment maps them by value, e.g. `026` → 2026).
-fn parse_year(s: &str) -> Option<i16> {
-    let year = parse_digits(s, 2..=4)?;
-    let year = match s.len() {
-        2 if year <= 49 => 2000 + year,
-        2 => 1900 + year,
-        4 if year >= 1000 => year,
-        _ => return None,
-    };
-    i16::try_from(year).ok()
-}
-
-/// `HH:mm` or `HH:mm:ss`, two digits each; hour ≤ 23, minute and second ≤ 59 (moment's `checkOverflow`; the hour-24
-/// case needs a millisecond field the RFC 2822 path never sets).
-fn parse_rfc2822_time(s: &str) -> Option<Time> {
-    let mut parts = s.split(':');
-    let mut next = || -> Option<i8> { i8::try_from(parse_digits(parts.next()?, 2..=2)?).ok() };
-    let hour = next()?;
-    let minute = next()?;
-    let second = match parts.next() {
-        None => 0,
-        Some(second) => i8::try_from(parse_digits(second, 2..=2)?).ok()?,
-    };
-    if parts.next().is_some() {
-        return None;
-    }
-    Time::new(hour, minute, second, 0).ok()
-}
-
-/// `calculateOffset` (`from-string.js:178-190`); beyond ±24:00 or minutes above 59 rejected (KD-6).
-fn parse_rfc2822_zone(s: &str) -> Option<UtcOffsetMinutes> {
-    let minutes: i16 = match s {
-        "UT" | "GMT" | "Z" | "z" => 0,
-        "EDT" => -4 * 60,
-        "EST" | "CDT" => -5 * 60,
-        "CST" | "MDT" => -6 * 60,
-        "MST" | "PDT" => -7 * 60,
-        "PST" => -8 * 60,
-        _ => {
-            let (negative, hhmm) = match s.split_at_checked(1)? {
-                ("+", hhmm) => (false, hhmm),
-                ("-", hhmm) => (true, hhmm),
-                _ => return None,
-            };
-            let hhmm = i16::try_from(parse_digits(hhmm, 4..=4)?).ok()?;
-            if hhmm % 100 > 59 {
-                return None;
-            }
-            let minutes = hhmm / 100 * 60 + hhmm % 100;
-            if negative { -minutes } else { minutes }
-        }
-    };
-    UtcOffsetMinutes::new(minutes).ok()
+    let minutes = i16::try_from(zdt.offset().seconds() / 60).map_err(|_| CastError::NotADate)?;
+    let offset = UtcOffsetMinutes::new(minutes).map_err(|_| CastError::NotADate)?;
+    Ok((zdt.timestamp(), offset))
 }
 
 impl<'de> Deserialize<'de> for Instant {
@@ -754,6 +634,11 @@ mod tests {
                 "fs:51",
             ),
             (
+                "\"Thu, 15 Jan 2026 08:00:00 +2400\"",
+                v1(1_768_377_600_000, Some(1440)),
+                "fs:185-188",
+            ),
+            (
                 "\"Thu, 15 Jan 2026 06:30:00 -0130\"",
                 v1(T, Some(-90)),
                 "fs:185-188",
@@ -790,9 +675,74 @@ mod tests {
                 "fs:151-158",
             ),
             (
-                "\"Thu 15 Jan 2026 08:00:00 GMT\"",
+                "\"\\u00a0Thu, 15 Jan 2026 08:00:00 GMT\\u00a0\"",
                 v1(T, Some(0)),
-                "fs:46 (,?)",
+                "fs:151-158",
+            ),
+            (
+                "\"\\ufeffThu, 15 Jan 2026 08:00:00 GMT\\ufeff\"",
+                v1(T, Some(0)),
+                "fs:151-158",
+            ),
+            ("\"thu, 15 jan 2026 08:00:00 GMT\"", v1(T, Some(0)), "KD-75"),
+            ("\"Thu, 15 Jan 2026 08:00:00 gmt\"", v1(T, Some(0)), "KD-75"),
+            ("\"THU, 15 JAN 2026 08:00:00 GMT\"", v1(T, Some(0)), "KD-75"),
+            ("\"Thu 15 Jan 2026 08:00:00 GMT\"", Err(NOT_A_DATE), "KD-75"),
+            (
+                "\"Thu, 15 (note) Jan 2026 08:00:00 GMT\"",
+                Err(NOT_A_DATE),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:00 (note) GMT\"",
+                Err(NOT_A_DATE),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:60 GMT\"",
+                v1(T + 59_000, Some(0)),
+                "KD-75",
+            ),
+            ("\"Thu, 15 Jan 2026 08:00:00 A\"", v1(T, Some(0)), "KD-75"),
+            ("\"Thu, 15 Jan 2026 08:00:00 M\"", v1(T, Some(0)), "KD-75"),
+            ("\"Thu, 15 Jan 2026 08:00:00 UTC\"", v1(T, Some(0)), "KD-75"),
+            ("\"Thu, 15 Jan 2026 08:00:00 XXX\"", v1(T, Some(0)), "KD-75"),
+            ("\"Thu, 15 Jan 2026 08:00:00 J\"", Err(NOT_A_DATE), "fs:46"),
+            ("\"Thu,15 Jan 2026 08:00:00 GMT\"", v1(T, Some(0)), "KD-75"),
+            (
+                "\"Thu , 15 Jan 2026 08:00:00 GMT\"",
+                v1(T, Some(0)),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08 : 00 : 00 GMT\"",
+                v1(T, Some(0)),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:00 GMT (w(a)t)\"",
+                v1(T, Some(0)),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:00 GMT ((comment))\"",
+                v1(T, Some(0)),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:00 GMT (a) (b)\"",
+                Err(NOT_A_DATE),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:00 GMT(comment)\"",
+                Err(NOT_A_DATE),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15\\u00A0Jan 2026 08:00:00 GMT\"",
+                Err(NOT_A_DATE),
+                "KD-75",
             ),
             (
                 "\"Fri, 15 Jan 2026 08:00:00 GMT\"",
@@ -800,22 +750,21 @@ mod tests {
                 "fs:160-176; KD-2",
             ),
             (
-                "\"thu, 15 jan 2026 08:00:00 GMT\"",
+                "\"Fri, 15 Jan 026 08:00:00 GMT\"",
                 Err(NOT_A_DATE),
-                "fs:46; KD-2",
-            ),
-            (
-                "\"Thu, 15 Jan 2026 08:00:00 gmt\"",
-                Err(NOT_A_DATE),
-                "fs:46; KD-2",
+                "fs:160-176",
             ),
             ("\"Thu, 15 Jan 026 08:00:00 GMT\"", Err(NOT_A_DATE), "KD-5"),
-            ("\"Thu, 15 Jan 0026 08:00:00 GMT\"", Err(NOT_A_DATE), "KD-5"),
             (
-                "\"Thu,15 Jan 2026 08:00:00 GMT\"",
-                Err(NOT_A_DATE),
-                "fs:46; KD-2",
+                "\"Thu, 15 Jan 126 08:00:00 GMT\"",
+                v1(T, Some(0)),
+                "fs:141-149",
             ),
+            ("\"15 Jan 0026 08:00:00 GMT\"", Err(NOT_A_DATE), "KD-5"),
+            ("\"Thu, 15 Jan 0026 08:00:00 GMT\"", Err(NOT_A_DATE), "KD-5"),
+            ("\"15 Jan 0999 08:00:00 GMT\"", Err(NOT_A_DATE), "KD-5"),
+            ("\"Mon, 01 Jan 0001 00:00:00 GMT\"", Err(NOT_A_DATE), "KD-5"),
+            ("\"15 Jan 1926 08:00:00 GMT\"", Err(NOT_A_DATE), "KD-5"),
             (
                 "\"Mon, 30 Feb 2026 08:00:00 GMT\"",
                 Err(NOT_A_DATE),
@@ -825,11 +774,6 @@ mod tests {
                 "\"Thu, 15 Jan 2026 24:00:00 GMT\"",
                 Err(NOT_A_DATE),
                 "co:25-34",
-            ),
-            (
-                "\"Thu, 15 Jan 2026 08:00:00 A\"",
-                Err(NOT_A_DATE),
-                "fs:46; KD-2",
             ),
             (
                 "\"Thu, 15 Jan 2026 10:00:00 +2500\"",
@@ -846,6 +790,18 @@ mod tests {
                 Err(NOT_A_DATE),
                 "KD-6",
             ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:00 +02:00\"",
+                Err(NOT_A_DATE),
+                "fs:46",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:00 +00\"",
+                Err(NOT_A_DATE),
+                "fs:46",
+            ),
+            ("\"Thu, 15 Jan 2026 08:00:00\"", Err(NOT_A_DATE), "fs:46"),
+            ("\"Fri, 31 Dec 9999 23:00:00 GMT\"", Err(NOT_A_DATE), "KD-8"),
             (
                 "\"Thu Jan 15 2026 08:00:00 GMT+0000\"",
                 Err(NOT_A_DATE),
@@ -1059,6 +1015,11 @@ mod tests {
                 "fs:51",
             ),
             (
+                "\"Thu, 15 Jan 2026 08:00:00 +2400\"",
+                v3(1_768_377_600_000, Some(1440)),
+                "fs:185-188",
+            ),
+            (
                 "\"Thu, 15 Jan 2026 06:30:00 -0130\"",
                 v3(T, Some(-90)),
                 "fs:185-188",
@@ -1091,9 +1052,74 @@ mod tests {
                 "fs:151-158",
             ),
             (
-                "\"Thu 15 Jan 2026 08:00:00 GMT\"",
+                "\"\\u00a0Thu, 15 Jan 2026 08:00:00 GMT\\u00a0\"",
                 v3(T, Some(0)),
-                "fs:46 (,?)",
+                "fs:151-158",
+            ),
+            (
+                "\"\\ufeffThu, 15 Jan 2026 08:00:00 GMT\\ufeff\"",
+                v3(T, Some(0)),
+                "fs:151-158",
+            ),
+            ("\"thu, 15 jan 2026 08:00:00 GMT\"", v3(T, Some(0)), "KD-75"),
+            ("\"Thu, 15 Jan 2026 08:00:00 gmt\"", v3(T, Some(0)), "KD-75"),
+            ("\"THU, 15 JAN 2026 08:00:00 GMT\"", v3(T, Some(0)), "KD-75"),
+            ("\"Thu 15 Jan 2026 08:00:00 GMT\"", Err(NOT_A_DATE), "KD-75"),
+            (
+                "\"Thu, 15 (note) Jan 2026 08:00:00 GMT\"",
+                Err(NOT_A_DATE),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:00 (note) GMT\"",
+                Err(NOT_A_DATE),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:60 GMT\"",
+                v3(T + 59_000, Some(0)),
+                "KD-75",
+            ),
+            ("\"Thu, 15 Jan 2026 08:00:00 A\"", v3(T, Some(0)), "KD-75"),
+            ("\"Thu, 15 Jan 2026 08:00:00 M\"", v3(T, Some(0)), "KD-75"),
+            ("\"Thu, 15 Jan 2026 08:00:00 UTC\"", v3(T, Some(0)), "KD-75"),
+            ("\"Thu, 15 Jan 2026 08:00:00 XXX\"", v3(T, Some(0)), "KD-75"),
+            ("\"Thu, 15 Jan 2026 08:00:00 J\"", Err(NOT_A_DATE), "fs:46"),
+            ("\"Thu,15 Jan 2026 08:00:00 GMT\"", v3(T, Some(0)), "KD-75"),
+            (
+                "\"Thu , 15 Jan 2026 08:00:00 GMT\"",
+                v3(T, Some(0)),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08 : 00 : 00 GMT\"",
+                v3(T, Some(0)),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:00 GMT (w(a)t)\"",
+                v3(T, Some(0)),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:00 GMT ((comment))\"",
+                v3(T, Some(0)),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:00 GMT (a) (b)\"",
+                Err(NOT_A_DATE),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:00 GMT(comment)\"",
+                Err(NOT_A_DATE),
+                "KD-75",
+            ),
+            (
+                "\"Thu, 15\\u00A0Jan 2026 08:00:00 GMT\"",
+                Err(NOT_A_DATE),
+                "KD-75",
             ),
             (
                 "\"Fri, 15 Jan 2026 08:00:00 GMT\"",
@@ -1101,18 +1127,25 @@ mod tests {
                 "fs:160-176",
             ),
             (
-                "\"thu, 15 jan 2026 08:00:00 GMT\"",
+                "\"Fri, 15 Jan 026 08:00:00 GMT\"",
                 Err(NOT_A_DATE),
-                "fs:46",
-            ),
-            (
-                "\"Thu, 15 Jan 2026 08:00:00 gmt\"",
-                Err(NOT_A_DATE),
-                "fs:46",
+                "fs:160-176",
             ),
             ("\"Thu, 15 Jan 026 08:00:00 GMT\"", Err(NOT_A_DATE), "KD-5"),
+            (
+                "\"Thu, 15 Jan 126 08:00:00 GMT\"",
+                v3(T, Some(0)),
+                "fs:141-149",
+            ),
+            ("\"15 Jan 0026 08:00:00 GMT\"", Err(NOT_A_DATE), "KD-5"),
             ("\"Thu, 15 Jan 0026 08:00:00 GMT\"", Err(NOT_A_DATE), "KD-5"),
-            ("\"Thu,15 Jan 2026 08:00:00 GMT\"", Err(NOT_A_DATE), "fs:46"),
+            ("\"15 Jan 0999 08:00:00 GMT\"", Err(NOT_A_DATE), "KD-5"),
+            ("\"Mon, 01 Jan 0001 00:00:00 GMT\"", Err(NOT_A_DATE), "KD-5"),
+            (
+                "\"15 Jan 1926 08:00:00 GMT\"",
+                Err(NOT_A_DATE),
+                "v3-common-061",
+            ),
             (
                 "\"Mon, 30 Feb 2026 08:00:00 GMT\"",
                 Err(NOT_A_DATE),
@@ -1123,7 +1156,6 @@ mod tests {
                 Err(NOT_A_DATE),
                 "co:25-34",
             ),
-            ("\"Thu, 15 Jan 2026 08:00:00 A\"", Err(NOT_A_DATE), "fs:46"),
             (
                 "\"Thu, 15 Jan 2026 10:00:00 +2500\"",
                 Err(NOT_A_DATE),
@@ -1139,6 +1171,18 @@ mod tests {
                 Err(NOT_A_DATE),
                 "KD-6",
             ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:00 +02:00\"",
+                Err(NOT_A_DATE),
+                "fs:46",
+            ),
+            (
+                "\"Thu, 15 Jan 2026 08:00:00 +00\"",
+                Err(NOT_A_DATE),
+                "fs:46",
+            ),
+            ("\"Thu, 15 Jan 2026 08:00:00\"", Err(NOT_A_DATE), "fs:46"),
+            ("\"Fri, 31 Dec 9999 23:00:00 GMT\"", Err(NOT_A_DATE), "KD-8"),
             (
                 "\"Thu Jan 15 2026 08:00:00 GMT+0000\"",
                 Err(NOT_A_DATE),
@@ -1167,6 +1211,66 @@ mod tests {
         // Still usable: #126 reads `date`, then `created_at`, from the same document.
         assert_eq!(number.as_i64(), Some(T));
         assert_eq!(text.as_str(), Some("2026-01-15T10:00:00+02:00"));
+    }
+
+    #[test]
+    fn rfc2822_year_floor() {
+        assert_eq!(
+            Instant::from_str("Fri, 15 Jan 026 08:00:00 GMT"),
+            Err(CastError::NotADate)
+        );
+        assert_eq!(
+            Instant::from_str("Thu, 15 Jan 126 08:00:00 GMT"),
+            Ok(Instant(parsed(T, Some(0))))
+        );
+        assert_eq!(
+            Instant::from_str("15 Jan 1926 08:00:00 GMT"),
+            Err(CastError::NotADate)
+        );
+        assert_eq!(
+            V3Instant::from_str("Thu, 15 Jan 126 08:00:00 GMT"),
+            Ok(V3Instant(parsed(T, Some(0))))
+        );
+        assert_eq!(
+            V3Instant::from_str("15 Jan 1926 08:00:00 GMT"),
+            Err(CastError::NotADate)
+        );
+    }
+
+    #[test]
+    fn rfc2822_overflow_is_not_a_date() {
+        assert_eq!(
+            Instant::from_str("Fri, 31 Dec 9999 23:00:00 GMT"),
+            Err(CastError::NotADate)
+        );
+        assert_eq!(
+            V3Instant::from_str("Fri, 31 Dec 9999 23:00:00 GMT"),
+            Err(CastError::NotADate)
+        );
+        assert_eq!(
+            Instant::from_str("9999-12-31T23:00:00-02:00"),
+            Err(CastError::OutOfRange)
+        );
+    }
+
+    #[test]
+    fn rfc2822_js_whitespace_trim() {
+        assert_eq!(
+            Instant::from_str("\u{00A0}Thu, 15 Jan 2026 08:00:00 GMT\u{00A0}"),
+            Ok(Instant(parsed(T, Some(0))))
+        );
+        assert_eq!(
+            Instant::from_str("\u{FEFF}Thu, 15 Jan 2026 08:00:00 GMT\u{FEFF}"),
+            Ok(Instant(parsed(T, Some(0))))
+        );
+        assert_eq!(
+            V3Instant::from_str("\u{00A0}Thu, 15 Jan 2026 08:00:00 GMT\u{00A0}"),
+            Ok(V3Instant(parsed(T, Some(0))))
+        );
+        assert_eq!(
+            V3Instant::from_str("\u{FEFF}Thu, 15 Jan 2026 08:00:00 GMT\u{FEFF}"),
+            Ok(V3Instant(parsed(T, Some(0))))
+        );
     }
 
     #[test]

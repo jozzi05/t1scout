@@ -153,13 +153,22 @@ Known differences (t1scout), each described in [ADR 0006 §8](../../adr/0006-sto
 
 - **KD-4** a `date` or `created_at` value that is an array answers 400 (Nightscout uses the first parseable item).
 - **KD-5** date forms moment reads that answer 400: ISO `T24:00:00`, week dates, ordinal dates, year-month, a space
-  before `Z`, more than 9 fraction digits; RFC 2822 years with 3 digits or 4 digits below 1000.
+  before `Z`, more than 9 fraction digits. An RFC 2822 string whose parsed civil year is below 1950 answers 400
+  (3-digit `000`–`049`, 4-digit years below 1000, and 4-digit years 1000–1949 such as `15 Jan 1926`). 3-digit
+  `126` is 2026 and is accepted. 2-digit years stay RFC 2822 (`26` → 2026, `99` → 1999). v3 still rejects a
+  result before 2000 (v3-common-061).
 - **KD-6** UTC offsets beyond ±24:00 or with minutes above 59 (ISO and RFC 2822) answer 400.
 - **KD-7** ISO with lowercase `t`/`z`, and second `60` (read as 59), are accepted.
 - **KD-8** instants outside −9999-01-02T01:59:59Z … 9999-12-30T22:00:00.999Z answer 400, including millisecond
   values just below 2000 (`946684799999` × 1 000).
 - **KD-9** `utcOffset` with a fraction or outside i64 answers 400 (`utcOffset: 90.5` passes v3-common-063 in
   Nightscout).
+- **KD-75** RFC 2822 strings that are not ISO 8601 are parsed with `jiff::fmt::rfc2822`, not moment. Accepted
+  though moment rejects: any letter case on weekday, month, and zone names; second `60` (read as 59); military
+  and unknown 3–5 letter zones as UTC; no space after the weekday comma; space before the comma; spaces around
+  the time colons; nested trailing comments. Rejected though moment accepts: weekday without a comma; comments
+  anywhere except one trailing comment after the zone; a second trailing comment; `GMT(comment)` with no space;
+  inner U+00A0. Well-formed HTTP dates keep Nightscout's instant and offset.
 
 The unit tests of the date casts pin these rows; compatibility cases for the ones that need a v3 POST (fractional
 seconds, `946684800000`, `[T]`, a `null` device, `utcOffset: 90.5`) ship with the v3 write endpoints (#126).
