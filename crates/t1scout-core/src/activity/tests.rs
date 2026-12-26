@@ -4,7 +4,7 @@ use tempfile::TempDir;
 use std::time::Instant;
 
 use super::repo::{
-    build_get_many_query, build_replace_query, ids_json, insert_rows_per_chunk,
+    build_delete_query, build_get_many_query, build_replace_query, insert_rows_per_chunk,
     replace_rows_per_chunk,
 };
 use super::*;
@@ -20,6 +20,7 @@ use crate::query::{
     CmpOp, DEFAULT_STATEMENT_BUDGET, Field, FieldMap, Filter, NoExt, Query, SortKey, Table, Value,
     Visibility,
 };
+use crate::row::ids_json;
 use crate::test_db;
 use crate::time::EpochMillis;
 use crate::treatments::{self, TreatmentValues, TreatmentWrite};
@@ -698,6 +699,92 @@ async fn explain_replace_and_get_many_use_pk() {
         .expect("ANALYZE");
     assert_plans(&db.pool, &rows, replace_rows_per_chunk()).await;
     assert_plans(&db.pool, &rows, 1).await;
+    db.close().await;
+}
+
+/// Insert two rows; `delete` of one known id and one unknown returns 1; empty slice returns 0; remaining row
+/// still readable; clock unchanged. Backs v1-activity-050 / 051 storage.
+#[tokio::test]
+async fn delete_removes_and_counts() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let a = ids.next_id();
+    let b = ids.next_id();
+    let stored_invalid = ids.next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(a, hr_vals(T, 70.0)),
+            insert(b, hr_vals(T, 70.0)),
+            ActivityWrite::Insert {
+                id: stored_invalid,
+                values: hr_vals(T, 70.0),
+                validity: Validity::Deleted,
+            },
+        ],
+    )
+    .await
+    .expect("insert");
+    let clock = last(&db.pool).await;
+    let unknown = ids.next_id();
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    assert_eq!(delete(&mut conn, &[a, unknown]).await.expect("delete"), 1);
+    // A row stored with `isValid: false` is deleted too (Nightscout `deleteMany` by `_id`).
+    assert_eq!(
+        delete(&mut conn, &[stored_invalid])
+            .await
+            .expect("delete invalid"),
+        1
+    );
+    assert_eq!(delete(&mut conn, &[]).await.expect("empty"), 0);
+    drop(conn);
+    assert_eq!(count(&db.pool).await, 1);
+    assert_eq!(get_ids(&db.pool, &[b]).await.len(), 1);
+    assert_eq!(last(&db.pool).await, clock);
+    db.close().await;
+}
+
+async fn assert_delete_plans(pool: &SqlitePool, rows: &[CoreId]) {
+    let full_plan = query_plan_bound(
+        pool,
+        &plan_sql(&build_delete_query(rows)),
+        Some(&ids_json(rows)),
+    )
+    .await;
+    assert!(
+        full_plan.contains("sqlite_autoindex_activity_1 (id=?)"),
+        "{full_plan}"
+    );
+    assert_pk_search(&full_plan, "activity", "id");
+
+    let short = &rows[..1];
+    let short_plan = query_plan_bound(
+        pool,
+        &plan_sql(&build_delete_query(short)),
+        Some(&ids_json(short)),
+    )
+    .await;
+    assert!(
+        short_plan.contains("sqlite_autoindex_activity_1 (id=?)"),
+        "{short_plan}"
+    );
+    assert_pk_search(&short_plan, "activity", "id");
+}
+
+/// Plan of `build_delete_query` on a populated table (≥ 2 000 rows), with and without `ANALYZE`, on a full id
+/// list and a short list: PK autoindex; no `SCAN activity`. Assert prefixes.
+#[tokio::test]
+async fn delete_explain_uses_primary_key() {
+    let db = test_db::open().await;
+    let rows = seed_rows(&db.pool, 2_000).await;
+    assert!(rows.len() >= 2_000);
+    assert_delete_plans(&db.pool, &rows).await;
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+    assert_delete_plans(&db.pool, &rows).await;
     db.close().await;
 }
 

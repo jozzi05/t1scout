@@ -1,4 +1,4 @@
-//! Activity (ADR 0006 §2, #132): the domain types and the service that writes and reads them.
+//! Activity (ADR 0006 §2, #132): the domain types and the service that writes, reads and hard-deletes them.
 //!
 //! The service works in the caller's `BEGIN IMMEDIATE` transaction and never commits (ADR 0006 §1). A write request
 //! reserves one block of change stamps, one stamp per written row (ADR 0006 §6), and writes its rows in batched
@@ -80,8 +80,9 @@ pub struct Activity {
     pub values: ActivityValues,
 }
 
-/// Why an activity write or read failed. Every variant is a 500 for the caller. `TooMany` is answered with a 400
-/// by the pipeline before it gets here. Log at `error` with the variant name only, never values, ids or health data.
+/// Why an activity write, read or delete failed. Every variant is a 500 for the caller. `TooMany` is answered
+/// with a 400 by the pipeline before it gets here. Log at `error` with the variant name only, never values, ids
+/// or health data.
 #[derive(Debug, thiserror::Error)]
 pub enum ActivityError {
     #[error("more than {MAX_WRITE_ACTIVITY} activity records in one write")]
@@ -193,6 +194,17 @@ pub async fn get_many(
     repo::get_many(conn, &unique)
         .await
         .map_err(ActivityError::Db)
+}
+
+/// Hard delete (v1 DELETE): removes the rows (Nightscout-side rows cascade once that table exists). Returns the
+/// count; no tick. Empty → `0` with no SQL. Unknown ids skipped. No length cap: the Nightscout caller passes
+/// exactly one id (v1 DELETE has no filter form). Same shape as [`crate::treatments::delete`].
+pub async fn delete(conn: &mut SqliteConnection, ids: &[CoreId]) -> Result<u64, ActivityError> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    // #161: one audit entry per request (collection activity, operation, count) in this transaction.
+    repo::delete(conn, ids).await.map_err(ActivityError::Db)
 }
 
 #[cfg(test)]
