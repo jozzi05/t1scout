@@ -35,6 +35,8 @@ Auth details: [auth.md](../auth.md).
 | v1-treatments-009 | `Last-Modified` = newest `created_at` (or `timestamp`) among results; `If-Modified-Since` not older → **304**. | `api/treatments:34-77` |
 | v1-treatments-010 | Refused operator → 400 ([v1-query-042](query.md#find-filters)); other errors, including an unparsable date operand → **500** `{"status":500,"message":"Query Error","description":"<error message>"}`. | `api/treatments:28-32` |
 
+t1scout notes on GET (ADR 0006 §8, KD-76): a `find` on an unmapped name answers 400. Extra-only query-coercion names that stay unmapped: `amount`, `programmed`, `unabsorbed`, `insulinNeedsScaleFactor`, `absorptionTime`, `percentage`, `timeshift`, `automatic`, `isBasalInsulin`, `mills`, `endmills`. `relative`, `preBolus`, `isAnnouncement`, `readOnly` and `readonly` compare typed; upstream leaves them strings (v1-treatments-006), so `find[relative]=5` matches a stored `5` here and matches nothing upstream.
+
 ## POST `/treatments`
 
 | ID | Behaviour | Source |

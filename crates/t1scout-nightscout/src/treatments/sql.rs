@@ -481,39 +481,42 @@ pub(super) async fn replace_rows(
     Ok(())
 }
 
-fn flag(row: &SqliteRow, col: &str) -> Result<Option<bool>, sqlx::Error> {
-    Ok(row.try_get::<Option<i64>, _>(col)?.map(|v| v != 0))
-}
-
-fn ns_row(row: &SqliteRow) -> Result<(CoreId, NsTreatmentRow), sqlx::Error> {
-    let ns = NsTreatmentRow {
-        ns_id: row.try_get("ns_id")?,
-        id_kind: row.try_get("id_kind")?,
-        identifier: row.try_get("identifier")?,
-        subject: row.try_get("subject")?,
-        modified_by: row.try_get("modified_by")?,
-        app: row.try_get("app")?,
-        is_read_only: flag(row, "is_read_only")?,
-        read_only: flag(row, "read_only")?,
-        readonly: flag(row, "readonly")?,
-        sync_identifier: row.try_get("sync_identifier")?,
-        client_id: row.try_get("client_id")?,
-        client_uuid: row.try_get("client_uuid")?,
-        nsclient_id: row.try_get("nsclient_id")?,
-        client_ids_numeric: row.try_get("client_ids_numeric")?,
-        pump_id: row.try_get("pump_id")?,
-        pump_serial: row.try_get("pump_serial")?,
-        pump_type: row.try_get("pump_type")?,
-        profile_plugin: row.try_get("profile_plugin")?,
-        is_announcement: flag(row, "is_announcement")?,
-        date_at: row
-            .try_get::<Option<i64>, _>("date_at")?
-            .map(EpochMillis::new),
-        units_text: row.try_get("units_text")?,
-        pre_bolus_min: row.try_get("pre_bolus_min")?,
-        extra: row.try_get("extra")?,
+/// Decodes an `ns_treatments` row. `prefix` is `""` on the get path and `"ext_"` on query aliases.
+/// Does not read `treatment_id`; get-path callers read that themselves.
+pub(super) fn ns_treatment_row(
+    row: &SqliteRow,
+    prefix: &str,
+) -> Result<NsTreatmentRow, sqlx::Error> {
+    let instant = |col: &str| -> Result<Option<EpochMillis>, sqlx::Error> {
+        Ok(row
+            .try_get::<Option<i64>, _>([prefix, col].concat().as_str())?
+            .map(EpochMillis::new))
     };
-    Ok((core_id(row, "treatment_id")?, ns))
+    Ok(NsTreatmentRow {
+        ns_id: row.try_get([prefix, "ns_id"].concat().as_str())?,
+        id_kind: row.try_get([prefix, "id_kind"].concat().as_str())?,
+        identifier: row.try_get([prefix, "identifier"].concat().as_str())?,
+        subject: row.try_get([prefix, "subject"].concat().as_str())?,
+        modified_by: row.try_get([prefix, "modified_by"].concat().as_str())?,
+        app: row.try_get([prefix, "app"].concat().as_str())?,
+        is_read_only: row.try_get([prefix, "is_read_only"].concat().as_str())?,
+        read_only: row.try_get([prefix, "read_only"].concat().as_str())?,
+        readonly: row.try_get([prefix, "readonly"].concat().as_str())?,
+        sync_identifier: row.try_get([prefix, "sync_identifier"].concat().as_str())?,
+        client_id: row.try_get([prefix, "client_id"].concat().as_str())?,
+        client_uuid: row.try_get([prefix, "client_uuid"].concat().as_str())?,
+        nsclient_id: row.try_get([prefix, "nsclient_id"].concat().as_str())?,
+        client_ids_numeric: row.try_get([prefix, "client_ids_numeric"].concat().as_str())?,
+        pump_id: row.try_get([prefix, "pump_id"].concat().as_str())?,
+        pump_serial: row.try_get([prefix, "pump_serial"].concat().as_str())?,
+        pump_type: row.try_get([prefix, "pump_type"].concat().as_str())?,
+        profile_plugin: row.try_get([prefix, "profile_plugin"].concat().as_str())?,
+        is_announcement: row.try_get([prefix, "is_announcement"].concat().as_str())?,
+        date_at: instant("date_at")?,
+        units_text: row.try_get([prefix, "units_text"].concat().as_str())?,
+        pre_bolus_min: row.try_get([prefix, "pre_bolus_min"].concat().as_str())?,
+        extra: row.try_get([prefix, "extra"].concat().as_str())?,
+    })
 }
 
 /// UUID: identifier or `ns_id_match`. Otherwise `ns_id_match` of the lookup key. Soft-deleted rows included.
@@ -533,7 +536,9 @@ pub(super) async fn get(
         ns_id_lookup_key(id).into_owned()
     };
     let rows = sqlx::query(sql).bind(key).fetch_all(conn).await?;
-    rows.iter().map(ns_row).collect()
+    rows.iter()
+        .map(|row| Ok((core_id(row, "treatment_id")?, ns_treatment_row(row, "")?)))
+        .collect()
 }
 
 /// v3-common-051 winner: identifier OR `ns_id_match`, Mongo identifier DESC order.
@@ -550,7 +555,10 @@ pub(super) async fn get_by_identifier(
     else {
         return Ok(None);
     };
-    Ok(Some(ns_row(&row)?))
+    Ok(Some((
+        core_id(&row, "treatment_id")?,
+        ns_treatment_row(&row, "")?,
+    )))
 }
 
 /// One delete-lookup candidate. Winner is the first row (051 order).
@@ -574,9 +582,9 @@ fn delete_candidate(row: &SqliteRow) -> Result<DeleteCandidate, sqlx::Error> {
     let every_form: i64 = row.try_get("every_form")?;
     Ok(DeleteCandidate {
         treatment_id: core_id(row, "treatment_id")?,
-        is_read_only: flag(row, "is_read_only")?,
-        read_only: flag(row, "read_only")?,
-        readonly: flag(row, "readonly")?,
+        is_read_only: row.try_get("is_read_only")?,
+        read_only: row.try_get("read_only")?,
+        readonly: row.try_get("readonly")?,
         every_form: every_form == 1,
     })
 }
