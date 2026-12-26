@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
-use super::column::{Column, FieldMap, Shape};
+use super::column::{Column, FieldMap, Shape, ValueType};
 use super::filter::{Filter, Query, Visibility};
 use super::page::{Cursor, PageQuery};
 use super::sql;
@@ -59,24 +59,49 @@ fn from_alias<'a>(from: &'a str, table: &str) -> Option<&'a str> {
     }
 }
 
-async fn table_columns(conn: &mut SqliteConnection, table: &str) -> HashSet<String> {
-    table_xinfo(conn, table)
-        .await
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect()
+struct TableColumn {
+    name: String,
+    notnull: i64,
+    declared_type: String,
 }
 
-async fn table_xinfo(conn: &mut SqliteConnection, table: &str) -> Vec<(String, i64)> {
+async fn table_xinfo(conn: &mut SqliteConnection, table: &str) -> Vec<TableColumn> {
     assert!(is_table_name(table), "table name {table}");
-    let sql = format!("SELECT name, \"notnull\" FROM pragma_table_xinfo('{table}')");
+    let sql = format!("SELECT name, \"notnull\", \"type\" FROM pragma_table_xinfo('{table}')");
     let rows = sqlx::query(AssertSqlSafe(sql))
         .fetch_all(&mut *conn)
         .await
         .unwrap_or_else(|err| panic!("pragma_table_xinfo({table}): {err}"));
     rows.iter()
-        .map(|row| (row.get::<String, _>("name"), row.get::<i64, _>("notnull")))
+        .map(|row| TableColumn {
+            name: row.get::<String, _>("name"),
+            notnull: row.get::<i64, _>("notnull"),
+            declared_type: row.get::<String, _>("type"),
+        })
         .collect()
+}
+
+fn sqlite_type_for(ty: ValueType) -> &'static str {
+    match ty {
+        ValueType::Instant | ValueType::Integer | ValueType::Bool => "INTEGER",
+        ValueType::Real => "REAL",
+        ValueType::Text => "TEXT",
+    }
+}
+
+fn assert_declared_type(column: &str, ty: ValueType, declared: &str) {
+    let expected = sqlite_type_for(ty);
+    assert!(
+        declared.eq_ignore_ascii_case(expected),
+        "column {column} ty {ty:?} declared type {declared}"
+    );
+}
+
+fn xinfo_column<'a>(xinfo: &'a [TableColumn], name: &str, table: &str) -> &'a TableColumn {
+    xinfo
+        .iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("column {name} missing from {table}"))
 }
 
 async fn explain_prepares(conn: &mut SqliteConnection, sql: &str) {
@@ -102,12 +127,8 @@ pub async fn assert_table_contract<T: Table>(
     assert_eq!(del_alias, alias, "DELETED_AT alias");
 
     let xinfo = table_xinfo(conn, T::TABLE).await;
-    let cols: HashSet<String> = xinfo.iter().map(|(name, _)| name.clone()).collect();
-    assert!(cols.contains(id_col), "ID column {id_col} missing");
-    assert!(
-        cols.contains(del_col),
-        "DELETED_AT column {del_col} missing"
-    );
+    xinfo_column(&xinfo, id_col, T::TABLE);
+    xinfo_column(&xinfo, del_col, T::TABLE);
 
     for col in T::columns() {
         let def = col.def();
@@ -115,22 +136,15 @@ pub async fn assert_table_contract<T: Table>(
             Shape::Plain => {
                 if let Some((col_alias, name)) = split_qualified(def.sql) {
                     assert_eq!(col_alias, alias, "column alias {}", def.sql);
-                    assert!(
-                        cols.contains(name),
-                        "column {name} missing from {}",
-                        T::TABLE
-                    );
+                    let info = xinfo_column(&xinfo, name, T::TABLE);
                     if !def.nullable {
-                        let notnull = xinfo
-                            .iter()
-                            .find(|(col_name, _)| col_name == name)
-                            .map(|(_, flag)| *flag)
-                            .unwrap_or(0);
                         assert_eq!(
-                            notnull, 1,
-                            "Plain column {name} has nullable: false but pragma_table_xinfo.notnull is {notnull}"
+                            info.notnull, 1,
+                            "Plain column {name} has nullable: false but pragma_table_xinfo.notnull is {}",
+                            info.notnull
                         );
                     }
+                    assert_declared_type(name, def.ty, &info.declared_type);
                 } else if def.sql.starts_with('(') && def.sql.ends_with(')') {
                     // Fixed expressions must be parenthesised.
                     let sql = format!("SELECT 1 FROM {} WHERE {}", T::FROM, def.sql);
@@ -255,7 +269,7 @@ pub async fn assert_extension_contract<X: QueryExtension>(
                 T::<X>::ID
             );
             explain_prepares(conn, &select_sql).await;
-            let ext_cols = table_columns(conn, table).await;
+            let ext_xinfo = table_xinfo(conn, table).await;
             for col in X::columns() {
                 let def = col.def();
                 match def.shape {
@@ -263,7 +277,8 @@ pub async fn assert_extension_contract<X: QueryExtension>(
                         let (col_alias, name) = split_qualified(def.sql)
                             .unwrap_or_else(|| panic!("plain ext column SQL {}", def.sql));
                         assert_eq!(col_alias, alias, "ext column alias {}", def.sql);
-                        assert!(ext_cols.contains(name), "ext column {name} missing");
+                        let info = xinfo_column(&ext_xinfo, name, table);
+                        assert_declared_type(name, def.ty, &info.declared_type);
                     }
                     Shape::Presence => {
                         let sql = format!(
