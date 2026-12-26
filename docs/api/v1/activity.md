@@ -87,7 +87,7 @@ exists.
 | v1-activity-021 | POST of xDrip+ `steps-total` and `motion-class`: recorded **200**, JSON array keeping `steps` and `class`, each with `_id` added. | `server/activity:36-54` |
 | v1-activity-022 | POST of dataset `heartrate` / `steps` / `motion`: recorded **200**, JSON array keeping `heartrate`, `identifier` and `enteredBy`, each with `_id` added. | `server/activity:36-54` |
 | v1-activity-023 | POST missing `created_at`: recorded **200**, JSON array with `created_at` present (compared value ignored) and `_id` added. | `server/activity:37-39` |
-| v1-activity-024 | POST `created_at` `2026-01-15T10:00:00+02:00`: recorded **200**, JSON array whose `created_at` is that same spelling. GET spelling of a stored `+02:00` value is U-activity-10. | `server/activity:37-39` |
+| v1-activity-024 | POST `created_at` `2026-01-15T10:00:00+02:00`: recorded **200**, JSON array whose `created_at` is that same spelling. GET spelling of a stored `+02:00` value is U-activity-10. t1scout GET will emit canonical UTC ISO of the stored Instant (KD-77). | `server/activity:37-39` |
 | v1-activity-025 | Setup POSTs one array with the same `_id` twice, then GET `find[_id]`: recorded **200**, one row, `bpm` 71, no `extraKey`. | `server/activity:47-62` |
 | v1-activity-026 | POST of two documents with the same `_id`: recorded **200**, JSON array echoing **both** submitted documents. | `api/activity:101`, `server/activity:35-75` |
 | v1-activity-027 | POST with a UUID `_id`: recorded **400**, body `{"status":400,"message":"Invalid _id format","description":"Must be 24-character hex string or omit for auto-generation. Got: 00000000-0000-4000-8000-00000000a001"}`. | `api/activity:88-93`, `lib/api/shared/objectid-validation.js:6-12` |
@@ -129,13 +129,16 @@ Recorded response bodies live in `compat/recorded/nightscout-15.0.9/v1-activity-
 
 ## t1scout notes
 
-These notes apply once later storage slices land, and HTTP notes apply once the v1 activity route is served.
+Storage for Nightscout activity documents is in place (`activity` and `ns_activity`). HTTP notes apply once
+the v1 activity route is served (#155).
 
 - `created_at` is an Instant. Filters compare Instants, not ISO strings.
 - Typed columns (`bpm`, `steps`, `accuracy`, `heartrate`, `created_at`) are coerced. Nightscout leaves
   those operands as strings (v1-activity-015 recorded `[]` for `find[bpm]=70` against numeric 70). Unknown
   `find` fields answer 400.
 - KD-70: a modelled field Nightscout would store as sent (for example `bpm: "n/a"`) answers 400.
+- KD-77: GET `created_at` is canonical UTC ISO of the stored Instant. Nightscout GET returns `created_at` as
+  sent (`+02:00` stays `+02:00`). `created_at_text` is omitted because no client relies on the spelling.
 - Default v1 visibility is all rows: v1-activity-005 recorded the default read including `isValid: false`.
 - HTTP `count` cap, keyset pages, auth, and `If-Modified-Since` on an empty list belong to the route work.
 
