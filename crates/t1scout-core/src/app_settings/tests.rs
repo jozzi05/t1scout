@@ -638,6 +638,65 @@ async fn empty_write_and_over_max_skip_the_clock() {
     db.close().await;
 }
 
+#[tokio::test]
+async fn soft_delete_over_max_is_too_many() {
+    let db = test_db::open().await;
+    let source = ids();
+    let id = source.next_id();
+    write_at(&db.pool, T, &[insert(id, vals("aaps"))])
+        .await
+        .expect("insert");
+    let clock = last(&db.pool).await;
+    let before = read(&db.pool, id).await.expect("row");
+    let over: Vec<CoreId> = (0..=MAX_WRITE_APP_SETTINGS)
+        .map(|_| source.next_id())
+        .collect();
+    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let result = soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &over).await;
+    tx.rollback().await.expect("rollback");
+    assert!(
+        matches!(result, Err(AppSettingsError::TooMany)),
+        "{result:?}"
+    );
+    assert_eq!(last(&db.pool).await, clock);
+    assert_eq!(count(&db.pool).await, 1);
+    assert_eq!(read(&db.pool, id).await.expect("unchanged"), before);
+    db.close().await;
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+#[should_panic(expected = "must be unique")]
+async fn duplicate_ids_panic_in_debug_write() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    let _ = write_at(
+        &db.pool,
+        T,
+        &[insert(id, vals("aaps")), insert(id, vals("loop"))],
+    )
+    .await;
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+#[should_panic(expected = "must be unique")]
+async fn duplicate_ids_panic_in_debug_soft_delete() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, vals("aaps"))])
+        .await
+        .expect("insert");
+    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let _ = soft_delete(
+        &mut tx,
+        EpochMillis::new(T + 1),
+        &DriftWarner::new(),
+        &[id, id],
+    )
+    .await;
+}
+
 async fn seed_rows(pool: &SqlitePool, n: i64) -> Vec<CoreId> {
     sqlx::query(
         "INSERT INTO app_settings (id, modified_at, server_created_at, app_key)

@@ -10,8 +10,7 @@
 mod query;
 mod repo;
 
-use std::collections::{HashMap, HashSet};
-use std::num::NonZeroU32;
+use std::collections::HashMap;
 
 use sqlx::SqliteConnection;
 
@@ -20,6 +19,9 @@ use crate::id::CoreId;
 use crate::number::FiniteF64;
 use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis};
+#[cfg(debug_assertions)]
+use crate::write::all_unique;
+use crate::write::{first_seen, tick_count};
 
 pub use crate::row::Validity;
 pub use query::{ActivityColumn, ActivityTable, DEFAULT_SORT};
@@ -112,19 +114,6 @@ fn write_id(write: &ActivityWrite) -> CoreId {
     }
 }
 
-#[cfg(debug_assertions)]
-fn write_ids_are_unique(writes: &[ActivityWrite]) -> bool {
-    let mut seen = HashSet::new();
-    writes.iter().all(|write| seen.insert(write_id(write)))
-}
-
-fn tick_count(len: usize) -> Result<NonZeroU32, ActivityError> {
-    u32::try_from(len)
-        .ok()
-        .and_then(NonZeroU32::new)
-        .ok_or(ActivityError::TooMany)
-}
-
 /// Writes `writes` in the caller's open `BEGIN IMMEDIATE` transaction; never commits. One clock tick for all rows:
 /// row i gets stamp `first + i`. Empty → `Ok(vec![])` with no SQL. More than [`MAX_WRITE_ACTIVITY`] → `TooMany`
 /// before any SQL. Returns one [`ActivityWritten`] per write, in slice order.
@@ -143,13 +132,18 @@ pub async fn write(
     }
     #[cfg(debug_assertions)]
     debug_assert!(
-        write_ids_are_unique(writes),
+        all_unique(writes.iter().map(write_id)),
         "write ids must be unique within a write"
     );
-    let stamps: Vec<EpochMillis> = tick(conn, now, tick_count(writes.len())?, warner)
-        .await?
-        .iter()
-        .collect();
+    let stamps: Vec<EpochMillis> = tick(
+        conn,
+        now,
+        tick_count(writes.len()).ok_or(ActivityError::TooMany)?,
+        warner,
+    )
+    .await?
+    .iter()
+    .collect();
     // #161: one audit entry per request (collection activity, operation, count) in this transaction.
     repo::insert(conn, writes, &stamps)
         .await
@@ -185,8 +179,7 @@ pub async fn get_many(
     conn: &mut SqliteConnection,
     ids: &[CoreId],
 ) -> Result<Vec<Activity>, ActivityError> {
-    let mut seen = HashSet::new();
-    let unique: Vec<CoreId> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+    let unique = first_seen(ids);
     if unique.is_empty() {
         return Ok(Vec::new());
     }

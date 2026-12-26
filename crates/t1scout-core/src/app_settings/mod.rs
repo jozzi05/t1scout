@@ -6,14 +6,16 @@
 
 mod repo;
 
-use std::collections::{HashMap, HashSet};
-use std::num::NonZeroU32;
+use std::collections::HashMap;
 
 use sqlx::SqliteConnection;
 
 use crate::clock::{DriftWarner, TickError, tick};
 use crate::id::CoreId;
 use crate::time::EpochMillis;
+#[cfg(debug_assertions)]
+use crate::write::all_unique;
+use crate::write::tick_count;
 
 pub use crate::row::Validity;
 
@@ -146,25 +148,6 @@ fn write_id(write: &AppSettingsWrite) -> CoreId {
     }
 }
 
-#[cfg(debug_assertions)]
-fn write_ids_are_unique(writes: &[AppSettingsWrite]) -> bool {
-    let mut seen = HashSet::new();
-    writes.iter().all(|write| seen.insert(write_id(write)))
-}
-
-#[cfg(debug_assertions)]
-fn ids_are_unique(ids: &[CoreId]) -> bool {
-    let mut seen = HashSet::new();
-    ids.iter().all(|id| seen.insert(*id))
-}
-
-fn tick_count(len: usize) -> Result<NonZeroU32, AppSettingsError> {
-    u32::try_from(len)
-        .ok()
-        .and_then(NonZeroU32::new)
-        .ok_or(AppSettingsError::TooMany)
-}
-
 /// Writes `writes` in the caller's open `BEGIN IMMEDIATE` transaction; never commits. One clock tick for all rows:
 /// row i gets stamp `first + i`. At most one INSERT and one UPDATE. Empty → `Ok(vec![])` with no SQL. More than
 /// [`MAX_WRITE_APP_SETTINGS`] → `TooMany` before any SQL. Returns one [`AppSettingsWritten`] per write, in slice
@@ -184,13 +167,18 @@ pub async fn write(
     }
     #[cfg(debug_assertions)]
     debug_assert!(
-        write_ids_are_unique(writes),
+        all_unique(writes.iter().map(write_id)),
         "write ids must be unique within a write"
     );
-    let stamps: Vec<EpochMillis> = tick(conn, now, tick_count(writes.len())?, warner)
-        .await?
-        .iter()
-        .collect();
+    let stamps: Vec<EpochMillis> = tick(
+        conn,
+        now,
+        tick_count(writes.len()).ok_or(AppSettingsError::TooMany)?,
+        warner,
+    )
+    .await?
+    .iter()
+    .collect();
     // #161: one audit entry per request (collection app_settings, operation, count) in this transaction.
     repo::insert(conn, writes, &stamps)
         .await
@@ -248,13 +236,18 @@ pub async fn soft_delete(
     }
     #[cfg(debug_assertions)]
     debug_assert!(
-        ids_are_unique(ids),
+        all_unique(ids),
         "soft_delete ids must be unique within a call"
     );
-    let stamps: Vec<EpochMillis> = tick(conn, now, tick_count(ids.len())?, warner)
-        .await?
-        .iter()
-        .collect();
+    let stamps: Vec<EpochMillis> = tick(
+        conn,
+        now,
+        tick_count(ids.len()).ok_or(AppSettingsError::TooMany)?,
+        warner,
+    )
+    .await?
+    .iter()
+    .collect();
     // #161: one audit entry per request (collection app_settings, operation, count) in this transaction.
     let affected = repo::soft_delete(conn, ids, &stamps)
         .await
