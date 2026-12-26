@@ -3,6 +3,7 @@
 pub mod activity;
 pub mod app_settings;
 pub mod auth;
+pub mod change_feed;
 pub mod clock;
 pub mod db;
 pub mod devicestatus;

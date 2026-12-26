@@ -7,8 +7,9 @@ use super::repo::{
     soft_delete_binds_per_row, soft_delete_rows_per_chunk,
 };
 use super::*;
+use crate::change_feed::{ChangeFeed, Collection, Op};
 use crate::clock::DriftWarner;
-use crate::db::WRITE_BINDS_PER_STATEMENT;
+use crate::db::{WRITE_BINDS_PER_STATEMENT, WriteTx};
 use crate::id::IdSource;
 use crate::query::sql::explain_search;
 use crate::query::test_support::{
@@ -96,12 +97,18 @@ fn insert(id: CoreId, values: EntryValues) -> EntryWrite {
     }
 }
 
+async fn begin_write(pool: &SqlitePool) -> WriteTx {
+    WriteTx::begin(pool, ChangeFeed::new())
+        .await
+        .expect("begin")
+}
+
 async fn write_at(
     pool: &SqlitePool,
     now: i64,
     writes: &[EntryWrite],
 ) -> Result<Vec<i64>, EntriesError> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = begin_write(pool).await;
     let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
     match result {
         Ok(stamps) => {
@@ -712,7 +719,7 @@ async fn patch_full_and_partial_chunks_on_analyzed_table() {
     let stamps: Vec<EpochMillis> = (0..writes.len())
         .map(|i| EpochMillis::new(T + 1_000 + i64::try_from(i).expect("small")))
         .collect();
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = begin_write(&db.pool).await;
     let affected = patch(&mut tx, &writes, &stamps).await.expect("patch");
     tx.commit().await.expect("commit");
     assert_eq!(affected, u64::try_from(writes.len()).expect("small"));
@@ -769,7 +776,7 @@ async fn entries_write_shares_the_callers_warner() {
 
     let warner = DriftWarner::new();
     let now = EpochMillis::new(T);
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = begin_write(&db.pool).await;
     let stamps = write(
         &mut tx,
         now,
@@ -790,7 +797,7 @@ async fn soft_delete_at(
     now: i64,
     ids: &[CoreId],
 ) -> Result<Vec<i64>, EntriesError> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = begin_write(pool).await;
     let result = soft_delete(&mut tx, EpochMillis::new(now), &DriftWarner::new(), ids).await;
     match result {
         Ok(stamps) => {
@@ -941,9 +948,9 @@ async fn delete_cascades_and_counts() {
         .expect("ns b");
     let clock = last(&db.pool).await;
     let unknown = ids.next_id();
-    let mut conn = db.pool.acquire().await.expect("acquire");
-    assert_eq!(delete(&mut conn, &[a, unknown]).await.expect("delete"), 1);
-    drop(conn);
+    let mut tx = begin_write(&db.pool).await;
+    assert_eq!(delete(&mut tx, &[a, unknown]).await.expect("delete"), 1);
+    tx.commit().await.expect("commit");
     assert!(read(&db.pool, a).await.is_none());
     let ns_a: i64 = sqlx::query_scalar("SELECT count(*) FROM ns_entries WHERE ns_id = 'row-a'")
         .fetch_one(&db.pool)
@@ -952,12 +959,12 @@ async fn delete_cascades_and_counts() {
     assert_eq!(ns_a, 0);
     assert!(read(&db.pool, b).await.is_some());
     assert_eq!(last(&db.pool).await, clock);
-    let mut conn = db.pool.acquire().await.expect("acquire");
-    assert_eq!(delete(&mut conn, &[]).await.expect("empty"), 0);
+    let mut tx = begin_write(&db.pool).await;
+    assert_eq!(delete(&mut tx, &[]).await.expect("empty"), 0);
     let over: Vec<CoreId> = (0..=MAX_WRITE_ENTRIES).map(dummy_id).collect();
-    let err = delete(&mut conn, &over).await.expect_err("cap");
+    let err = delete(&mut tx, &over).await.expect_err("cap");
     assert!(matches!(err, EntriesError::TooMany), "{err:?}");
-    drop(conn);
+    tx.rollback().await.expect("rollback");
     db.close().await;
 }
 
@@ -1006,7 +1013,7 @@ async fn entries_soft_delete_shares_the_callers_warner() {
 
     let warner = DriftWarner::new();
     let now = EpochMillis::new(T);
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = begin_write(&db.pool).await;
     let stamps = soft_delete(&mut tx, now, &warner, &[id])
         .await
         .expect("soft_delete");
@@ -1452,4 +1459,108 @@ async fn duplicate_ids_panic_in_debug_soft_delete() {
         .await
         .expect("insert");
     let _ = soft_delete_at(&db.pool, T + 1, &[id, id]).await;
+}
+
+#[tokio::test]
+async fn committed_event_carries_stored_srv_modified() {
+    let db = test_db::open().await;
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let id = ids().next_id();
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    write(
+        &mut tx,
+        EpochMillis::new(T),
+        &DriftWarner::new(),
+        &[insert(id, values(100.0))],
+    )
+    .await
+    .expect("write");
+    tx.commit().await.expect("commit");
+    let batch = rx.try_recv().expect("batch");
+    let stored = read(&db.pool, id).await.expect("stored");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("event");
+    assert_eq!(event.collection, Collection::Entries);
+    assert_eq!(event.op, Op::Create);
+    assert_eq!(event.id, id);
+    assert_eq!(event.srv_modified, stored.modified_at);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn dropped_writetx_after_recorded_write_sends_nothing() {
+    let db = test_db::open().await;
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let id = ids().next_id();
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    write(
+        &mut tx,
+        EpochMillis::new(T),
+        &DriftWarner::new(),
+        &[insert(id, values(100.0))],
+    )
+    .await
+    .expect("write");
+    drop(tx);
+    assert!(rx.try_recv().is_err());
+    assert!(read(&db.pool, id).await.is_none());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn missing_patch_rolls_back_and_sends_nothing() {
+    let db = test_db::open().await;
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let err = write(
+        &mut tx,
+        EpochMillis::new(T),
+        &DriftWarner::new(),
+        &[EntryWrite::Patch {
+            id: ids().next_id(),
+            patch: EntryPatch::default(),
+            validity: Validity::Valid,
+        }],
+    )
+    .await
+    .expect_err("missing");
+    assert!(matches!(err, EntriesError::Missing), "{err:?}");
+    drop(tx);
+    assert!(rx.try_recv().is_err());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn bulk_write_over_one_chunk_is_one_batch_of_n_events() {
+    let db = test_db::open().await;
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let n = insert_rows_per_chunk() + 28;
+    assert!(n > insert_rows_per_chunk());
+    let ids = ids();
+    let row_ids: Vec<CoreId> = (0..n).map(|_| ids.next_id()).collect();
+    let writes: Vec<EntryWrite> = row_ids
+        .iter()
+        .map(|id| insert(*id, values(100.0)))
+        .collect();
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let stamps = write(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &writes)
+        .await
+        .expect("write");
+    tx.commit().await.expect("commit");
+    let batch = rx.try_recv().expect("one batch");
+    assert!(rx.try_recv().is_err());
+    assert_eq!(batch.len(), n);
+    assert_eq!(stamps.len(), n);
+    for (i, event) in batch.iter().enumerate() {
+        let id = row_ids.get(i).expect("id");
+        let stamp = stamps.get(i).expect("stamp");
+        assert_eq!(event.op, Op::Create);
+        assert_eq!(event.id, *id);
+        assert_eq!(event.srv_modified, Some(*stamp));
+    }
+    db.close().await;
 }

@@ -13,6 +13,10 @@ pub trait Table {
     const FROM: &'static str;
     const ID: &'static str;
     const DELETED_AT: &'static str;
+    /// `modified_at` column, qualified like [`Self::DELETED_AT`]. `delete_where` returns it.
+    const MODIFIED_AT: &'static str;
+    /// Feed collection for rows deleted by [`super::delete_where`].
+    const COLLECTION: crate::change_feed::Collection;
     /// Every column of `Row`, unprefixed. Function (not `const`) so impls can return a
     /// `LazyLock<String>` built from a column-name list.
     fn select() -> &'static str;
