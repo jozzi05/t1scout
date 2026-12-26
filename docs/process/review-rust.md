@@ -64,6 +64,8 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - For a collection Nightscout stores without a schema, each typed column names the client, compat dataset row or
      spec case that reads, writes or filters it; everything else goes to `extra`, and the type rejection is a listed
      known difference.
+   - For a schemaless collection, import of a value that fails its typed cast is either “field dropped and reported”
+     or “document skipped”, as the collection KD states (food: KD-78, field dropped).
    - Building blocks ahead of their caller: `expect(dead_code)` does not cover unused re-exports.
 3. **Dependencies:** each new crate justified, maintained, at its **latest stable version** (an older one only with a
    written reason next to it), licence allowed by `deny.toml`, minimal features
