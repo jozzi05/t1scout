@@ -7,17 +7,17 @@ use axum::body::Bytes;
 use bson::oid::ObjectId;
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use t1scout_core::number::FiniteF64;
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis};
 
 use super::doc::{Sent, V1EntryDoc};
 use super::v1_norm::{EntryTimes, entry_times, normalise_entry_id};
-use crate::cast::{Bool, CastError, Integer, Real, Text};
+use crate::cast::{Bool, Integer, Real, Text};
 use crate::pipeline::MAX_V1_WRITE_DOCUMENTS;
 use crate::pipeline::caps::check_document;
-use crate::pipeline::error::{FieldPath, PipelineError, Reason, cap_text, deserialize_document};
+use crate::pipeline::error::{PipelineError, deserialize_document};
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
+use crate::pipeline::field::sent_text;
 use crate::pipeline::parse::parse_body;
 
 /// Modelled v1 entry fields except `_id`, `sysTime`, `utcOffset`, `date` and `dateString`.
@@ -222,82 +222,31 @@ impl TryFrom<V1EntryParts> for V1EntryDoc {
             date: times.date,
             date_string: times.date_string,
             utc_offset: Sent::Value(times.utc_offset),
-            sgv: sent_real(dto.sgv),
-            mbg: sent_real(dto.mbg),
+            sgv: dto.sgv.map(|v| v.0),
+            mbg: dto.mbg.map(|v| v.0),
             direction: sent_text(dto.direction, "direction", doc)?,
-            trend: sent_integer(dto.trend),
-            trend_rate: sent_real(dto.trend_rate),
-            delta: sent_real(dto.delta),
-            noise: sent_integer(dto.noise),
-            filtered: sent_real(dto.filtered),
-            unfiltered: sent_real(dto.unfiltered),
-            rssi: sent_integer(dto.rssi),
+            trend: dto.trend.map(|v| v.0),
+            trend_rate: dto.trend_rate.map(|v| v.0),
+            delta: dto.delta.map(|v| v.0),
+            noise: dto.noise.map(|v| v.0),
+            filtered: dto.filtered.map(|v| v.0),
+            unfiltered: dto.unfiltered.map(|v| v.0),
+            rssi: dto.rssi.map(|v| v.0),
             device: sent_text(dto.device, "device", doc)?,
-            slope: sent_real(dto.slope),
-            intercept: sent_real(dto.intercept),
-            scale: sent_real(dto.scale),
-            is_calibration: sent_bool(dto.is_calibration),
+            slope: dto.slope.map(|v| v.0),
+            intercept: dto.intercept.map(|v| v.0),
+            scale: dto.scale.map(|v| v.0),
+            is_calibration: dto.is_calibration.map(|v| v.0),
             client_id: sent_text(dto.id, "id", doc)?,
             app: sent_text(dto.app, "app", doc)?,
             subject: sent_text(dto.subject, "subject", doc)?,
             modified_by: sent_text(dto.modified_by, "modifiedBy", doc)?,
-            is_read_only: sent_bool(dto.is_read_only),
-            read_only: sent_bool(dto.read_only),
-            readonly: sent_bool(dto.readonly),
-            is_valid: sent_bool(dto.is_valid),
+            is_read_only: dto.is_read_only.map(|v| v.0),
+            read_only: dto.read_only.map(|v| v.0),
+            readonly: dto.readonly.map(|v| v.0),
+            is_valid: dto.is_valid.map(|v| v.0),
             extra,
         })
-    }
-}
-
-fn sent_real(sent: Sent<Real>) -> Sent<FiniteF64> {
-    match sent {
-        Sent::Absent => Sent::Absent,
-        Sent::Null => Sent::Null,
-        Sent::Value(real) => Sent::Value(real.0),
-    }
-}
-
-fn sent_integer(sent: Sent<Integer>) -> Sent<i64> {
-    match sent {
-        Sent::Absent => Sent::Absent,
-        Sent::Null => Sent::Null,
-        Sent::Value(n) => Sent::Value(n.0),
-    }
-}
-
-fn sent_bool(sent: Sent<Bool>) -> Sent<bool> {
-    match sent {
-        Sent::Absent => Sent::Absent,
-        Sent::Null => Sent::Null,
-        Sent::Value(flag) => Sent::Value(flag.0),
-    }
-}
-
-fn sent_text<const MAX: usize>(
-    sent: Sent<Text<MAX>>,
-    field: &str,
-    doc: Option<usize>,
-) -> Result<Sent<BoundedText<MAX>>, PipelineError> {
-    match sent {
-        Sent::Absent => Ok(Sent::Absent),
-        Sent::Null => Ok(Sent::Null),
-        Sent::Value(Text(text)) => BoundedText::new(text)
-            .map(Sent::Value)
-            // Unreachable: the `Text<MAX>` cast already enforces the cap.
-            .map_err(|_| field_too_long(field, doc, MAX)),
-    }
-}
-
-/// Maps a too-long `BoundedText` failure. The `Text<MAX>` cast already enforces the cap.
-fn field_too_long(field: &str, doc: Option<usize>, max: usize) -> PipelineError {
-    let path = match doc {
-        None => FieldPath::At(cap_text(field)),
-        Some(i) => FieldPath::At(cap_text(&format!("[{i}].{field}"))),
-    };
-    PipelineError::Field {
-        path,
-        reason: Reason::Cast(CastError::TooLong { max }),
     }
 }
 
@@ -315,7 +264,7 @@ mod tests {
     use crate::cast::CastError;
     use crate::ids::parse_object_id;
     use crate::pipeline::caps::CapError;
-    use crate::pipeline::error::FieldPath;
+    use crate::pipeline::error::{FieldPath, Reason};
     use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
 
     /// 2026-01-15T08:00:00.000Z.

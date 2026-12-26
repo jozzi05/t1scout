@@ -39,12 +39,12 @@ Auth details: [auth.md](../auth.md).
 
 | ID | Behaviour | Source |
 |---|---|---|
-| v1-treatments-020 | Body: one object or an array. No size or shape check (unlike entries). | `api/treatments:103-108` |
-| v1-treatments-021 | Missing `created_at` is set to now. A `created_at` moment cannot parse becomes now as well. | `api/treatments:113-115`, `server/treatments:499` |
+| v1-treatments-020 | Body: one object or an array. No size or shape check (unlike entries). t1scout caps a POST array at 10 000 posted documents: more → **400** `Too many treatments` (KD-29). | `api/treatments:103-108` |
+| v1-treatments-021 | Missing `created_at` is set to now. A `created_at` moment cannot parse becomes now as well. t1scout: JS-falsy `created_at` (missing, `null`, `""`, `0`, `false`) becomes now; an unparsable value answers 400. | `api/treatments:113-115`, `server/treatments:499` |
 | v1-treatments-022 | `created_at` is stored as UTC ISO with milliseconds (`2026-01-15T08:00:00.000Z`) and `utcOffset` (minutes) is set from the sent offset. | `server/treatments:496-509` |
-| v1-treatments-023 | `eventTime`, if present, replaces `created_at` (via `new Date(eventTime).toISOString()`) and is removed. | `server/treatments:522-540` |
-| v1-treatments-024 | Numeric coercion: `glucose targetTop targetBottom carbs insulin duration percent absolute relative preBolus` are converted with `Number()` (so `"20"` → 20). | `server/treatments:511-520` |
-| v1-treatments-025 | Removed when falsy (including **0**): `targetTop targetBottom carbs insulin percent relative notes preBolus`. Removed when `NaN`: `absolute duration` (so `absolute: 0` and `duration: 0` are kept, a missing `duration` is removed). `glucose` 0/NaN removes `glucose`, `glucoseType` and `units`. | `server/treatments:542-570` |
+| v1-treatments-023 | `eventTime`, if present, replaces `created_at` (via `new Date(eventTime).toISOString()`) and is removed. t1scout casts `eventTime` with the v1 `Instant` rules (KD-1, KD-2, KD-3). | `server/treatments:522-540` |
+| v1-treatments-024 | Numeric coercion: `glucose targetTop targetBottom carbs insulin duration percent absolute relative preBolus` are converted with `Number()` (so `"20"` → 20). t1scout: `""` / `0` / `null` drop the drop-when-empty fields; a value `Real` cannot cast answers 400 (KD-71). Treatment `date` is cast with Instant to epoch ms (KD-33); `""` and JS-falsy numbers are stored as absent (KD-35); an unparsable value answers 400. Nightscout stores `date` as sent. | `server/treatments:511-520` |
+| v1-treatments-025 | Removed when falsy (including **0**): `targetTop targetBottom carbs insulin percent relative notes preBolus`. Removed when `NaN`: `absolute duration` (so `absolute: 0` and `duration: 0` are kept, a missing `duration` is removed). `glucose` 0/NaN removes `glucose`, `glucoseType` and `units`. t1scout: dropped glucose does not 400 on unknown `units`; kept glucose with unknown `units` answers 400 (KD-53); `units: ""` pins the site unit and keeps `units` as `""` (KD-54). `duration`/`absolute` `null` is absent; `""` and booleans answer 400 (KD-71). | `server/treatments:542-570` |
 | v1-treatments-026 | `eventType: "Announcement"` adds `isAnnouncement: true`. | `server/treatments:535-537` |
 | v1-treatments-027 | Dedup/upsert key, first that applies: (1) `identifier` (with `UUID_HANDLING` also matching a legacy `_id` equal to it); (2) `_id`; (3) `created_at` + `eventType` + each client id present among `syncIdentifier id uuid NSCLIENT_ID`; (4) with no client id: `created_at` + `eventType` + same `carbs` and `insulin` + no client id or `identifier` on the stored record. A preBolus companion matches `{created_at, eventType}` only. Documents are applied in request order; later documents see rows of this request in planned state. t1scout notes: KD-26 (`created_at` as an instant; amounts compared as numbers). | `server/treatments:411-434`, `lib/server/treatment-fallback-key.js:25-61` |
 | v1-treatments-028 | A match is **replaced** (`replaceOne`): fields not re-sent are lost, except `srvCreated` and `identifier`, which are carried over. No match → insert. | `server/treatments:90-96,191`, `lib/server/srv-dates.js:82-97` |
@@ -53,12 +53,13 @@ Auth details: [auth.md](../auth.md).
 | v1-treatments-031 | `preBolus` (minutes, non-zero) with `carbs`: the carbs move to a second treatment at `created_at + preBolus` with the same `eventType` (and `notes`); the response contains both, companion immediately after its parent. Upstream still creates the companion when the parent has no carbs and stores `carbs: ""`, with no `utcOffset` and no `isAnnouncement`. t1scout skips that empty-carbs companion (KD-31). The companion upserts on `{created_at, eventType}` only. A re-send with other amounts inserts a second parent (rule 4) and replaces the companion (recorded: v1-treatments-031-prebolus). | `server/treatments:52-74,219-259,530-533` |
 | v1-treatments-032 | Response **200**: JSON array of the stored documents in request order, each with normalised `created_at`, `utcOffset`, `srvModified`, `srvCreated`. `_id` is set for inserts, rule-2 and identifier documents only; a document replaced by the fallback rules without an identifier gets no `_id`. A single object body still yields an array. t1scout notes: KD-25, KD-26, KD-27, KD-28, KD-30, KD-31. | `api/treatments:135-143`, `server/treatments:122-163,196-209,268` |
 | v1-treatments-033 | Database errors → **500** `{"status":500,"message":"Mongo Error","description":…}`. | `api/treatments:136-139` |
+| v1-treatments-034 | `targetTop` / `targetBottom` are stored in mg/dL by convention, whatever the site units. Careportal converts mmol form values by 18 before POST; Trio Temporary Target uploads send targets with no `units`. t1scout pins v1 targets to mg/dL and ignores document `units` and site units. | `client-core/careportal/normalize-treatment.js:66-69`, `client/renderer.js:217-220`, Trio `TempTargetsStorage.swift:310-327` @ `3491b2b` |
 
 ## PUT `/treatments`
 
 | ID | Behaviour | Source |
 |---|---|---|
-| v1-treatments-040 | Body: one object. Same normalisation as POST (v1-treatments-022…026), then upsert by `identifier` > `_id` > `created_at`+`eventType`(+client ids, amounts included). PUT (`save`) calls `prepareData` but never `finishUpsert`, so a PUT with `preBolus` and carbs drops carbs from the parent and creates no companion. | `server/treatments:332-345` |
+| v1-treatments-040 | Body: one object. Same normalisation as POST (v1-treatments-022…026), then upsert by `identifier` > `_id` > `created_at`+`eventType`(+client ids, amounts included). PUT (`save`) calls `prepareData` but never `finishUpsert`, so a PUT with `preBolus` and carbs drops carbs from the parent and creates no companion. t1scout PUT keeps carbs on the parent and writes no companion (KD-72). PUT numeric `0` `created_at` becomes now; Nightscout stores 1970-01-01 (KD-73). Other falsy `created_at` values already become now upstream. A PUT array body is not rejected upstream (`save` validates no shape; `replaceOne` of an array fails as 500 `Mongo Error`); t1scout answers 400 (KD-74). | `server/treatments:332-345` |
 | v1-treatments-041 | Response **200** with the saved object (not an array). | `api/treatments:197-204`, `server/treatments:376` |
 | v1-treatments-042 | A PUT without `_id`/`identifier` that matches nothing inserts a new treatment. | `server/treatments:350` (`upsert: true`) |
 
@@ -97,7 +98,7 @@ GET /api/v1/treatments.json?find[eventType]=Note&count=1
 
 ## Unknowns
 
-- U-treatments-1: PUT with an array body is not guarded; behaviour not traced.
+- U-treatments-1: PUT with an array body is not guarded. Upstream `save` validates no shape and `replaceOne` of an array fails as 500 `Mongo Error`. t1scout answers 400 (KD-74).
 - U-treatments-2: Field set of the in-memory answer (cache adds `mills`, possibly `endmills`/`duration` from
   `durationInMilliseconds`; `lib/data/ddata.js:29-60`) versus the database answer. Compare both paths.
 - U-treatments-3: A POST array containing a `preBolus` item and an item that fails: response body on partial

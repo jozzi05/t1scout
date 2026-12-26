@@ -1,0 +1,20 @@
+{
+  "id": "v1-treatments-030-event-type",
+  "title": "eventType that is neither string nor null answers 500",
+  "spec": "docs/api/v1/treatments.md",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/treatments",
+    "body": {
+      "eventType": 1,
+      "created_at": "2026-01-15T08:00:00.000Z",
+      "enteredBy": "synthetic-tester"
+    }
+  },
+  "expect": {
+    "status": 500
+  },
+  "t1scout": {
+    "pending": true
+  }
+}
