@@ -13,6 +13,14 @@ use super::*;
 use crate::clock::DriftWarner;
 use crate::db;
 use crate::id::IdSource;
+use crate::query::sql::explain_search;
+use crate::query::test_support::{
+    assert_field_map_names_unique, assert_select_columns_unique, assert_table_contract,
+};
+use crate::query::{
+    CmpOp, DEFAULT_STATEMENT_BUDGET, Dir, Field, FieldMap, Filter, NoExt, Query, SortKey, Table,
+    Value, Visibility,
+};
 use crate::row::ids_json;
 use crate::test_db;
 use crate::time::EpochMillis;
@@ -1129,5 +1137,370 @@ async fn write_10000_inserts_and_replaces_timing() {
 
     eprintln!("10 000 inserts: {insert_ms:.1} ms; 10 000 replaces: {replace_ms:.1} ms");
     assert_eq!(count(&db.pool).await, MAX_WRITE_FOOD as i64);
+    db.close().await;
+}
+
+type FoodField = Field<FoodColumn, crate::query::NoColumn>;
+
+const FOOD_CORE_FIELD_NAMES: &[(&str, FoodColumn)] = &[
+    ("occurred_at", FoodColumn::OccurredAt),
+    ("utc_offset_min", FoodColumn::UtcOffsetMin),
+    ("kind", FoodColumn::Kind),
+    ("name", FoodColumn::Name),
+    ("category", FoodColumn::Category),
+    ("subcategory", FoodColumn::Subcategory),
+    ("portion", FoodColumn::Portion),
+    ("unit", FoodColumn::Unit),
+    ("carbs", FoodColumn::Carbs),
+    ("fat", FoodColumn::Fat),
+    ("protein", FoodColumn::Protein),
+    ("energy", FoodColumn::Energy),
+    ("gi", FoodColumn::Gi),
+    ("hidden", FoodColumn::Hidden),
+    ("hide_after_use", FoodColumn::HideAfterUse),
+    ("position", FoodColumn::Position),
+    ("modified_at", FoodColumn::ModifiedAt),
+];
+
+const FOOD_CORE_FIELDS: FieldMap<FoodColumn> = FieldMap::new(FOOD_CORE_FIELD_NAMES);
+
+const PLAN_ROWS: usize = 2_000;
+
+fn instant_value(ms: i64) -> Value {
+    Value::Instant(EpochMillis::new(ms))
+}
+
+fn real_value(f: f64) -> Value {
+    Value::Real(FiniteF64::try_from(f).expect("finite"))
+}
+
+fn cmp(col: FoodColumn, op: CmpOp, value: Value) -> Filter<FoodField> {
+    Filter::Cmp {
+        col: Field::Core(col),
+        op,
+        value,
+    }
+}
+
+fn core_query(
+    filter: Filter<FoodField>,
+    visibility: Visibility,
+    sort: Vec<SortKey<FoodField>>,
+    limit: u32,
+) -> Query<FoodField> {
+    Query {
+        filter,
+        visibility,
+        sort,
+        limit,
+        skip: 0,
+    }
+}
+
+fn default_sort() -> Vec<SortKey<FoodField>> {
+    FOOD_CORE_DEFAULT_SORT.to_vec()
+}
+
+async fn search_food(pool: &SqlitePool, q: &Query<FoodField>) -> Vec<Food> {
+    let mut conn = pool.acquire().await.expect("acquire");
+    crate::query::search::<NoExt<FoodTable>>(&mut conn, q, DEFAULT_STATEMENT_BUDGET)
+        .await
+        .expect("search")
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect()
+}
+
+async fn plan_food(pool: &SqlitePool, q: &Query<FoodField>) -> String {
+    let mut conn = pool.acquire().await.expect("acquire");
+    explain_search::<NoExt<FoodTable>>(&mut conn, q).await
+}
+
+fn ids_of(rows: &[Food]) -> Vec<CoreId> {
+    rows.iter().map(|row| row.id).collect()
+}
+
+/// 20. Table contract with the test-local native map; select names unique; every `FoodColumn` is
+/// in `columns()` and in the map.
+#[tokio::test]
+async fn food_table_contract() {
+    let db = test_db::open().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    assert_table_contract::<FoodTable>(&mut conn, &FOOD_CORE_FIELDS).await;
+    drop(conn);
+    assert_select_columns_unique::<NoExt<FoodTable>>("ext_");
+    assert_field_map_names_unique(&FOOD_CORE_FIELDS);
+    for col in FoodTable::columns() {
+        assert!(
+            FOOD_CORE_FIELD_NAMES
+                .iter()
+                .any(|(_, mapped)| mapped == col),
+            "{col:?} missing from the native map"
+        );
+    }
+    assert_eq!(FoodTable::columns().len(), FOOD_CORE_FIELD_NAMES.len());
+    db.close().await;
+}
+
+/// 21. Live vs All. Seed 3 live + 1 deleted. `Live`, empty filter, empty sort
+/// (`FOOD_CORE_DEFAULT_SORT`), `limit=1000` → 3 live rows, engine `ORDER BY id ASC`. Deleted row
+/// absent. Core `id` order, not occurred-at order. `All` returns the soft-deleted row.
+#[tokio::test]
+async fn search_live_hides_deleted_and_orders_by_id() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let later_at = ids.next_id();
+    let earliest_at = ids.next_id();
+    let mid_at = ids.next_id();
+    let deleted = ids.next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(later_at, vals(T + 2)),
+            insert(earliest_at, vals(T)),
+            insert(mid_at, vals(T + 1)),
+            FoodWrite::Insert {
+                id: deleted,
+                values: vals(T + 3),
+                validity: Validity::Deleted,
+            },
+        ],
+    )
+    .await
+    .expect("insert");
+    let live = search_food(
+        &db.pool,
+        &core_query(Filter::And(vec![]), Visibility::Live, default_sort(), 1_000),
+    )
+    .await;
+    assert_eq!(ids_of(&live), vec![later_at, earliest_at, mid_at]);
+    assert!(live.iter().all(|row| row.deleted_at.is_none()));
+    let all = search_food(
+        &db.pool,
+        &core_query(Filter::And(vec![]), Visibility::All, default_sort(), 1_000),
+    )
+    .await;
+    assert_eq!(ids_of(&all), vec![later_at, earliest_at, mid_at, deleted]);
+    db.close().await;
+}
+
+/// 22. Filters on native columns: `kind Eq "quickpick"`; `carbs Gte 15`; `hidden Eq true`;
+/// `occurred_at` range.
+#[tokio::test]
+async fn search_filters_native_columns() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let quickpick = ids.next_id();
+    let food_kind = ids.next_id();
+    let carbs_low = ids.next_id();
+    let carbs_eq = ids.next_id();
+    let hidden_true = ids.next_id();
+    let hidden_false = ids.next_id();
+    let in_range = ids.next_id();
+    let before_range = ids.next_id();
+    let after_range = ids.next_id();
+
+    let mut quickpick_vals = vals(T);
+    quickpick_vals.kind = Some(text1024("quickpick"));
+    let mut food_vals = vals(T);
+    food_vals.kind = Some(text1024("food"));
+    let mut low_vals = vals(T);
+    low_vals.carbs = finite(10.0);
+    let mut eq_vals = vals(T);
+    eq_vals.carbs = finite(15.0);
+    let mut hidden_vals = vals(T);
+    hidden_vals.hidden = Some(true);
+    let mut visible_vals = vals(T);
+    visible_vals.hidden = Some(false);
+
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(quickpick, quickpick_vals),
+            insert(food_kind, food_vals),
+            insert(carbs_low, low_vals),
+            insert(carbs_eq, eq_vals),
+            insert(hidden_true, hidden_vals),
+            insert(hidden_false, visible_vals),
+            insert(in_range, vals(T + 10)),
+            insert(before_range, vals(T)),
+            insert(after_range, vals(T + 20)),
+        ],
+    )
+    .await
+    .expect("insert");
+
+    let kind_rows = search_food(
+        &db.pool,
+        &core_query(
+            cmp(FoodColumn::Kind, CmpOp::Eq, Value::Text("quickpick".into())),
+            Visibility::Live,
+            default_sort(),
+            1_000,
+        ),
+    )
+    .await;
+    assert_eq!(ids_of(&kind_rows), vec![quickpick]);
+
+    let carbs_rows = search_food(
+        &db.pool,
+        &core_query(
+            cmp(FoodColumn::Carbs, CmpOp::Gte, real_value(15.0)),
+            Visibility::Live,
+            default_sort(),
+            1_000,
+        ),
+    )
+    .await;
+    assert_eq!(ids_of(&carbs_rows), vec![carbs_eq]);
+
+    let hidden_rows = search_food(
+        &db.pool,
+        &core_query(
+            cmp(FoodColumn::Hidden, CmpOp::Eq, Value::Bool(true)),
+            Visibility::Live,
+            default_sort(),
+            1_000,
+        ),
+    )
+    .await;
+    assert_eq!(ids_of(&hidden_rows), vec![hidden_true]);
+
+    let range_rows = search_food(
+        &db.pool,
+        &core_query(
+            Filter::And(vec![
+                cmp(FoodColumn::OccurredAt, CmpOp::Gte, instant_value(T + 5)),
+                cmp(FoodColumn::OccurredAt, CmpOp::Lte, instant_value(T + 15)),
+            ]),
+            Visibility::Live,
+            default_sort(),
+            1_000,
+        ),
+    )
+    .await;
+    assert_eq!(ids_of(&range_rows), vec![in_range]);
+    db.close().await;
+}
+
+/// 24. Sort `occurred_at DESC` then engine `id DESC`; equal `occurred_at` broken by id.
+#[tokio::test]
+async fn search_sort_occurred_at_desc_breaks_ties_by_id() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let older = ids.next_id();
+    let tie_early = ids.next_id();
+    let tie_late = ids.next_id();
+    let newer = ids.next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(older, vals(T)),
+            insert(tie_early, vals(T + 10)),
+            insert(tie_late, vals(T + 10)),
+            insert(newer, vals(T + 20)),
+        ],
+    )
+    .await
+    .expect("insert");
+    let got = search_food(
+        &db.pool,
+        &core_query(
+            Filter::And(vec![]),
+            Visibility::Live,
+            vec![SortKey {
+                col: Field::Core(FoodColumn::OccurredAt),
+                dir: Dir::Desc,
+            }],
+            1_000,
+        ),
+    )
+    .await;
+    assert_eq!(ids_of(&got), vec![newer, tie_late, tie_early, older]);
+    db.close().await;
+}
+
+async fn seed_plan_table(pool: &SqlitePool) {
+    sqlx::query(
+        "INSERT INTO food (id, modified_at, server_created_at, deleted_at, occurred_at, kind, carbs)
+         SELECT unhex(printf('%032x', x + 1)), ?1, ?1,
+                CASE WHEN x % 50 = 0 THEN ?1 ELSE NULL END,
+                ?1 + x,
+                CASE WHEN x % 10 = 0 THEN 'quickpick' ELSE 'food' END,
+                15.0
+         FROM (
+           WITH RECURSIVE seq(x) AS (
+             SELECT 0
+             UNION ALL
+             SELECT x + 1 FROM seq WHERE x + 1 < ?2
+           )
+           SELECT x FROM seq
+         )",
+    )
+    .bind(T)
+    .bind(i64::try_from(PLAN_ROWS).expect("plan rows"))
+    .execute(pool)
+    .await
+    .expect("seed plan table");
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM food")
+        .fetch_one(pool)
+        .await
+        .expect("plan row count");
+    assert_eq!(n, i64::try_from(PLAN_ROWS).expect("plan rows"));
+    const {
+        assert!(PLAN_ROWS >= 2_000);
+    }
+}
+
+fn unfiltered_live_query() -> Query<FoodField> {
+    core_query(Filter::And(vec![]), Visibility::Live, default_sort(), 1_000)
+}
+
+fn assert_pk_order(plan: &str) {
+    assert!(
+        plan.contains("sqlite_autoindex_food_1"),
+        "expected PK order via sqlite_autoindex_food_1:\n{plan}"
+    );
+    assert!(
+        !plan.contains("TEMP B-TREE"),
+        "expected no temp B-tree sort:\n{plan}"
+    );
+}
+
+/// 25. EXPLAIN the unfiltered `limit=1000` read on ≥ 2 000 rows, with and without `ANALYZE`:
+/// PK order; record any temp B-tree. Index list unchanged (`sqlite_autoindex_food_1` only).
+#[tokio::test]
+async fn explain_unfiltered_limit_1000_uses_pk_order() {
+    let db = test_db::open().await;
+    seed_plan_table(&db.pool).await;
+    let indexes: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_index_list('food') ORDER BY name")
+            .fetch_all(&db.pool)
+            .await
+            .expect("index list");
+    assert_eq!(indexes, ["sqlite_autoindex_food_1"]);
+
+    let q = unfiltered_live_query();
+    let plan = plan_food(&db.pool, &q).await;
+    eprintln!("EXPLAIN unfiltered Live limit=1000 without ANALYZE:\n{plan}");
+    assert_pk_order(&plan);
+
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+    let analyzed = plan_food(&db.pool, &q).await;
+    eprintln!("EXPLAIN unfiltered Live limit=1000 with ANALYZE:\n{analyzed}");
+    assert_pk_order(&analyzed);
+
+    let indexes_after: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_index_list('food') ORDER BY name")
+            .fetch_all(&db.pool)
+            .await
+            .expect("index list after ANALYZE");
+    assert_eq!(indexes_after, ["sqlite_autoindex_food_1"]);
     db.close().await;
 }
