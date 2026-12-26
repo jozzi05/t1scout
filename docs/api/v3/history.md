@@ -12,7 +12,7 @@ Below, `history.js` = `lib/api3/generic/history/operation.js`, `lastModified.js`
 | ID | Behaviour | Source |
 |---|---|---|
 | v3-history-001 | Permission `api:{col}:read`; for `settings` `api:settings:admin`. | `history.js:127-131` |
-| v3-history-002 | Path form: `{lastModified}` is parsed as a date (v3-common-061): epoch ms, a numeric string, Unix seconds (any value below 946 684 800 000), ISO 8601 or RFC 2822. The filter is `srvModified` **>** that instant (strict). Unparsable or before 2000, e.g. `history/0` → **400** `Bad or missing Last-Modified header/parameter`. | `history.js:71-83`, `shared/dateTools.js:24-73` |
+| v3-history-002 | Path form: `{lastModified}` is parsed as a date (v3-common-061): epoch ms, a numeric string, Unix seconds (any value below 946 684 800 000), ISO 8601 or RFC 2822. The filter is `srvModified` **>** that instant (strict). Unparsable or before 2000, e.g. `history/0` → **400** `Bad or missing Last-Modified header/parameter`. t1scout RFC 2822 parse follows KD-5 and KD-75. | `history.js:71-83`, `shared/dateTools.js:24-73` |
 | v3-history-003 | Header form (no path parameter): the request header `Last-Modified` is required (missing → same 400), parsed as a JavaScript date, truncated to whole seconds; the filter is `srvModified` **≥** that instant. | `history.js:84-99` |
 | v3-history-004 | Only documents with a stored `srvModified` can match: history does not back-fill it (unlike search and read). Every pinned writer stamps it (`lib/server/srv-dates.js`), so only records imported before that are invisible to history. | `history.js:29-35`, `lib/server/srv-dates.js:3-21` |
 | v3-history-005 | Soft-deleted documents (`isValid: false`) **are included**; that is how clients learn about deletions. | `history.js:23` |

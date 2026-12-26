@@ -45,7 +45,7 @@ Abbreviations: `create/` = `lib/api3/generic/create/`, `read/`, `update/`, `patc
 | v3-doc-031 | Unknown identifier → **404** `{"status":404}`; soft-deleted → **410** `{"status":410}` (no `message`). | `read/operation.js:28-35`, `shared/operationTools.js:10-26` |
 | v3-doc-032 | **200** `{"status":200,"result":{…}}` (or CSV/XML) with `identifier` and back-filled `srvModified`/`srvCreated`; `fields` works as in search (v3-search-052). | `read/operation.js:20-23,38,50-53` |
 | v3-doc-033 | `Last-Modified` = `srvModified` (or its fallback) as an HTTP date; no header when neither exists (`settings` without `srvModified`). | `read/operation.js:38-40` |
-| v3-doc-034 | `If-Modified-Since`: when `srvModified` and the header, both truncated to whole seconds, satisfy `srvModified ≤ header` → **304** with an empty body. An unparsable header never matches. | `read/operation.js:42-47`, `shared/dateTools.js:13-17` |
+| v3-doc-034 | `If-Modified-Since`: when `srvModified` and the header, both truncated to whole seconds, satisfy `srvModified ≤ header` → **304** with an empty body. An unparsable header never matches. t1scout RFC 2822 parse follows KD-5 and KD-75; an unparsable header still never matches. | `read/operation.js:42-47`, `shared/dateTools.js:13-17` |
 
 ## Update (`PUT /{col}/{identifier}`)
 

@@ -816,6 +816,18 @@ fn t16_typed_coercion_quotes_in_and_re() {
 }
 
 #[test]
+fn v3_search_date_rfc2822() {
+    assert_eq!(
+        leaves(&parse_entries("date$gt=Thu, 15 Jan 2026 08:00:00 GMT").0)[0],
+        Filter::Cmp {
+            col: EntryCol::Date,
+            op: CmpOp::Gt,
+            value: instant_ms(T),
+        }
+    );
+}
+
+#[test]
 fn t17_instant_parse_fallback_fraction_and_space_offset() {
     assert_eq!(
         leaves(&parse_entries("date$gt=2026-01-15T08:00:00Z").0)[0],

@@ -271,6 +271,14 @@ rule comes from Nightscout's behaviour** (JavaScript `Number()` or moment for co
 from what a library happens to do; where a library differs, the adapter is adjusted or the difference is listed in
 §8.
 
+**RFC 2822 exception (#398).** Instant strings that are not ISO 8601 are parsed with
+`jiff::fmt::rfc2822`. Leading and trailing JavaScript whitespace is stripped first. A parsed
+civil year below 1950 answers 400 (KD-5). Well-formed HTTP dates (`Thu, 15 Jan 2026 08:00:00 GMT`,
+numeric `±HHMM`, `UT`/`GMT`/`Z`, and the obsolete North-American zones) produce the same instant
+and offset as Nightscout. Where the parse and moment 2.30.1 disagree on malformed or obsolete
+forms, t1scout follows the parse. Those disagreements are KD-5 (RFC 2822 years below 1950) and
+KD-75.
+
 | Kind | Accepts | Rejects |
 |---|---|---|
 | Real | JSON number; numeric string as `Number()` reads it (`"120"`, `" 12 "`, `"1e2"`, `"+0120"`) | `""` (where §3 doesn't drop it), whitespace only, `"NaN"`, `"Infinity"`, NaN/±∞, hex/binary/octal strings, booleans, arrays, objects |
@@ -404,8 +412,12 @@ touches.
 - **KD-4** v3: a `date` or `created_at` value that is an array answers 400 (Nightscout uses the first parseable
   item). The `date` → `created_at` fallback itself (v3-common-060) works as in Nightscout.
 - **KD-5** date forms moment reads that answer 400: ISO `T24:00:00`, week dates (`2026-W03-4`), ordinal dates
-  (`2026-015`), year-month (`2026-01`), a space before `Z`, more than 9 fraction digits; RFC 2822 years with 3 digits
-  or 4 digits below 1000 (`Jan 026`, `Jan 0026`; moment reads both as 2026).
+  (`2026-015`), year-month (`2026-01`), a space before `Z`, more than 9 fraction digits. An RFC 2822 string whose
+  parsed civil year is below 1950 answers 400. That includes 3-digit years `000`–`049` (read as 1900–1949; moment
+  reads `026` as 2026), 4-digit years below 1000 (moment maps by value: `0026` → 2026, `0999` → 2899, `0001` →
+  2001), and 4-digit years 1000–1949 that Nightscout accepts as written (`15 Jan 1926`). 3-digit `126` is 2026 and
+  is accepted. 2-digit years stay RFC 2822 (`26` → 2026, `99` → 1999). v3 still rejects a result before 2000
+  (v3-common-061). The matrix rows pin these answers.
 - **KD-6** UTC offsets beyond ±24:00 or with minutes above 59 (ISO and RFC 2822) answer 400. In v3 such an offset
   already fails v3-common-063 unless the client also sends `utcOffset`.
 - **KD-7** accepted though moment rejects them (v3; in v1 `Date()` also takes lowercase): ISO with lowercase `t`/`z`,
@@ -576,6 +588,19 @@ touches.
   become now upstream.
 - **KD-74** PUT with an array body answers 400. Nightscout `save` validates no shape and `replaceOne` of an
   array fails as 500 `Mongo Error`.
+- **KD-75** RFC 2822 strings that are not ISO 8601 are parsed with `jiff::fmt::rfc2822`, not moment. Relative to
+  Nightscout, observed behaviour pinned by the matrix:
+  - Accepted though moment rejects: any letter case on weekday, month, and zone names
+    (`thu, 15 jan 2026 08:00:00 gmt`); second `60` (read as 59); military zones and unknown 3–5 letter zones as UTC
+    (`A`, `M`, `UTC`, `XXX`); no space after the weekday comma (`Thu,15 Jan ...`); space before the comma
+    (`Thu , 15 Jan ...`); spaces around the time colons; nested trailing comments.
+  - Rejected though moment accepts: weekday without a comma (`Thu 15 Jan 2026 08:00:00 GMT`); comments anywhere
+    except one trailing comment after the zone; a second trailing comment; `GMT(comment)` with no space; JavaScript
+    whitespace inside the string that is not ASCII (inner U+00A0).
+
+  Well-formed HTTP dates, numeric `±HHMM`, `UT`/`GMT`/`Z`/`z`, and the obsolete North-American zones produce the
+  same instant and offset as Nightscout. Leading and trailing JavaScript whitespace is stripped with the existing
+  helper before the parse.
 
 ## Alternatives considered
 

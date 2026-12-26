@@ -120,7 +120,8 @@ These notes apply once POST `/api/v1/entries` is served by t1scout:
 - **KD-32** an unparsable `date` or `dateString` → 400 naming that field. Nightscout writes `sysTime` null. A truthy
   bad `dateString` does not fall back to `date`. v1-entries-051 still answers `200 []`.
 - **KD-33** `date` is stored and answered as epoch ms (numbers, numeric strings, ISO, RFC 2822). Nightscout stores
-  `date` as sent, including strings. A sent `mills` is stored and echoed; reads order by `date`.
+  `date` as sent, including strings. A sent `mills` is stored and echoed; reads order by `date`. RFC 2822 parse
+  follows KD-5 and KD-75.
 - **KD-34** a non-string `type` → 400 naming `type` (v1-entries-056 is Nightscout's 500). In a batch the index of
   the first reported error can differ from Nightscout's, which type-checks every document before any date work.
 - **KD-35** `date` / `dateString` `""` and JS-falsy numbers (`0`, `-0`, `0.0`) are treated as absent for `sysTime`

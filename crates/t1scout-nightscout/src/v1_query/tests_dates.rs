@@ -46,6 +46,14 @@ fn c21_instant_operand_is_value_instant() {
 }
 
 #[test]
+fn c22_created_at_rfc2822() {
+    let rfc2822 = built_t("find[created_at][$gte]=Thu, 15 Jan 2026 08:00:00 GMT");
+    let iso = built_t("find[created_at][$gte]=2026-01-15T08:00:00Z");
+    assert_eq!(rfc2822, iso);
+    assert_eq!(rfc2822, cmp(Col::CreatedAt, CmpOp::Gte, instant(T_MS)));
+}
+
+#[test]
 fn c22_c23_c26_created_at_iso_repair_numeric() {
     assert_eq!(
         built_t(&format!("find[created_at][$gte]={ISO}")),

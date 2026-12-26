@@ -33,7 +33,7 @@ Applied in this order to every filter value (`input.js:15-46`):
 | v3-search-020 | A strictly numeric string becomes a number (`sgv$gte=100` → `100`). So `identifier=123` searches for the **number** 123. | `input.js:17`, `shared/stringTools.js:7-9` |
 | v3-search-021 | `true` / `false` become booleans. | `input.js:20-24` |
 | v3-search-022 | A value in single quotes loses the quotes and stays a string; as this happens after the number step, `'123'` searches for the string `"123"`. | `input.js:27-29` |
-| v3-search-023 | For `date`, `srvModified`, `srvCreated`: the value is parsed as a date (v3-common-061) and becomes epoch ms, so ISO strings and Unix seconds work (`date$gt=2026-01-15T08:00:00Z` → `1768464000000`). An unparsable value is used as is. | `input.js:31-36` |
+| v3-search-023 | For `date`, `srvModified`, `srvCreated`: the value is parsed as a date (v3-common-061) and becomes epoch ms, so ISO strings and Unix seconds work (`date$gt=2026-01-15T08:00:00Z` → `1768464000000`). An unparsable value is used as is. t1scout RFC 2822 parse follows KD-5 and KD-75. | `input.js:31-36` |
 | v3-search-024 | For `created_at`: parsed the same way and turned into UTC ISO with milliseconds (`2026-01-15T10:00:00+02:00` → `2026-01-15T08:00:00.000Z`), then compared **as a string** with the stored `created_at`. | `input.js:38-43` |
 | v3-search-025 | `in`/`nin` lists are split from the string form, so their elements are **strings** even when they look like numbers (`sgv$in=100\|120` matches only string values). | `storage/mongoCollection/utils.js:67-73` |
 
