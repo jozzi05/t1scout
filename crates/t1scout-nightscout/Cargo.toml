@@ -12,6 +12,11 @@ workspace = true
 [dependencies]
 # `http::Method` on catalogue routes.
 axum = "0.8"
+# Parse `Accept` and pick among Nightscout's entries candidates (`negotiate`).
+headers-accept = "0.3.0"
+# Candidate `MediaType`s for `headers-accept`. Pinned at 0.21 because headers-accept 0.3.0
+# requires `mediatype ^0.21.0` and the types must unify; latest mediatype is 0.23.0.
+mediatype = "=0.21.0"
 # Nightscout ObjectIds (ADR 0006 §6). Only this crate may depend on bson (deny.toml).
 bson = { version = "3.1.0", default-features = false, features = ["compat-3-0-0"] }
 # Profile `store` maps keep sent key order (KD-10). Already in the lock through serde_json `preserve_order`.

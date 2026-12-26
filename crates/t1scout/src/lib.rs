@@ -16,7 +16,7 @@ use axum::routing::any;
 use axum::{Json, Router};
 use serde::Serialize;
 use t1scout_nightscout::legacy::{LegacyFlags, LegacyFlagsError};
-use t1scout_nightscout::v1::MAX_BODY_BYTES;
+use t1scout_nightscout::v1::{MAX_BODY_BYTES, strip_suffix};
 use tokio::net::TcpListener;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::decompression::RequestDecompressionLayer;
@@ -136,32 +136,44 @@ pub(crate) fn http_layers(inner: Router) -> Router {
         )
 }
 
+/// Rewrites `/api/v1/….<suffix>` before the inner router matches. `Router::layer` cannot rewrite
+/// the URI, so this wraps `inner` as the only fallback. Probe tests apply the same wrap.
+pub(crate) fn with_v1_suffix(inner: Router) -> Router {
+    Router::new()
+        .fallback_service(inner)
+        .layer(from_fn(strip_suffix))
+}
+
 /// The HTTP router with `ui` as the fallback for every path no route matches. Routes are registered here,
 /// before the fallback; layers go on with `Router::layer` after them, so the trace span sees `MatchedPath`.
-/// Outermost first: `X-Content-Type-Options: nosniff`, request id (set if missing, echoed), client-IP source
-/// and resolution, tracing, then [`http_layers`] (CORS, wire body cap, gzip inflate, inflated body limit).
+/// Outermost first: v1 suffix rewrite, `X-Content-Type-Options: nosniff`, request id (set if missing,
+/// echoed), client-IP source and resolution, tracing, then [`http_layers`] (CORS, wire body cap, gzip
+/// inflate, inflated body limit). The rewrite wraps the rest so it runs before routing and so the
+/// trace span still sees `MatchedPath` from the inner router.
 /// CORS, limits and timeouts stay inside `nosniff` so their own 413/408/415/429 responses also get it.
 /// Only `nosniff` goes router-wide: CSP and frame options stay UI-only.
 pub fn router_with_ui(state: AppState, ui: Router, client_ip_source: ClientIpSource) -> Router {
-    http_layers(
-        openapi::native_routes()
-            .split_for_parts()
-            .0
-            .route("/api", any(api_not_found))
-            .route("/api/", any(api_not_found))
-            .route("/api/{*rest}", any(api_not_found))
-            .with_state(state)
-            .fallback_service(ui),
+    with_v1_suffix(
+        http_layers(
+            openapi::native_routes()
+                .split_for_parts()
+                .0
+                .route("/api", any(api_not_found))
+                .route("/api/", any(api_not_found))
+                .route("/api/{*rest}", any(api_not_found))
+                .with_state(state)
+                .fallback_service(ui),
+        )
+        .layer(TraceLayer::new_for_http().make_span_with(trace::make_span))
+        .layer(from_fn(client_ip::resolve_client_ip))
+        .layer(client_ip_source.into_extension())
+        .layer(PropagateRequestIdLayer::x_request_id())
+        .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        )),
     )
-    .layer(TraceLayer::new_for_http().make_span_with(trace::make_span))
-    .layer(from_fn(client_ip::resolve_client_ip))
-    .layer(client_ip_source.into_extension())
-    .layer(PropagateRequestIdLayer::x_request_id())
-    .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
-    .layer(SetResponseHeaderLayer::overriding(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    ))
 }
 
 /// Run the HTTP server on `listener` until `shutdown` resolves, with [`HEADER_READ_TIMEOUT`] and

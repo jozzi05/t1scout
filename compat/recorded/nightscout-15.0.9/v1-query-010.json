@@ -1,0 +1,38 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": [
+    {
+      "_id": "e10000001200000000000029",
+      "sysTime": "2026-01-15T03:15:00.000Z",
+      "type": "sgv",
+      "date": 1768446900000,
+      "dateString": "2026-01-15T03:15:00.000Z",
+      "delta": 10,
+      "device": "synthetic-cgm",
+      "direction": "SingleUp",
+      "noise": 1,
+      "sgv": 106,
+      "srvCreated": "<server-time>",
+      "srvModified": "<server-time>",
+      "utcOffset": 0
+    },
+    {
+      "_id": "e10000001200000000000028",
+      "sysTime": "2026-01-15T03:10:00.000Z",
+      "type": "sgv",
+      "date": 1768446600000,
+      "dateString": "2026-01-15T03:10:00.000Z",
+      "delta": 7,
+      "device": "synthetic-cgm",
+      "direction": "FortyFiveUp",
+      "noise": 1,
+      "sgv": 96,
+      "srvCreated": "<server-time>",
+      "srvModified": "<server-time>",
+      "utcOffset": 0
+    }
+  ]
+}

@@ -1,21 +1,67 @@
-//! Nightscout API v1 HTTP mapping: error bodies, `IntoResponse`, and the request-body extractor.
+//! Nightscout API v1 HTTP mapping: error bodies, `IntoResponse`, format negotiation, and the
+//! request-body extractor.
 //!
-//! Handlers return [`V1Error`] (or later a payload type). Conversion to HTTP happens here, in one
-//! place. The 16 MiB cap is [`MAX_BODY_BYTES`] after decompression (ADR 0006 §7).
+//! Handlers return [`V1Error`] or [`V1Payload`]. Conversion to HTTP happens here, in one place.
+//! The 16 MiB cap is [`MAX_BODY_BYTES`] after decompression (ADR 0006 §7).
+
+mod format;
+mod payload;
+mod suffix;
+mod text;
 
 use axum::body::Bytes;
 use axum::extract::FromRequest;
 use axum::extract::rejection::{BytesRejection, FailedToBufferBody};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use serde_json::{Value, json};
+
+use crate::pipeline::PipelineError;
+use crate::pipeline::error::V1ErrorBody;
+use crate::v1_query::ParseError;
+use crate::v1_query::error::ErrorBody;
+
+pub use format::{EntriesFormat, TextFormat, negotiate_entries};
+pub use payload::V1Payload;
+pub use suffix::strip_suffix;
+pub use text::{EntriesTextWriter, TextCell};
 
 /// 16 MiB after decompression (ADR 0006 §7). Also the wire-byte cap in front of gzip inflate.
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
+/// Nightscout JSON responses, including v1 errors.
+pub(crate) const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
+
+const INTERNAL_ERROR_JSON: &str = r#"{"error":{"message":"Internal Server Error","status":500}}"#;
+
+/// Parser-shaped v1 error (`error.message` / `error.status`).
+#[derive(serde::Serialize)]
+struct ParserErrorBody {
+    message: &'static str,
+    status: u16,
+}
+
+/// One JSON value for every v1 error. Query and pipeline bodies keep Nightscout's shapes.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum V1JsonBody {
+    Query(ErrorBody),
+    Pipeline(V1ErrorBody),
+    Plain { error: ParserErrorBody },
+}
+
 /// One error type for v1 HTTP mapping.
 #[derive(Debug, thiserror::Error)]
+#[allow(
+    private_interfaces,
+    reason = "Query and Pipeline wrap crate-private parser errors; v1 handlers live in this crate"
+)]
 pub enum V1Error {
+    /// Query-string, `count` or `find` refusal.
+    #[error(transparent)]
+    Query(#[from] ParseError),
+    /// Write-pipeline refusal.
+    #[error(transparent)]
+    Pipeline(#[from] PipelineError),
     /// Inflated body over [`MAX_BODY_BYTES`]. Nightscout raw-body text.
     #[error("request entity too large")]
     PayloadTooLarge,
@@ -31,25 +77,41 @@ pub enum V1Error {
 impl V1Error {
     fn status(&self) -> StatusCode {
         match self {
-            Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::Query(error) => {
+                StatusCode::from_u16(error.body().status).unwrap_or(StatusCode::BAD_REQUEST)
+            }
+            Self::Pipeline(error) => error.v1_body().0,
             Self::CorruptBody => StatusCode::BAD_REQUEST,
+            Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
-    /// v1-query-104 / v1-query-112 JSON shape. The 500 text is Nightscout's; the cause stays in logs.
-    fn json_body(&self) -> Value {
-        let message = match self {
-            Self::PayloadTooLarge => "request entity too large",
-            Self::CorruptBody => "invalid request body",
-            Self::Internal(_) => "Internal Server Error",
-        };
-        json!({
-            "error": {
-                "message": message,
-                "status": self.status().as_u16(),
-            }
-        })
+    /// v1-query-104 / v1-query-110 / v1-query-111 / v1-query-112 JSON shape. The 500 text is
+    /// Nightscout's; the cause stays in logs.
+    fn json_body(&self) -> V1JsonBody {
+        match self {
+            Self::Query(error) => V1JsonBody::Query(error.body()),
+            Self::Pipeline(error) => V1JsonBody::Pipeline(error.v1_body().1),
+            Self::PayloadTooLarge => V1JsonBody::Plain {
+                error: ParserErrorBody {
+                    message: "request entity too large",
+                    status: StatusCode::PAYLOAD_TOO_LARGE.as_u16(),
+                },
+            },
+            Self::CorruptBody => V1JsonBody::Plain {
+                error: ParserErrorBody {
+                    message: "invalid request body",
+                    status: StatusCode::BAD_REQUEST.as_u16(),
+                },
+            },
+            Self::Internal(_) => V1JsonBody::Plain {
+                error: ParserErrorBody {
+                    message: "Internal Server Error",
+                    status: StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
+                },
+            },
+        }
     }
 }
 
@@ -58,13 +120,23 @@ impl IntoResponse for V1Error {
         if let Self::Internal(source) = &self {
             tracing::error!(error = source.as_ref(), "v1 request failed");
         }
+        let (status, body) = match serde_json::to_string(&self.json_body()) {
+            Ok(body) => (self.status(), body),
+            Err(err) => {
+                tracing::error!(error = %err, "v1 error body failed to serialize");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    INTERNAL_ERROR_JSON.to_owned(),
+                )
+            }
+        };
         (
-            self.status(),
+            status,
             [(
                 header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json; charset=utf-8"),
+                HeaderValue::from_static(JSON_CONTENT_TYPE),
             )],
-            self.json_body().to_string(),
+            body,
         )
             .into_response()
     }
@@ -113,66 +185,4 @@ fn buffer_failure_is_length_limit(rejection: &BytesRejection) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use axum::body::to_bytes;
-    use axum::http::header;
-    use axum::response::IntoResponse;
-
-    use super::V1Error;
-
-    async fn json_of(error: V1Error) -> (u16, String, serde_json::Value) {
-        let response = error.into_response();
-        let status = response.status().as_u16();
-        let content_type = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("")
-            .to_owned();
-        let bytes = to_bytes(response.into_body(), 64 * 1024)
-            .await
-            .expect("error body");
-        let json = serde_json::from_slice(&bytes).expect("error JSON");
-        (status, content_type, json)
-    }
-
-    #[tokio::test]
-    async fn error_413_shape() {
-        let (status, content_type, body) = json_of(V1Error::PayloadTooLarge).await;
-        assert_eq!(status, 413);
-        assert_eq!(content_type, "application/json; charset=utf-8");
-        assert_eq!(
-            body,
-            serde_json::json!({"error":{"message":"request entity too large","status":413}})
-        );
-    }
-
-    #[tokio::test]
-    async fn error_corrupt_body_400_shape() {
-        let (status, content_type, body) = json_of(V1Error::CorruptBody).await;
-        assert_eq!(status, 400);
-        assert_eq!(content_type, "application/json; charset=utf-8");
-        assert_eq!(
-            body,
-            serde_json::json!({"error":{"message":"invalid request body","status":400}})
-        );
-    }
-
-    #[tokio::test]
-    async fn error_500_hides_internals() {
-        let (status, content_type, body) = json_of(V1Error::Internal(
-            "sqlite exploded: token=not-a-real-secret".into(),
-        ))
-        .await;
-        assert_eq!(status, 500);
-        assert_eq!(content_type, "application/json; charset=utf-8");
-        assert_eq!(
-            body,
-            serde_json::json!({"error":{"message":"Internal Server Error","status":500}})
-        );
-        let text = body.to_string();
-        assert!(!text.contains("sqlite"));
-        assert!(!text.contains("token"));
-        assert!(!text.contains("secret"));
-    }
-}
+mod tests;

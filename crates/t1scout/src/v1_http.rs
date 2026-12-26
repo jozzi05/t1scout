@@ -1,4 +1,4 @@
-//! In-crate probe for the v1 request layer: gzip inflate, body caps, CORS, and native routes.
+//! In-crate probe for the v1 request and response layers: gzip inflate, body caps, CORS, formats.
 #![allow(
     clippy::expect_used,
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
@@ -9,9 +9,9 @@ use std::io::Write;
 use axum::Json;
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::Response;
-use axum::routing::post;
+use axum::routing::{get, post};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use http_body_util::BodyExt;
@@ -19,20 +19,84 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-use t1scout_nightscout::v1::{MAX_BODY_BYTES, V1Body};
+use t1scout_nightscout::v1::{
+    EntriesFormat, EntriesTextWriter, MAX_BODY_BYTES, TextCell, V1Body, V1Payload,
+    negotiate_entries,
+};
 
 use crate::config::DATABASE_FILE_NAME;
 use crate::store::Store;
-use crate::{AppState, ClientIpSource, http_layers};
+use crate::{AppState, ClientIpSource, http_layers, with_v1_suffix};
 
 const PROBE_PATH: &str = "/api/v1/probe-body";
+const PROBE_ENTRIES: &str = "/api/v1/probe-entries";
+const PROBE_JSON: &str = "/api/v1/probe-json";
 
 async fn probe_post(V1Body(body): V1Body) -> Json<Value> {
     Json(json!({ "n": body.len() }))
 }
 
+fn probe_json() -> Value {
+    json!([
+        {
+            "dateString": "2026-01-15T03:15:00.000Z",
+            "date": 1768446900000_u64,
+            "sgv": 106,
+            "direction": "SingleUp",
+            "device": "synthetic-cgm"
+        },
+        {
+            "dateString": "2026-01-15T03:10:00.000Z",
+            "date": 1768446600000_u64,
+            "sgv": 96,
+            "direction": "FortyFiveUp",
+            "device": "synthetic-cgm"
+        }
+    ])
+}
+
+async fn probe_get(headers: HeaderMap) -> V1Payload {
+    match negotiate_entries(headers.get(header::ACCEPT)) {
+        EntriesFormat::Json => V1Payload::NegotiatedJson(probe_json()),
+        EntriesFormat::Text(format) => {
+            let date_a = serde_json::Number::from(1_768_446_900_000_u64);
+            let sgv_a = serde_json::Number::from(106);
+            let date_b = serde_json::Number::from(1_768_446_600_000_u64);
+            let sgv_b = serde_json::Number::from(96);
+            let mut writer = EntriesTextWriter::new(format);
+            writer.push_row([
+                TextCell::Text("2026-01-15T03:15:00.000Z"),
+                TextCell::Number(&date_a),
+                TextCell::Number(&sgv_a),
+                TextCell::Text("SingleUp"),
+                TextCell::Text("synthetic-cgm"),
+            ]);
+            writer.push_row([
+                TextCell::Text("2026-01-15T03:10:00.000Z"),
+                TextCell::Number(&date_b),
+                TextCell::Number(&sgv_b),
+                TextCell::Text("FortyFiveUp"),
+                TextCell::Text("synthetic-cgm"),
+            ]);
+            V1Payload::Text {
+                format,
+                body: Body::from(writer.finish()),
+            }
+        }
+    }
+}
+
+async fn probe_json_only() -> V1Payload {
+    V1Payload::Json(probe_json())
+}
+
 fn probe_app() -> Router {
-    http_layers(Router::new().route(PROBE_PATH, post(probe_post)))
+    with_v1_suffix(http_layers(
+        Router::new()
+            .route(PROBE_PATH, post(probe_post))
+            .route(PROBE_ENTRIES, get(probe_get))
+            .route(PROBE_JSON, get(probe_json_only)),
+    ))
 }
 
 fn gzip(bytes: &[u8]) -> Vec<u8> {
@@ -340,4 +404,190 @@ async fn api_unknown_path_still_404() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+const PROBE_TSV_BODY: &[u8] = b"\"2026-01-15T03:15:00.000Z\"\t1768446900000\t106\t\"SingleUp\"\t\"synthetic-cgm\"\r\n\"2026-01-15T03:10:00.000Z\"\t1768446600000\t96\t\"FortyFiveUp\"\t\"synthetic-cgm\"";
+const PROBE_CSV_BODY: &[u8] = b"\"2026-01-15T03:15:00.000Z\",1768446900000,106,\"SingleUp\",\"synthetic-cgm\"\r\n\"2026-01-15T03:10:00.000Z\",1768446600000,96,\"FortyFiveUp\",\"synthetic-cgm\"";
+
+#[tokio::test]
+async fn probe_get_json_suffix_returns_json() {
+    let response = send(
+        probe_app(),
+        Request::builder()
+            .uri("/api/v1/probe-entries.json")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&response, header::CONTENT_TYPE),
+        Some("application/json; charset=utf-8")
+    );
+    let json: Value = serde_json::from_slice(&body_bytes(response).await).expect("json");
+    assert_eq!(json, probe_json());
+}
+
+#[tokio::test]
+async fn probe_get_no_accept_is_text_plain_tsv() {
+    let response = send(
+        probe_app(),
+        Request::builder()
+            .uri(PROBE_ENTRIES)
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&response, header::CONTENT_TYPE),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(header_str(&response, header::VARY), Some("Accept"));
+    assert_eq!(body_bytes(response).await, PROBE_TSV_BODY);
+}
+
+#[tokio::test]
+async fn probe_get_csv_suffix_returns_csv() {
+    let response = send(
+        probe_app(),
+        Request::builder()
+            .uri("/api/v1/probe-entries.csv")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&response, header::CONTENT_TYPE),
+        Some("text/csv; charset=utf-8")
+    );
+    assert_eq!(body_bytes(response).await, PROBE_CSV_BODY);
+}
+
+#[tokio::test]
+async fn probe_get_tsv_suffix_content_type() {
+    let response = send(
+        probe_app(),
+        Request::builder()
+            .uri("/api/v1/probe-entries.tsv")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&response, header::CONTENT_TYPE),
+        Some("text/tab-separated-values; charset=utf-8")
+    );
+    assert_eq!(body_bytes(response).await, PROBE_TSV_BODY);
+}
+
+#[tokio::test]
+async fn probe_get_html_suffix_returns_json() {
+    let response = send(
+        probe_app(),
+        Request::builder()
+            .uri("/api/v1/probe-entries.html")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&response, header::CONTENT_TYPE),
+        Some("application/json; charset=utf-8")
+    );
+    let json: Value = serde_json::from_slice(&body_bytes(response).await).expect("json");
+    assert_eq!(json, probe_json());
+}
+
+#[tokio::test]
+async fn probe_get_accept_json_without_suffix() {
+    let response = send(
+        probe_app(),
+        Request::builder()
+            .uri(PROBE_ENTRIES)
+            .header(header::ACCEPT, "application/json")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&response, header::CONTENT_TYPE),
+        Some("application/json; charset=utf-8")
+    );
+    let json: Value = serde_json::from_slice(&body_bytes(response).await).expect("json");
+    assert_eq!(json, probe_json());
+}
+
+#[tokio::test]
+async fn negotiated_response_has_vary_accept() {
+    let response = send(
+        probe_app(),
+        Request::builder()
+            .uri(PROBE_ENTRIES)
+            .header(header::ACCEPT, "application/json")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header_str(&response, header::VARY), Some("Accept"));
+}
+
+#[tokio::test]
+async fn probe_json_only_ignores_csv_suffix() {
+    let response = send(
+        probe_app(),
+        Request::builder()
+            .uri("/api/v1/probe-json.csv")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&response, header::CONTENT_TYPE),
+        Some("application/json; charset=utf-8")
+    );
+    let json: Value = serde_json::from_slice(&body_bytes(response).await).expect("json");
+    assert_eq!(json, probe_json());
+}
+
+#[tokio::test]
+async fn disabled_v1_suffix_path_equals_unknown() {
+    let (_dir, app) = production_router().await;
+    let suffix = send(
+        app.clone(),
+        Request::builder()
+            .uri("/api/v1/entries.json")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    let unknown = send(
+        app,
+        Request::builder()
+            .uri("/api/v1/never-registered")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(suffix.status(), unknown.status());
+    assert_eq!(suffix.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        header_str(&suffix, header::CONTENT_TYPE),
+        header_str(&unknown, header::CONTENT_TYPE)
+    );
+    assert_eq!(
+        header_str(&suffix, header::X_CONTENT_TYPE_OPTIONS),
+        header_str(&unknown, header::X_CONTENT_TYPE_OPTIONS)
+    );
+    assert_eq!(
+        header_str(&suffix, header::ACCESS_CONTROL_ALLOW_ORIGIN),
+        header_str(&unknown, header::ACCESS_CONTROL_ALLOW_ORIGIN)
+    );
+    assert_eq!(body_bytes(suffix).await, body_bytes(unknown).await);
 }

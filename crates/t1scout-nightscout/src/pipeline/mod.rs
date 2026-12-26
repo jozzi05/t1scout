@@ -36,6 +36,7 @@
 
 pub(crate) mod caps;
 pub(crate) mod error;
+pub(crate) use error::PipelineError;
 pub(crate) mod extra;
 pub(crate) mod field;
 pub(crate) mod parse;
