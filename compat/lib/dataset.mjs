@@ -220,6 +220,14 @@ export function generateDataset({ seed = DATASET_SEED } = {}) {
       hidden: false, position: 6, created_at: iso(t0 + 5000),
       subject: 'synthetic-phone', modifiedBy: 'synthetic-admin',
     }, t0 + 52),
+    {
+      _id: oid(hex('food', 7)), type: 'food', name: 'synthetic-nan-gi', gi: 'NaN',
+      carbs: 12, created_at: iso(t0 + 6000),
+    },
+    {
+      _id: oid(hex('food', 8)), type: 'quickpick', name: 'synthetic-no-position',
+      position: '99999', carbs: 9, created_at: iso(t0 + 7000),
+    },
   ];
 
   const activity = [
