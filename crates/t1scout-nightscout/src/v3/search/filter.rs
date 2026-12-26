@@ -264,9 +264,22 @@ fn check_operators_expanded(filters: &[RawFilter]) -> Result<(), SearchError> {
     Ok(())
 }
 
+/// Expanded filter pairs after `filter_parameters` is unpacked.
+pub(crate) struct Expanded {
+    filters: Vec<RawFilter>,
+}
+
+/// Expand `filter_parameters` once and check operators, in parameter order, before field lookup.
+pub(crate) fn prepare(params: &V3Params) -> Result<Expanded, SearchError> {
+    let filters = expanded(params);
+    check_operators_expanded(&filters)?;
+    Ok(Expanded { filters })
+}
+
 /// Operator check over every filter key, in parameter order, before field lookup.
+#[cfg(test)]
 pub(crate) fn check_operators(params: &V3Params) -> Result<(), SearchError> {
-    check_operators_expanded(&expanded(params))
+    prepare(params).map(|_| ())
 }
 
 fn build_expanded<C: Column>(
@@ -330,19 +343,12 @@ fn build_expanded<C: Column>(
     Ok((tree, Visibility::Live))
 }
 
-/// Build the filter tree after [`check_operators`].
-#[cfg_attr(
-    test,
-    expect(
-        dead_code,
-        reason = "called by search::query in 136.2; filter expands once and builds from that list"
-    )
-)]
-pub(crate) fn build<C: Column>(
-    params: &V3Params,
+/// Build the filter tree from a list already expanded by [`prepare`].
+pub(crate) fn build_from<C: Column>(
+    expanded: Expanded,
     fields: &FieldMap<C>,
 ) -> Result<(Filter<C>, Visibility), SearchError> {
-    build_expanded(expanded(params), fields)
+    build_expanded(expanded.filters, fields)
 }
 
 fn build_leaf<C: Column>(
@@ -419,11 +425,10 @@ fn build_leaf<C: Column>(
 }
 
 /// Wrapper: expand once, operator check, then build from the same list.
+#[cfg(test)]
 pub(crate) fn filter<C: Column>(
     params: &V3Params,
     fields: &FieldMap<C>,
 ) -> Result<(Filter<C>, Visibility), SearchError> {
-    let list = expanded(params);
-    check_operators_expanded(&list)?;
-    build_expanded(list, fields)
+    build_from(prepare(params)?, fields)
 }

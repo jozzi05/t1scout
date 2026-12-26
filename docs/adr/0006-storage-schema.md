@@ -248,8 +248,10 @@ Nightscout normalisation rules (each has a test in the issue that owns its colle
 - **Regular expressions** use SQLite `REGEXP` backed by the `regex` crate (linear time). The parser compiles every
   pattern in Rust **before** any SQL runs: invalid or JavaScript-only syntax (lookaround, backreferences) answers
   400 with the spec'd body. `/pattern/i` becomes `(?i)`; other flags answer 400.
-- **Sorting** uses each collection's default sort; v3's tie-breakers `identifier, created_at, date, _id` in the same
-  direction (v3-search-031), with NULLs first when ascending, as in MongoDB.
+- **Sorting** uses the requested key, or the v1 collection's default sort (v3 has none), with NULLs first when
+  ascending, as in MongoDB. Ties are broken by the unique core row `id` in the same direction, which keeps common
+  reads such as `sort$desc=date&limit=1` on one index. Nightscout v3 appends `identifier, created_at, date, _id`
+  instead (v3-search-031); see §8.
 - **Large v1 reads** (`count` up to the §7 clamp, possibly anonymous) are read in **keyset pages** of at most 1 000
   rows. The key is the full sort tuple **ending in the unique core `id`**, compared with NULL-aware predicates that
   follow the sort's NULL order, so ties and NULLs never drop or repeat a row. The first page is read before the
@@ -345,7 +347,7 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 | `$in` / `\|` list | 100 items | xDrip4iOS uses 50 |
 | Regex pattern | 256 characters | |
 | Bind parameters per statement | 512 for client-driven queries, checked before building. Server-built batch writes use `WRITE_BINDS_PER_STATEMENT` (8 192, below SQLite's 32 766) | measured on #126: 512 binds per batch write halves its throughput |
-| Sort keys per request | 8 | v3 sort plus 4 tie-breakers is 5 |
+| Sort keys per request | 8 | v3 sends one key; the core appends the row `id` |
 | Delete chunk | 5 000 rows (`MAX_DELETE_ROWS`) | Nightscout cleanup DELETE can match 100k+ rows; an unbounded statement would hit the 10 s budget and hold the writer |
 | Statement deadline | 10 s per statement | progress handler; a single long opcode may overshoot |
 | Query string | 16 KiB | |
@@ -384,6 +386,8 @@ touches.
 - Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500; the `extra` caps, which
   Nightscout doesn't have, answer 400 too.
 - A request body with more than 1 048 576 JSON values answers 400; Nightscout bounds bodies only by size.
+- v3 sort ties, and the v3 order when `sort` is absent, follow the core row `id` (insertion order), not
+  Nightscout's `identifier, created_at, date, _id` (v3-search-031).
 - The pages of a large v1 read are not one snapshot: a write between pages may show up.
 - The §7 caps: body size, v1 `count` clamp, JSON depth 32 instead of 1024, `extra` size.
 - **KD-1** v1 dates (`created_at` of treatments and devicestatus, and treatment `eventTime`): a numeric string at or after `946684800000`
