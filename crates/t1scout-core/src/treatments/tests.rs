@@ -2,6 +2,7 @@ use std::num::NonZeroU32;
 
 use sqlx::SqlitePool;
 
+use super::query_fixture::{self, FOUR_DAY_MS, SERIES_END, T as FIXTURE_T};
 use super::repo::{
     build_delete_query, build_find_keys_query, build_get_many_query, build_insert_query,
     build_replace_query, build_soft_delete_query, find_keys_binds_per_row,
@@ -13,6 +14,15 @@ use crate::clock::{DriftWarner, TickError};
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::glucose::{Glucose, GlucoseTargets, GlucoseUnit};
 use crate::id::IdSource;
+use crate::query::test_support::{
+    assert_field_map_names_unique, assert_select_columns_unique, assert_table_contract,
+    explain_search, explain_search_page,
+};
+use crate::query::{
+    CmpOp, DEFAULT_STATEMENT_BUDGET, Dir, Field, FieldMap, Filter, InvalidQuery, NoExt, PageQuery,
+    Pattern, Query, QueryError, RegexBudget, SortKey, Table, Value, Visibility, search,
+    search_page,
+};
 use crate::row::ids_json;
 use crate::test_db;
 use crate::time::EpochMillis;
@@ -1257,7 +1267,8 @@ async fn migration_creates_only_used_indexes() {
         indexes,
         [
             "sqlite_autoindex_treatments_1",
-            "treatments_event_type_occurred_at"
+            "treatments_event_type_occurred_at",
+            "treatments_occurred_at"
         ]
     );
     db.close().await;
@@ -1345,5 +1356,811 @@ async fn treatments_soft_delete_shares_the_callers_warner() {
     let last = *stamps.last().expect("stamp");
     assert!(DriftWarner::new().maybe_warn(last, now));
     assert!(!warner.maybe_warn(last, now));
+    db.close().await;
+}
+
+type TreatmentField = Field<TreatmentColumn, crate::query::NoColumn>;
+
+const CORE_FIELD_NAMES: &[(&str, TreatmentColumn)] = &[
+    ("modified_at", TreatmentColumn::ModifiedAt),
+    ("server_created_at", TreatmentColumn::ServerCreatedAt),
+    ("deleted_at", TreatmentColumn::DeletedAt),
+    ("occurred_at", TreatmentColumn::OccurredAt),
+    ("utc_offset_min", TreatmentColumn::UtcOffsetMin),
+    ("event_type", TreatmentColumn::EventType),
+    ("insulin", TreatmentColumn::Insulin),
+    ("carbs", TreatmentColumn::Carbs),
+    ("fat", TreatmentColumn::Fat),
+    ("protein", TreatmentColumn::Protein),
+    ("duration_min", TreatmentColumn::DurationMin),
+    ("rate", TreatmentColumn::Rate),
+    ("percent", TreatmentColumn::Percent),
+    ("absolute", TreatmentColumn::Absolute),
+    ("relative", TreatmentColumn::Relative),
+    ("notes", TreatmentColumn::Notes),
+    ("author", TreatmentColumn::Author),
+    ("glucose", TreatmentColumn::Glucose),
+    ("glucose_unit", TreatmentColumn::GlucoseUnit),
+    ("glucose_source", TreatmentColumn::GlucoseSource),
+    ("target_top", TreatmentColumn::TargetTop),
+    ("target_bottom", TreatmentColumn::TargetBottom),
+    ("target_unit", TreatmentColumn::TargetUnit),
+    ("profile_name", TreatmentColumn::ProfileName),
+];
+
+const CORE_FIELDS: FieldMap<TreatmentColumn> = FieldMap::new(CORE_FIELD_NAMES);
+
+fn instant_value(ms: i64) -> Value {
+    Value::Instant(EpochMillis::new(ms))
+}
+
+fn real_value(f: f64) -> Value {
+    Value::Real(FiniteF64::try_from(f).expect("finite"))
+}
+
+fn text_value(s: &str) -> Value {
+    Value::Text(s.to_owned())
+}
+
+fn ids_of(rows: &[Treatment]) -> Vec<CoreId> {
+    rows.iter().map(|row| row.id).collect()
+}
+
+fn cmp(col: TreatmentColumn, op: CmpOp, value: Value) -> Filter<TreatmentField> {
+    Filter::Cmp {
+        col: Field::Core(col),
+        op,
+        value,
+    }
+}
+
+fn core_query(
+    filter: Filter<TreatmentField>,
+    visibility: Visibility,
+    dir: Dir,
+    limit: u32,
+) -> Query<TreatmentField> {
+    Query {
+        filter,
+        visibility,
+        sort: vec![SortKey {
+            col: Field::Core(TreatmentColumn::OccurredAt),
+            dir,
+        }],
+        limit,
+        skip: 0,
+    }
+}
+
+fn occurred_window(from: i64, to: i64) -> Filter<TreatmentField> {
+    Filter::And(vec![
+        cmp(TreatmentColumn::OccurredAt, CmpOp::Gte, instant_value(from)),
+        cmp(TreatmentColumn::OccurredAt, CmpOp::Lt, instant_value(to)),
+    ])
+}
+
+async fn seed_live_and_deleted(pool: &SqlitePool) -> (CoreId, CoreId) {
+    let ids = ids();
+    let live = ids.next_id();
+    let deleted = ids.next_id();
+    write_at(
+        pool,
+        T,
+        &[
+            insert(live, full_values(T)),
+            TreatmentWrite::Insert {
+                id: deleted,
+                values: full_values(T + 1),
+                validity: Validity::Deleted,
+            },
+        ],
+    )
+    .await
+    .expect("insert");
+    (live, deleted)
+}
+
+async fn search_treatments(pool: &SqlitePool, q: &Query<TreatmentField>) -> Vec<Treatment> {
+    let mut conn = pool.acquire().await.expect("acquire");
+    search::<NoExt<TreatmentTable>>(&mut conn, q, DEFAULT_STATEMENT_BUDGET)
+        .await
+        .expect("search")
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect()
+}
+
+async fn plan_treatments(pool: &SqlitePool, q: &Query<TreatmentField>) -> String {
+    let mut conn = pool.acquire().await.expect("acquire");
+    explain_search::<NoExt<TreatmentTable>>(&mut conn, q).await
+}
+
+async fn analyze(pool: &SqlitePool) {
+    sqlx::query("ANALYZE").execute(pool).await.expect("ANALYZE");
+}
+
+fn four_day_query() -> Query<TreatmentField> {
+    core_query(
+        occurred_window(SERIES_END - FOUR_DAY_MS, SERIES_END + 1),
+        Visibility::Live,
+        Dir::Desc,
+        10,
+    )
+}
+
+fn assert_occurred_at_window(plan: &str) {
+    assert!(
+        plan.contains(
+            "SEARCH t USING INDEX treatments_occurred_at (occurred_at>? AND occurred_at<?)"
+        ),
+        "{plan}"
+    );
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+}
+
+fn assert_event_type_occurred_at(plan: &str) {
+    assert!(
+        plan.contains(
+            "SEARCH t USING INDEX treatments_event_type_occurred_at (event_type=? AND occurred_at>"
+        ),
+        "{plan}"
+    );
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+}
+
+fn assert_occurred_at_gt(plan: &str) {
+    assert!(
+        plan.contains("SEARCH t USING INDEX treatments_occurred_at (occurred_at>?)"),
+        "{plan}"
+    );
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+}
+
+/// Table contract with the native map; select names unique; 24 columns.
+#[tokio::test]
+async fn treatment_table_contract() {
+    let db = test_db::open().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    assert_table_contract::<TreatmentTable>(&mut conn, &CORE_FIELDS).await;
+    drop(conn);
+    assert_select_columns_unique::<NoExt<TreatmentTable>>("ext_");
+    assert_field_map_names_unique(&CORE_FIELDS);
+    for col in TreatmentTable::columns() {
+        assert!(
+            CORE_FIELD_NAMES.iter().any(|(_, mapped)| mapped == col),
+            "{col:?} missing from the native map"
+        );
+    }
+    assert_eq!(TreatmentTable::columns().len(), 24);
+    assert_eq!(TreatmentTable::columns().len(), CORE_FIELD_NAMES.len());
+    db.close().await;
+}
+
+/// Search rows equal `get_many` for the same ids, including a soft-deleted row under `All`.
+#[tokio::test]
+async fn search_decodes_treatment_rows() {
+    let db = test_db::open().await;
+    let (live, deleted) = seed_live_and_deleted(&db.pool).await;
+    let q = core_query(Filter::And(vec![]), Visibility::All, Dir::Asc, 10);
+    let rows = search_treatments(&db.pool, &q).await;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(ids_of(&rows), vec![live, deleted]);
+    assert_eq!(rows, get_ids(&db.pool, &[live, deleted]).await);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn search_live_hides_soft_deleted() {
+    let db = test_db::open().await;
+    let (live, _) = seed_live_and_deleted(&db.pool).await;
+    let q = core_query(Filter::And(vec![]), Visibility::Live, Dir::Desc, 10);
+    assert_eq!(ids_of(&search_treatments(&db.pool, &q).await), vec![live]);
+    db.close().await;
+}
+
+/// Walking pages of live rows yields each id once, `occurred_at DESC, id DESC`.
+#[tokio::test]
+async fn search_page_does_not_drop_or_repeat() {
+    let db = test_db::open().await;
+    query_fixture::seed(&db.pool).await;
+    let filter = Filter::And(vec![]);
+    let search_q = core_query(filter.clone(), Visibility::Live, Dir::Desc, 1_000);
+    let page_q = PageQuery {
+        filter,
+        visibility: Visibility::Live,
+        sort: search_q.sort.clone(),
+        // Live DESC: five later extras, then the first of the three-row occurred_at tie at
+        // SERIES_END, so page 1 ends inside that tie.
+        limit: 6,
+        residual_leading_sort: false,
+    };
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let searched: Vec<CoreId> =
+        search::<NoExt<TreatmentTable>>(&mut conn, &search_q, DEFAULT_STATEMENT_BUDGET)
+            .await
+            .expect("search")
+            .into_iter()
+            .map(|(row, _)| row.id)
+            .collect();
+    let mut after = None;
+    let mut paged = Vec::new();
+    loop {
+        let page = search_page::<NoExt<TreatmentTable>>(
+            &mut conn,
+            &page_q,
+            after.as_ref(),
+            DEFAULT_STATEMENT_BUDGET,
+        )
+        .await
+        .expect("page");
+        paged.extend(
+            page.rows
+                .iter()
+                .map(|(row, _)| (row.values.occurred_at.get().get(), row.id)),
+        );
+        match page.next {
+            Some(cursor) => after = Some(cursor),
+            None => break,
+        }
+    }
+    drop(conn);
+    let live: i64 = sqlx::query_scalar("SELECT count(*) FROM treatments WHERE deleted_at IS NULL")
+        .fetch_one(&db.pool)
+        .await
+        .expect("live count");
+    assert_eq!(i64::try_from(paged.len()).expect("page length"), live);
+    for pair in paged.windows(2) {
+        let (prev_at, prev_id) = pair[0];
+        let (next_at, next_id) = pair[1];
+        assert!(
+            prev_at > next_at || (prev_at == next_at && prev_id > next_id),
+            "page order must be occurred_at DESC, id DESC"
+        );
+    }
+    let paged_ids: Vec<CoreId> = paged.iter().map(|(_, id)| *id).collect();
+    assert!(paged_ids.len() > searched.len());
+    assert_eq!(&paged_ids[..searched.len()], searched.as_slice());
+    let unique: std::collections::HashSet<_> = paged_ids.iter().copied().collect();
+    assert_eq!(unique.len(), paged_ids.len());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn count_matches_search_len() {
+    let db = test_db::open().await;
+    query_fixture::seed(&db.pool).await;
+    let filter = occurred_window(SERIES_END - FOUR_DAY_MS, SERIES_END + 1);
+    let q = core_query(filter.clone(), Visibility::Live, Dir::Desc, 1_000);
+    let rows = search_treatments(&db.pool, &q).await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let n = crate::query::count::<NoExt<TreatmentTable>>(
+        &mut conn,
+        &filter,
+        Visibility::Live,
+        DEFAULT_STATEMENT_BUDGET,
+    )
+    .await
+    .expect("count");
+    drop(conn);
+    assert_eq!(n, u64::try_from(rows.len()).expect("search length"));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn filter_occurred_at_range() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let (a, b, c) = (ids.next_id(), ids.next_id(), ids.next_id());
+    let writes = [
+        insert(a, vals(T)),
+        insert(b, vals(T + 10)),
+        insert(c, vals(T + 20)),
+    ];
+    write_at(&db.pool, T, &writes).await.expect("insert");
+    let q = core_query(
+        occurred_window(T + 10, T + 20),
+        Visibility::Live,
+        Dir::Desc,
+        10,
+    );
+    assert_eq!(ids_of(&search_treatments(&db.pool, &q).await), vec![b]);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn filter_insulin() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let (zero, missing, dose) = (ids.next_id(), ids.next_id(), ids.next_id());
+    let mut zero_vals = vals(T);
+    zero_vals.insulin = finite(0.0);
+    let mut dose_vals = vals(T + 1);
+    dose_vals.insulin = finite(2.5);
+    let writes = [
+        insert(zero, zero_vals),
+        insert(missing, vals(T + 2)),
+        insert(dose, dose_vals),
+    ];
+    write_at(&db.pool, T, &writes).await.expect("insert");
+    let q = core_query(
+        cmp(TreatmentColumn::Insulin, CmpOp::Eq, real_value(0.0)),
+        Visibility::Live,
+        Dir::Desc,
+        10,
+    );
+    assert_eq!(ids_of(&search_treatments(&db.pool, &q).await), vec![zero]);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn filter_carbs() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let (zero, missing, meal) = (ids.next_id(), ids.next_id(), ids.next_id());
+    let mut zero_vals = vals(T);
+    zero_vals.carbs = finite(0.0);
+    let mut meal_vals = vals(T + 1);
+    meal_vals.carbs = finite(30.0);
+    let writes = [
+        insert(zero, zero_vals),
+        insert(missing, vals(T + 2)),
+        insert(meal, meal_vals),
+    ];
+    write_at(&db.pool, T, &writes).await.expect("insert");
+    let eq = core_query(
+        cmp(TreatmentColumn::Carbs, CmpOp::Eq, real_value(0.0)),
+        Visibility::Live,
+        Dir::Desc,
+        10,
+    );
+    assert_eq!(ids_of(&search_treatments(&db.pool, &eq).await), vec![zero]);
+    let exists = core_query(
+        Filter::Exists {
+            col: Field::Core(TreatmentColumn::Carbs),
+            exists: true,
+        },
+        Visibility::Live,
+        Dir::Asc,
+        10,
+    );
+    assert_eq!(
+        ids_of(&search_treatments(&db.pool, &exists).await),
+        vec![zero, meal]
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn filter_duration_min() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let (zero, missing, timed) = (ids.next_id(), ids.next_id(), ids.next_id());
+    let mut zero_vals = vals(T);
+    zero_vals.duration_min = finite(0.0);
+    let mut timed_vals = vals(T + 1);
+    timed_vals.duration_min = finite(30.0);
+    let writes = [
+        insert(zero, zero_vals),
+        insert(missing, vals(T + 2)),
+        insert(timed, timed_vals),
+    ];
+    write_at(&db.pool, T, &writes).await.expect("insert");
+    let eq = core_query(
+        cmp(TreatmentColumn::DurationMin, CmpOp::Eq, real_value(0.0)),
+        Visibility::Live,
+        Dir::Desc,
+        10,
+    );
+    assert_eq!(ids_of(&search_treatments(&db.pool, &eq).await), vec![zero]);
+    let exists = core_query(
+        Filter::Exists {
+            col: Field::Core(TreatmentColumn::DurationMin),
+            exists: true,
+        },
+        Visibility::Live,
+        Dir::Asc,
+        10,
+    );
+    assert_eq!(
+        ids_of(&search_treatments(&db.pool, &exists).await),
+        vec![zero, timed]
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn filter_absolute() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let (zero, missing) = (ids.next_id(), ids.next_id());
+    let mut zero_vals = vals(T);
+    zero_vals.absolute = finite(0.0);
+    let writes = [insert(zero, zero_vals), insert(missing, vals(T + 1))];
+    write_at(&db.pool, T, &writes).await.expect("insert");
+    let q = core_query(
+        cmp(TreatmentColumn::Absolute, CmpOp::Eq, real_value(0.0)),
+        Visibility::Live,
+        Dir::Desc,
+        10,
+    );
+    assert_eq!(ids_of(&search_treatments(&db.pool, &q).await), vec![zero]);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn filter_event_type_exact() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let (empty, missing, note) = (ids.next_id(), ids.next_id(), ids.next_id());
+    let mut empty_vals = vals(T);
+    empty_vals.event_type = Some(text1024(""));
+    let mut note_vals = vals(T + 1);
+    note_vals.event_type = Some(text1024("Note"));
+    let writes = [
+        insert(empty, empty_vals),
+        insert(missing, vals(T + 2)),
+        insert(note, note_vals),
+    ];
+    write_at(&db.pool, T, &writes).await.expect("insert");
+    let empty_q = core_query(
+        cmp(TreatmentColumn::EventType, CmpOp::Eq, text_value("")),
+        Visibility::Live,
+        Dir::Desc,
+        10,
+    );
+    assert_eq!(
+        ids_of(&search_treatments(&db.pool, &empty_q).await),
+        vec![empty]
+    );
+    let missing_q = core_query(
+        Filter::Exists {
+            col: Field::Core(TreatmentColumn::EventType),
+            exists: false,
+        },
+        Visibility::Live,
+        Dir::Desc,
+        10,
+    );
+    assert_eq!(
+        ids_of(&search_treatments(&db.pool, &missing_q).await),
+        vec![missing]
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn filter_event_type_regex() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let (note, notes, meal) = (ids.next_id(), ids.next_id(), ids.next_id());
+    let mut note_vals = vals(T);
+    note_vals.event_type = Some(text1024("Note"));
+    let mut notes_vals = vals(T + 1);
+    notes_vals.event_type = Some(text1024("Notes"));
+    let mut meal_vals = vals(T + 2);
+    meal_vals.event_type = Some(text1024("Meal Bolus"));
+    let writes = [
+        insert(note, note_vals),
+        insert(notes, notes_vals),
+        insert(meal, meal_vals),
+    ];
+    write_at(&db.pool, T, &writes).await.expect("insert");
+    let mut budget = RegexBudget::new();
+    let unanchored = core_query(
+        Filter::Regex {
+            col: Field::Core(TreatmentColumn::EventType),
+            pattern: Pattern::new("Note", false, &mut budget).expect("pattern"),
+        },
+        Visibility::Live,
+        Dir::Asc,
+        10,
+    );
+    assert_eq!(
+        ids_of(&search_treatments(&db.pool, &unanchored).await),
+        vec![note, notes]
+    );
+    let mut budget = RegexBudget::new();
+    let anchored = core_query(
+        Filter::Regex {
+            col: Field::Core(TreatmentColumn::EventType),
+            pattern: Pattern::new("^Note$", false, &mut budget).expect("pattern"),
+        },
+        Visibility::Live,
+        Dir::Asc,
+        10,
+    );
+    assert_eq!(
+        ids_of(&search_treatments(&db.pool, &anchored).await),
+        vec![note]
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn filter_deleted_at() {
+    let db = test_db::open().await;
+    let (_, deleted) = seed_live_and_deleted(&db.pool).await;
+    let stamp = get_ids(&db.pool, &[deleted]).await[0]
+        .deleted_at
+        .expect("deleted_at")
+        .get();
+    let q = core_query(
+        cmp(TreatmentColumn::DeletedAt, CmpOp::Eq, instant_value(stamp)),
+        Visibility::All,
+        Dir::Desc,
+        10,
+    );
+    assert_eq!(
+        ids_of(&search_treatments(&db.pool, &q).await),
+        vec![deleted]
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn filter_glucose_matches_stored_number_not_mgdl() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    let mut values = vals(T);
+    values.glucose = Some(
+        Glucose::new(
+            FiniteF64::try_from(5.5).expect("finite"),
+            GlucoseUnit::MmolL,
+        )
+        .expect("glucose"),
+    );
+    write_at(&db.pool, T, &[insert(id, values)])
+        .await
+        .expect("insert");
+    let matched = search_treatments(
+        &db.pool,
+        &core_query(
+            cmp(TreatmentColumn::Glucose, CmpOp::Eq, real_value(5.5)),
+            Visibility::Live,
+            Dir::Desc,
+            10,
+        ),
+    )
+    .await;
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0].id, id);
+    let glucose = matched[0].values.glucose.expect("glucose");
+    assert_eq!(glucose.value().get(), 5.5);
+    assert_eq!(glucose.unit(), GlucoseUnit::MmolL);
+    let missed = search_treatments(
+        &db.pool,
+        &core_query(
+            cmp(TreatmentColumn::Glucose, CmpOp::Eq, real_value(99.0)),
+            Visibility::Live,
+            Dir::Desc,
+            10,
+        ),
+    )
+    .await;
+    assert!(missed.is_empty());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn filter_targets_match_stored_number_not_mgdl() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    let mut values = vals(T);
+    values.targets = Some(
+        GlucoseTargets::new(
+            GlucoseUnit::MmolL,
+            Some(FiniteF64::try_from(5.5).expect("finite")),
+            None,
+        )
+        .expect("targets"),
+    );
+    write_at(&db.pool, T, &[insert(id, values)])
+        .await
+        .expect("insert");
+    let matched_q = core_query(
+        cmp(TreatmentColumn::TargetTop, CmpOp::Eq, real_value(5.5)),
+        Visibility::Live,
+        Dir::Desc,
+        10,
+    );
+    assert_eq!(
+        ids_of(&search_treatments(&db.pool, &matched_q).await),
+        vec![id]
+    );
+    let missed = search_treatments(
+        &db.pool,
+        &core_query(
+            cmp(TreatmentColumn::TargetTop, CmpOp::Eq, real_value(99.0)),
+            Visibility::Live,
+            Dir::Desc,
+            10,
+        ),
+    )
+    .await;
+    assert!(missed.is_empty());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn search_sort_occurred_at_desc_appends_id() {
+    let db = test_db::open().await;
+    query_fixture::seed(&db.pool).await;
+    let q = core_query(
+        occurred_window(SERIES_END - FOUR_DAY_MS, SERIES_END + 1),
+        Visibility::Live,
+        Dir::Desc,
+        20,
+    );
+    let rows = search_treatments(&db.pool, &q).await;
+    assert!(rows.len() >= 2);
+    for pair in rows.windows(2) {
+        let prev_at = pair[0].values.occurred_at.get().get();
+        let next_at = pair[1].values.occurred_at.get().get();
+        assert!(
+            prev_at > next_at || (prev_at == next_at && pair[0].id > pair[1].id),
+            "occurred_at DESC, id DESC"
+        );
+    }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn search_sort_occurred_at_asc() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let (a, b) = (ids.next_id(), ids.next_id());
+    write_at(&db.pool, T, &[insert(a, vals(T)), insert(b, vals(T))])
+        .await
+        .expect("insert");
+    let q = core_query(Filter::And(vec![]), Visibility::Live, Dir::Asc, 10);
+    assert_eq!(ids_of(&search_treatments(&db.pool, &q).await), vec![a, b]);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn search_sort_event_type_asc_appends_id() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let (missing, meal, note) = (ids.next_id(), ids.next_id(), ids.next_id());
+    let mut meal_vals = vals(T + 1);
+    meal_vals.event_type = Some(text1024("Meal Bolus"));
+    let mut note_vals = vals(T + 2);
+    note_vals.event_type = Some(text1024("Note"));
+    let writes = [
+        insert(missing, vals(T)),
+        insert(meal, meal_vals),
+        insert(note, note_vals),
+    ];
+    write_at(&db.pool, T, &writes).await.expect("insert");
+    let rows = search_treatments(
+        &db.pool,
+        &Query {
+            filter: Filter::And(vec![]),
+            visibility: Visibility::Live,
+            sort: vec![SortKey {
+                col: Field::Core(TreatmentColumn::EventType),
+                dir: Dir::Asc,
+            }],
+            limit: 10,
+            skip: 0,
+        },
+    )
+    .await;
+    assert_eq!(ids_of(&rows), vec![missing, meal, note]);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn explain_occurred_at_four_day_window() {
+    let db = test_db::open().await;
+    query_fixture::seed(&db.pool).await;
+    let q = four_day_query();
+    assert_occurred_at_window(&plan_treatments(&db.pool, &q).await);
+    analyze(&db.pool).await;
+    assert_occurred_at_window(&plan_treatments(&db.pool, &q).await);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn explain_event_type_and_occurred_at() {
+    let db = test_db::open().await;
+    query_fixture::seed(&db.pool).await;
+    let q = core_query(
+        Filter::And(vec![
+            cmp(TreatmentColumn::EventType, CmpOp::Eq, text_value("Note")),
+            cmp(
+                TreatmentColumn::OccurredAt,
+                CmpOp::Gte,
+                instant_value(FIXTURE_T),
+            ),
+        ]),
+        Visibility::Live,
+        Dir::Desc,
+        10,
+    );
+    assert_event_type_occurred_at(&plan_treatments(&db.pool, &q).await);
+    analyze(&db.pool).await;
+    assert_event_type_occurred_at(&plan_treatments(&db.pool, &q).await);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn explain_occurred_at_page_2() {
+    let db = test_db::open().await;
+    query_fixture::seed(&db.pool).await;
+    let page_q = PageQuery {
+        filter: occurred_window(SERIES_END - FOUR_DAY_MS, SERIES_END + 1),
+        visibility: Visibility::Live,
+        sort: vec![SortKey {
+            col: Field::Core(TreatmentColumn::OccurredAt),
+            dir: Dir::Desc,
+        }],
+        limit: 10,
+        residual_leading_sort: false,
+    };
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let first =
+        search_page::<NoExt<TreatmentTable>>(&mut conn, &page_q, None, DEFAULT_STATEMENT_BUDGET)
+            .await
+            .expect("page 1");
+    let cursor = first.next.expect("page 2 cursor");
+    let plan =
+        explain_search_page::<NoExt<TreatmentTable>>(&mut conn, &page_q, Some(&cursor)).await;
+    assert_occurred_at_window(&plan);
+    analyze(&db.pool).await;
+    let plan =
+        explain_search_page::<NoExt<TreatmentTable>>(&mut conn, &page_q, Some(&cursor)).await;
+    assert_occurred_at_window(&plan);
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn explain_occurred_at_gt_asc() {
+    let db = test_db::open().await;
+    query_fixture::seed(&db.pool).await;
+    let q = core_query(
+        cmp(
+            TreatmentColumn::OccurredAt,
+            CmpOp::Gt,
+            instant_value(FIXTURE_T),
+        ),
+        Visibility::Live,
+        Dir::Asc,
+        500,
+    );
+    assert_occurred_at_gt(&plan_treatments(&db.pool, &q).await);
+    analyze(&db.pool).await;
+    assert_occurred_at_gt(&plan_treatments(&db.pool, &q).await);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn search_wrong_value_type_no_sql() {
+    let db = test_db::open().await;
+    sqlx::query("DROP TABLE ns_treatments")
+        .execute(&db.pool)
+        .await
+        .expect("drop ns_treatments");
+    sqlx::query("DROP TABLE treatments")
+        .execute(&db.pool)
+        .await
+        .expect("drop treatments");
+    let q = core_query(
+        cmp(
+            TreatmentColumn::OccurredAt,
+            CmpOp::Eq,
+            text_value("not-an-instant"),
+        ),
+        Visibility::Live,
+        Dir::Desc,
+        10,
+    );
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let err = search::<NoExt<TreatmentTable>>(&mut conn, &q, DEFAULT_STATEMENT_BUDGET)
+        .await
+        .expect_err("wrong type");
+    drop(conn);
+    assert!(matches!(err, QueryError::Invalid(InvalidQuery::ValueType)));
     db.close().await;
 }

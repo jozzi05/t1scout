@@ -176,6 +176,65 @@ async fn h6_table_contract_rejects_nullable_schema_column() {
     db.close().await;
 }
 
+struct WrongDeclaredTypeTable;
+
+impl crate::query::Table for WrongDeclaredTypeTable {
+    const TABLE: &'static str = "broken_items";
+    const FROM: &'static str = "broken_items i";
+    const ID: &'static str = "i.id";
+    const DELETED_AT: &'static str = "i.deleted_at";
+
+    fn select() -> &'static str {
+        "id, deleted_at, measured_at"
+    }
+
+    fn columns() -> &'static [Self::Column] {
+        &[FixtureColumn::MeasuredAt]
+    }
+
+    type Column = FixtureColumn;
+    type Row = crate::query::NoRow;
+}
+
+#[tokio::test]
+#[should_panic(expected = "declared type")]
+async fn h7_table_contract_rejects_wrong_declared_type() {
+    let db = open_empty().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    sqlx::raw_sql(
+        "CREATE TABLE broken_items (id BLOB PRIMARY KEY, deleted_at INTEGER, measured_at TEXT NOT NULL) STRICT;",
+    )
+    .execute(&mut *conn)
+    .await
+    .expect("broken schema");
+    let fields = crate::query::FieldMap::<FixtureColumn>::new(&[]);
+    assert_table_contract::<WrongDeclaredTypeTable>(&mut conn, &fields).await;
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "declared type")]
+async fn h7b_extension_contract_rejects_wrong_declared_type() {
+    let db = open_empty().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    install_schema(&mut conn).await;
+    sqlx::raw_sql("DROP TABLE fixture_ext;")
+        .execute(&mut *conn)
+        .await
+        .expect("drop fixture_ext");
+    sqlx::raw_sql(
+        "CREATE TABLE fixture_ext (item_id BLOB PRIMARY KEY REFERENCES fixture_items(id) ON DELETE CASCADE,
+           ext_id TEXT NOT NULL, client_id INTEGER, date_string_at INTEGER, extra BLOB) STRICT;",
+    )
+    .execute(&mut *conn)
+    .await
+    .expect("broken ext schema");
+    assert_extension_contract::<FixtureExt>(&mut conn, &FIXTURE_EXT_FIELDS).await;
+    drop(conn);
+    db.close().await;
+}
+
 #[test]
 fn h1b_field_map_names_unique_via_test_support() {
     assert_field_map_names_unique(&FIXTURE_FIELDS);

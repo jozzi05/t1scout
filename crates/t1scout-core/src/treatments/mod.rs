@@ -3,7 +3,11 @@
 //! The service works in the caller's `BEGIN IMMEDIATE` transaction and never commits (ADR 0006 §1). A write request
 //! reserves one block of change stamps, one stamp per written row (ADR 0006 §6), and writes its rows in batched
 //! statements of at most [`WRITE_BINDS_PER_STATEMENT`](crate::db::WRITE_BINDS_PER_STATEMENT) binds.
+//!
+//! Filtered and ordered reads go through [`crate::query::search`] over [`TreatmentTable`]. Callers fill
+//! the sort. Nightscout field names stay out of this module.
 
+mod query;
 mod repo;
 
 use std::collections::HashMap;
@@ -21,6 +25,10 @@ use crate::write::all_unique;
 use crate::write::{first_seen, tick_count};
 
 pub use crate::row::Validity;
+pub use query::{TreatmentColumn, TreatmentTable};
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod query_fixture;
 
 /// Rows per write request. At most two rows per v1 document (the preBolus companion); KD-29 caps v1 documents at
 /// 10 000. Checked here too, so a caller bug can't move the change clock far ahead. The pipeline answers a larger

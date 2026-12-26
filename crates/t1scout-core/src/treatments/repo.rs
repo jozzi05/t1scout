@@ -73,7 +73,7 @@ fn value_columns(v: &TreatmentValues) -> [(&'static str, Bind<'_>); 21] {
     ]
 }
 
-static VALUE_COLUMNS: [&str; 21] = [
+pub(super) static VALUE_COLUMNS: [&str; 21] = [
     "occurred_at",
     "utc_offset_min",
     "event_type",
@@ -444,7 +444,7 @@ fn targets_from_row(row: &SqliteRow) -> Result<Option<GlucoseTargets>, sqlx::Err
     }
 }
 
-fn treatment_from_row(row: &SqliteRow) -> Result<Treatment, sqlx::Error> {
+pub(super) fn treatment_from_row(row: &SqliteRow) -> Result<Treatment, sqlx::Error> {
     let utc_offset = row
         .try_get::<Option<i64>, _>("utc_offset_min")?
         .map(|m| {
