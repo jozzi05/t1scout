@@ -1,4 +1,4 @@
-//! Shared Nightscout document pieces: a field as the client sent it, and a stored `_id`.
+//! Shared Nightscout document pieces: a field as the client sent it, a stored `_id`, and the v3 DELETE outcome.
 
 use serde::Deserialize;
 use serde::Deserializer;
@@ -92,6 +92,15 @@ impl NsId {
     pub(crate) fn id_kind(&self) -> i64 {
         if self.object_id { 0 } else { 1 }
     }
+}
+
+/// Outcome of a v3 DELETE. The route maps `NotFound` → 404, `ReadOnly` → 422, `Deleted(_)` → 200.
+/// Entries and treatments share this type; there is no second enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum V3Delete {
+    NotFound,
+    ReadOnly,
+    Deleted(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

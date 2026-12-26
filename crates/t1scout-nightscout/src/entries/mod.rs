@@ -37,6 +37,7 @@ pub(crate) use query::{
     hinted_page_query, hinted_search_query, history_query,
 };
 
+use crate::doc::V3Delete;
 use crate::ids::{NsIdSource, ns_id_lookup_key};
 use crate::pipeline::extra::ExtraError;
 
@@ -434,14 +435,6 @@ fn delete_failure_variant(err: &NsEntriesError) -> &'static str {
         NsEntriesError::Db(_) => "Db",
         _ => "Other",
     }
-}
-
-/// Outcome of a v3 DELETE. The route maps `NotFound` → 404, `ReadOnly` → 422, `Deleted(_)` → 200.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum V3Delete {
-    NotFound,
-    ReadOnly,
-    Deleted(u64),
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! SQL on `ns_treatments`: identifier lookup, ObjectId lookup, chunked insert and replace, get.
+//! SQL on `ns_treatments`: identifier lookup, ObjectId lookup, chunked insert and replace, get, delete lookups.
 //!
 //! Identifier keys are bound `VALUES` parameters. ObjectId lists go in as one JSON bind (`json_each`). Column
 //! names and bind order come from [`ns_columns`]. SQL text is built only from `'static` names and integer
@@ -15,6 +15,7 @@ use t1scout_core::db::{WRITE_BINDS_PER_STATEMENT, build_batch_query};
 use t1scout_core::id::CoreId;
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::EpochMillis;
+use t1scout_core::treatments::MAX_WRITE_TREATMENTS;
 
 use super::NsTreatmentsError;
 use super::doc::{NsTreatmentRow, V1TreatmentDoc};
@@ -96,6 +97,36 @@ pub(super) const GET_BY_UUID_SQL: &str = "SELECT treatment_id, ns_id, id_kind, i
      nsclient_id, client_ids_numeric, pump_id, pump_serial, pump_type, profile_plugin, is_announcement, \
      date_at, units_text, pre_bolus_min, json(extra) AS extra FROM ns_treatments \
      WHERE identifier = ?1 OR ns_id_match = ?1 ORDER BY treatment_id";
+
+/// v3-common-051 GET. `?1` path identifier, `?2` `ns_id_lookup_key(?1)`.
+/// Partial index qualifies because `=` implies `IS NOT NULL`.
+pub(super) const GET_BY_IDENTIFIER_SQL: &str = "SELECT treatment_id, ns_id, id_kind, identifier, subject, \
+     modified_by, app, is_read_only, read_only, readonly, sync_identifier, client_id, client_uuid, \
+     nsclient_id, client_ids_numeric, pump_id, pump_serial, pump_type, profile_plugin, is_announcement, \
+     date_at, units_text, pre_bolus_min, json(extra) AS extra FROM ns_treatments \
+     WHERE identifier = ?1 OR ns_id_match = ?2 \
+     ORDER BY identifier DESC, id_kind ASC, ns_id DESC \
+     LIMIT 1";
+
+/// Winner candidates and every-form flag. `?1` identifier, `?2` lookup key, `?3` fetch cap.
+/// `coalesce(..., 0)` keeps `every_form` 0/1 even if a WHERE change admitted a NULL expression.
+pub(super) const DELETE_LOOKUP_SQL: &str = "SELECT treatment_id, \
+     is_read_only, read_only, readonly, \
+     coalesce(identifier = ?1 OR ((identifier IS NULL OR identifier = '') AND ns_id_match = ?2), 0) \
+       AS every_form \
+     FROM ns_treatments \
+     WHERE identifier = ?1 OR ns_id_match = ?2 \
+     ORDER BY identifier DESC, id_kind ASC, ns_id DESC \
+     LIMIT ?3";
+
+/// v1 DELETE, non-UUID. Unique `ns_id_match`: at most one row. `?1` lookup key.
+pub(super) const V1_DELETE_MATCH_SQL: &str =
+    "SELECT treatment_id FROM ns_treatments WHERE ns_id_match = ?1";
+
+/// v1 DELETE, UUID. `identifier` is not unique (mig-id-007). Same predicate as [`GET_BY_UUID_SQL`].
+/// `?1` UUID path, `?2` fetch cap.
+pub(super) const V1_DELETE_UUID_SQL: &str = "SELECT treatment_id FROM ns_treatments \
+     WHERE identifier = ?1 OR ns_id_match = ?1 LIMIT ?2";
 
 const OBJECT_LOOKUP_HEAD: &str =
     "SELECT n.treatment_id, n.ns_id, n.id_kind, n.identifier FROM json_each(";
@@ -503,4 +534,125 @@ pub(super) async fn get(
     };
     let rows = sqlx::query(sql).bind(key).fetch_all(conn).await?;
     rows.iter().map(ns_row).collect()
+}
+
+/// v3-common-051 winner: identifier OR `ns_id_match`, Mongo identifier DESC order.
+pub(super) async fn get_by_identifier(
+    conn: &mut SqliteConnection,
+    identifier: &str,
+    key: &str,
+) -> Result<Option<(CoreId, NsTreatmentRow)>, sqlx::Error> {
+    let Some(row) = sqlx::query(GET_BY_IDENTIFIER_SQL)
+        .bind(identifier)
+        .bind(key)
+        .fetch_optional(conn)
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(ns_row(&row)?))
+}
+
+/// One delete-lookup candidate. Winner is the first row (051 order).
+pub(super) struct DeleteCandidate {
+    pub(super) treatment_id: CoreId,
+    pub(super) is_read_only: Option<bool>,
+    pub(super) read_only: Option<bool>,
+    pub(super) readonly: Option<bool>,
+    pub(super) every_form: bool,
+}
+
+impl DeleteCandidate {
+    pub(super) fn read_only_flag(&self) -> bool {
+        self.is_read_only == Some(true)
+            || self.read_only == Some(true)
+            || self.readonly == Some(true)
+    }
+}
+
+fn delete_candidate(row: &SqliteRow) -> Result<DeleteCandidate, sqlx::Error> {
+    let every_form: i64 = row.try_get("every_form")?;
+    Ok(DeleteCandidate {
+        treatment_id: core_id(row, "treatment_id")?,
+        is_read_only: flag(row, "is_read_only")?,
+        read_only: flag(row, "read_only")?,
+        readonly: flag(row, "readonly")?,
+        every_form: every_form == 1,
+    })
+}
+
+/// One more than the write cap, so a lookup of `MAX_WRITE_TREATMENTS + 1` rows is `TooMany`.
+fn delete_lookup_limit() -> Result<i64, sqlx::Error> {
+    i64::try_from(MAX_WRITE_TREATMENTS)
+        .ok()
+        .and_then(|max| max.checked_add(1))
+        .ok_or_else(|| sqlx::Error::Protocol("delete lookup limit overflow".into()))
+}
+
+/// Lookup for v3 DELETE: up to `MAX_WRITE_TREATMENTS + 1` candidates in 051 order.
+pub(super) async fn delete_lookup(
+    conn: &mut SqliteConnection,
+    identifier: &str,
+    key: &str,
+) -> Result<Vec<DeleteCandidate>, sqlx::Error> {
+    let rows = sqlx::query(DELETE_LOOKUP_SQL)
+        .bind(identifier)
+        .bind(key)
+        .bind(delete_lookup_limit()?)
+        .fetch_all(conn)
+        .await?;
+    rows.iter().map(delete_candidate).collect()
+}
+
+/// Core id of the row whose `ns_id_match` is `key`, if any.
+pub(super) async fn v1_delete_match(
+    conn: &mut SqliteConnection,
+    key: &str,
+) -> Result<Option<CoreId>, sqlx::Error> {
+    let Some(row) = sqlx::query(V1_DELETE_MATCH_SQL)
+        .bind(key)
+        .fetch_optional(conn)
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(core_id(&row, "treatment_id")?))
+}
+
+/// Core ids of every row whose `identifier` or `ns_id_match` equals the UUID path.
+pub(super) async fn v1_delete_uuid_ids(
+    conn: &mut SqliteConnection,
+    id: &str,
+) -> Result<Vec<CoreId>, sqlx::Error> {
+    let rows = sqlx::query(V1_DELETE_UUID_SQL)
+        .bind(id)
+        .bind(delete_lookup_limit()?)
+        .fetch_all(conn)
+        .await?;
+    rows.iter()
+        .map(|row| core_id(row, "treatment_id"))
+        .collect()
+}
+
+/// Builds the `modified_by` UPDATE. Production and EXPLAIN tests share this.
+pub(super) fn modified_by_query(name: &str, ids: &[CoreId]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new("UPDATE ns_treatments SET modified_by = ");
+    query.push_bind(name.to_owned());
+    query.push(" WHERE treatment_id IN (SELECT unhex(value) FROM json_each(");
+    query.push_bind(ids_json(ids));
+    query.push("))");
+    query
+}
+
+/// Sets `modified_by` on `ids`. Returns the affected-row count; the store checks it equals `ids.len()`.
+pub(super) async fn update_modified_by(
+    conn: &mut SqliteConnection,
+    name: &str,
+    ids: &[CoreId],
+) -> Result<u64, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let mut query = modified_by_query(name, ids);
+    Ok(query.build().execute(conn).await?.rows_affected())
 }

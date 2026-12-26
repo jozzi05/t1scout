@@ -22,13 +22,15 @@ use super::plan::{
     reset_rule3_lookups, rule3_lookups,
 };
 use super::sql::{
-    GET_BY_MATCH_SQL, GET_BY_UUID_SQL, IDENT_BINDS_PER_KEY, NS_BINDS_PER_ROW,
+    DELETE_LOOKUP_SQL, GET_BY_IDENTIFIER_SQL, GET_BY_MATCH_SQL, GET_BY_UUID_SQL,
+    IDENT_BINDS_PER_KEY, NS_BINDS_PER_ROW, V1_DELETE_MATCH_SQL, V1_DELETE_UUID_SQL,
     build_fetch_keys_query, build_identifier_lookup_query, build_insert_query,
     build_object_lookup_query, build_replace_query, fetch_keys, ident_keys_per_chunk,
-    insert_rows_per_chunk, lookup_identifiers, replace_rows, replace_rows_per_chunk,
+    insert_rows_per_chunk, lookup_identifiers, modified_by_query, replace_rows,
+    replace_rows_per_chunk, update_modified_by,
 };
 use super::*;
-use crate::doc::Sent;
+use crate::doc::{Sent, V3Delete};
 use crate::ids::{NsIdSource, SentId, V1Id, is_uuid, ns_id_lookup_key};
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
 use t1scout_core::treatments::{KeyHit, TreatmentKey};
@@ -1668,12 +1670,7 @@ async fn v1_treatments_050_get_by_ns_id_forms() {
     fx.raw([3; 16], O, 0, None, T).await;
     fx.raw([4; 16], "dddddddddddddddddddddddd", 0, Some(U2), T)
         .await;
-    sqlx::query("UPDATE treatments SET deleted_at = ?1 WHERE id = ?2")
-        .bind(T)
-        .bind([4u8; 16].to_vec())
-        .execute(fx.pool())
-        .await
-        .expect("soft delete");
+    fx.soft_mark([4u8; 16], T).await;
     let r1 = fx.store.get_by_ns_id(U).await.expect("U");
     assert_eq!(r1.len(), 1);
     assert_eq!(r1[0].core.id, CoreId::from_bytes([1; 16]));
@@ -4294,4 +4291,929 @@ async fn p3_write_v1_fallback_timings() {
         time_batch(&store, shared_sync_rule3(5_000, after + 20_090, "storedb")).await
     );
     db.close().await;
+}
+
+// ---- 127.3 get_by_identifier / deletes ----
+
+const FORM_X: &str = "65a4f00000000000000000aa";
+const FORM_V: &str = "65a4f00000000000000000bb";
+const FORM_Y: &str = "65a4f00000000000000000cc";
+const FORM_X2: &str = "65a4f00000000000000000dd";
+const FIVE_DAYS_MS: i64 = 5 * 24 * 60 * 60 * 1_000;
+
+fn tid(n: u8) -> [u8; 16] {
+    let mut bytes = [0_u8; 16];
+    bytes[15] = n;
+    bytes
+}
+
+fn core_of(bytes: [u8; 16]) -> CoreId {
+    CoreId::from_bytes(bytes)
+}
+
+impl Fx {
+    async fn ident(&self, identifier: &str) -> Option<NsTreatment> {
+        self.store
+            .get_by_identifier(identifier)
+            .await
+            .expect("get_by_identifier")
+    }
+
+    async fn by_ns(&self, id: &str) -> Vec<NsTreatment> {
+        self.store.get_by_ns_id(id).await.expect("get_by_ns_id")
+    }
+
+    async fn one(&self, id: &str) -> NsTreatment {
+        self.by_ns(id).await.into_iter().next().expect("row")
+    }
+
+    async fn soft(&self, identifier: &str, modified_by: Option<&BoundedText<256>>) -> V3Delete {
+        self.clock.set(EpochMillis::new(T + 2000));
+        self.store
+            .soft_delete(identifier, modified_by)
+            .await
+            .expect("soft_delete")
+    }
+
+    async fn soft_mark(&self, id: [u8; 16], at: i64) {
+        sqlx::query("UPDATE treatments SET deleted_at = ?1 WHERE id = ?2")
+            .bind(at)
+            .bind(id.to_vec())
+            .execute(self.pool())
+            .await
+            .expect("soft delete");
+    }
+
+    async fn keep_extra_app(&self, id: [u8; 16], extra: &str) {
+        sqlx::query(
+            "UPDATE ns_treatments SET extra = jsonb(?1), app = 'keep-app' WHERE treatment_id = ?2",
+        )
+        .bind(extra)
+        .bind(id.to_vec())
+        .execute(self.pool())
+        .await
+        .expect("keep extra");
+    }
+}
+
+#[tokio::test]
+async fn v3_common_051_get_by_identifier_prefers_identifier_row() {
+    let fx = fx().await;
+    fx.raw(tid(1), "65a4f0000000000000000001", 0, Some("same"), T)
+        .await;
+    fx.raw(tid(2), "same", 1, None, T).await;
+    let got = fx.ident("same").await.expect("found");
+    assert_eq!(got.ns.ns_id, "65a4f0000000000000000001");
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_common_051_get_by_identifier_mongo_identifier_order() {
+    let fx = fx().await;
+    fx.raw(tid(1), "other-a", 1, Some("aaa"), T).await;
+    fx.raw(tid(2), "aaa", 1, Some("zzz"), T).await;
+    let got = fx.ident("aaa").await.expect("found");
+    assert_eq!(got.ns.ns_id, "aaa");
+    assert_eq!(got.ns.identifier.as_deref(), Some("zzz"));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_common_051_get_by_identifier_objectid_before_string() {
+    let fx = fx().await;
+    fx.raw(tid(1), "65a4f00000000000000000aa", 0, Some("dup"), T)
+        .await;
+    fx.raw(tid(2), "zzzz", 1, Some("dup"), T).await;
+    let got = fx.ident("dup").await.expect("found");
+    assert_eq!(got.ns.ns_id, "65a4f00000000000000000aa");
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_common_051_get_by_identifier_larger_id() {
+    let fx = fx().await;
+    fx.raw(tid(1), "65a4f0000000000000000001", 0, Some("dup"), T)
+        .await;
+    fx.raw(tid(2), "65a4f0000000000000000002", 0, Some("dup"), T)
+        .await;
+    let got = fx.ident("dup").await.expect("found");
+    assert_eq!(got.ns.ns_id, "65a4f0000000000000000002");
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_common_051_get_by_identifier_hex_forms() {
+    let fx = fx().await;
+    fx.raw(tid(1), O, 0, None, T).await;
+    assert_eq!(
+        fx.ident("65A4F0000000000000000001")
+            .await
+            .expect("upper")
+            .ns
+            .ns_id,
+        O
+    );
+    fx.raw(tid(2), "65a4f0000000000000000002", 1, None, T).await;
+    assert_eq!(
+        fx.ident("65A4F0000000000000000002")
+            .await
+            .expect("string upper")
+            .ns
+            .ns_id,
+        "65a4f0000000000000000002"
+    );
+    assert_eq!(
+        fx.ident("65a4f0000000000000000002")
+            .await
+            .expect("string lower")
+            .ns
+            .ns_id,
+        "65a4f0000000000000000002"
+    );
+    fx.raw(tid(3), "other-hex", 1, Some("ABC"), T).await;
+    assert!(fx.ident("abc").await.is_none());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_common_051_get_by_identifier_non_hex_exact() {
+    let fx = fx().await;
+    fx.raw(tid(1), "custom-id", 1, None, T).await;
+    assert_eq!(
+        fx.ident("custom-id").await.expect("exact").ns.ns_id,
+        "custom-id"
+    );
+    assert!(fx.ident("custom-id ").await.is_none());
+    assert!(fx.ident("CUSTOM-ID").await.is_none());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_common_051_get_by_identifier_not_found() {
+    let fx = fx().await;
+    fx.raw(tid(1), "empty-ident", 1, Some(""), T).await;
+    let before_rows = fx.rows().await;
+    let before_clock = fx.last().await;
+    assert!(fx.ident("no-such").await.is_none());
+    assert!(fx.ident("").await.is_none());
+    assert!(fx.ident(&"x".repeat(1_025)).await.is_none());
+    assert_eq!(fx.rows().await, before_rows);
+    assert_eq!(fx.last().await, before_clock);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_common_051_get_by_identifier_returns_soft_deleted() {
+    let fx = fx().await;
+    fx.raw(tid(1), "soft-id", 1, Some("soft-id"), T).await;
+    fx.soft_mark(tid(1), T + 1500).await;
+    let got = fx.ident("soft-id").await.expect("deleted still returned");
+    assert_eq!(got.core.deleted_at, Some(EpochMillis::new(T + 1500)));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_common_051_get_by_identifier_nul_exact() {
+    let fx = fx().await;
+    fx.raw(tid(1), "nul-row", 1, Some("a\0b"), T).await;
+    fx.raw(tid(2), "plain-a", 1, Some("a"), T).await;
+    let got = fx.ident("a\0b").await.expect("nul");
+    assert_eq!(got.ns.ns_id, "nul-row");
+    assert_eq!(fx.ident("a").await.expect("plain").ns.ns_id, "plain-a");
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_treatments_050_delete_v1_by_id_forms() {
+    let fx = fx().await;
+    fx.raw(tid(1), O, 0, None, T).await;
+    fx.raw(tid(2), "cccccccccccccccccccccccc", 0, Some(U), T)
+        .await;
+    fx.raw(tid(3), "custom-id", 1, None, T).await;
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id("65A4F0000000000000000001")
+            .await
+            .expect("hex"),
+        1
+    );
+    assert!(fx.by_ns(O).await.is_empty());
+    assert_eq!(fx.store.delete_v1_by_id(U).await.expect("uuid"), 1);
+    assert!(fx.by_ns(U).await.is_empty());
+    assert_eq!(
+        fx.store.delete_v1_by_id("custom-id").await.expect("exact"),
+        1
+    );
+    assert!(fx.by_ns("custom-id").await.is_empty());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_treatments_050_delete_skips_four_day_window() {
+    let fx = fx().await;
+    fx.raw(tid(1), O, 0, None, T - FIVE_DAYS_MS).await;
+    assert_eq!(fx.store.delete_v1_by_id(O).await.expect("old"), 1);
+    assert!(fx.by_ns(O).await.is_empty());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_treatments_052_unknown_id_deleted_count_zero() {
+    let fx = fx().await;
+    fx.raw(tid(1), O, 0, None, T).await;
+    let before_rows = fx.rows().await;
+    let before_clock = fx.last().await;
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id("65a4f00000000000000000ff")
+            .await
+            .expect("unknown"),
+        0
+    );
+    assert_eq!(fx.store.delete_v1_by_id("").await.expect("empty"), 0);
+    assert_eq!(fx.rows().await, before_rows);
+    assert_eq!(fx.last().await, before_clock);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_treatments_052_uuid_deletes_every_match() {
+    let fx = fx().await;
+    fx.raw(tid(1), "other-uuid-row", 1, Some(U), T).await;
+    fx.raw(tid(2), U, 1, None, T).await;
+    assert_eq!(fx.store.delete_v1_by_id(U).await.expect("uuid"), 2);
+    assert_eq!(fx.rows().await, 0);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_query_091_v1_delete_removes_soft_deleted() {
+    let fx = fx().await;
+    fx.raw(tid(1), O, 0, None, T).await;
+    fx.soft_mark(tid(1), T + 1500).await;
+    assert_eq!(fx.store.delete_v1_by_id(O).await.expect("deleted"), 1);
+    assert!(fx.by_ns(O).await.is_empty());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_query_070_hex_path_does_not_delete_identifier_row() {
+    let fx = fx().await;
+    fx.raw(tid(1), "other-id", 1, Some(O), T).await;
+    assert_eq!(fx.store.delete_v1_by_id(O).await.expect("hex"), 0);
+    assert_eq!(fx.one("other-id").await.ns.identifier.as_deref(), Some(O));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_treatments_050_non_uuid_path_does_not_delete_identifier_row() {
+    let fx = fx().await;
+    fx.raw(tid(1), "other-id", 1, Some("custom-id"), T).await;
+    assert_eq!(
+        fx.store.delete_v1_by_id("custom-id").await.expect("path"),
+        0
+    );
+    assert_eq!(
+        fx.one("other-id").await.ns.identifier.as_deref(),
+        Some("custom-id")
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_query_071_uppercase_uuid_does_not_delete_lowercase_identifier() {
+    let fx = fx().await;
+    let lower = U.to_ascii_lowercase();
+    fx.raw(tid(1), "lower-uuid-row", 1, Some(&lower), T).await;
+    assert_eq!(fx.store.delete_v1_by_id(U).await.expect("upper"), 0);
+    assert_eq!(
+        fx.one("lower-uuid-row").await.ns.identifier.as_deref(),
+        Some(lower.as_str())
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_treatments_052_v1_delete_leaves_clock_and_other_modified_at() {
+    let fx = fx().await;
+    fx.raw(tid(1), O, 0, None, T).await;
+    fx.raw(tid(2), "keep-id", 1, Some("keep"), T).await;
+    sqlx::query("UPDATE treatments SET modified_at = ?1 WHERE id = ?2")
+        .bind(T + 500)
+        .bind(tid(2).to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("stamp");
+    let before = fx.last().await;
+    assert_eq!(fx.store.delete_v1_by_id(O).await.expect("hit"), 1);
+    assert_eq!(fx.last().await, before);
+    assert_eq!(
+        fx.one("keep-id").await.core.modified_at,
+        Some(EpochMillis::new(T + 500))
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_doc_060_unknown_identifier_not_found() {
+    let fx = fx().await;
+    fx.raw(tid(1), O, 0, Some("live"), T).await;
+    let before_rows = fx.rows().await;
+    let before_clock = fx.last().await;
+    assert_eq!(fx.soft("no-such", None).await, V3Delete::NotFound);
+    assert_eq!(
+        fx.store.soft_delete("", None).await.expect("empty"),
+        V3Delete::NotFound
+    );
+    assert_eq!(
+        fx.store
+            .delete_permanently("no-such")
+            .await
+            .expect("perm unknown"),
+        V3Delete::NotFound
+    );
+    assert_eq!(
+        fx.store.delete_permanently("").await.expect("perm empty"),
+        V3Delete::NotFound
+    );
+    assert_eq!(fx.rows().await, before_rows);
+    assert_eq!(fx.last().await, before_clock);
+    assert!(fx.one(O).await.core.deleted_at.is_none());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_doc_060_soft_deleted_is_found() {
+    let fx = fx().await;
+    fx.raw(tid(1), "soft-id", 1, Some("soft-id"), T).await;
+    fx.soft_mark(tid(1), T + 1500).await;
+    assert_eq!(
+        fx.store.delete_permanently("soft-id").await.expect("found"),
+        V3Delete::Deleted(1)
+    );
+    assert!(fx.ident("soft-id").await.is_none());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_doc_061_soft_delete_every_form() {
+    let fx = fx().await;
+    fx.raw(tid(2), FORM_V, 0, Some(FORM_X), T).await;
+    fx.raw(tid(1), FORM_X, 0, None, T).await;
+    fx.raw(tid(3), FORM_Y, 0, Some("other"), T).await;
+    sqlx::query("UPDATE treatments SET carbs = 12.5, insulin = 1.5 WHERE id = ?1")
+        .bind(tid(2).to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("values V");
+    fx.keep_extra_app(tid(2), r#"{"k":1}"#).await;
+    fx.keep_extra_app(tid(1), r#"{"k":2}"#).await;
+    let pat = txt::<256>("pat");
+    assert_eq!(fx.soft(FORM_X, Some(&pat)).await, V3Delete::Deleted(2));
+    let v = fx.one(FORM_V).await;
+    let w = fx.one(FORM_X).await;
+    let r = fx.one(FORM_Y).await;
+    assert_eq!(w.core.modified_at, Some(EpochMillis::new(T + 2000)));
+    assert_eq!(v.core.modified_at, Some(EpochMillis::new(T + 2001)));
+    assert_eq!(w.core.deleted_at, Some(EpochMillis::new(T + 2000)));
+    assert_eq!(v.core.deleted_at, Some(EpochMillis::new(T + 2001)));
+    assert_eq!(v.ns.modified_by.as_deref(), Some("pat"));
+    assert_eq!(w.ns.modified_by.as_deref(), Some("pat"));
+    assert_eq!(v.ns.app.as_deref(), Some("keep-app"));
+    assert_eq!(w.ns.app.as_deref(), Some("keep-app"));
+    assert_eq!(v.ns.extra.as_deref(), Some(r#"{"k":1}"#));
+    assert_eq!(w.ns.extra.as_deref(), Some(r#"{"k":2}"#));
+    assert_eq!(v.core.values.carbs.map(|c| c.get()), Some(12.5));
+    assert_eq!(v.core.values.insulin.map(|c| c.get()), Some(1.5));
+    assert!(r.core.deleted_at.is_none());
+    assert!(r.ns.modified_by.is_none());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_doc_061_soft_delete_empty_identifier_form() {
+    let fx = fx().await;
+    fx.raw(tid(4), FORM_X2, 0, Some(""), T).await;
+    let pat = txt::<256>("pat");
+    assert_eq!(fx.soft(FORM_X2, Some(&pat)).await, V3Delete::Deleted(1));
+    let w2 = fx.one(FORM_X2).await;
+    assert_eq!(w2.core.deleted_at, Some(EpochMillis::new(T + 2000)));
+    assert_eq!(w2.ns.modified_by.as_deref(), Some("pat"));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_doc_061_identifier_mismatch_not_found() {
+    let fx = fx().await;
+    fx.raw(tid(1), FORM_X, 0, Some("other"), T).await;
+    let before = fx.last().await;
+    assert_eq!(fx.soft(FORM_X, None).await, V3Delete::NotFound);
+    assert!(fx.one(FORM_X).await.core.deleted_at.is_none());
+    assert_eq!(fx.last().await, before);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_doc_061_already_deleted_moves_modified_at() {
+    let fx = fx().await;
+    fx.raw(tid(1), FORM_X, 0, Some(FORM_X), T).await;
+    fx.clock.set(EpochMillis::new(T + 1000));
+    assert_eq!(
+        fx.store.soft_delete(FORM_X, None).await.expect("first"),
+        V3Delete::Deleted(1)
+    );
+    fx.clock.set(EpochMillis::new(T + 2000));
+    assert_eq!(
+        fx.store.soft_delete(FORM_X, None).await.expect("again"),
+        V3Delete::Deleted(1)
+    );
+    let row = fx.one(FORM_X).await;
+    assert_eq!(row.core.modified_at, Some(EpochMillis::new(T + 2000)));
+    assert_eq!(row.core.deleted_at, Some(EpochMillis::new(T + 1000)));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_doc_061_modified_by_none_keeps_stored() {
+    let fx = fx().await;
+    fx.raw(tid(1), FORM_X, 0, Some(FORM_X), T).await;
+    sqlx::query("UPDATE ns_treatments SET modified_by = 'old'")
+        .execute(fx.pool())
+        .await
+        .expect("modified_by");
+    assert_eq!(fx.soft(FORM_X, None).await, V3Delete::Deleted(1));
+    assert_eq!(fx.one(FORM_X).await.ns.modified_by.as_deref(), Some("old"));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_doc_062_permanent_every_form() {
+    let fx = fx().await;
+    fx.raw(tid(1), FORM_V, 0, Some(FORM_X), T).await;
+    fx.raw(tid(2), FORM_X, 0, None, T).await;
+    fx.raw(tid(3), FORM_Y, 0, Some("other"), T).await;
+    let before = fx.last().await;
+    assert_eq!(
+        fx.store
+            .delete_permanently(FORM_X)
+            .await
+            .expect("permanent"),
+        V3Delete::Deleted(2)
+    );
+    assert!(fx.by_ns(FORM_V).await.is_empty());
+    assert!(fx.by_ns(FORM_X).await.is_empty());
+    assert_eq!(fx.by_ns(FORM_Y).await.len(), 1);
+    assert_eq!(fx.last().await, before);
+    assert_eq!(
+        fx.store.delete_permanently(FORM_X).await.expect("second"),
+        V3Delete::NotFound
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_doc_062_permanent_includes_soft_deleted() {
+    let fx = fx().await;
+    fx.raw(tid(1), FORM_X, 0, Some(FORM_X), T).await;
+    sqlx::query("UPDATE treatments SET deleted_at = ?1")
+        .bind(T + 1500)
+        .execute(fx.pool())
+        .await
+        .expect("soft");
+    assert_eq!(
+        fx.store
+            .delete_permanently(FORM_X)
+            .await
+            .expect("permanent"),
+        V3Delete::Deleted(1)
+    );
+    assert!(fx.by_ns(FORM_X).await.is_empty());
+    fx.db.close().await;
+}
+
+async fn assert_read_only_flag(column: &'static str) {
+    let fx = fx().await;
+    fx.raw(tid(1), FORM_X, 0, Some(FORM_X), T).await;
+    let sql = format!("UPDATE ns_treatments SET {column} = 1");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(fx.pool())
+        .await
+        .expect("flag");
+    let before = fx.last().await;
+    assert_eq!(fx.soft(FORM_X, None).await, V3Delete::ReadOnly);
+    assert!(fx.one(FORM_X).await.core.deleted_at.is_none());
+    assert_eq!(fx.last().await, before);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_doc_070_read_only_is_read_only() {
+    assert_read_only_flag("is_read_only").await;
+}
+
+#[tokio::test]
+async fn v3_doc_070_read_only_read_only() {
+    assert_read_only_flag("read_only").await;
+}
+
+#[tokio::test]
+async fn v3_doc_070_read_only_readonly() {
+    assert_read_only_flag("readonly").await;
+}
+
+#[tokio::test]
+async fn v3_doc_070_permanent_read_only_rejected() {
+    let fx = fx().await;
+    fx.raw(tid(1), FORM_X, 0, Some(FORM_X), T).await;
+    sqlx::query("UPDATE ns_treatments SET is_read_only = 1")
+        .execute(fx.pool())
+        .await
+        .expect("flag");
+    let before = fx.last().await;
+    assert_eq!(
+        fx.store
+            .delete_permanently(FORM_X)
+            .await
+            .expect("read only"),
+        V3Delete::ReadOnly
+    );
+    assert_eq!(fx.by_ns(FORM_X).await.len(), 1);
+    assert_eq!(fx.last().await, before);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn kd_61_lowercase_hex_deletes_uppercase_string_id() {
+    let fx = fx().await;
+    fx.raw(tid(1), "65A4F00000000000000000EE", 1, None, T).await;
+    assert_eq!(
+        fx.store
+            .delete_permanently("65a4f00000000000000000ee")
+            .await
+            .expect("kd-61"),
+        V3Delete::Deleted(1)
+    );
+    assert!(fx.by_ns("65A4F00000000000000000EE").await.is_empty());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn mig_id_007_two_rows_same_identifier_both_soft_deleted() {
+    let fx = fx().await;
+    fx.raw(tid(1), "65a4f00000000000000000a1", 0, Some("shared"), T)
+        .await;
+    fx.raw(tid(2), "65a4f00000000000000000a2", 0, Some("shared"), T)
+        .await;
+    assert_eq!(fx.soft("shared", None).await, V3Delete::Deleted(2));
+    let a = fx.one("65a4f00000000000000000a1").await;
+    let b = fx.one("65a4f00000000000000000a2").await;
+    assert_eq!(a.core.deleted_at, Some(EpochMillis::new(T + 2000)));
+    assert_eq!(b.core.deleted_at, Some(EpochMillis::new(T + 2001)));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_doc_070_read_only_id_hit_with_other_identifier() {
+    let fx = fx().await;
+    fx.raw(tid(1), FORM_X, 0, Some("other"), T).await;
+    sqlx::query("UPDATE ns_treatments SET is_read_only = 1")
+        .execute(fx.pool())
+        .await
+        .expect("flag");
+    let before = fx.last().await;
+    assert_eq!(fx.soft(FORM_X, None).await, V3Delete::ReadOnly);
+    assert!(fx.one(FORM_X).await.core.deleted_at.is_none());
+    assert_eq!(fx.last().await, before);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_doc_061_read_only_non_winner_sibling_is_deleted() {
+    let fx = fx().await;
+    fx.raw(tid(2), FORM_V, 0, Some(FORM_X), T).await;
+    fx.raw(tid(1), FORM_X, 0, None, T).await;
+    sqlx::query("UPDATE ns_treatments SET is_read_only = 1 WHERE treatment_id = ?1")
+        .bind(tid(1).to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("sibling flag");
+    assert_eq!(fx.soft(FORM_X, None).await, V3Delete::Deleted(2));
+    assert!(fx.one(FORM_V).await.core.deleted_at.is_some());
+    assert!(fx.one(FORM_X).await.core.deleted_at.is_some());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_soft_delete_uses_the_stores_drift_warner() {
+    let db = test_db::open().await;
+    let clock = Clock::fixed(EpochMillis::new(T + 600_000));
+    let warner = Arc::new(DriftWarner::new());
+    let store = TreatmentsStore::new(
+        db.pool.clone(),
+        clock.clone(),
+        Arc::clone(&warner),
+        IdSource::sequence(T as u64, 1),
+        NsIdSource::sequence(1_768_464_000, 1),
+    );
+    store.write_v1(vec![doc(T)]).await.expect("advance clock");
+    clock.set(EpochMillis::new(T));
+    let written = store.write_v1(vec![doc(T + 60_000)]).await.expect("write");
+    let ns_id = written.last().expect("written").ns_id.clone();
+    assert_eq!(
+        store.soft_delete(&ns_id, None).await.expect("delete"),
+        V3Delete::Deleted(1)
+    );
+    let stored = store
+        .get_by_ns_id(&ns_id)
+        .await
+        .expect("get")
+        .into_iter()
+        .next()
+        .expect("stored");
+    let modified_at = stored.core.modified_at.expect("modified_at");
+    let now = EpochMillis::new(T);
+    assert!(DriftWarner::new().maybe_warn(modified_at, now));
+    assert!(!warner.maybe_warn(modified_at, now));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn delete_leaves_other_rows_untouched() {
+    let fx = fx().await;
+    fx.raw(tid(1), O, 0, Some("gone"), T).await;
+    fx.raw(tid(2), "keep-id", 1, Some("keep"), T).await;
+    sqlx::query(
+        "UPDATE treatments SET carbs = 9.0, insulin = 2.0, notes = 'keep-notes' WHERE id = ?1",
+    )
+    .bind(tid(2).to_vec())
+    .execute(fx.pool())
+    .await
+    .expect("keep values");
+    fx.keep_extra_app(tid(2), r#"{"keep":true}"#).await;
+    sqlx::query(
+        "INSERT INTO entries (id, measured_at, kind, sgv_mgdl) VALUES (?1, ?2, 'sgv', 100.0)",
+    )
+    .bind(tid(9).to_vec())
+    .bind(T)
+    .execute(fx.pool())
+    .await
+    .expect("entry");
+    let keep_before = fx.one("keep-id").await;
+    let entry_before: (Vec<u8>, i64, String, f64) =
+        sqlx::query_as("SELECT id, measured_at, kind, sgv_mgdl FROM entries WHERE id = ?1")
+            .bind(tid(9).to_vec())
+            .fetch_one(fx.pool())
+            .await
+            .expect("entry before");
+    let core_before = fx.scalar("SELECT count(*) FROM treatments").await;
+    let ns_before = fx.scalar("SELECT count(*) FROM ns_treatments").await;
+    assert_eq!(
+        fx.store.delete_permanently("gone").await.expect("delete"),
+        V3Delete::Deleted(1)
+    );
+    assert_eq!(fx.one("keep-id").await, keep_before);
+    let entry_after: (Vec<u8>, i64, String, f64) =
+        sqlx::query_as("SELECT id, measured_at, kind, sgv_mgdl FROM entries WHERE id = ?1")
+            .bind(tid(9).to_vec())
+            .fetch_one(fx.pool())
+            .await
+            .expect("entry after");
+    assert_eq!(entry_after, entry_before);
+    assert_eq!(
+        fx.scalar("SELECT count(*) FROM treatments").await,
+        core_before - 1
+    );
+    assert_eq!(
+        fx.scalar("SELECT count(*) FROM ns_treatments").await,
+        ns_before - 1
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn soft_delete_leaves_other_rows_untouched() {
+    let fx = fx().await;
+    fx.raw(tid(1), O, 0, Some("gone"), T).await;
+    fx.raw(tid(2), "keep-id", 1, Some("keep"), T).await;
+    sqlx::query("UPDATE treatments SET modified_at = ?1 WHERE id = ?2")
+        .bind(T + 500)
+        .bind(tid(2).to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("stamp");
+    sqlx::query("UPDATE ns_treatments SET app = 'keep-app' WHERE treatment_id = ?1")
+        .bind(tid(2).to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("app");
+    let keep_before = fx.one("keep-id").await;
+    assert_eq!(fx.soft("gone", None).await, V3Delete::Deleted(1));
+    assert_eq!(fx.one("keep-id").await, keep_before);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn delete_cap_too_many_rolls_back() {
+    let fx = fx().await;
+    let n = i64::try_from(MAX_WRITE_TREATMENTS + 1).expect("cap");
+    sqlx::query(
+        "INSERT INTO treatments (id, occurred_at)
+         WITH RECURSIVE seq(i) AS (
+           SELECT 0
+           UNION ALL
+           SELECT i + 1 FROM seq WHERE i + 1 < ?1
+         )
+         SELECT unhex(printf('%032x', i + 1)), ?2 FROM seq",
+    )
+    .bind(n)
+    .bind(T)
+    .execute(fx.pool())
+    .await
+    .expect("core rows");
+    sqlx::query(
+        "INSERT INTO ns_treatments (treatment_id, ns_id, id_kind, identifier)
+         SELECT id, lower(hex(id)), 1, ?1 FROM treatments",
+    )
+    .bind(U)
+    .execute(fx.pool())
+    .await
+    .expect("ns rows");
+    let before = fx.last().await;
+    let err = fx.store.delete_v1_by_id(U).await.expect_err("v1 cap");
+    assert!(
+        matches!(err, NsTreatmentsError::Core(core::TreatmentsError::TooMany)),
+        "{err:?}"
+    );
+    assert_eq!(fx.rows().await, n);
+    assert_eq!(fx.last().await, before);
+    let err = fx
+        .store
+        .delete_permanently(U)
+        .await
+        .expect_err("permanent cap");
+    assert!(
+        matches!(err, NsTreatmentsError::Core(core::TreatmentsError::TooMany)),
+        "{err:?}"
+    );
+    assert_eq!(fx.rows().await, n);
+    assert_eq!(fx.last().await, before);
+    let err = fx.store.soft_delete(U, None).await.expect_err("soft cap");
+    assert!(
+        matches!(err, NsTreatmentsError::Core(core::TreatmentsError::TooMany)),
+        "{err:?}"
+    );
+    assert_eq!(fx.rows().await, n);
+    assert_eq!(fx.last().await, before);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn get_after_soft_delete_still_returns_row() {
+    let fx = fx().await;
+    fx.raw(tid(1), "soft-id", 1, Some("soft-id"), T).await;
+    assert_eq!(fx.soft("soft-id", None).await, V3Delete::Deleted(1));
+    let by_ident = fx.ident("soft-id").await.expect("ident");
+    assert!(by_ident.core.deleted_at.is_some());
+    let by_id = fx.one("soft-id").await;
+    assert!(by_id.core.deleted_at.is_some());
+    assert_eq!(
+        fx.store.delete_permanently("soft-id").await.expect("perm"),
+        V3Delete::Deleted(1)
+    );
+    assert!(fx.ident("soft-id").await.is_none());
+    assert!(fx.by_ns("soft-id").await.is_empty());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn modified_by_update_count_mismatch_fails() {
+    let fx = fx().await;
+    fx.raw(tid(1), FORM_X, 0, Some(FORM_X), T).await;
+    sqlx::query("UPDATE treatments SET modified_at = ?1 WHERE id = ?2")
+        .bind(T + 500)
+        .bind(tid(1).to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("stamp");
+    let before_clock = fx.last().await;
+    let mut tx = fx
+        .pool()
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .expect("begin");
+    core::soft_delete(
+        &mut tx,
+        EpochMillis::new(T + 2000),
+        &DriftWarner::new(),
+        &[core_of(tid(1))],
+    )
+    .await
+    .expect("soft");
+    let unknown = core_of(tid(9));
+    let affected = update_modified_by(&mut tx, "pat", &[unknown])
+        .await
+        .expect("update");
+    let err = expect_all(affected, 1).expect_err("mismatch");
+    drop(tx);
+    assert!(
+        matches!(err, NsTreatmentsError::Core(core::TreatmentsError::Missing)),
+        "{err:?}"
+    );
+    let row = fx.one(FORM_X).await;
+    assert!(row.core.deleted_at.is_none());
+    assert_eq!(row.core.modified_at, Some(EpochMillis::new(T + 500)));
+    assert_eq!(fx.last().await, before_clock);
+    fx.db.close().await;
+}
+
+#[test]
+fn expect_all_mismatch_is_missing() {
+    assert_eq!(expect_all(2, 2).expect("match"), 2);
+    let err = expect_all(1, 2).expect_err("mismatch");
+    assert!(
+        matches!(err, NsTreatmentsError::Core(core::TreatmentsError::Missing)),
+        "{err:?}"
+    );
+}
+
+async fn populate_identifier_mix(pool: &SqlitePool, n: i64) {
+    sqlx::query(
+        "INSERT INTO treatments (id, occurred_at)
+         WITH RECURSIVE seq(i) AS (
+           SELECT 1
+           UNION ALL
+           SELECT i + 1 FROM seq WHERE i < ?1
+         )
+         SELECT unhex(printf('%032x', i)), ?2 FROM seq",
+    )
+    .bind(n)
+    .bind(T)
+    .execute(pool)
+    .await
+    .expect("populate treatments");
+    sqlx::query(
+        "INSERT INTO ns_treatments (treatment_id, ns_id, id_kind, identifier)
+         SELECT id, lower(hex(id)), 1, CASE (rowid % 3)
+           WHEN 0 THEN NULL
+           WHEN 1 THEN ''
+           ELSE 'ident-' || lower(hex(id))
+         END FROM treatments",
+    )
+    .execute(pool)
+    .await
+    .expect("populate ns_treatments");
+}
+
+fn assert_identifier_or_plan(plan: &str) {
+    assert!(plan.contains("ns_treatments_identifier"), "{plan}");
+    assert!(plan.contains("ns_treatments_ns_id"), "{plan}");
+    assert!(
+        !plan
+            .lines()
+            .any(|line| line.starts_with("SCAN ns_treatments")),
+        "{plan}"
+    );
+}
+
+async fn plan_modified_by(pool: &SqlitePool, n: usize) -> String {
+    let ids: Vec<CoreId> = (0..n)
+        .map(|i| {
+            let mut bytes = [0_u8; 16];
+            bytes[8..].copy_from_slice(&(i as u64).to_be_bytes());
+            CoreId::from_bytes(bytes)
+        })
+        .collect();
+    let query = modified_by_query("pat", &ids);
+    query_plan_sql(pool, &plan_sql(&query)).await
+}
+
+async fn assert_delete_plans(pool: &SqlitePool) {
+    assert_identifier_or_plan(&query_plan_sql(pool, GET_BY_IDENTIFIER_SQL).await);
+    assert_identifier_or_plan(&query_plan_sql(pool, DELETE_LOOKUP_SQL).await);
+    assert_identifier_or_plan(&query_plan_sql(pool, V1_DELETE_UUID_SQL).await);
+    let match_plan = query_plan_sql(pool, V1_DELETE_MATCH_SQL).await;
+    assert!(
+        match_plan.contains("SEARCH ns_treatments USING INDEX ns_treatments_ns_id"),
+        "{match_plan}"
+    );
+    let one = plan_modified_by(pool, 1).await;
+    assert!(one.contains("sqlite_autoindex_ns_treatments_1"), "{one}");
+    assert_search(&one, "ns_treatments");
+    let many = plan_modified_by(pool, 1_000).await;
+    assert!(many.contains("sqlite_autoindex_ns_treatments_1"), "{many}");
+    assert_search(&many, "ns_treatments");
+}
+
+#[tokio::test]
+async fn explain_identifier_and_delete_lookups() {
+    let fx = fx().await;
+    populate_identifier_mix(fx.pool(), 2_000).await;
+    assert!(fx.rows().await >= 2_000);
+    assert_delete_plans(fx.pool()).await;
+    sqlx::query("ANALYZE")
+        .execute(fx.pool())
+        .await
+        .expect("ANALYZE");
+    assert_delete_plans(fx.pool()).await;
+    fx.db.close().await;
 }
