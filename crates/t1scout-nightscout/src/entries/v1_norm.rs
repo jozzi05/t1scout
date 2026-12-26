@@ -4,15 +4,15 @@
 //! (`0`, `-0`, `0.0`) are skipped and stored `Absent` (KD-35). `false` stays a 400 (KD-3).
 
 use bson::oid::ObjectId;
-use serde::Deserialize;
 use serde_json::Value;
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, UtcOffsetMinutes};
 
 use super::doc::Sent;
-use crate::cast::{CastError, Instant};
+use crate::cast::CastError;
 use crate::ids::parse_object_id;
-use crate::pipeline::error::{FieldPath, PipelineError, Reason, cap_text};
+use crate::pipeline::error::{PipelineError, Reason};
+use crate::pipeline::field::{cast_instant, field_at, js_falsy, js_falsy_number};
 
 /// Result of the v1 entries date-source rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,9 +100,9 @@ pub(crate) fn normalise_entry_id(
                     identifier: None,
                 });
             }
-            if identifier_is_falsy(identifier) {
+            if identifier.is_none_or(js_falsy) {
                 let copied = BoundedText::<1024>::new(text.clone()).map_err(|_| {
-                    field_error("_id", doc, Reason::Cast(CastError::TooLong { max: 1024 }))
+                    field_at(doc, "_id", Reason::Cast(CastError::TooLong { max: 1024 }))
                 })?;
                 Ok(NormalisedId {
                     id: None,
@@ -127,11 +127,6 @@ fn is_kd35_absent(value: &Value) -> bool {
     }
 }
 
-/// JS-falsy number: `0`, `-0`, `0.0`.
-fn js_falsy_number(number: &serde_json::Number) -> bool {
-    number.as_f64() == Some(0.0)
-}
-
 /// Instant used for `sysTime`, with the offset recorded by a `dateString` parse.
 type UsedInstant = (DocInstant, Option<UtcOffsetMinutes>);
 
@@ -152,52 +147,8 @@ fn parse_if_used(
     }
 }
 
-fn cast_instant(
-    value: &Value,
-    field: &str,
-    doc: Option<usize>,
-) -> Result<UsedInstant, PipelineError> {
-    match Option::<Instant>::deserialize(value) {
-        Ok(Some(instant)) => {
-            let at = DocInstant::new(instant.0.at.get())
-                .map_err(|_| field_error(field, doc, Reason::Cast(CastError::OutOfRange)))?;
-            Ok((at, instant.0.offset))
-        }
-        Ok(None) => Err(field_error(field, doc, Reason::Invalid)),
-        Err(err) => Err(field_error(
-            field,
-            doc,
-            Reason::from_message(&err.to_string()),
-        )),
-    }
-}
-
 fn offset_or_zero(offset: Option<UtcOffsetMinutes>) -> UtcOffsetMinutes {
     offset.unwrap_or(UtcOffsetMinutes::UTC)
-}
-
-fn field_path(field: &str, doc: Option<usize>) -> FieldPath {
-    match doc {
-        None => FieldPath::At(cap_text(field)),
-        Some(i) => FieldPath::At(cap_text(&format!("[{i}].{field}"))),
-    }
-}
-
-fn field_error(field: &str, doc: Option<usize>, reason: Reason) -> PipelineError {
-    PipelineError::Field {
-        path: field_path(field, doc),
-        reason,
-    }
-}
-
-/// JS `!doc.identifier`: missing, `null`, `""`, `0` / `-0` / `0.0`, `false`. Arrays and objects are truthy.
-fn identifier_is_falsy(identifier: Option<&Value>) -> bool {
-    match identifier {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => true,
-        Some(Value::String(text)) => text.is_empty(),
-        Some(Value::Number(number)) => js_falsy_number(number),
-        _ => false,
-    }
 }
 
 #[cfg(test)]
@@ -206,7 +157,7 @@ mod tests {
 
     use super::*;
     use crate::ids::parse_object_id;
-    use crate::pipeline::error::FieldPath;
+    use crate::pipeline::error::{FieldPath, Reason};
 
     /// 2026-01-15T08:00:00.000Z.
     const T: i64 = 1_768_464_000_000;
@@ -693,6 +644,23 @@ mod tests {
             "253402207201000",
             "bad value in field date: number is out of range",
         );
+    }
+
+    /// Epoch outside [`DocInstant`]. Pins the field reason of the shared instant helper.
+    #[test]
+    fn entries_date_beyond_doc_instant_reason_pinned() {
+        let date = json!(253_402_207_201_000_i64);
+        let err = times_err(Some(&date), None, None);
+        assert_field(
+            &err,
+            "date",
+            "253402207201000",
+            "bad value in field date: number is out of range",
+        );
+        let PipelineError::Field { reason, .. } = &err else {
+            panic!("expected field error, got {err:?}");
+        };
+        assert_eq!(reason, &Reason::Cast(CastError::OutOfRange));
     }
 
     // --- entry_times: both fields, array index ---

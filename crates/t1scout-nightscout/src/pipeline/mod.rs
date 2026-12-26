@@ -37,6 +37,7 @@
 pub(crate) mod caps;
 pub(crate) mod error;
 pub(crate) mod extra;
+pub(crate) mod field;
 pub(crate) mod parse;
 
 /// Documents per v1 write array (v1-query-101). The store's write cap is at least this large.

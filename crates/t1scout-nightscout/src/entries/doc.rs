@@ -1,8 +1,6 @@
 //! The v1 entry as the write path hands it to the store, the ids it is stored under, and what a write answers.
 
 use bson::oid::ObjectId;
-use serde::Deserialize;
-use serde::Deserializer;
 use t1scout_core::entries::{Change, Entry};
 use t1scout_core::id::CoreId;
 use t1scout_core::number::FiniteF64;
@@ -22,21 +20,6 @@ impl<T: Clone> Sent<T> {
             Self::Absent => {}
             Self::Null => *into = Change::Set(None),
             Self::Value(v) => *into = Change::Set(Some(v.clone())),
-        }
-    }
-}
-
-/// JSON `null` → `Null`, any other value → `Value(T::deserialize)`, missing field → `Absent` via
-/// `#[serde(default)]` on the DTO field. Every `Sent` DTO field MUST carry `#[serde(default)]`;
-/// without it a missing key deserialises as `Null`, not `Absent`. Implemented as
-/// `Option::<T>::deserialize` mapped to `Null`/`Value`. No hand-written visitor. `T` is a cast
-/// adapter (`Real`, `Integer`, `Bool`, `Text<MAX>`). `date` / `dateString` are not DTO fields, so
-/// `T` is never `Instant`.
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Sent<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        match Option::<T>::deserialize(deserializer)? {
-            None => Ok(Self::Null),
-            Some(value) => Ok(Self::Value(value)),
         }
     }
 }

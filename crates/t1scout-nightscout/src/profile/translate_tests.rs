@@ -14,14 +14,15 @@ use t1scout_core::time::{DocInstant, EpochMillis};
 
 use super::document::to_document;
 use super::translate::{
-    ImportSkipReason, ProfileTranslateCtx, ProfileTranslateError, translate_import,
-    translate_import_batch, translate_posted, translate_posted_batch,
+    ImportSkipReason, ProfileTranslateError, translate_import, translate_import_batch,
+    translate_posted, translate_posted_batch,
 };
 use super::*;
 use crate::cast::CastError;
 use crate::ids::NsIdSource;
 use crate::pipeline::error::{FieldPath, MAX_ERROR_TEXT, PipelineError, Reason, cap_text};
 use crate::pipeline::extra::{EXTRA_LIMITS, ExtraError};
+use crate::pipeline::field::V1WriteCtx;
 
 const T: i64 = 1_768_464_000_000;
 const AAAA: &str = "aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -33,15 +34,15 @@ fn instant(ms: i64) -> DocInstant {
     DocInstant::new(ms).expect("instant in range")
 }
 
-fn ctx() -> ProfileTranslateCtx {
-    ProfileTranslateCtx {
+fn ctx() -> V1WriteCtx {
+    V1WriteCtx {
         now: instant(T),
         site_units: GlucoseUnit::MmolL,
     }
 }
 
-fn ctx_mgdl() -> ProfileTranslateCtx {
-    ProfileTranslateCtx {
+fn ctx_mgdl() -> V1WriteCtx {
+    V1WriteCtx {
         now: instant(T),
         site_units: GlucoseUnit::MgDl,
     }
@@ -844,6 +845,21 @@ fn t15_unparsable_start_date() {
     doc["startDate"] = json!("nope");
     let err = posted_err(doc);
     assert_eq!(field_at(&err), "startDate");
+    assert_eq!(v1_status_desc(&err).0, 400);
+}
+
+/// Epoch outside [`DocInstant`]. Pins the field reason of the shared instant helper.
+#[test]
+fn profile_start_date_beyond_doc_instant_reason_pinned() {
+    let mut doc = profile_p();
+    doc["startDate"] = json!(253_402_207_201_000_i64);
+    let err = posted_err(doc);
+    assert_eq!(field_at(&err), "startDate");
+    assert_eq!(field_reason(&err), &Reason::Cast(CastError::OutOfRange));
+    assert_eq!(
+        err.to_string(),
+        "bad value in field startDate: number is out of range"
+    );
     assert_eq!(v1_status_desc(&err).0, 400);
 }
 

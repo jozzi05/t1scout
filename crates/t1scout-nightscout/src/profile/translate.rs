@@ -14,7 +14,6 @@ use std::fmt;
 use axum::http::StatusCode;
 use indexmap::IndexMap;
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use t1scout_core::glucose::{Glucose, GlucoseUnit};
 use t1scout_core::number::FiniteF64;
@@ -26,22 +25,16 @@ use t1scout_core::time::DocInstant;
 
 use super::document::canonical_hhmm;
 use super::{NsItemWrite, NsProfileWrite, NsStorePart, NsStoreWrite};
-use crate::cast::{Bool, CastError, Instant, Integer, NsUnits, Real, Text};
+use crate::cast::{Bool, CastError, Integer, NsUnits, Real, Text};
 use crate::doc::NsId;
 use crate::ids::{ns_id_lookup_key, parse_object_id};
 use crate::pipeline::MAX_V1_WRITE_DOCUMENTS;
 use crate::pipeline::caps::{self};
-use crate::pipeline::error::{
-    FieldPath, PipelineError, Reason, V1ErrorBody, cap_text, deserialize_document,
-};
+use crate::pipeline::error::{PipelineError, Reason, V1ErrorBody, cap_text, deserialize_document};
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
-
-/// Clock and units used while translating. Posted: t1scout site display units. Import: source site units.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ProfileTranslateCtx {
-    pub now: DocInstant,
-    pub site_units: GlucoseUnit,
-}
+use crate::pipeline::field::{
+    V1WriteCtx, cast_value, field_at, field_cast, field_invalid, instant_field, js_falsy,
+};
 
 /// Posted-path error. `InvalidId` has its own v1 body (v1-profile-021).
 #[derive(Debug, thiserror::Error)]
@@ -206,7 +199,7 @@ enum UnitsPin {
 /// One posted document. `doc_index` is `Some(i)` in a v1 array body.
 pub(crate) fn translate_posted(
     doc: Value,
-    ctx: &ProfileTranslateCtx,
+    ctx: &V1WriteCtx,
     doc_index: Option<usize>,
 ) -> Result<NsProfileWrite, ProfileTranslateError> {
     let converted = convert_document(doc, ctx, doc_index, IdMode::Posted)?;
@@ -216,7 +209,7 @@ pub(crate) fn translate_posted(
 /// Posted object or array of objects. Empty array → `[]`. First error fails the batch (KD-51).
 pub(crate) fn translate_posted_batch(
     value: Value,
-    ctx: &ProfileTranslateCtx,
+    ctx: &V1WriteCtx,
 ) -> Result<Vec<NsProfileWrite>, ProfileTranslateError> {
     match value {
         Value::Object(_) => translate_posted(value, ctx, None).map(|write| vec![write]),
@@ -236,7 +229,7 @@ pub(crate) fn translate_posted_batch(
 /// One import document. Failures become skips. Only an accepted document inserts into `seen`.
 pub(crate) fn translate_import(
     doc: Value,
-    ctx: &ProfileTranslateCtx,
+    ctx: &V1WriteCtx,
     index: usize,
     seen: &mut HashSet<String>,
 ) -> Result<ImportAccepted, ImportSkip> {
@@ -282,7 +275,7 @@ pub(crate) fn translate_import(
 /// Import batch. `seen` holds lookup keys for the whole import.
 pub(crate) fn translate_import_batch(
     docs: Vec<Value>,
-    ctx: &ProfileTranslateCtx,
+    ctx: &V1WriteCtx,
     seen: &mut HashSet<String>,
 ) -> ImportBatch {
     let mut writes = Vec::new();
@@ -309,7 +302,7 @@ struct Converted {
 
 fn convert_document(
     doc: Value,
-    ctx: &ProfileTranslateCtx,
+    ctx: &V1WriteCtx,
     doc_index: Option<usize>,
     id_mode: IdMode,
 ) -> Result<Converted, ProfileTranslateError> {
@@ -418,13 +411,15 @@ fn import_ns_id(id: Option<&Value>) -> Result<NsId, ImportSkipReason> {
 
 fn recorded_at(
     value: Option<&Value>,
-    ctx: &ProfileTranslateCtx,
+    ctx: &V1WriteCtx,
     doc_index: Option<usize>,
 ) -> Result<DocInstant, ProfileTranslateError> {
     if value.is_none_or(js_falsy) {
         return Ok(ctx.now);
     }
     instant_field(value, doc_index, "created_at")
+        .map(|parsed| parsed.0)
+        .map_err(Into::into)
 }
 
 fn valid_from(
@@ -433,22 +428,11 @@ fn valid_from(
 ) -> Result<Option<DocInstant>, ProfileTranslateError> {
     match value {
         None | Some(Value::Null) => Ok(None),
-        Some(_) => instant_field(value, doc_index, "startDate").map(Some),
+        Some(_) => instant_field(value, doc_index, "startDate")
+            .map(|parsed| parsed.0)
+            .map(Some)
+            .map_err(Into::into),
     }
-}
-
-fn instant_field(
-    value: Option<&Value>,
-    doc_index: Option<usize>,
-    path: &str,
-) -> Result<DocInstant, ProfileTranslateError> {
-    let Some(value) = value else {
-        return Err(field_cast(doc_index, path, CastError::NotADate).into());
-    };
-    let instant =
-        cast_value::<Instant>(value).map_err(|reason| field_at(doc_index, path, reason))?;
-    DocInstant::new(instant.0.at.get())
-        .map_err(|_| field_cast(doc_index, path, CastError::NotADate).into())
 }
 
 fn validity(flag: Option<Bool>) -> Validity {
@@ -475,7 +459,7 @@ fn pin_units(value: Option<&Value>) -> UnitsPin {
 
 fn pin_profile_units(
     value: Option<&Value>,
-    ctx: &ProfileTranslateCtx,
+    ctx: &V1WriteCtx,
     doc_index: Option<usize>,
 ) -> Result<(GlucoseUnit, Option<BoundedText<1024>>), ProfileTranslateError> {
     match pin_units(value) {
@@ -849,15 +833,6 @@ fn parse_hhmm(text: &str) -> Option<u32> {
     (total <= SecondOfDay::MAX).then_some(total)
 }
 
-fn js_falsy(value: &Value) -> bool {
-    match value {
-        Value::Null | Value::Bool(false) => true,
-        Value::String(text) => text.is_empty(),
-        Value::Number(number) => number.as_f64() == Some(0.0),
-        _ => false,
-    }
-}
-
 fn optional_text<const MAX: usize>(
     text: Option<Text<MAX>>,
     max: usize,
@@ -891,18 +866,6 @@ fn bounded<const MAX: usize>(
         .map_err(|_| field_cast(doc_index, path, CastError::TooLong { max }).into())
 }
 
-fn cast_value<T: DeserializeOwned>(value: &Value) -> Result<T, Reason> {
-    T::deserialize(value).map_err(|err| {
-        CastError::from_message(&err.to_string())
-            .map(Reason::Cast)
-            .unwrap_or(Reason::Invalid)
-    })
-}
-
-fn field_cast(doc: Option<usize>, path: &str, err: CastError) -> PipelineError {
-    field_at(doc, path, Reason::Cast(err))
-}
-
 fn field_missing(doc: Option<usize>, path: &str, field: &str) -> PipelineError {
     field_at(
         doc,
@@ -911,27 +874,4 @@ fn field_missing(doc: Option<usize>, path: &str, field: &str) -> PipelineError {
             field: field.to_owned(),
         },
     )
-}
-
-fn field_invalid(doc: Option<usize>, path: &str) -> PipelineError {
-    field_at(doc, path, Reason::Invalid)
-}
-
-/// Same `[i].` prefix and [`cap_text`] rule as [`deserialize_document`] for a non-empty path.
-fn field_at(doc: Option<usize>, path: &str, reason: Reason) -> PipelineError {
-    let rendered = if path.is_empty() {
-        match doc {
-            None => FieldPath::Document,
-            Some(i) => FieldPath::At(format!("[{i}]")),
-        }
-    } else {
-        match doc {
-            None => FieldPath::At(cap_text(path)),
-            Some(i) => FieldPath::At(cap_text(&format!("[{i}].{path}"))),
-        }
-    };
-    PipelineError::Field {
-        path: rendered,
-        reason,
-    }
 }
