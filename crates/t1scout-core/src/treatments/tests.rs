@@ -299,6 +299,12 @@ async fn write_stamps_follow_slice_order() {
         let got = get_ids(&db.pool, &[*id]).await;
         assert_eq!(got[0].values, vals(T));
         assert_eq!(got[0].modified_at, Some(EpochMillis::new(T + i as i64)));
+        // Create stamps: stored `server_created_at` equals the row stamp (v3-common-053).
+        assert_eq!(
+            got[0].server_created_at,
+            Some(EpochMillis::new(T + i as i64))
+        );
+        assert_eq!(got[0].deleted_at, None);
     }
     db.close().await;
 }

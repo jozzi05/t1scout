@@ -563,17 +563,19 @@ async fn soft_delete_keeps_first_deletion() {
     )
     .await
     .expect("insert");
+    let now = T - 3_600_000;
     let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    let first = soft_delete(
-        &mut tx,
-        EpochMillis::new(T + 100),
-        &DriftWarner::new(),
-        &[id],
-    )
-    .await
-    .expect("first soft_delete");
+    let first = soft_delete(&mut tx, EpochMillis::new(now), &DriftWarner::new(), &[id])
+        .await
+        .expect("first soft_delete");
     tx.commit().await.expect("commit");
-    assert_eq!(first, vec![EpochMillis::new(T + 100)]);
+    assert_eq!(first, vec![EpochMillis::new(T + 1)]);
+    let after_first = get_ids(&db.pool, &[id]).await;
+    // First soft delete stores `deleted_at` from the stamp (v3-doc-061).
+    assert_eq!(after_first[0].deleted_at, Some(EpochMillis::new(T + 1)));
+    assert_eq!(after_first[0].modified_at, Some(EpochMillis::new(T + 1)));
+    assert_eq!(after_first[0].server_created_at, Some(EpochMillis::new(T)));
+    assert!(T + 1 > now);
     let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
     let second = soft_delete(
         &mut tx,
@@ -586,7 +588,7 @@ async fn soft_delete_keeps_first_deletion() {
     tx.commit().await.expect("commit");
     assert_eq!(second, vec![EpochMillis::new(T + 200)]);
     let row = get_ids(&db.pool, &[id]).await;
-    assert_eq!(row[0].deleted_at, Some(EpochMillis::new(T + 100)));
+    assert_eq!(row[0].deleted_at, Some(EpochMillis::new(T + 1)));
     assert_eq!(row[0].modified_at, Some(EpochMillis::new(T + 200)));
     assert_eq!(child_ids(&db.pool, "devicestatus_uploader").await, vec![id]);
     db.close().await;

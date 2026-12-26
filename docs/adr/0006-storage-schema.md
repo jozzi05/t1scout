@@ -92,8 +92,8 @@ with its type, nullability, `CHECK` and the API fields it maps from.
 |---|---|---|
 | `id` | UUID v7, 16-byte `BLOB` primary key | none (Nightscout ids live in `ns_*`) |
 | `modified_at` | change cursor from the strictly increasing clock (§6); NULL only for imported documents that never had one (mig-doc-002, v3-history-004) | `srvModified` |
-| `server_created_at` | first server write | `srvCreated` |
-| `deleted_at` | soft delete | `isValid` = `deleted_at IS NULL` |
+| `server_created_at` | the stamp of the creating write (equal to its `modified_at`); kept by later writes; NULL only for imported rows without one | `srvCreated` |
+| `deleted_at` | the stamp of the first write that marks the row deleted (soft delete, or create/replace/patch as deleted); kept by later writes that leave it deleted; NULL on undelete | `isValid` = `deleted_at IS NULL` |
 
 Every core table is indexed on `modified_at` and on its collection instant. Each index is created by the first
 PR whose query uses it, with its `EXPLAIN QUERY PLAN` test (migrations are immutable). v3 `DELETE` soft-deletes; a

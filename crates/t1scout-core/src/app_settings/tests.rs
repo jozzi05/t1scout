@@ -285,6 +285,10 @@ async fn insert_stamps_and_second_write_advances_clock() {
             server_created_at: Some(EpochMillis::new(T + 1)),
         }]
     );
+    let stored = read(&db.pool, second).await.expect("second stored");
+    assert_eq!(stored.modified_at, Some(EpochMillis::new(T + 1)));
+    assert_eq!(stored.server_created_at, Some(EpochMillis::new(T + 1)));
+    assert_eq!(stored.deleted_at, None);
     db.close().await;
 }
 
@@ -473,20 +477,19 @@ async fn soft_delete_sets_deleted_at_and_get_still_returns_row() {
     write_at(&db.pool, T, &[insert(id, vals("aaps"))])
         .await
         .expect("insert");
+    let now = T - 3_600_000;
     let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
-    let stamps = soft_delete(
-        &mut tx,
-        EpochMillis::new(T + 100),
-        &DriftWarner::new(),
-        &[id],
-    )
-    .await
-    .expect("soft_delete");
+    let stamps = soft_delete(&mut tx, EpochMillis::new(now), &DriftWarner::new(), &[id])
+        .await
+        .expect("soft_delete");
     tx.commit().await.expect("commit");
-    assert_eq!(stamps, vec![EpochMillis::new(T + 100)]);
+    assert_eq!(stamps, vec![EpochMillis::new(T + 1)]);
     let row = read(&db.pool, id).await.expect("still stored");
-    assert_eq!(row.deleted_at, Some(EpochMillis::new(T + 100)));
-    assert_eq!(row.modified_at, Some(EpochMillis::new(T + 100)));
+    // First soft delete stores `deleted_at` from the stamp (v3-doc-061).
+    assert_eq!(row.deleted_at, Some(EpochMillis::new(T + 1)));
+    assert_eq!(row.modified_at, Some(EpochMillis::new(T + 1)));
+    assert_eq!(row.server_created_at, Some(EpochMillis::new(T)));
+    assert!(T + 1 > now);
     db.close().await;
 }
 
