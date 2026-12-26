@@ -12,7 +12,7 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 
-pub(crate) use instant::{Instant, V3Instant, parse_query_ns_date};
+pub(crate) use instant::{Instant, V3Instant, parse_query_ns_date, time_clip};
 pub(crate) use number::{Integer, Real};
 pub(crate) use units::NsUnits;
 

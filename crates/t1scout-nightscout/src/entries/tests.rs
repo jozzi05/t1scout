@@ -1513,8 +1513,16 @@ async fn identical_merge_still_moves_modified_at() {
 async fn stamps_increase_under_backwards_wall_clock() {
     let fx = fx().await;
     fx.ok(T + 1000, vec![d1()]).await;
-    fx.ok(T - 60_000, vec![sgv(T, 101.0)]).await;
-    assert_eq!(fx.row(D1_ID).await.core.modified_at, stamp(T + 1001));
+    // Same sysTime and type as D1: v1-entries-052 merges; v1-entries-055 sends srvCreated only on insert.
+    let written = fx.ok(T - 60_000, vec![sgv(T, 101.0)]).await;
+    assert_eq!(written.len(), 1);
+    assert!(!written[0].created);
+    assert_eq!(written[0].modified_at, EpochMillis::new(T + 1001));
+    assert_eq!(written[0].server_created_at, None);
+    let row = fx.row(D1_ID).await;
+    assert_eq!(row.core.modified_at, stamp(T + 1001));
+    assert_eq!(row.core.server_created_at, stamp(T + 1000));
+    assert_eq!(row.core.deleted_at, None);
     fx.db.close().await;
 }
 

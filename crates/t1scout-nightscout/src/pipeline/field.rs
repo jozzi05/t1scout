@@ -4,9 +4,11 @@
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use t1scout_core::glucose::GlucoseUnit;
+use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, UtcOffsetMinutes};
 
-use crate::cast::{CastError, Instant};
+use crate::cast::{CastError, Instant, Text};
+use crate::doc::Sent;
 use crate::pipeline::error::{FieldPath, PipelineError, Reason, cap_text};
 
 /// Clock and site display units at write time (ADR 0006 §5).
@@ -30,6 +32,16 @@ pub(crate) fn js_falsy(value: &Value) -> bool {
 /// JS-falsy number only. Entries KD-35 uses this, not full [`js_falsy`] (`false` on `date` stays 400).
 pub(crate) fn js_falsy_number(number: &serde_json::Number) -> bool {
     number.as_f64() == Some(0.0)
+}
+
+/// KD-35 absent `date` (entries and treatments): `""` and numbers whose `as_f64()` is `0.0`
+/// (`0`, `-0`, `0.0`). `0.4` is not falsy, and `false` is not absent (it stays a 400).
+pub(crate) fn is_kd35_absent(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.is_empty(),
+        Value::Number(number) => js_falsy_number(number),
+        _ => false,
+    }
 }
 
 /// Deserialise one JSON value as `T`; serde errors map through [`Reason::from_message`].
@@ -88,6 +100,21 @@ pub(crate) fn field_cast(doc: Option<usize>, path: &str, err: CastError) -> Pipe
 
 pub(crate) fn field_invalid(doc: Option<usize>, path: &str) -> PipelineError {
     field_at(doc, path, Reason::Invalid)
+}
+
+/// `Text<MAX>` → `BoundedText<MAX>`. The `Text<MAX>` cast already enforces the cap.
+pub(crate) fn sent_text<const MAX: usize>(
+    sent: Sent<Text<MAX>>,
+    field: &str,
+    doc: Option<usize>,
+) -> Result<Sent<BoundedText<MAX>>, PipelineError> {
+    match sent {
+        Sent::Absent => Ok(Sent::Absent),
+        Sent::Null => Ok(Sent::Null),
+        Sent::Value(Text(text)) => BoundedText::new(text)
+            .map(Sent::Value)
+            .map_err(|_| field_cast(doc, field, CastError::TooLong { max: MAX })),
+    }
 }
 
 #[cfg(test)]

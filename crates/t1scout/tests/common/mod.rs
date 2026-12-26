@@ -5,7 +5,7 @@
 )]
 
 use std::io::{self, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::Router;
 use tempfile::TempDir;
@@ -75,8 +75,17 @@ impl Capture {
     }
 }
 
+/// Works around tracing-core's `has_just_one` interest race with thread-local defaults; must live
+/// for the whole process (keeps >= 2 dispatchers registered so interest is combined over all
+/// dispatchers → `sometimes`). A thread could take the just-one path at the exact moment this
+/// static is first created, only on the first capture per binary; closing that needs pre-harness
+/// code, which is not justified.
+static KEEP_REBUILDER: LazyLock<tracing::Dispatch> =
+    LazyLock::new(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+
 /// Plain-text DEBUG logs written on this thread while the returned guard is alive.
 pub fn capture_logs() -> (Capture, tracing::subscriber::DefaultGuard) {
+    LazyLock::force(&KEEP_REBUILDER);
     let capture = Capture::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(capture.clone())

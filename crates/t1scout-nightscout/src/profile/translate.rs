@@ -446,7 +446,7 @@ fn pin_units(value: Option<&Value>) -> UnitsPin {
     match value {
         None | Some(Value::Null) => UnitsPin::Absent,
         Some(Value::String(text)) if text.is_empty() => UnitsPin::Empty,
-        Some(Value::String(text)) => match NsUnits::deserialize(&Value::String(text.clone())) {
+        Some(Value::String(text)) => match NsUnits::parse(text) {
             Ok(units) => UnitsPin::Known {
                 unit: units.unit,
                 text: text.clone(),

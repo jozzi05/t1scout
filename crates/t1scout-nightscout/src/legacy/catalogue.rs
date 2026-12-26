@@ -264,15 +264,6 @@ impl Group {
             .into_iter()
             .filter(move |flag| flag.group() == self)
     }
-
-    pub(crate) const fn index(self) -> usize {
-        match self {
-            Self::V1 => 0,
-            Self::V2 => 1,
-            Self::ApiSecret => 2,
-            Self::Watch => 3,
-        }
-    }
 }
 
 impl Flag {
@@ -300,18 +291,6 @@ impl Flag {
 
     pub const fn group(self) -> Group {
         self.info().group
-    }
-
-    pub(crate) const fn index(self) -> usize {
-        match self {
-            Self::V1EntriesRead => 0,
-            Self::V1EntriesWrite => 1,
-            Self::V2AuthorizationRequest => 2,
-            Self::V2Properties => 3,
-            Self::ApiSecretHeader => 4,
-            Self::ApiSecretQuery => 5,
-            Self::WatchPebble => 6,
-        }
     }
 }
 
@@ -488,45 +467,6 @@ mod tests {
                 found,
                 "docs should list {id} with default {default} in a table row"
             );
-        }
-    }
-
-    fn listed_group(group: Group) -> bool {
-        match group {
-            Group::V1 => true,
-            Group::V2 => true,
-            Group::ApiSecret => true,
-            Group::Watch => true,
-        }
-    }
-
-    fn listed_flag(flag: Flag) -> bool {
-        match flag {
-            Flag::V1EntriesRead => true,
-            Flag::V1EntriesWrite => true,
-            Flag::V2AuthorizationRequest => true,
-            Flag::V2Properties => true,
-            Flag::ApiSecretHeader => true,
-            Flag::ApiSecretQuery => true,
-            Flag::WatchPebble => true,
-        }
-    }
-
-    #[test]
-    fn index_matches_all_order() {
-        for (i, group) in Group::ALL.into_iter().enumerate() {
-            assert!(
-                listed_group(group),
-                "{group:?} is missing from the listed helper"
-            );
-            assert_eq!(group.index(), i, "{group:?} index");
-        }
-        for (i, flag) in Flag::ALL.into_iter().enumerate() {
-            assert!(
-                listed_flag(flag),
-                "{flag:?} is missing from the listed helper"
-            );
-            assert_eq!(flag.index(), i, "{flag:?} index");
         }
     }
 }

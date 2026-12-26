@@ -8,6 +8,12 @@
 mod doc;
 mod plan;
 mod sql;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v1 treatments routes")
+)]
+mod v1;
+mod v1_norm;
 
 use std::collections::HashSet;
 use std::sync::Arc;

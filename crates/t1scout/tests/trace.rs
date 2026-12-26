@@ -141,3 +141,21 @@ async fn oversized_client_request_id_is_not_logged() {
     assert!(line.contains("request_id=-"), "{line}");
     assert!(!text.contains(&oversized), "{text}");
 }
+
+fn emit_probe() {
+    tracing::debug!("capture probe");
+}
+
+/// A sibling thread with no subscriber must not cache this callsite as never, or capture sees nothing.
+#[test]
+fn capture_sees_events_whose_callsite_was_first_hit_on_another_thread() {
+    let (capture, guard) = capture_logs();
+    std::thread::spawn(emit_probe).join().expect("probe thread");
+    emit_probe();
+    drop(guard);
+    assert!(
+        capture.text().contains("capture probe"),
+        "{}",
+        capture.text()
+    );
+}
