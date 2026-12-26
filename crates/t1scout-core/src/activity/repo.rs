@@ -1,12 +1,11 @@
 //! SQL for `activity`: chunked INSERT, chunked replace
 //! `WITH v AS MATERIALIZED (VALUES …) UPDATE … FROM v WHERE id = v.column1 AND id IN (SELECT column1 FROM v)`,
-//! SELECT by ids.
+//! SELECT by ids, DELETE.
 //!
 //! Column names and bind order come from [`value_columns`], so they can't drift apart. SQL text is built only from
 //! those `'static` names and integer constants; every value is bound. Each batched statement is built in one
 //! function used by production and by the EXPLAIN tests.
 
-use std::fmt::Write;
 use std::sync::LazyLock;
 
 use sqlx::sqlite::SqliteRow;
@@ -15,7 +14,7 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use super::{Activity, ActivityValues, ActivityWrite, Validity};
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::id::CoreId;
-use crate::row::{Bind, core_id, decode, finite, instant, push, real};
+use crate::row::{Bind, core_id, decode, finite, ids_json, instant, push, real};
 use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis};
 
@@ -153,22 +152,6 @@ pub(super) fn build_replace_query<'a>(chunk: &'a [ReplaceRow<'a>]) -> QueryBuild
     query
 }
 
-pub(super) fn ids_json(ids: &[CoreId]) -> String {
-    let mut out = String::from("[");
-    for (i, id) in ids.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push('"');
-        for b in id.as_bytes() {
-            let _ = write!(out, "{b:02x}");
-        }
-        out.push('"');
-    }
-    out.push(']');
-    out
-}
-
 /// Builds the `get_many` statement. Production and EXPLAIN tests share this.
 pub(super) fn build_get_many_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
     let mut query = QueryBuilder::<Sqlite>::new(format!(
@@ -177,6 +160,16 @@ pub(super) fn build_get_many_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
     ));
     query.push_bind(ids_json(ids));
     query.push(") AS k CROSS JOIN activity t ON t.id = unhex(k.value) ORDER BY k.key");
+    query
+}
+
+/// Builds the `delete` statement. Production and EXPLAIN tests share this.
+pub(super) fn build_delete_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "DELETE FROM activity WHERE id IN (SELECT unhex(value) FROM json_each(",
+    );
+    query.push_bind(ids_json(ids));
+    query.push("))");
     query
 }
 
@@ -246,6 +239,14 @@ pub(super) async fn get_many(
     let mut query = build_get_many_query(ids);
     let rows = query.build().fetch_all(conn).await?;
     rows.iter().map(activity_from_row).collect()
+}
+
+pub(super) async fn delete(
+    conn: &mut SqliteConnection,
+    ids: &[CoreId],
+) -> Result<u64, sqlx::Error> {
+    let mut query = build_delete_query(ids);
+    Ok(query.build().execute(conn).await?.rows_affected())
 }
 
 fn bounded<const MAX: usize>(
