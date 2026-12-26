@@ -36,8 +36,8 @@ t1scout-core = { path = "../t1scout-core" }
 t1scout-nightscout = { path = "../t1scout-nightscout" }
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "time"] }
-# Fixed response headers, request ids and request tracing.
-tower-http = { version = "0.7.1", features = ["request-id", "set-header", "trace"] }
+# Fixed response headers, request ids, request tracing, CORS, gzip request bodies and the wire body cap.
+tower-http = { version = "0.7.1", features = ["cors", "decompression-gzip", "limit", "request-id", "set-header", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # OpenAPI 3.1 document generated from the native handlers (`docs/api/openapi.json`).
@@ -46,6 +46,10 @@ utoipa = { version = "6", features = ["axum_extras"] }
 utoipa-axum = "0.3"
 
 [dev-dependencies]
+# Gzip request bodies in router tests. Same 1.x line `decompression-gzip` already pulls in.
+flate2 = "1.1.11"
+# `Body::from_stream` needs a Stream; `stream::iter` builds the chunked oversize body.
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 http-body-util = "0.1"
 # Validates the generated document against the vendored OpenAPI 3.1 schema; no remote resolving.
 jsonschema = { version = "0.67", default-features = false }

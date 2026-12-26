@@ -9,14 +9,18 @@ pub mod ui;
 
 use std::future::Future;
 
-use axum::extract::State;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::from_fn;
 use axum::routing::any;
 use axum::{Json, Router};
 use serde::Serialize;
 use t1scout_nightscout::legacy::{LegacyFlags, LegacyFlagsError};
+use t1scout_nightscout::v1::MAX_BODY_BYTES;
 use tokio::net::TcpListener;
+use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::decompression::RequestDecompressionLayer;
+use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
@@ -106,30 +110,58 @@ pub fn router(state: AppState, client_ip_source: ClientIpSource) -> Router {
     router_with_ui(state, ui, client_ip_source)
 }
 
+/// CORS, gzip request inflate, the 16 MiB wire cap and the inflated [`DefaultBodyLimit`].
+/// Last `.layer()` is outermost. Inbound: CORS, wire cap, gzip, then the body limit extractors see.
+pub(crate) fn http_layers(inner: Router) -> Router {
+    inner
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(RequestDecompressionLayer::new())
+        .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
+        .layer(
+            CorsLayer::new()
+                .allow_origin(AllowOrigin::any())
+                .allow_methods([
+                    Method::GET,
+                    Method::PUT,
+                    Method::POST,
+                    Method::DELETE,
+                    Method::OPTIONS,
+                ])
+                .allow_headers([
+                    header::CONTENT_TYPE,
+                    header::AUTHORIZATION,
+                    header::CONTENT_LENGTH,
+                    HeaderName::from_static("x-requested-with"),
+                ]),
+        )
+}
+
 /// The HTTP router with `ui` as the fallback for every path no route matches. Routes are registered here,
 /// before the fallback; layers go on with `Router::layer` after them, so the trace span sees `MatchedPath`.
 /// Outermost first: `X-Content-Type-Options: nosniff`, request id (set if missing, echoed), client-IP source
-/// and resolution, tracing. Later layers (body limit, timeouts, rate limits from #105) go inside `nosniff`
-/// so their own 413/408/429 responses also get it. Only `nosniff` goes router-wide: CSP and frame options
-/// stay UI-only.
+/// and resolution, tracing, then [`http_layers`] (CORS, wire body cap, gzip inflate, inflated body limit).
+/// CORS, limits and timeouts stay inside `nosniff` so their own 413/408/415/429 responses also get it.
+/// Only `nosniff` goes router-wide: CSP and frame options stay UI-only.
 pub fn router_with_ui(state: AppState, ui: Router, client_ip_source: ClientIpSource) -> Router {
-    openapi::native_routes()
-        .split_for_parts()
-        .0
-        .route("/api", any(api_not_found))
-        .route("/api/", any(api_not_found))
-        .route("/api/{*rest}", any(api_not_found))
-        .with_state(state)
-        .fallback_service(ui)
-        .layer(TraceLayer::new_for_http().make_span_with(trace::make_span))
-        .layer(from_fn(client_ip::resolve_client_ip))
-        .layer(client_ip_source.into_extension())
-        .layer(PropagateRequestIdLayer::x_request_id())
-        .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        ))
+    http_layers(
+        openapi::native_routes()
+            .split_for_parts()
+            .0
+            .route("/api", any(api_not_found))
+            .route("/api/", any(api_not_found))
+            .route("/api/{*rest}", any(api_not_found))
+            .with_state(state)
+            .fallback_service(ui),
+    )
+    .layer(TraceLayer::new_for_http().make_span_with(trace::make_span))
+    .layer(from_fn(client_ip::resolve_client_ip))
+    .layer(client_ip_source.into_extension())
+    .layer(PropagateRequestIdLayer::x_request_id())
+    .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
+    .layer(SetResponseHeaderLayer::overriding(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    ))
 }
 
 /// Run the HTTP server on `listener` until `shutdown` resolves, with [`HEADER_READ_TIMEOUT`] and
@@ -141,6 +173,9 @@ pub async fn serve(
 ) -> std::io::Result<()> {
     serve_with(listener, app, shutdown, HEADER_READ_TIMEOUT, SHUTDOWN_GRACE).await
 }
+
+#[cfg(test)]
+mod v1_http;
 
 /// Resolves when SIGINT (Ctrl+C) or SIGTERM is received.
 ///
