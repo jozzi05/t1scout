@@ -182,7 +182,7 @@ reading with `sgv` 0 (see U-xdrip-4).
 - `api-secret` header with SHA-1 hex; anonymous reads for the follower when no secret is set.
 - Gzip request bodies (`Content-Encoding: gzip`) on all xDrip+ POST/PUT calls once xDrip+ has seen `X-Powered-By:
   Express` (Nightscout sends it). t1scout must either accept gzip bodies or never trigger detection; see U-xdrip-2.
-- `POST /api/v1/activity` only matters for engineering-mode users; the v1 spec does not cover it yet.
+- `POST /api/v1/activity` only matters for engineering-mode users; see [v1/activity.md](../v1/activity.md) (X8, v1-activity-020).
 
 ## Unknowns
 

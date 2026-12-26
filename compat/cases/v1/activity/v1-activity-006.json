@@ -1,0 +1,37 @@
+{
+  "spec": "docs/api/v1/activity.md",
+  "t1scout": {
+    "pending": true
+  },
+  "id": "v1-activity-006",
+  "title": "find[isValid]=false lists deleted activity rows",
+  "setup": {
+    "activity": [
+      {
+        "_id": "65a4f00000000000000000a1",
+        "type": "hr-bpm",
+        "created_at": "2026-01-15T08:00:00.000Z",
+        "timeStamp": 1768464000000,
+        "bpm": 70,
+        "accuracy": 1,
+        "enteredBy": "synthetic-tester",
+        "isValid": false
+      },
+      {
+        "_id": "65a4f00000000000000000a2",
+        "type": "hr-bpm",
+        "created_at": "2026-01-15T09:00:00.000Z",
+        "timeStamp": 1768467600000,
+        "bpm": 71,
+        "enteredBy": "synthetic-tester"
+      }
+    ]
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/activity.json?find[isValid]=false&find[created_at][$gte]=2026-01-15T00:00:00.000Z&find[created_at][$lte]=2026-01-16T00:00:00.000Z"
+  },
+  "expect": {
+    "status": 200
+  }
+}

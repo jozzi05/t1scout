@@ -82,8 +82,11 @@ Notes on specific calls:
   (`v1-query-031`). R2's fallback to smaller counts exists because big profile collections time out
   (`NSS:267-269`). `/profile` ignores `find`, so Reporter loads all profiles and filters on its side
   (`v1-profile-001`; see the comment at `NSS:245-250`).
-- **R9 `/api/v1/activity.json`** is not covered by the v1 spec yet. A missing or failing answer is ignored
-  (`NSS:675-693`).
+- **R9 `/api/v1/activity.json`** is specified in [v1/activity.md](../v1/activity.md) (v1-activity-001).
+  Pinned Nightscout recorded **200**, a JSON array of the matching rows newest `created_at` first, with
+  `content-type: application/json; charset=utf-8` and `Last-Modified` set to the newest returned
+  `created_at` ([v1-activity-001](../v1/activity.md#get-activity)).
+  A missing or failing answer is ignored (`NSS:675-693`).
 - **R12 uses `$regex`** on `eventType` (allowed operator, `v1-query-041`).
 - **R14 goes through a third-party proxy**, because pinned Nightscout's CORS `Access-Control-Allow-Headers` does not
   list `api-secret` (`lib/server/app.js:216`), so a browser cannot send it directly. Its other headers are literally
@@ -129,7 +132,6 @@ Notes on specific calls:
 
 | ID | Question | Why it matters |
 |---|---|---|
-| U-reporter-1 | What does pinned Nightscout answer for `GET /api/v1/activity.json` with `find[created_at]` bounds and `count=100000`? | R9 is called once per report day; the endpoint is not in the v1 spec. |
 | U-reporter-2 | Does pinned Nightscout answer `profile.json?count=1000000` within 10 s on a large profile collection, or is the fallback ladder the usual path? | Decides whether t1scout needs a fast path for huge `count` on `/profile`. |
 | U-reporter-3 | Which headers does the author's proxy (`corg.zreptil.de`) forward to Nightscout: `api-secret`, and the odd `userAgent`/`contentType`? | Decides what the R14 upload looks like when it reaches t1scout. |
 | U-reporter-4 | Which `Accept` header does the browser send on reads (Angular's default)? All read paths use `.json`, so this only matters for error bodies. | Low; confirm with a captured request. |

@@ -51,7 +51,7 @@ One JSON file per case under `cases/<api>/<resource>/`, named after its `id`.
 |---|---|
 | `id` | Spec behaviour ID, optionally with a `-slug` when one behaviour needs several cases (`v1-entries-020-default-accept`). |
 | `title`, `spec` | What is checked, and the spec file that defines the ID. |
-| `setup` | Data inserted before the request (all collections are emptied first). `generated: {seed, readings, collections}` uses the generator; `entries`/`treatments`/`devicestatus` arrays add literal documents. |
+| `setup` | Data inserted before the request (entries, treatments and devicestatus are emptied first). `generated: {seed, readings, collections}` uses the generator; `entries`/`treatments`/`devicestatus`/`activity` arrays add literal documents. The generator never fills `activity`. |
 | `request` | `method`, `path` (with query string), optional `headers`, `body` (sent as JSON), `auth` (default `true`). |
 | `expect.status` | Status the case must answer; a live run that gets another status fails. |
 | `compareHeaders` | Response headers compared (default `["content-type"]`). |
@@ -68,8 +68,14 @@ headers and body. Before recording or comparing, responses are normalised:
 - JSON bodies are compared structurally (key order does not matter), text bodies line by line.
 
 Each case empties the target first, so the runner only accepts loopback or Docker service names (no dots).
-Reset and setup use the public v1 `DELETE` and `POST` routes, the same as Nightscout. A case stays
-`pending` until those writes succeed.
+Reset and setup use the public v1 `DELETE` and `POST` routes, the same as Nightscout. Cases that touch
+activity (`setup.activity` present, or `request.path` starts with `/api/v1/activity`) then empty that
+collection with one `GET /api/v1/activity.json?find[created_at][$gte]=1970-01-01T00:00:00.000Z&count=100000`,
+`DELETE /api/v1/activity/<_id>` for each returned 24-hex `_id`, and a verify GET that must answer `[]`.
+Other collections keep the existing filtered DELETE. Activity cases store `created_at` as an ISO string,
+or omit it so Nightscout stamps now. A numeric or otherwise non-string `created_at` is not used.
+A case stays `pending` until those writes succeed. Against t1scout, an activity case that throws in
+activity reset or seed is `pend` while the case is `t1scout.pending`.
 
 Generated data starts at `2026-01-15T00:00:00Z`, so cases set explicit date bounds: Nightscout only looks at the
 last 4 days otherwise (`v1-query-060`). Only generated data may be recorded; never point the recorder at a real site.

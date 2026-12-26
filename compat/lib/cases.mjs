@@ -6,6 +6,9 @@ export const CASE_ID = /^((?:v\d-[a-z]+|rt-(?:proto|legacy|delta|storage|alarm))
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE'];
 const T1SCOUT_KEYS = ['pending', 'differs'];
 const DIFFERS_KEYS = ['reason', 'decision'];
+const SETUP_KEYS = ['generated', 'entries', 'treatments', 'devicestatus', 'activity'];
+// generate.mjs fills only these collections; activity setup is always a literal array.
+const GENERATED_COLLECTIONS = ['entries', 'treatments', 'devicestatus'];
 
 function validateT1scout(t, problems) {
   if (t === undefined) return;
@@ -109,7 +112,18 @@ export function validateCase(c, fileName) {
     if (!Number.isInteger(c.expect?.status)) problems.push('expect.status must be an integer');
   }
   for (const k of Object.keys(c.setup ?? {})) {
-    if (!['generated', 'entries', 'treatments', 'devicestatus'].includes(k)) problems.push(`unknown setup key ${k}`);
+    if (!SETUP_KEYS.includes(k)) problems.push(`unknown setup key ${k}`);
+  }
+  if (c.setup?.generated !== undefined) {
+    const generated = c.setup.generated;
+    if (!isObject(generated)) {
+      problems.push('setup.generated must be an object');
+    } else if (generated.collections !== undefined) {
+      if (!Array.isArray(generated.collections)
+          || !generated.collections.every((name) => GENERATED_COLLECTIONS.includes(name))) {
+        problems.push('setup.generated.collections must list only entries, treatments, and devicestatus');
+      }
+    }
   }
   validateT1scout(c.t1scout, problems);
   return problems;

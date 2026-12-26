@@ -1,0 +1,11 @@
+{
+  "status": 400,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "status": 400,
+    "message": "Invalid _id format",
+    "description": "Must be 24-character hex string. Got: not-a-hex-id"
+  }
+}

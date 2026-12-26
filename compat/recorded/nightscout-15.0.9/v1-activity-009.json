@@ -1,0 +1,17 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": [
+    {
+      "_id": "65a4f00000000000000000a1",
+      "type": "hr-bpm",
+      "created_at": "2026-01-15T08:00:00.000Z",
+      "timeStamp": 1768464000000,
+      "bpm": 70,
+      "accuracy": 1,
+      "enteredBy": "synthetic-tester"
+    }
+  ]
+}

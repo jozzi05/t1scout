@@ -1,0 +1,15 @@
+{
+  "spec": "docs/api/v1/activity.md",
+  "t1scout": {
+    "pending": true
+  },
+  "id": "v1-activity-051",
+  "title": "DELETE of an unknown 24-hex _id answers {}",
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/activity/65a4f00000000000000000ee"
+  },
+  "expect": {
+    "status": 200
+  }
+}

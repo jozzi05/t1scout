@@ -12,14 +12,27 @@ const RESET = [
   '/api/v1/treatments/*?find[created_at][$gte]=1970',
   '/api/v1/devicestatus/*?find[created_at][$gte]=1970',
 ];
+// Nightscout has no filtered DELETE for activity, only DELETE /activity/:_id.
+// The 1970 bound lists leftover rows outside the 4-day window (v1-query-060).
+const ACTIVITY_LIST =
+  '/api/v1/activity.json?find[created_at][$gte]=1970-01-01T00:00:00.000Z&count=100000';
+const HEX_ID = /^[0-9a-f]{24}$/i;
+
+/** True when this case seeds or calls `/api/v1/activity`. Realtime cases may omit `request`. */
+export function touchesActivity(c) {
+  return c.setup?.activity !== undefined || c.request?.path?.startsWith('/api/v1/activity') === true;
+}
 
 /** The documents a case's `setup` inserts, per collection. */
 export function setupDocs(setup = {}) {
   const generated = setup.generated ? generate(setup.generated) : {};
   const wanted = setup.generated?.collections ?? COLLECTIONS;
-  return Object.fromEntries(COLLECTIONS.map((c) => [
-    c, [...(wanted.includes(c) ? generated[c] ?? [] : []), ...(setup[c] ?? [])],
-  ]));
+  return {
+    ...Object.fromEntries(COLLECTIONS.map((c) => [
+      c, [...(wanted.includes(c) ? generated[c] ?? [] : []), ...(setup[c] ?? [])],
+    ])),
+    activity: setup.activity ?? [],
+  };
 }
 
 async function parseBody(res) {
@@ -55,7 +68,26 @@ export function createClient(baseUrl, secret) {
   };
 }
 
-async function prepare(request, c) {
+async function resetActivity(request) {
+  const listed = await request({ method: 'GET', path: ACTIVITY_LIST });
+  if (listed.status !== 200) throw new Error(`reset ${ACTIVITY_LIST} answered ${listed.status}`);
+  if (!Array.isArray(listed.body)) throw new Error(`reset ${ACTIVITY_LIST} answered ${listed.status}`);
+  for (const doc of listed.body) {
+    const id = doc?._id;
+    if (typeof id !== 'string' || !HEX_ID.test(id)) {
+      throw new Error(`reset ${ACTIVITY_LIST} returned a non-24-hex _id`);
+    }
+    const path = `/api/v1/activity/${id}`;
+    const deleted = await request({ method: 'DELETE', path });
+    if (deleted.status !== 200) throw new Error(`reset ${path} answered ${deleted.status}`);
+  }
+  const verify = await request({ method: 'GET', path: ACTIVITY_LIST });
+  if (verify.status !== 200) throw new Error(`reset ${ACTIVITY_LIST} answered ${verify.status}`);
+  if (!Array.isArray(verify.body)) throw new Error(`reset ${ACTIVITY_LIST} answered ${verify.status}`);
+  if (verify.body.length !== 0) throw new Error(`reset activity left ${verify.body.length} documents`);
+}
+
+export async function prepare(request, c) {
   for (const path of RESET) {
     const r = await request({ method: 'DELETE', path });
     if (r.status !== 200) throw new Error(`reset ${path} answered ${r.status}`);
@@ -66,7 +98,18 @@ async function prepare(request, c) {
     const r = await request({ method: 'POST', path: `/api/v1/${collection}`, body: docs[collection] });
     if (r.status !== 200) throw new Error(`setup ${collection} answered ${r.status}`);
   }
-  return new Set(COLLECTIONS.flatMap((col) => docs[col].map((d) => String(d._id).toLowerCase())));
+  const knownIds = new Set(COLLECTIONS.flatMap((col) => docs[col].map((d) => String(d._id).toLowerCase())));
+  if (touchesActivity(c)) {
+    await resetActivity(request);
+    if (docs.activity.length) {
+      const r = await request({ method: 'POST', path: '/api/v1/activity', body: docs.activity });
+      if (r.status !== 200) throw new Error(`setup /api/v1/activity answered ${r.status}`);
+    }
+    for (const d of docs.activity) {
+      if (d._id != null) knownIds.add(String(d._id).toLowerCase());
+    }
+  }
+  return knownIds;
 }
 
 function result(c, knownIds, res, realtime = {}, secrets = []) {

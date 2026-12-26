@@ -1,0 +1,24 @@
+{
+  "spec": "docs/api/v1/activity.md",
+  "t1scout": {
+    "pending": true
+  },
+  "id": "v1-activity-020",
+  "title": "POST of an xDrip+ hr-bpm array",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/activity",
+    "body": [
+      {
+        "type": "hr-bpm",
+        "timeStamp": 1768464000000,
+        "created_at": "2026-01-15T08:00:00.000Z",
+        "bpm": 70,
+        "accuracy": 1
+      }
+    ]
+  },
+  "expect": {
+    "status": 200
+  }
+}

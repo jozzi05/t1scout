@@ -1,0 +1,30 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": [
+    {
+      "type": "heartrate",
+      "created_at": "2026-01-15T08:00:00.000Z",
+      "heartrate": 70,
+      "identifier": "00000000-0000-4000-8000-00000000a001",
+      "enteredBy": "synthetic-tester",
+      "_id": "<id:1>"
+    },
+    {
+      "type": "steps",
+      "created_at": "2026-01-15T08:01:00.000Z",
+      "steps": 12,
+      "enteredBy": "synthetic-tester",
+      "_id": "<id:2>"
+    },
+    {
+      "type": "motion",
+      "created_at": "2026-01-15T08:02:00.000Z",
+      "identifier": "00000000-0000-4000-8000-00000000a002",
+      "enteredBy": "synthetic-tester",
+      "_id": "<id:3>"
+    }
+  ]
+}
