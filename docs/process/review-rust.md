@@ -23,6 +23,8 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - Unauthenticated routes (`/healthz`, `/api/v1/status.json` where public, `/api/v3/version`) expose nothing
      derived from stored data: no last-write times, cursors, counts or sizes. Nightscout guards `lastModified` and
      v3 `status` behind authentication; t1scout is never more open than that.
+   - Test doubles that accept credentials exist only under cfg(test); no credential-accepting stub is constructible in a release build.
+   - A credential source behind a legacy flag is checked per request; a value from a disabled source counts as a failed credential.
 2. **Architecture**
    - Fits the ADRs and the existing modules; layering HTTP ↔ domain ↔ storage.
    - One error type per module, converted to HTTP in one place (`IntoResponse`).
@@ -86,6 +88,8 @@ Clippy's `-D warnings` does not cover them.
 
 **Libraries first:** no hand-written code for what std, the framework or a maintained crate already does, and no
 handling of edge cases the product does not face. Either is a major, with the replacement or the cut named.
+
+**Single-user scope:** no warn-once latches, rate-limit state, hop caps or settings nobody asked for; log per occurrence at the right level instead.
 
 **Errors**
 - No `unwrap`, `expect`, `panic!`, panicking indexing or truncating `as` outside tests (clippy enforces this;
@@ -172,6 +176,7 @@ handling of edge cases the product does not face. Either is a major, with the re
 - Client IP: read the `ResolvedClientIp` extension, never a forwarding header directly. It comes from
   `axum-client-ip` with the `T1SCOUT_CLIENT_IP_SOURCE` setting and falls back to the TCP peer, so a missing or
   bad header never fails a request.
+- The auth extractor is the first handler argument (its 401 comes before any extractor 400). Where the spec puts 403 (v3) or 401 (v1) before a query/path 400, take `Query`/`Path` as `Result<_, _Rejection>` and call `require*` first. Follow the v3-common-046 order table.
 
 **Types and logging**
 - Newtypes or enums where they prevent mistakes (mg/dL vs mmol/L, epoch ms vs s, ids); minimal `pub`; no `unsafe`.
