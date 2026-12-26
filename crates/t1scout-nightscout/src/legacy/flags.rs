@@ -1,8 +1,8 @@
-//! In-memory legacy-flag state backed by `ns_legacy_flags`. The cache is two atomic loads per
-//! check; the table holds only switches the user changed.
+//! In-memory legacy-flag state backed by `ns_legacy_flags`. The cache is one `RwLock` of the
+//! in-memory snapshot: reads take the read lock, and the cache updates only after a successful
+//! commit (or the no-op re-sync). The table holds only switches the user changed.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 
 use sqlx::SqlitePool;
 use t1scout_core::time::EpochMillis;
@@ -53,6 +53,9 @@ pub enum LegacyFlagsError {
         #[source]
         source: sqlx::Error,
     },
+    /// The spawned change task panicked or the runtime shut down.
+    #[error("legacy flag change task did not finish")]
+    Join(#[source] tokio::task::JoinError),
 }
 
 /// Loaded legacy switches. Cheap to clone; the binary keeps one in application state.
@@ -62,15 +65,26 @@ pub struct LegacyFlags(Arc<Inner>);
 #[derive(Debug)]
 struct Inner {
     pool: SqlitePool,
-    groups: [AtomicBool; Group::ALL.len()],
-    flags: [AtomicBool; Flag::ALL.len()],
-    // Held across the DB calls of `set` on purpose: set() is admin-only (#173), so it is rare and
-    // never on a request path; serialising the transaction with its cache store keeps DB order ==
-    // cache order. No request path takes this lock.
+    cache: RwLock<Snapshot>,
+    // Serialises same-switch `set`s (and a real `set` racing a no-op re-sync of that switch) so
+    // commit order equals cache order. Admin-only and rare; never taken on a request path.
+    // SQLite `BEGIN IMMEDIATE` already serialises these transactions, so the mutex costs no
+    // throughput. Held across the database awaits of `set` on purpose.
     writer: tokio::sync::Mutex<()>,
+    #[cfg(test)]
+    pause: std::sync::OnceLock<Arc<Pause>>,
+}
+
+/// Test handshake: pause the spawned `set` body after a successful commit, before the cache update.
+#[cfg(test)]
+#[derive(Debug)]
+struct Pause {
+    reached: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
 }
 
 /// Effective stored values (row, else catalogue default). Arrays follow [`Group::ALL`] / [`Flag::ALL`].
+#[derive(Debug, PartialEq, Eq)]
 struct Snapshot {
     groups: [bool; Group::ALL.len()],
     flags: [bool; Flag::ALL.len()],
@@ -86,9 +100,11 @@ impl Snapshot {
 
     fn is_enabled(&self, switch: Switch) -> bool {
         match switch {
-            Switch::Group(group) => self.groups.get(group.index()).copied().unwrap_or(false),
-            Switch::Flag(flag) => self.flags.get(flag.index()).copied().unwrap_or(false),
+            Switch::Group(group) => group_slot(group).and_then(|i| self.groups.get(i)),
+            Switch::Flag(flag) => flag_slot(flag).and_then(|i| self.flags.get(i)),
         }
+        .copied()
+        .unwrap_or(false)
     }
 
     fn is_served(&self, flag: Flag) -> bool {
@@ -96,19 +112,24 @@ impl Snapshot {
     }
 
     fn set_switch(&mut self, switch: Switch, enabled: bool) {
-        match switch {
-            Switch::Group(group) => {
-                if let Some(slot) = self.groups.get_mut(group.index()) {
-                    *slot = enabled;
-                }
-            }
-            Switch::Flag(flag) => {
-                if let Some(slot) = self.flags.get_mut(flag.index()) {
-                    *slot = enabled;
-                }
-            }
+        let slot = match switch {
+            Switch::Group(group) => group_slot(group).and_then(|i| self.groups.get_mut(i)),
+            Switch::Flag(flag) => flag_slot(flag).and_then(|i| self.flags.get_mut(i)),
+        };
+        if let Some(slot) = slot {
+            *slot = enabled;
         }
     }
+}
+
+/// Slot of `group` in `Snapshot::groups`; `Group::ALL` is the only ordering source.
+fn group_slot(group: Group) -> Option<usize> {
+    Group::ALL.iter().position(|g| *g == group)
+}
+
+/// Slot of `flag` in `Snapshot::flags`; `Flag::ALL` is the only ordering source.
+fn flag_slot(flag: Flag) -> Option<usize> {
+    Flag::ALL.iter().position(|f| *f == flag)
 }
 
 /// Apply stored rows on top of catalogue defaults. Unknown ids are returned, never served.
@@ -124,16 +145,27 @@ fn snapshot_from_rows(rows: impl IntoIterator<Item = (String, bool)>) -> (Snapsh
     (snapshot, unknown)
 }
 
-fn atomics_from_snapshot(
-    snapshot: &Snapshot,
-) -> (
-    [AtomicBool; Group::ALL.len()],
-    [AtomicBool; Flag::ALL.len()],
-) {
-    (
-        std::array::from_fn(|i| AtomicBool::new(snapshot.groups.get(i).copied().unwrap_or(false))),
-        std::array::from_fn(|i| AtomicBool::new(snapshot.flags.get(i).copied().unwrap_or(false))),
-    )
+fn write_error(switch: Switch, source: sqlx::Error) -> LegacyFlagsError {
+    tracing::error!(
+        flag_id = switch.id(),
+        error = %source,
+        "legacy flag change failed"
+    );
+    LegacyFlagsError::Write { source }
+}
+
+impl Inner {
+    fn cache_read(&self) -> std::sync::RwLockReadGuard<'_, Snapshot> {
+        self.cache
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn cache_write(&self) -> std::sync::RwLockWriteGuard<'_, Snapshot> {
+        self.cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 impl LegacyFlags {
@@ -155,47 +187,52 @@ impl LegacyFlags {
             .map(|flag| flag.info().id)
             .collect();
         tracing::info!(served = ?served, "legacy flags loaded");
-        let (groups, flags) = atomics_from_snapshot(&snapshot);
         Ok(Self(Arc::new(Inner {
             pool,
-            groups,
-            flags,
+            cache: RwLock::new(snapshot),
             writer: tokio::sync::Mutex::new(()),
+            #[cfg(test)]
+            pause: std::sync::OnceLock::new(),
         })))
     }
 
     /// The stored value (row, else default). The UI shows this even while the group is off.
     pub fn is_enabled(&self, switch: Switch) -> bool {
-        match switch {
-            Switch::Group(group) => self
-                .0
-                .groups
-                .get(group.index())
-                .map(|slot| slot.load(Ordering::Relaxed))
-                .unwrap_or(false),
-            Switch::Flag(flag) => self
-                .0
-                .flags
-                .get(flag.index())
-                .map(|slot| slot.load(Ordering::Relaxed))
-                .unwrap_or(false),
-        }
+        self.0.cache_read().is_enabled(switch)
     }
 
-    /// Served only when the flag's group and the flag itself are on. An index miss is off.
+    /// Served only when the flag's group and the flag itself are on. Both bits are read through
+    /// one cache guard.
     pub fn is_served(&self, flag: Flag) -> bool {
-        self.is_enabled(Switch::Group(flag.group())) && self.is_enabled(Switch::Flag(flag))
+        self.0.cache_read().is_served(flag)
     }
 
     /// Persist a change. Setting the current value writes no row. The cache is updated only after
-    /// commit. Not cancel-safe between commit and the cache store; the next set() of the same
-    /// switch re-syncs the cache. Not reachable from HTTP until #173, which waits for the #161
-    /// audit entry.
+    /// commit (or the no-op re-sync); a failed write leaves the cache unchanged.
+    ///
+    /// The body runs in a spawned task so caller cancellation cannot separate commit from the
+    /// cache update. The task is owned through the awaited [`tokio::task::JoinHandle`] and
+    /// detaches only if the caller is cancelled. On runtime shutdown it is dropped together with
+    /// the cache. Not reachable from HTTP until #173, which waits for the #161 audit entry.
     pub async fn set(
         &self,
         switch: Switch,
         enabled: bool,
         actor: &Actor,
+        at: EpochMillis,
+    ) -> Result<Change, LegacyFlagsError> {
+        let this = self.clone();
+        let actor = actor.clone();
+        tokio::spawn(async move { this.set_body(switch, enabled, actor, at).await })
+            .await
+            .map_err(LegacyFlagsError::Join)?
+    }
+
+    async fn set_body(
+        &self,
+        switch: Switch,
+        enabled: bool,
+        actor: Actor,
         at: EpochMillis,
     ) -> Result<Change, LegacyFlagsError> {
         let _guard = self.0.writer.lock().await;
@@ -204,22 +241,24 @@ impl LegacyFlags {
             .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
-            .map_err(|source| LegacyFlagsError::Write { source })?;
+            .map_err(|source| write_error(switch, source))?;
 
         let stored: Option<i64> =
             sqlx::query_scalar("SELECT enabled FROM ns_legacy_flags WHERE id = ?1")
                 .bind(switch.id())
                 .fetch_optional(&mut *tx)
                 .await
-                .map_err(|source| LegacyFlagsError::Write { source })?;
+                .map_err(|source| write_error(switch, source))?;
         let old = stored
             .map(|value| value == 1)
             .unwrap_or_else(|| switch.default());
         if old == enabled {
             tx.rollback()
                 .await
-                .map_err(|source| LegacyFlagsError::Write { source })?;
-            self.store(switch, old);
+                .map_err(|source| write_error(switch, source))?;
+            // Cache update while `writer` is still held, so a later `writer.lock().await` is a
+            // correct "body finished" barrier (the update has already run).
+            self.0.cache_write().set_switch(switch, old);
             return Ok(Change {
                 switch,
                 old,
@@ -237,15 +276,20 @@ impl LegacyFlags {
         .bind(actor.as_str())
         .execute(&mut *tx)
         .await
-        .map_err(|source| LegacyFlagsError::Write { source })?;
+        .map_err(|source| write_error(switch, source))?;
 
         // #161: record the audit entry in this transaction (actor, `at`, switch id, old → new).
 
         tx.commit()
             .await
-            .map_err(|source| LegacyFlagsError::Write { source })?;
+            .map_err(|source| write_error(switch, source))?;
 
-        self.store(switch, enabled);
+        #[cfg(test)]
+        self.pause_after_commit().await;
+
+        // Cache update while `writer` is still held, so a later `writer.lock().await` is a
+        // correct "body finished" barrier (the update has already run).
+        self.0.cache_write().set_switch(switch, enabled);
         tracing::info!(
             flag_id = switch.id(),
             old,
@@ -259,18 +303,12 @@ impl LegacyFlags {
         })
     }
 
-    fn store(&self, switch: Switch, value: bool) {
-        match switch {
-            Switch::Group(group) => {
-                if let Some(slot) = self.0.groups.get(group.index()) {
-                    slot.store(value, Ordering::Relaxed);
-                }
-            }
-            Switch::Flag(flag) => {
-                if let Some(slot) = self.0.flags.get(flag.index()) {
-                    slot.store(value, Ordering::Relaxed);
-                }
-            }
+    #[cfg(test)]
+    async fn pause_after_commit(&self) {
+        if let Some(pause) = self.0.pause.get() {
+            let pause = Arc::clone(pause);
+            pause.reached.notify_one();
+            pause.resume.notified().await;
         }
     }
 }
@@ -346,6 +384,29 @@ mod tests {
         assert!(!snapshot.is_served(Flag::V1EntriesRead));
     }
 
+    #[test]
+    fn slot_lookup_round_trips_each_switch() {
+        for switch in Switch::all() {
+            let mut snapshot = Snapshot::from_defaults();
+            let flipped = !switch.default();
+            snapshot.set_switch(switch, flipped);
+            for other in Switch::all() {
+                let expect = if other == switch {
+                    flipped
+                } else {
+                    other.default()
+                };
+                assert_eq!(
+                    snapshot.is_enabled(other),
+                    expect,
+                    "{} after setting {}",
+                    other.id(),
+                    switch.id()
+                );
+            }
+        }
+    }
+
     mod v1_entries_read {
         use super::*;
 
@@ -416,5 +477,164 @@ mod tests {
                 Flag::V2AuthorizationRequest
             ));
         }
+    }
+
+    const AT: EpochMillis = EpochMillis::new(1_768_464_000_000);
+
+    fn actor() -> Actor {
+        Actor::new("tester").expect("actor should be valid")
+    }
+
+    fn install_pause(flags: &LegacyFlags) -> Arc<Pause> {
+        let pause = Arc::new(Pause {
+            reached: tokio::sync::Notify::new(),
+            resume: tokio::sync::Notify::new(),
+        });
+        flags
+            .0
+            .pause
+            .set(Arc::clone(&pause))
+            .expect("pause hook is installed once per test");
+        pause
+    }
+
+    fn assert_v1_entries_state(flags: &LegacyFlags, group_on: bool, served: bool) {
+        assert_eq!(flags.is_enabled(Switch::Group(Group::V1)), group_on);
+        assert!(flags.is_enabled(Switch::Flag(Flag::V1EntriesRead)));
+        assert_eq!(flags.is_served(Flag::V1EntriesRead), served);
+    }
+
+    /// Pause after commit, before the cache update. Readers see the old complete snapshot, then
+    /// the new one. This proves the cache changes only after commit; `is_served` taking one guard
+    /// is what keeps a snapshot from mixing old and new bits.
+    #[tokio::test]
+    async fn cache_stays_old_until_commit_then_updates() {
+        let db = t1scout_core::test_db::open().await;
+        let flags = LegacyFlags::load(db.pool.clone())
+            .await
+            .expect("flags should load");
+        flags
+            .set(Switch::Flag(Flag::V1EntriesRead), true, &actor(), AT)
+            .await
+            .expect("flag on should succeed");
+        flags
+            .set(Switch::Group(Group::V1), true, &actor(), AT)
+            .await
+            .expect("group on should succeed");
+        // The set below must take the commit path, or the pause is never reached.
+        assert_v1_entries_state(&flags, true, true);
+
+        let pause = install_pause(&flags);
+        let writer = flags.clone();
+        let task = tokio::spawn(async move {
+            writer
+                .set(Switch::Group(Group::V1), false, &actor(), AT)
+                .await
+        });
+
+        pause.reached.notified().await;
+
+        let cloned = flags.clone();
+        assert_v1_entries_state(&flags, true, true);
+        assert_v1_entries_state(&cloned, true, true);
+
+        pause.resume.notify_one();
+        task.await
+            .expect("writer task should join")
+            .expect("set should succeed");
+
+        assert_v1_entries_state(&flags, false, false);
+        assert_v1_entries_state(&cloned, false, false);
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_caller_still_updates_cache_after_commit() {
+        let db = t1scout_core::test_db::open().await;
+        let flags = LegacyFlags::load(db.pool.clone())
+            .await
+            .expect("flags should load");
+        assert!(
+            !flags.is_enabled(Switch::Flag(Flag::V1EntriesRead)),
+            "set must take the commit path, or the pause is never reached"
+        );
+
+        let pause = install_pause(&flags);
+        let writer = flags.clone();
+        let outer = tokio::spawn(async move {
+            writer
+                .set(Switch::Flag(Flag::V1EntriesRead), true, &actor(), AT)
+                .await
+        });
+
+        pause.reached.notified().await;
+        outer.abort();
+        let join = outer.await;
+        assert!(
+            join.expect_err("aborted caller should not finish")
+                .is_cancelled(),
+            "outer task should be cancelled"
+        );
+
+        pause.resume.notify_one();
+        // The spawned body updates the cache while `writer` is still held, then drops the guard.
+        let _finished = flags.0.writer.lock().await;
+        assert!(
+            flags.is_enabled(Switch::Flag(Flag::V1EntriesRead)),
+            "cache should hold the committed value after the caller was cancelled"
+        );
+
+        let reloaded = LegacyFlags::load(db.pool.clone())
+            .await
+            .expect("flags should reload");
+        assert_eq!(*flags.0.cache_read(), *reloaded.0.cache_read());
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn failed_write_leaves_cache_unchanged() {
+        let db = t1scout_core::test_db::open().await;
+        let flags = LegacyFlags::load(db.pool.clone())
+            .await
+            .expect("flags should load");
+        let before: Vec<(Switch, bool)> = Switch::all()
+            .map(|switch| (switch, flags.is_enabled(switch)))
+            .collect();
+        let served_before: Vec<(Flag, bool)> = Flag::ALL
+            .into_iter()
+            .map(|flag| (flag, flags.is_served(flag)))
+            .collect();
+
+        sqlx::query("ALTER TABLE ns_legacy_flags RENAME TO ns_legacy_flags_gone")
+            .execute(&db.pool)
+            .await
+            .expect("rename should succeed");
+
+        let err = flags
+            .set(Switch::Flag(Flag::V1EntriesRead), true, &actor(), AT)
+            .await
+            .expect_err("set should fail after the table is renamed");
+        assert!(
+            matches!(err, LegacyFlagsError::Write { .. }),
+            "expected Write, got {err:?}"
+        );
+
+        for (switch, enabled) in before {
+            assert_eq!(
+                flags.is_enabled(switch),
+                enabled,
+                "{} should keep its pre-call value",
+                switch.id()
+            );
+        }
+        for (flag, served) in served_before {
+            assert_eq!(
+                flags.is_served(flag),
+                served,
+                "{} served state should stay",
+                flag.info().id
+            );
+        }
+        db.close().await;
     }
 }
