@@ -11,7 +11,6 @@
 mod repo;
 
 use std::collections::HashSet;
-use std::num::NonZeroU32;
 
 use sqlx::Connection;
 use sqlx::SqliteConnection;
@@ -23,6 +22,7 @@ use crate::id::CoreId;
 use crate::number::FiniteF64;
 use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis};
+use crate::write::{all_unique, first_seen, tick_count};
 
 pub use crate::row::Validity;
 
@@ -174,18 +174,6 @@ impl From<TickError> for ProfileError {
     }
 }
 
-fn insert_ids_are_unique(writes: &[ProfileInsert]) -> bool {
-    let mut seen = HashSet::new();
-    writes.iter().all(|write| seen.insert(write.id))
-}
-
-fn tick_count(len: usize) -> Result<NonZeroU32, ProfileError> {
-    u32::try_from(len)
-        .ok()
-        .and_then(NonZeroU32::new)
-        .ok_or(ProfileError::TooMany)
-}
-
 fn schedule_over_cap(schedules: &ProfileSchedules) -> bool {
     schedules.basal.len() > MAX_SCHEDULE_ITEMS
         || schedules.carbratio.len() > MAX_SCHEDULE_ITEMS
@@ -263,14 +251,19 @@ pub async fn write(
     if writes.len() > MAX_WRITE_PROFILES {
         return Err(ProfileError::TooMany);
     }
-    if !insert_ids_are_unique(writes) {
+    if !all_unique(writes.iter().map(|w| w.id)) {
         return Err(ProfileError::DuplicateId);
     }
     check_children(writes)?;
-    let stamps: Vec<EpochMillis> = tick(conn, now, tick_count(writes.len())?, warner)
-        .await?
-        .iter()
-        .collect();
+    let stamps: Vec<EpochMillis> = tick(
+        conn,
+        now,
+        tick_count(writes.len()).ok_or(ProfileError::TooMany)?,
+        warner,
+    )
+    .await?
+    .iter()
+    .collect();
     // #161: one audit entry per request (collection profile, operation, count) in this transaction.
     repo::insert(conn, writes, &stamps)
         .await
@@ -291,8 +284,7 @@ pub async fn get_many(
     conn: &mut SqliteConnection,
     ids: &[CoreId],
 ) -> Result<Vec<Profile>, ProfileError> {
-    let mut seen = HashSet::new();
-    let unique: Vec<CoreId> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+    let unique = first_seen(ids);
     if unique.is_empty() {
         return Ok(Vec::new());
     }

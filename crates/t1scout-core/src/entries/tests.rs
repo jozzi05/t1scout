@@ -1349,3 +1349,107 @@ async fn explain_date_only_window_uses_measured_at() {
     assert_measured_at_window(&plan_entries(&db.pool, &q).await);
     db.close().await;
 }
+
+#[tokio::test]
+async fn insert_and_patch_without_repeated_patch_id_does_not_panic() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let existing = ids.next_id();
+    let fresh = ids.next_id();
+    write_at(&db.pool, T, &[insert(existing, values(100.0))])
+        .await
+        .expect("insert");
+    write_at(
+        &db.pool,
+        T + 10,
+        &[
+            insert(fresh, values(101.0)),
+            EntryWrite::Patch {
+                id: existing,
+                patch: EntryPatch {
+                    sgv_mgdl: Change::Set(finite(110.0)),
+                    ..EntryPatch::default()
+                },
+                validity: Validity::Valid,
+            },
+        ],
+    )
+    .await
+    .expect("insert and patch");
+    assert_eq!(
+        read(&db.pool, existing)
+            .await
+            .expect("patched")
+            .values
+            .sgv_mgdl,
+        finite(110.0)
+    );
+    assert!(read(&db.pool, fresh).await.is_some());
+    db.close().await;
+}
+
+/// Only Patch ids must be unique: inserting an id and patching it in the same batch is allowed.
+#[tokio::test]
+async fn insert_then_patch_of_the_same_id_in_one_batch_is_allowed() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let fresh = ids.next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(fresh, values(101.0)),
+            EntryWrite::Patch {
+                id: fresh,
+                patch: EntryPatch {
+                    sgv_mgdl: Change::Set(finite(110.0)),
+                    ..EntryPatch::default()
+                },
+                validity: Validity::Valid,
+            },
+        ],
+    )
+    .await
+    .expect("insert and patch of the same id");
+    assert_eq!(
+        read(&db.pool, fresh)
+            .await
+            .expect("patched")
+            .values
+            .sgv_mgdl,
+        finite(110.0)
+    );
+    db.close().await;
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+#[should_panic(expected = "must be unique")]
+async fn duplicate_patch_ids_panic_in_debug() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, values(100.0))])
+        .await
+        .expect("insert");
+    let patch = |sgv| EntryWrite::Patch {
+        id,
+        patch: EntryPatch {
+            sgv_mgdl: Change::Set(finite(sgv)),
+            ..EntryPatch::default()
+        },
+        validity: Validity::Valid,
+    };
+    let _ = write_at(&db.pool, T + 1, &[patch(110.0), patch(120.0)]).await;
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+#[should_panic(expected = "must be unique")]
+async fn duplicate_ids_panic_in_debug_soft_delete() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, values(100.0))])
+        .await
+        .expect("insert");
+    let _ = soft_delete_at(&db.pool, T + 1, &[id, id]).await;
+}

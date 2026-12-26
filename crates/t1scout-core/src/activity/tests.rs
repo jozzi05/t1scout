@@ -1305,3 +1305,12 @@ async fn search_from_row_matches_get_many() {
     assert_eq!(found[0], stored[0]);
     db.close().await;
 }
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+#[should_panic(expected = "must be unique")]
+async fn duplicate_ids_panic_in_debug_write() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    let _ = write_at(&db.pool, T, &[insert(id, vals(T)), insert(id, vals(T + 1))]).await;
+}
