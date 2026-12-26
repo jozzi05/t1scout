@@ -3,6 +3,9 @@
 //! The service works in the caller's `BEGIN IMMEDIATE` transaction and never commits (ADR 0006 §1). A write request
 //! reserves one block of change stamps, one stamp per written row (ADR 0006 §6), and writes its rows in batched
 //! statements of at most [`WRITE_BINDS_PER_STATEMENT`](crate::db::WRITE_BINDS_PER_STATEMENT) binds.
+//!
+//! A child row exists iff the matching `Option<…Values>` is `Some` on write. On read, presence is the `has_*` flag
+//! from the child `LEFT JOIN`; an empty subtree (`Some` with every typed leaf NULL, `enacted` false) stays present.
 
 mod repo;
 
@@ -10,6 +13,7 @@ use sqlx::SqliteConnection;
 
 use crate::clock::{DriftWarner, TickError, tick};
 use crate::id::CoreId;
+use crate::number::FiniteF64;
 use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 #[cfg(debug_assertions)]
@@ -23,13 +27,35 @@ pub use crate::row::Validity;
 pub const MAX_WRITE_DEVICESTATUS: usize = 10_000;
 const _: () = assert!(MAX_WRITE_DEVICESTATUS <= crate::clock::MAX_STAMPS_PER_TICK as usize);
 
-/// Which of the four presence child rows a document carries. A child row exists iff that subtree was stored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Subtrees {
-    pub uploader: bool,
-    pub pump: bool,
-    pub loop_status: bool,
-    pub openaps: bool,
+/// Typed `uploader` leaves. A child row is written when [`DeviceStatusValues::uploader`] is `Some`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UploaderValues {
+    pub battery: Option<i64>,
+}
+
+/// Typed `pump` leaves. A child row is written when [`DeviceStatusValues::pump`] is `Some`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PumpValues {
+    pub reservoir: Option<FiniteF64>,
+    pub battery_percent: Option<i64>,
+    pub clock: Option<DocInstant>,
+}
+
+/// Typed `loop` leaves. A child row is written when [`DeviceStatusValues::loop_status`] is `Some`.
+/// `enacted` is true iff `loop.enacted` was stored as a JSON object.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoopValues {
+    pub iob: Option<FiniteF64>,
+    pub cob: Option<FiniteF64>,
+    pub enacted: bool,
+    pub enacted_at: Option<DocInstant>,
+    pub failure_reason: Option<BoundedText<16384>>,
+}
+
+/// Typed `openaps` leaves. A child row is written when [`DeviceStatusValues::openaps`] is `Some`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenapsValues {
+    pub iob: Option<FiniteF64>,
 }
 
 /// Every modelled parent column except bookkeeping: a full row (insert, read).
@@ -38,7 +64,10 @@ pub struct DeviceStatusValues {
     pub recorded_at: DocInstant,
     pub utc_offset: Option<UtcOffsetMinutes>,
     pub device: Option<BoundedText<1024>>,
-    pub subtrees: Subtrees,
+    pub uploader: Option<UploaderValues>,
+    pub pump: Option<PumpValues>,
+    pub loop_status: Option<LoopValues>,
+    pub openaps: Option<OpenapsValues>,
 }
 
 /// One row written by a request. Ids are distinct within a request (the caller folds duplicates).
@@ -87,7 +116,7 @@ impl From<TickError> for DeviceStatusError {
     }
 }
 
-/// Release-mode guard: a child `INSERT … SELECT … json_each` must write one row per flagged id.
+/// Release-mode guard: a child INSERT chunk must write one row per payload.
 pub(super) fn require_child_row_count(
     affected: u64,
     expected: usize,
