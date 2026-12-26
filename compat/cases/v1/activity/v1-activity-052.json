@@ -1,0 +1,15 @@
+{
+  "spec": "docs/api/v1/activity.md",
+  "t1scout": {
+    "pending": true
+  },
+  "id": "v1-activity-052",
+  "title": "DELETE of a non-hex _id answers 400 Invalid _id format",
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/activity/not-a-hex-id"
+  },
+  "expect": {
+    "status": 400
+  }
+}

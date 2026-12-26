@@ -1,0 +1,44 @@
+{
+  "spec": "docs/api/v1/activity.md",
+  "t1scout": {
+    "pending": true
+  },
+  "id": "v1-activity-016",
+  "title": "count=0 with a two-sided created_at window",
+  "setup": {
+    "activity": [
+      {
+        "_id": "65a4f00000000000000000a1",
+        "type": "hr-bpm",
+        "created_at": "2026-01-15T08:00:00.000Z",
+        "timeStamp": 1768464000000,
+        "bpm": 70,
+        "accuracy": 1,
+        "enteredBy": "synthetic-tester"
+      },
+      {
+        "_id": "65a4f00000000000000000a2",
+        "type": "hr-bpm",
+        "created_at": "2026-01-15T09:00:00.000Z",
+        "timeStamp": 1768467600000,
+        "bpm": 71,
+        "enteredBy": "synthetic-tester"
+      }
+    ]
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/activity.json?find[created_at][$gte]=2026-01-15T00:00:00.000Z&find[created_at][$lte]=2026-01-16T00:00:00.000Z&count=0"
+  },
+  "expect": {
+    "status": 200
+  },
+  "compareHeaders": [
+    "content-type",
+    "deprecation",
+    "warning"
+  ],
+  "unknowns": [
+    "U-activity-9"
+  ]
+}

@@ -93,7 +93,48 @@ test('setupDocs combines generated and inline documents per collection', () => {
   assert.equal(docs.entries.length, 3); // cal + 2 sgv
   assert.deepEqual(docs.treatments, [{ x: 1 }]);
   assert.deepEqual(docs.devicestatus, []);
-  assert.deepEqual(setupDocs(), { entries: [], treatments: [], devicestatus: [] });
+  assert.deepEqual(docs.activity, []);
+  assert.deepEqual(setupDocs(), { entries: [], treatments: [], devicestatus: [], activity: [] });
+});
+
+test('setupDocs returns literal activity documents and never generates them', () => {
+  const activity = [{ type: 'hr-bpm', bpm: 70, enteredBy: 'synthetic-tester' }];
+  assert.deepEqual(setupDocs({ activity }).activity, activity);
+  assert.deepEqual(setupDocs({ generated: { seed: 1, readings: 2 } }).activity, []);
+});
+
+test('validateCase accepts setup.activity in the shape of v1-activity-001', () => {
+  assert.deepEqual(validateCase({
+    id: 'v1-activity-001',
+    title: 'Reporter window',
+    spec: 'docs/api/v1/activity.md',
+    setup: {
+      activity: [{
+        _id: '65a4f00000000000000000a1',
+        type: 'hr-bpm',
+        created_at: '2026-01-15T08:00:00.000Z',
+        bpm: 70,
+        enteredBy: 'synthetic-tester',
+      }],
+    },
+    request: {
+      method: 'GET',
+      path: '/api/v1/activity.json?find[created_at][$gte]=2026-01-15T00:00:00.000Z&find[created_at][$lte]=2026-01-16T00:00:00.000Z&count=100000',
+    },
+    expect: { status: 200 },
+    t1scout: { pending: true },
+  }, 'v1-activity-001.json'), []);
+});
+
+test('validateCase still rejects setup.food and activity in setup.generated.collections', () => {
+  assert.deepEqual(validateCase({
+    ...valid, setup: { food: [] },
+  }, 'v1-entries-001.json'), ['unknown setup key food']);
+  assert.deepEqual(validateCase({
+    ...valid, setup: { generated: { seed: 1, readings: 2, collections: ['activity'] } },
+  }, 'v1-entries-001.json'), [
+    'setup.generated.collections must list only entries, treatments, and devicestatus',
+  ]);
 });
 
 const valid = {
@@ -160,6 +201,20 @@ test('unknown keys under t1scout are rejected', () => {
   assert.deepEqual(validateCase({ ...valid, t1scout: { pending: true, skip: true } }, 'v1-entries-001.json'), [
     'unknown t1scout key skip',
   ]);
+});
+
+test('activity cases load with unique ids, matching file names, pending markers, spec rows and recordings', () => {
+  const activity = cases.filter((c) => c.id.startsWith('v1-activity-'));
+  assert.ok(activity.length > 0);
+  const ids = activity.map((c) => c.id);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const c of activity) {
+    assert.deepEqual(validateCase(c, `${c.id}.json`), [], c.id);
+    assert.equal(c.t1scout?.pending, true, c.id);
+    const spec = readFileSync(join(compat, '..', c.spec), 'utf8');
+    assert.ok(spec.includes(`| ${CASE_ID.exec(c.id)[1]} |`), `${c.id}: not in ${c.spec}`);
+    assert.ok(existsSync(join(compat, 'recorded', 'nightscout-15.0.9', `${c.id}.json`)), c.id);
+  }
 });
 
 test('every loaded case is valid and every t1scout.decision path exists', () => {

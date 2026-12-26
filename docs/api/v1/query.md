@@ -1,7 +1,8 @@
 # API v1: shared conventions and query language
 
 Applies to every `/api/v1` resource ([entries](entries.md), [treatments](treatments.md),
-[devicestatus](devicestatus.md), [profile](profile.md), [food](food.md), [status](status.md)).
+[devicestatus](devicestatus.md), [profile](profile.md), [food](food.md), [activity](activity.md),
+[status](status.md)).
 Resource files only repeat what differs.
 
 All citations are `path:line` in `nightscout/cgm-remote-monitor` at **v15.0.9**
@@ -33,7 +34,7 @@ A suffix on the last path segment is stripped and turned into an `Accept` header
 | ID | Behaviour | Source |
 |---|---|---|
 | v1-query-010 | Recognised suffixes: `json svg csv txt png html tsv` (case-insensitive). `/entries.json` routes as `/entries` with `Accept: application/json`; `.csv` → `text/csv`, `.tsv` → `text/tab-separated-values`, `.txt` → `text/plain`. Any other suffix is left in the path. | `lib/api/index.js:42-44`, `lib/middleware/express-extension-to-accept.js:10-39` |
-| v1-query-011 | The suffix only changes the `Accept` header. Only [entries](entries.md#formats) and [status](status.md) honour it; treatments, devicestatus, profile and food always answer JSON, so `/treatments.csv` returns JSON. | `lib/api/treatments/index.js:79`, `lib/api/devicestatus/index.js:120,136`, `lib/api/profile/index.js:50,61`, `lib/api/food/index.js:27` |
+| v1-query-011 | The suffix only changes the `Accept` header. Only [entries](entries.md#formats) and [status](status.md) honour it; treatments, devicestatus, profile, food and activity always answer JSON, so `/treatments.csv` returns JSON. `GET /api/v1/activity` with no suffix recorded JSON ([v1-activity-011](activity.md#get-activity)). | `lib/api/treatments/index.js:79`, `lib/api/devicestatus/index.js:120,136`, `lib/api/profile/index.js:50,61`, `lib/api/food/index.js:27`, `lib/api/activity/index.js:70` |
 | v1-query-012 | The suffix may sit on any segment that ends the path, e.g. `/entries/sgv.json`, `/entries/current.json`, `/profile/current.json`. | `lib/middleware/express-extension-to-accept.js:22,36` (matches `req.path`) |
 
 ## Query string parsing
@@ -87,7 +88,7 @@ using `lib/server/count.js`.
 
 | ID | Behaviour | Source |
 |---|---|---|
-| v1-query-060 | If the filter has no constraint on the collection's date field and no `dateString` key, and no `_id`, a window `dateField >= now − 4 days` is added (`deltaAgo` = `2 × TWO_DAYS` = 345 600 000 ms). This applies to reads, counts **and deletes**. Date fields: entries `date` (epoch ms number), treatments/devicestatus `created_at` (ISO string), profile `/profiles` `startDate` (ISO string). | `lib/server/query.js:14,46-50,121-139,308-310` |
+| v1-query-060 | If the filter has no constraint on the collection's date field and no `dateString` key, and no `_id`, a window `dateField >= now − 4 days` is added (`deltaAgo` = `2 × TWO_DAYS` = 345 600 000 ms). This applies to reads, counts **and deletes**. Date fields: entries `date` (epoch ms number), treatments/devicestatus/activity `created_at` (ISO string), profile `/profiles` `startDate` (ISO string). | `lib/server/query.js:14,46-50,121-139,308-310`, `lib/server/activity.js:160-163` |
 | v1-query-061 | For entries the added bound is a number (`useEpoch`); for the others it is an ISO-8601 UTC string compared as a string. | `lib/server/query.js:134-137`, `lib/server/entries.js:254` |
 | v1-query-062 | Operands on the date field are normalised: numbers and numeric strings are left as they are; other strings are parsed with `moment` and rewritten to `toISOString()` (UTC, milliseconds, `Z`). `$in`/`$nin` lists are normalised per item. | `lib/server/query.js:95-111,121-131` |
 | v1-query-063 | A positive UTC offset whose `+` was decoded to a space (`2026-01-15T10:00:00 02:00`) is repaired to `+02:00` before parsing. | `lib/server/query.js:100-101` |
@@ -100,7 +101,7 @@ using `lib/server/count.js`.
 | ID | Behaviour | Source |
 |---|---|---|
 | v1-query-070 | `find[_id]=<24 hex>` (either case) becomes an ObjectId and is widened to match the id stored as ObjectId, as lower-case hex string, or as the caller's spelling. | `lib/server/query.js:195-198`, `lib/server/object-id-forms.js:81-113` |
-| v1-query-071 | With `UUID_HANDLING` on (default), `find[_id]=<UUID>` becomes `$or: [{identifier: <uuid>}, {_id: <uuid>}]`. Any other string is matched as-is (usually no result). | `lib/server/query.js:151-161,200-206`, `lib/server/env.js:102` |
+| v1-query-071 | With `UUID_HANDLING` on (default), `find[_id]=<UUID>` becomes `$or: [{identifier: <uuid>}, {_id: <uuid>}]`. Any other string is matched as-is (usually no result). Activity `queryOpts` has no `uuidHandling`, so a UUID `_id` on activity is a plain `_id` match ([v1-activity-009](activity.md#get-activity)). | `lib/server/query.js:151-161,200-206`, `lib/server/env.js:102`, `lib/server/activity.js:160-163` |
 | v1-query-072 | A filter containing `_id` skips the default date window. | `lib/server/query.js:308-310` |
 
 ## Sorting
@@ -114,7 +115,7 @@ using `lib/server/count.js`.
 
 | ID | Behaviour | Source |
 |---|---|---|
-| v1-query-090 | Reads hide records with `isValid: false` (deleted through API v3 or the websocket) by adding `isValid: {$ne: false}`, unless `find` names `isValid` itself (`find[isValid]=false` lists them). | `lib/server/soft-deleted.js:23-43` |
+| v1-query-090 | Reads hide records with `isValid: false` (deleted through API v3 or the websocket) by adding `isValid: {$ne: false}`, unless `find` names `isValid` itself (`find[isValid]=false` lists them). Activity is an exception: the default read includes `isValid: false` ([v1-activity-005](activity.md#get-activity)). On activity, `find[isValid]=false` recorded **200** `[]` ([v1-activity-006](activity.md#get-activity)). | `lib/server/soft-deleted.js:23-43`, `lib/server/activity.js:115-136` |
 | v1-query-091 | DELETE is not filtered: it also removes soft-deleted records that match. | `lib/server/soft-deleted.js:20-21`, e.g. `lib/server/entries.js:249-262` |
 
 ## Write payloads
@@ -182,7 +183,7 @@ These notes apply once POST/PUT `/api/v1/treatments` is served by t1scout:
 | v1-query-111 | Query-validation errors use `{"status":400,"message":<text>}` without `description`. | `lib/api/shared/query-error.js:25-32` |
 | v1-query-112 | Unhandled errors passed to `next(err)` end in the final handler: status from the error (default 500), body `{"error":{"message":"Internal Server Error","status":500}}` for JSON clients. | `lib/server/error-handler.js:14-31,49-78` |
 | v1-query-113 | DELETE result bodies are the MongoDB result with both counters: `{"acknowledged":true,"deletedCount":N,"n":N}`. | `lib/api/shared/delete-status.js:3-18` |
-| v1-query-114 | Conditional GET: entries and treatments set `Last-Modified` and answer **304** when `If-Modified-Since` is not older than the newest returned record. Devicestatus, profile and food do not. | `lib/api/entries/index.js:95-123,161-183`, `lib/api/treatments/index.js:34-77` |
+| v1-query-114 | Conditional GET: entries, treatments and activity set `Last-Modified` and answer **304** when `If-Modified-Since` is not older than the newest returned record. Activity recorded `Last-Modified` on the Reporter GET ([v1-activity-001](activity.md#get-activity)) and **304** with `Last-Modified` when `If-Modified-Since` matched the setup row ([v1-activity-012](activity.md#get-activity)). Devicestatus, profile and food do not. | `lib/api/entries/index.js:95-123,161-183`, `lib/api/treatments/index.js:34-77`, `lib/api/activity/index.js:29,40-68` |
 
 ## Auth
 

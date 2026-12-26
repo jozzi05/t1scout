@@ -1,0 +1,25 @@
+{
+  "spec": "docs/api/v1/activity.md",
+  "t1scout": {
+    "pending": true
+  },
+  "id": "v1-activity-023",
+  "title": "POST without created_at stamps now",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/activity",
+    "body": {
+      "type": "hr-bpm",
+      "bpm": 70,
+      "enteredBy": "synthetic-tester"
+    }
+  },
+  "expect": {
+    "status": 200
+  },
+  "normalise": {
+    "ignoreKeys": [
+      "created_at"
+    ]
+  }
+}

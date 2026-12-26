@@ -33,9 +33,10 @@ When the pin moves, every citation must be re-checked.
 | [v1/devicestatus.md](v1/devicestatus.md) | `/api/v1/devicestatus` |
 | [v1/profile.md](v1/profile.md) | `/api/v1/profile`, `/profile/current`, `/profiles` |
 | [v1/food.md](v1/food.md) | `/api/v1/food`, `/food/quickpicks`, `/food/regular` |
+| [v1/activity.md](v1/activity.md) | `/api/v1/activity` |
 | [v1/status.md](v1/status.md) | `/api/v1/status` (`.json` `.txt` `.html` `.js` `.svg` `.png`) and the settings it exposes |
 
-Not covered here: `/api/v1/verifyauth`, `/activity`, `/notifications`, `/adminnotifies`, `/experiments`,
+Not covered here: `/api/v1/verifyauth`, `/notifications`, `/adminnotifies`, `/experiments`,
 `/alexa`, `/googlehome` (scope decided by the client survey), and authentication itself, which is specified in
 [auth.md](auth.md) (issue #51). Each endpoint lists only the permission string it checks.
 

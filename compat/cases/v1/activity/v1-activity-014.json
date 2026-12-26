@@ -1,0 +1,15 @@
+{
+  "spec": "docs/api/v1/activity.md",
+  "t1scout": {
+    "pending": true
+  },
+  "id": "v1-activity-014",
+  "title": "find[$where] is refused",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/activity.json?find[$where]=1"
+  },
+  "expect": {
+    "status": 400
+  }
+}

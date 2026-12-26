@@ -1,0 +1,24 @@
+{
+  "spec": "docs/api/v1/activity.md",
+  "t1scout": {
+    "pending": true
+  },
+  "id": "v1-activity-024",
+  "title": "POST created_at with a +02:00 offset",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/activity",
+    "body": {
+      "type": "hr-bpm",
+      "created_at": "2026-01-15T10:00:00+02:00",
+      "bpm": 70,
+      "enteredBy": "synthetic-tester"
+    }
+  },
+  "expect": {
+    "status": 200
+  },
+  "unknowns": [
+    "U-activity-10"
+  ]
+}

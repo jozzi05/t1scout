@@ -1,0 +1,22 @@
+{
+  "spec": "docs/api/v1/activity.md",
+  "t1scout": {
+    "pending": true
+  },
+  "id": "v1-activity-029",
+  "title": "POST keeps unknown keys",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/activity",
+    "body": {
+      "type": "hr-bpm",
+      "created_at": "2026-01-15T08:00:00.000Z",
+      "bpm": 70,
+      "enteredBy": "synthetic-tester",
+      "unknownField": "synthetic-unknown"
+    }
+  },
+  "expect": {
+    "status": 200
+  }
+}

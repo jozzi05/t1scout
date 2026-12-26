@@ -1,0 +1,31 @@
+{
+  "spec": "docs/api/v1/activity.md",
+  "t1scout": {
+    "pending": true
+  },
+  "id": "v1-activity-009-uuid",
+  "title": "find[_id] with a UUID is a plain _id match",
+  "setup": {
+    "activity": [
+      {
+        "_id": "65a4f00000000000000000a1",
+        "type": "hr-bpm",
+        "created_at": "2026-01-15T08:00:00.000Z",
+        "timeStamp": 1768464000000,
+        "bpm": 70,
+        "accuracy": 1,
+        "enteredBy": "synthetic-tester"
+      }
+    ]
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/activity.json?find[_id]=00000000-0000-4000-8000-00000000a001"
+  },
+  "expect": {
+    "status": 200
+  },
+  "unknowns": [
+    "U-activity-5"
+  ]
+}

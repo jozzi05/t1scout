@@ -1,0 +1,11 @@
+{
+  "status": 400,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "status": 400,
+    "message": "Invalid _id format",
+    "description": "Must be 24-character hex string or omit for auto-generation. Got: 00000000-0000-4000-8000-00000000a001"
+  }
+}

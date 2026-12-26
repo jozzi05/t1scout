@@ -1,0 +1,19 @@
+{
+  "spec": "docs/api/v1/activity.md",
+  "t1scout": {
+    "pending": true
+  },
+  "id": "v1-activity-028",
+  "title": "POST of an empty array",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/activity",
+    "body": []
+  },
+  "expect": {
+    "status": 200
+  },
+  "unknowns": [
+    "U-activity-11"
+  ]
+}
