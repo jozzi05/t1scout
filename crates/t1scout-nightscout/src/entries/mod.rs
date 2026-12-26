@@ -3,8 +3,9 @@
 //!
 //! The store runs SQL only on `ns_entries` and reaches `entries` through `t1scout_core::entries` (ADR 0006 §1). A
 //! write is one `BEGIN IMMEDIATE` transaction holding the lookups, the `extra` merges, the clock tick, the core rows
-//! and the ns rows: all or nothing (KD-17). Search, count, page and history run one statement on an acquired
-//! connection. Delete-by-filter commits chunks of at most [`EntriesStore::delete_chunk_rows`]
+//! and the ns rows: all or nothing (KD-17). Search, count and page run one statement on an acquired
+//! connection. History runs one read transaction so a write between the first page and the equal-stamp
+//! tail cannot split a run. Delete-by-filter commits chunks of at most [`EntriesStore::delete_chunk_rows`]
 //! matching rows.
 
 mod doc;
@@ -20,11 +21,12 @@ use std::sync::Arc;
 
 use sqlx::SqlitePool;
 use t1scout_core::clock::{Clock, DriftWarner};
-use t1scout_core::entries::{self as core, EntriesError, MAX_WRITE_ENTRIES};
+use t1scout_core::entries::{self as core, EntriesError, EntryColumn, MAX_WRITE_ENTRIES};
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::query::{
-    DEFAULT_STATEMENT_BUDGET, Filter, MAX_DELETE_ROWS, Page, PageQuery, Query, QueryError,
-    Visibility, count, delete_where, search, search_page, validate_delete,
+    DEFAULT_STATEMENT_BUDGET, Field, Filter, HISTORY_PAGE_CAP, MAX_DELETE_ROWS, Page, PageQuery,
+    Query, QueryError, Visibility, count, delete_where, search, search_history, search_page,
+    validate_delete,
 };
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::EpochMillis;
@@ -34,7 +36,7 @@ use extra::{EXTRA_GROUP_BYTES, extra_groups, merge_group};
 use plan::plan_v1;
 pub(crate) use query::{
     EntryField, NsEntriesExt, NsEntryHit, hinted_count_filter, hinted_delete_filter,
-    hinted_page_query, hinted_search_query, history_query,
+    hinted_page_query, hinted_search_query, history_page_query,
 };
 
 use crate::doc::V3Delete;
@@ -46,7 +48,9 @@ use crate::pipeline::extra::ExtraError;
 /// Logging, done where the route converts this to HTTP: `Extra` and `MissingDate` at `warn` with the variant name and
 /// `doc` only (an uploader stuck retrying a 400 must be visible to the operator); query `Invalid` at `warn` with the
 /// variant only; every other variant at `error` with the variant name only. A delete-chunk failure also logs
-/// `deleted_so_far` (count only). Never values, ids or health data.
+/// `deleted_so_far` (count only). History overflow (`HistoryRunTooLong`) logs collection, run stamp and cap at
+/// `error` in [`EntriesStore::history`]. The HTTP route must not log `HistoryRunTooLong` again: the store already
+/// logged it with the stamp. Never values, ids or health data.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NsEntriesError {
     /// 400. The merged unknown fields of a row exceed a cap; `doc` is the last document folded into the row.
@@ -70,7 +74,7 @@ pub(crate) enum NsEntriesError {
     /// 500.
     #[error("write planning failed")]
     Plan(#[source] tokio::task::JoinError),
-    /// Invalid → later 400; Timeout / Db / Cursor → later 500.
+    /// Invalid → later 400; Timeout / Db / Cursor / HistoryRunTooLong → later 500.
     #[error(transparent)]
     Query(#[from] QueryError),
 }
@@ -90,6 +94,9 @@ pub(crate) struct EntriesStore {
     ns_ids: NsIdSource,
     /// Rows per delete-by-filter chunk. Production uses [`MAX_DELETE_ROWS`]; tests may set 2.
     pub(crate) delete_chunk_rows: u32,
+    /// Documents in one history answer. Production uses [`HISTORY_PAGE_CAP`]; tests may set a
+    /// small value. Must be at least the client `limit` (cap tests use `limit = 1`).
+    pub(crate) history_cap: u32,
 }
 
 impl EntriesStore {
@@ -107,6 +114,7 @@ impl EntriesStore {
             ids,
             ns_ids,
             delete_chunk_rows: MAX_DELETE_ROWS,
+            history_cap: HISTORY_PAGE_CAP,
         }
     }
 
@@ -405,15 +413,48 @@ impl EntriesStore {
         Ok(n)
     }
 
-    /// v3-history-002…006. Includes soft-deleted. `exclusive`: path form `>`; header form `>=`.
+    /// v3-history-002…006, 012. Includes soft-deleted. `exclusive`: path form `>`; header form `>=`.
+    /// A full page is extended through the last stamp's equal-`modified_at` run, up to
+    /// [`Self::history_cap`]. Never returns a truncated run.
     pub(crate) async fn history(
         &self,
         since: EpochMillis,
         exclusive: bool,
         limit: u32,
     ) -> Result<Vec<NsEntryHit>, NsEntriesError> {
-        let q = history_query(since, exclusive, limit).map_err(QueryError::from)?;
-        self.search(&q).await
+        debug_assert!(
+            self.history_cap >= limit,
+            "history cap must be at least the client limit"
+        );
+        let q = history_page_query(since, exclusive, limit).map_err(QueryError::from)?;
+        let mut tx = self.pool.begin().await?;
+        // History has no date/type terms, so `hinted_page_query` is a no-op; call `search_page`
+        // (via `search_history`) directly.
+        let rows = match search_history::<NsEntriesExt>(
+            &mut tx,
+            &q,
+            Field::Core(EntryColumn::ModifiedAt),
+            self.history_cap,
+            DEFAULT_STATEMENT_BUDGET,
+        )
+        .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                drop(tx);
+                if let QueryError::HistoryRunTooLong { stamp } = err {
+                    tracing::error!(
+                        collection = "entries",
+                        stamp = stamp.get(),
+                        cap = self.history_cap,
+                        "history equal-stamp run is longer than the cap"
+                    );
+                }
+                return Err(err.into());
+            }
+        };
+        tx.commit().await?;
+        Ok(rows.into_iter().map(NsEntryHit::from_row).collect())
     }
 }
 
@@ -428,6 +469,7 @@ fn delete_failure_variant(err: &NsEntriesError) -> &'static str {
     match err {
         NsEntriesError::Query(QueryError::Timeout) => "Timeout",
         NsEntriesError::Query(QueryError::Cursor) => "Cursor",
+        NsEntriesError::Query(QueryError::HistoryRunTooLong { .. }) => "HistoryRunTooLong",
         NsEntriesError::Query(QueryError::Invalid(_)) => "Invalid",
         NsEntriesError::Query(QueryError::Db(db)) if sqlite_busy(db) => "Busy",
         NsEntriesError::Query(QueryError::Db(_)) => "Db",

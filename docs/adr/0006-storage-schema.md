@@ -557,6 +557,11 @@ touches.
 - **KD-70** activity fields kept as typed columns reject values Nightscout would store (wrong type, `"n/a"` on
   `bpm`, unparsable `created_at`). API answers 400; import skips and reports the document (mig-doc-010). Nightscout
   stores activity without a schema.
+- **KD-71** t1scout v3 history may return more than the requested `limit` (still at most 5 000) so a page never
+  ends inside a run of equal `srvModified`. A successful page can therefore be longer than Nightscout’s page for
+  the same `limit`. Nightscout returns at most `limit` and, on the next path-form request, skips any remaining
+  documents with that stamp. A run longer than 5 000 answers 500 `Database error`. Nightscout answers 200 with a
+  truncated page.
 
 ## Alternatives considered
 

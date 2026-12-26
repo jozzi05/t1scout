@@ -454,6 +454,22 @@ pub(crate) fn history_query(
     })
 }
 
+/// History [`PageQuery`]: same filter and sort as [`history_query`], client `limit`.
+pub(crate) fn history_page_query(
+    since: EpochMillis,
+    exclusive: bool,
+    limit: u32,
+) -> Result<PageQuery<EntryField>, InvalidQuery> {
+    let q = history_query(since, exclusive, limit)?;
+    Ok(PageQuery {
+        filter: q.filter,
+        visibility: q.visibility,
+        sort: q.sort,
+        limit: q.limit,
+        residual_leading_sort: false,
+    })
+}
+
 /// Search hit: core row plus optional Nightscout companion.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NsEntryHit {

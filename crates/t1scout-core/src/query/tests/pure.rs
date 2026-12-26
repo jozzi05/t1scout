@@ -8,7 +8,8 @@ use crate::number::FiniteF64;
 use crate::query::{
     CmpOp, Column, Dir, Field, Filter, InvalidQuery, MAX_BINDS, MAX_FILTER_DEPTH,
     MAX_FILTER_LEAVES, MAX_FILTER_NODES, MAX_LIMIT, MAX_LIST_ITEMS, MAX_PATTERN_CHARS,
-    MAX_REGEX_LEAVES, MAX_SORT_KEYS, Pattern, Query, RegexBudget, SortKey, Value, Visibility,
+    MAX_REGEX_LEAVES, MAX_SORT_KEYS, Pattern, Query, QueryError, RegexBudget, SortKey, Value,
+    Visibility,
 };
 use crate::time::EpochMillis;
 
@@ -676,4 +677,15 @@ fn error_texts_are_static_and_omit_hostile_input() {
     let limit = q.validate().expect_err("limit").to_string();
     assert_eq!(limit, format!("limit must be between 1 and {MAX_LIMIT}"));
     assert!(!limit.contains(MARKER));
+}
+
+/// Overflow of a history equal-stamp run is not the 400 / `Invalid` path.
+#[test]
+fn history_run_too_long_is_not_invalid() {
+    let err = QueryError::HistoryRunTooLong {
+        stamp: EpochMillis::new(1_768_464_000_000),
+    };
+    assert!(!matches!(err, QueryError::Invalid(_)));
+    assert_eq!(err.to_string(), "history run is longer than the page cap");
+    assert!(!err.to_string().contains("1768464000000"));
 }

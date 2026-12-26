@@ -16,7 +16,7 @@ Behaviour comes from the source (`lib/api3/**` and the server modules it calls).
 | [history.md](history.md) | `GET /{col}/history[/{ms}]` with `ETag` paging, `GET /lastModified` |
 | [status.md](status.md) | `GET /version`, `GET /status` with `apiPermissions` |
 
-Case IDs: `v3-<area>-<NNN>` with areas `common`, `search`, `doc`, `history`, `status` (**120** planned
+Case IDs: `v3-<area>-<NNN>` with areas `common`, `search`, `doc`, `history`, `status` (**122** planned
 cases). Open questions: `U-<area>-<n>` at the end of each file (**14**). Rules as in v1: IDs are stable, never
 renumbered; unknowns are settled by a case against the pinned container, never guessed.
 
@@ -58,7 +58,7 @@ docs/api/clients/juggluco.md) lists what AAPS and Juggluco send. Coverage:
 | AAPS status and permission letters (A1) | v3-status-001, 010…012 |
 | AAPS lastModified per collection, key `food` (A2) | v3-history-020…022 |
 | AAPS first load: `sort`, `sort$desc`, `limit`, `date$gt` (ms), `created_at$gt` (ISO) (A3, A5, A9, A14) | v3-search-010…031, 040 |
-| AAPS history paging with `ETag` on entries, treatments, devicestatus, profile, settings (A4, A6, A7, A10, A13) | v3-history-002, 005…011 |
+| AAPS history paging with `ETag` on entries, treatments, devicestatus, profile, settings (A4, A6, A7, A10, A13) | v3-history-002, 005…012 |
 | AAPS settings read, 404 = no document yet (A11) | v3-doc-030…031 |
 | AAPS create with `identifier`, `isDeduplication`, `deduplicatedIdentifier`, `lastModified` (A20, A23, A26, A27, A29, A30) | v3-doc-010…012, 020…024 |
 | AAPS PATCH without `date`/`utcOffset`, 404 handled (A21, A24, A31) | v3-doc-050…054 |

@@ -1,5 +1,6 @@
 //! Nightscout entries query tests: allow-list, kind hint, store search/count/delete/history, EXPLAIN.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use sqlx::SqlitePool;
@@ -12,9 +13,10 @@ use t1scout_core::query::test_support::{
     explain_count, explain_delete_where, explain_search, explain_search_page,
 };
 use t1scout_core::query::{
-    CmpOp, DEFAULT_STATEMENT_BUDGET, Field, FieldMap, Filter, InvalidQuery, MAX_BINDS,
-    MAX_DELETE_ROWS, MAX_FILTER_LEAVES, MAX_LIMIT, MAX_LIST_ITEMS, PageQuery, Query, QueryError,
-    QueryExtension, SortKey, Table, Value, Visibility, search,
+    CmpOp, DEFAULT_STATEMENT_BUDGET, Field, FieldMap, Filter, HISTORY_PAGE_CAP, InvalidQuery,
+    MAX_BINDS, MAX_DELETE_ROWS, MAX_FILTER_LEAVES, MAX_LIMIT, MAX_LIST_ITEMS, PageQuery, Query,
+    QueryError, QueryExtension, SortKey, Table, Value, Visibility, history_tail_query, search,
+    search_page,
 };
 use t1scout_core::test_db::{self, TestDb};
 use t1scout_core::time::EpochMillis;
@@ -919,12 +921,46 @@ async fn history_exclusive_skips_cursor() {
         .history(EpochMillis::new(FIXTURE_T - 1), true, 1)
         .await
         .expect("first");
+    assert_eq!(first.len(), 8);
+    assert!(
+        first
+            .iter()
+            .all(|row| row.core.modified_at == Some(EpochMillis::new(FIXTURE_T)))
+    );
     let stamp = first[0].core.modified_at.expect("stamp");
-    let next = fx.store.history(stamp, true, 10).await.expect("exclusive");
+    let next = fx
+        .store
+        .history(stamp, true, 1_000)
+        .await
+        .expect("exclusive");
     assert!(
         next.iter()
             .all(|row| row.core.modified_at.expect("stamp") > stamp)
     );
+    let mut union = ids_of(&first);
+    let mut page = next;
+    while !page.is_empty() {
+        union.extend(ids_of(&page));
+        let since = page
+            .last()
+            .and_then(|row| row.core.modified_at)
+            .expect("stamp");
+        page = fx
+            .store
+            .history(since, true, 1_000)
+            .await
+            .expect("history page");
+    }
+    let unique: HashSet<_> = union.iter().copied().collect();
+    assert_eq!(unique.len(), union.len());
+    let matching: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM entries WHERE modified_at IS NOT NULL AND modified_at > ?1",
+    )
+    .bind(FIXTURE_T - 1)
+    .fetch_one(fx.pool())
+    .await
+    .expect("matching");
+    assert_eq!(i64::try_from(union.len()).expect("len"), matching);
     fx.db.close().await;
 }
 
@@ -1290,20 +1326,352 @@ async fn explain_type_and_wide_date() {
     fx.db.close().await;
 }
 
+async fn insert_history_rows(
+    pool: &SqlitePool,
+    n: i64,
+    stamp: Option<i64>,
+    id_base: i64,
+    deleted: bool,
+) {
+    sqlx::query(
+        "INSERT INTO entries (id, modified_at, server_created_at, deleted_at, measured_at, kind, sgv_mgdl)
+         WITH RECURSIVE seq(x) AS (
+           SELECT 0 UNION ALL SELECT x + 1 FROM seq WHERE x + 1 < ?1
+         )
+         SELECT unhex(printf('%032x', ?2 + x)), ?3, COALESCE(?3, ?4),
+                CASE WHEN ?5 THEN COALESCE(?3, ?4) ELSE NULL END,
+                ?4 + x, 'sgv', 100.0
+         FROM seq",
+    )
+    .bind(n)
+    .bind(id_base)
+    .bind(stamp)
+    .bind(FIXTURE_T)
+    .bind(deleted)
+    .execute(pool)
+    .await
+    .expect("history rows");
+}
+
+fn stamps_of(rows: &[NsEntryHit]) -> Vec<EpochMillis> {
+    rows.iter()
+        .map(|row| row.core.modified_at.expect("stamp"))
+        .collect()
+}
+
 #[tokio::test]
-async fn explain_history_uses_modified_at() {
+async fn history_extends_page_through_equal_modified_at_run() {
     let fx = seeded().await;
-    let q = history_query(EpochMillis::new(FIXTURE_T + 10 * DAY_MS), true, 1_000).expect("history");
-    let plan = plan_search(fx.pool(), &q).await;
+    let rows = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T - 1), true, 1)
+        .await
+        .expect("history");
+    assert_eq!(rows.len(), 8);
+    assert!(
+        rows.iter()
+            .all(|row| row.core.modified_at == Some(EpochMillis::new(FIXTURE_T)))
+    );
+    for pair in rows.windows(2) {
+        assert!(pair[0].core.id < pair[1].core.id);
+    }
+    let next = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T), true, 1_000)
+        .await
+        .expect("next");
+    let first_ids: HashSet<_> = ids_of(&rows).into_iter().collect();
+    assert!(ids_of(&next).iter().all(|id| !first_ids.contains(id)));
+    assert!(
+        next.iter()
+            .all(|row| row.core.modified_at.expect("stamp") > EpochMillis::new(FIXTURE_T))
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn history_run_spans_page_limit() {
+    let fx = open().await;
+    insert_history_rows(fx.pool(), 1_005, Some(FIXTURE_T), 200_000, false).await;
+    insert_history_rows(fx.pool(), 1, Some(FIXTURE_T + 1), 202_000, false).await;
+    // limit = 1: page 1 returns 1 row, tail page 1 returns 1 000 with `next` set, tail page 2
+    // returns the remaining 4. That is the multi-page tail loop.
+    let first = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T - 1), true, 1)
+        .await
+        .expect("first");
+    assert_eq!(first.len(), 1_005);
+    assert!(
+        first
+            .iter()
+            .all(|row| row.core.modified_at == Some(EpochMillis::new(FIXTURE_T)))
+    );
+    let ids = ids_of(&first);
+    let unique: HashSet<_> = ids.iter().copied().collect();
+    assert_eq!(unique.len(), 1_005);
+    for pair in first.windows(2) {
+        assert!(pair[0].core.id < pair[1].core.id);
+    }
+    let next = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T), true, 1_000)
+        .await
+        .expect("next");
+    assert_eq!(next.len(), 1);
+    assert_eq!(
+        next[0].core.modified_at,
+        Some(EpochMillis::new(FIXTURE_T + 1))
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn history_full_page_at_end_of_data() {
+    let fx = open().await;
+    insert_history_rows(fx.pool(), 3, Some(FIXTURE_T), 200_000, false).await;
+    insert_history_rows(fx.pool(), 1, Some(FIXTURE_T + 1), 200_010, false).await;
+    insert_history_rows(fx.pool(), 1, Some(FIXTURE_T + 2), 200_011, false).await;
+    let rows = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T - 1), true, 5)
+        .await
+        .expect("history");
+    assert_eq!(rows.len(), 5);
+    assert_eq!(
+        stamps_of(&rows),
+        vec![
+            EpochMillis::new(FIXTURE_T),
+            EpochMillis::new(FIXTURE_T),
+            EpochMillis::new(FIXTURE_T),
+            EpochMillis::new(FIXTURE_T + 1),
+            EpochMillis::new(FIXTURE_T + 2),
+        ]
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn history_run_ends_exactly_at_limit() {
+    let fx = open().await;
+    insert_history_rows(fx.pool(), 3, Some(FIXTURE_T), 200_000, false).await;
+    insert_history_rows(fx.pool(), 1, Some(FIXTURE_T + 1), 200_010, false).await;
+    let rows = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T - 1), true, 3)
+        .await
+        .expect("history");
+    assert_eq!(rows.len(), 3);
+    assert!(
+        rows.iter()
+            .all(|row| row.core.modified_at == Some(EpochMillis::new(FIXTURE_T)))
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn history_run_inside_limit_is_unchanged() {
+    let fx = open().await;
+    for i in 0..12 {
+        insert_history_rows(fx.pool(), 1, Some(FIXTURE_T + i), 200_000 + i, false).await;
+    }
+    let rows = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T - 1), true, 10)
+        .await
+        .expect("history");
+    assert_eq!(
+        stamps_of(&rows),
+        vec![
+            EpochMillis::new(FIXTURE_T),
+            EpochMillis::new(FIXTURE_T + 1),
+            EpochMillis::new(FIXTURE_T + 2),
+            EpochMillis::new(FIXTURE_T + 3),
+            EpochMillis::new(FIXTURE_T + 4),
+            EpochMillis::new(FIXTURE_T + 5),
+            EpochMillis::new(FIXTURE_T + 6),
+            EpochMillis::new(FIXTURE_T + 7),
+            EpochMillis::new(FIXTURE_T + 8),
+            EpochMillis::new(FIXTURE_T + 9),
+        ]
+    );
+    let last = rows[9].core.modified_at.expect("stamp");
+    let next = fx.store.history(last, true, 10).await.expect("next");
+    assert_eq!(next.len(), 2);
+    assert_eq!(
+        stamps_of(&next),
+        vec![
+            EpochMillis::new(FIXTURE_T + 10),
+            EpochMillis::new(FIXTURE_T + 11),
+        ]
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn history_run_equal_to_cap_is_returned() {
+    let fx = open().await;
+    assert_eq!(fx.store.history_cap, HISTORY_PAGE_CAP);
+    insert_history_rows(fx.pool(), 10, Some(FIXTURE_T), 200_000, false).await;
+    let mut store = fx.store.clone();
+    store.history_cap = 10;
+    let rows = store
+        .history(EpochMillis::new(FIXTURE_T - 1), true, 1)
+        .await
+        .expect("history");
+    assert_eq!(rows.len(), 10);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn history_run_larger_than_cap_errors() {
+    let fx = open().await;
+    insert_history_rows(fx.pool(), 11, Some(FIXTURE_T), 200_000, false).await;
+    let mut store = fx.store.clone();
+    store.history_cap = 10;
+    let err = store
+        .history(EpochMillis::new(FIXTURE_T - 1), true, 1)
+        .await
+        .expect_err("cap");
+    assert!(matches!(
+        &err,
+        NsEntriesError::Query(QueryError::HistoryRunTooLong { stamp })
+            if *stamp == EpochMillis::new(FIXTURE_T)
+    ));
+    assert!(!matches!(
+        &err,
+        NsEntriesError::Query(QueryError::Invalid(_))
+    ));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn history_run_over_cap_on_second_tail_page() {
+    let fx = open().await;
+    insert_history_rows(fx.pool(), 1_600, Some(FIXTURE_T), 200_000, false).await;
+    let mut store = fx.store.clone();
+    store.history_cap = 1_500;
+    let err = store
+        .history(EpochMillis::new(FIXTURE_T - 1), true, 1)
+        .await
+        .expect_err("cap");
+    assert!(matches!(
+        &err,
+        NsEntriesError::Query(QueryError::HistoryRunTooLong { stamp })
+            if *stamp == EpochMillis::new(FIXTURE_T)
+    ));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn history_tail_includes_soft_deleted() {
+    let fx = open().await;
+    insert_history_rows(fx.pool(), 2, Some(FIXTURE_T), 200_000, false).await;
+    insert_history_rows(fx.pool(), 2, Some(FIXTURE_T), 200_010, true).await;
+    let rows = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T - 1), true, 1)
+        .await
+        .expect("history");
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.core.deleted_at.is_some())
+            .count(),
+        2
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn history_tail_excludes_null_modified_at() {
+    let fx = open().await;
+    insert_history_rows(fx.pool(), 3, Some(FIXTURE_T), 200_000, false).await;
+    insert_history_rows(fx.pool(), 2, None, 200_010, false).await;
+    let rows = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T - 1), true, 1)
+        .await
+        .expect("history");
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.core.modified_at.is_some()));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn history_header_form_extends_equal_run() {
+    let fx = seeded().await;
+    let rows = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T), false, 1)
+        .await
+        .expect("history");
+    assert_eq!(rows.len(), 8);
+    assert!(
+        rows.iter()
+            .all(|row| row.core.modified_at == Some(EpochMillis::new(FIXTURE_T)))
+    );
+    fx.db.close().await;
+}
+
+async fn plan_history_page(
+    pool: &SqlitePool,
+    q: &PageQuery<EntryField>,
+    after: Option<&t1scout_core::query::Cursor>,
+) -> String {
+    let mut conn = pool.acquire().await.expect("acquire");
+    explain_search_page::<NsEntriesExt>(&mut conn, q, after).await
+}
+
+fn assert_history_range_plan(plan: &str) {
+    // SQLite EXPLAIN QUERY PLAN reports `modified_at>?` for both `>` and `>=`.
     assert!(
         plan.contains("SEARCH e USING INDEX entries_modified_at (modified_at>"),
         "{plan}"
     );
     assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+}
+
+#[tokio::test]
+async fn explain_history_uses_modified_at() {
+    let fx = seeded().await;
+    let exclusive = history_page_query(EpochMillis::new(FIXTURE_T + 10 * DAY_MS), true, 1_000)
+        .expect("history");
+    let inclusive = history_page_query(EpochMillis::new(FIXTURE_T + 10 * DAY_MS), false, 1_000)
+        .expect("history");
+    assert_history_range_plan(&plan_history_page(fx.pool(), &exclusive, None).await);
+    assert_history_range_plan(&plan_history_page(fx.pool(), &inclusive, None).await);
     analyze(fx.pool()).await;
-    let plan = plan_search(fx.pool(), &q).await;
+    assert_history_range_plan(&plan_history_page(fx.pool(), &exclusive, None).await);
+    assert_history_range_plan(&plan_history_page(fx.pool(), &inclusive, None).await);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn explain_history_tail_uses_modified_at() {
+    let fx = seeded().await;
+    let first = history_page_query(EpochMillis::new(FIXTURE_T - 1), true, 1).expect("history");
+    let mut conn = fx.pool().acquire().await.expect("acquire");
+    let page = search_page::<NsEntriesExt>(&mut conn, &first, None, DEFAULT_STATEMENT_BUDGET)
+        .await
+        .expect("page 1");
+    drop(conn);
+    let cursor = page.next.expect("run continues");
+    let tail = history_tail_query(
+        &first,
+        Field::Core(EntryColumn::ModifiedAt),
+        EpochMillis::new(FIXTURE_T),
+    );
+    let plan = plan_history_page(fx.pool(), &tail, Some(&cursor)).await;
     assert!(
-        plan.contains("SEARCH e USING INDEX entries_modified_at (modified_at>"),
+        plan.contains("SEARCH e USING INDEX entries_modified_at (modified_at=?"),
+        "{plan}"
+    );
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+    analyze(fx.pool()).await;
+    let plan = plan_history_page(fx.pool(), &tail, Some(&cursor)).await;
+    assert!(
+        plan.contains("SEARCH e USING INDEX entries_modified_at (modified_at=?"),
         "{plan}"
     );
     assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");

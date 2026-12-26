@@ -10,13 +10,13 @@ use super::*;
 use crate::clock::DriftWarner;
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::id::IdSource;
-use crate::query::sql::explain_search;
+use crate::query::sql::{explain_search, explain_search_page};
 use crate::query::test_support::{
     assert_field_map_names_unique, assert_select_columns_unique, assert_table_contract,
 };
 use crate::query::{
     CmpOp, DEFAULT_STATEMENT_BUDGET, Dir, Field, FieldMap, Filter, NoExt, PageQuery, Query,
-    SortKey, Table, Value, Visibility, search, search_page,
+    SortKey, Table, Value, Visibility, history_tail_query, search, search_page,
 };
 use crate::test_db;
 use crate::text::TextTooLong;
@@ -1030,8 +1030,8 @@ fn kind_and_date_query(from: i64, to: i64, limit: u32) -> Query<EntryField> {
     }
 }
 
-fn history_query(since: i64) -> Query<EntryField> {
-    Query {
+fn history_page_query(since: i64, exclusive: bool, limit: u32) -> PageQuery<EntryField> {
+    PageQuery {
         filter: Filter::And(vec![
             Filter::Exists {
                 col: Field::Core(EntryColumn::ModifiedAt),
@@ -1039,7 +1039,7 @@ fn history_query(since: i64) -> Query<EntryField> {
             },
             Filter::Cmp {
                 col: Field::Core(EntryColumn::ModifiedAt),
-                op: CmpOp::Gt,
+                op: if exclusive { CmpOp::Gt } else { CmpOp::Gte },
                 value: instant_value(since),
             },
         ]),
@@ -1048,8 +1048,8 @@ fn history_query(since: i64) -> Query<EntryField> {
             col: Field::Core(EntryColumn::ModifiedAt),
             dir: Dir::Asc,
         }],
-        limit: 1_000,
-        skip: 0,
+        limit,
+        residual_leading_sort: false,
     }
 }
 
@@ -1103,11 +1103,21 @@ fn assert_measured_at_window(plan: &str) {
 }
 
 fn assert_history_modified_at(plan: &str) {
+    // SQLite EXPLAIN QUERY PLAN reports `modified_at>?` for both `>` and `>=`.
     assert!(
         plan.contains("SEARCH e USING INDEX entries_modified_at (modified_at>"),
         "{plan}"
     );
     assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+}
+
+async fn plan_history_page(
+    pool: &SqlitePool,
+    q: &PageQuery<EntryField>,
+    after: Option<&crate::query::Cursor>,
+) -> String {
+    let mut conn = pool.acquire().await.expect("acquire");
+    explain_search_page::<NoExt<EntryTable>>(&mut conn, q, after).await
 }
 
 /// A1. Table contract with the test-local native map; select names unique.
@@ -1283,10 +1293,39 @@ async fn explain_type_and_wide_date() {
 async fn explain_history_uses_modified_at() {
     let db = test_db::open().await;
     query_fixture::seed(&db.pool).await;
-    let q = history_query(FIXTURE_T + 10 * 24 * 60 * 60 * 1_000);
-    assert_history_modified_at(&plan_entries(&db.pool, &q).await);
+    let exclusive = history_page_query(FIXTURE_T + 10 * 24 * 60 * 60 * 1_000, true, 1_000);
+    let inclusive = history_page_query(FIXTURE_T + 10 * 24 * 60 * 60 * 1_000, false, 1_000);
+    assert_history_modified_at(&plan_history_page(&db.pool, &exclusive, None).await);
+    assert_history_modified_at(&plan_history_page(&db.pool, &inclusive, None).await);
     analyze(&db.pool).await;
-    assert_history_modified_at(&plan_entries(&db.pool, &q).await);
+    assert_history_modified_at(&plan_history_page(&db.pool, &exclusive, None).await);
+    assert_history_modified_at(&plan_history_page(&db.pool, &inclusive, None).await);
+
+    let first = history_page_query(FIXTURE_T - 1, true, 1);
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let page = search_page::<NoExt<EntryTable>>(&mut conn, &first, None, DEFAULT_STATEMENT_BUDGET)
+        .await
+        .expect("page 1");
+    drop(conn);
+    let cursor = page.next.expect("run continues");
+    let tail = history_tail_query(
+        &first,
+        Field::Core(EntryColumn::ModifiedAt),
+        crate::time::EpochMillis::new(FIXTURE_T),
+    );
+    let plan = plan_history_page(&db.pool, &tail, Some(&cursor)).await;
+    assert!(
+        plan.contains("SEARCH e USING INDEX entries_modified_at (modified_at=?"),
+        "{plan}"
+    );
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+    analyze(&db.pool).await;
+    let plan = plan_history_page(&db.pool, &tail, Some(&cursor)).await;
+    assert!(
+        plan.contains("SEARCH e USING INDEX entries_modified_at (modified_at=?"),
+        "{plan}"
+    );
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
     db.close().await;
 }
 

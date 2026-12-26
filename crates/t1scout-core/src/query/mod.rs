@@ -2,7 +2,8 @@
 //!
 //! Parsers call [`Query::validate`] / [`PageQuery::validate`] (and [`Pattern::new`]) before any
 //! database work. [`search`], [`search_page`] and [`count`] validate again, then run one
-//! non-persistent statement under a progress-handler deadline.
+//! non-persistent statement under a progress-handler deadline. [`search_history`] loops
+//! [`search_page`] so a v3 history answer never ends inside a run of equal stamps.
 
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use sqlx::SqliteConnection;
 
 mod column;
 mod filter;
+mod history;
 mod page;
 pub(crate) mod sql;
 mod table;
@@ -19,6 +21,7 @@ pub mod test_support;
 
 pub use column::{Column, ColumnDef, Field, FieldMap, Shape, ValueType};
 pub use filter::{CmpOp, Dir, Filter, Pattern, Query, RegexBudget, SortKey, Value, Visibility};
+pub use history::{history_tail_query, search_history};
 pub use page::{Cursor, KeyValue, Page, PageQuery};
 pub use table::{FieldOf, Join, NoColumn, NoExt, NoRow, QueryExtension, RowOf, Table};
 
@@ -41,6 +44,12 @@ pub const MAX_FILTER_DEPTH: usize = 8;
 pub const MAX_SORT_KEYS: usize = 8;
 /// v3 `limit` upper bound (v3-search-040).
 pub const MAX_LIMIT: u32 = 1_000;
+/// Documents in one v3 history answer, including a finished equal-`srvModified` run.
+/// Larger than [`MAX_LIMIT`] so a full protocol page can still finish a run. The client cannot
+/// raise it.
+pub const HISTORY_PAGE_CAP: u32 = 5_000;
+const _: () = assert!(HISTORY_PAGE_CAP >= MAX_LIMIT);
+
 /// Rows deleted by one [`delete_where`] call. Nightscout cleanup DELETE (v1-entries-071/072) can
 /// match 100k+ rows; an unbounded statement would hit the 10 s budget, roll back, and hold the
 /// writer (`busy_timeout` 5 s). The collection service loops until a chunk returns fewer than
@@ -89,8 +98,8 @@ pub enum InvalidQuery {
     DeleteRows,
 }
 
-/// Search, count and deadline failures. Invalid queries map to 400; timeout, cursor mismatch and
-/// database errors map to 500.
+/// Search, count and deadline failures. Invalid queries map to 400; timeout, cursor mismatch,
+/// database errors and a history run over [`HISTORY_PAGE_CAP`] map to 500.
 #[derive(Debug, thiserror::Error)]
 pub enum QueryError {
     #[error(transparent)]
@@ -101,6 +110,10 @@ pub enum QueryError {
     Db(#[source] sqlx::Error),
     #[error("query failed")]
     Cursor,
+    /// History answer would exceed [`HISTORY_PAGE_CAP`]. Display is static; the stamp is for the
+    /// operator log only. Later HTTP mapping: 500 `Database error` (v3-common-031).
+    #[error("history run is longer than the page cap")]
+    HistoryRunTooLong { stamp: crate::time::EpochMillis },
 }
 
 /// Runs `q` as one `SELECT` and returns matching rows, core plus extension.
