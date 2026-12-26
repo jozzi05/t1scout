@@ -205,10 +205,10 @@ Nightscout normalisation rules (each has a test in the issue that owns its colle
 
 | Rule | Source | t1scout |
 |---|---|---|
-| Treatment `carbs`, `insulin`, `targetTop`, `targetBottom`, `percent`, `relative`, `notes`, `preBolus`: `""`, `0`, `NaN`, `null` remove the field | v1-treatments-024/025 | same |
-| `absolute`, `duration`: removed only when NaN; `0` kept | v1-treatments-025 | same |
-| `glucose` 0 or NaN removes `glucose`, `glucoseType` and `units` | v1-treatments-025 | same |
-| `eventTime` replaces `created_at` and is removed | v1-treatments-023 | same |
+| Treatment `carbs`, `insulin`, `targetTop`, `targetBottom`, `percent`, `relative`, `notes`, `preBolus`: `""`, `0`, `null` remove the field; an uncastable value follows KD-71 | v1-treatments-024/025 | drop empty; uncastable → 400 (KD-71) |
+| `absolute`, `duration`: removed only when NaN; `0` kept. t1scout: `null` is absent; `""` and booleans answer 400 (KD-71) | v1-treatments-025 | KD-71 |
+| `glucose` 0 or NaN removes `glucose`, `glucoseType` and `units`. An uncastable `glucose` follows KD-71 | v1-treatments-025 | drop 0/NaN; uncastable → 400 (KD-71) |
+| `eventTime` replaces `created_at` and is removed. t1scout casts with Instant (KD-1, KD-2, KD-3); an unparsable value answers 400 | v1-treatments-023 | KD-1/2/3; unparsable → 400 |
 | `Announcement` adds `isAnnouncement: true` | v1-treatments-026 | same |
 | v1 `created_at` missing → now | v1-treatments-021, v1-devicestatus-022 | same |
 | v1 `created_at` unparsable → now | v1-treatments-021, v1-devicestatus-022 | **400** (known difference) |
@@ -386,16 +386,17 @@ touches.
 - A request body with more than 1 048 576 JSON values answers 400; Nightscout bounds bodies only by size.
 - The pages of a large v1 read are not one snapshot: a write between pages may show up.
 - The §7 caps: body size, v1 `count` clamp, JSON depth 32 instead of 1024, `extra` size.
-- **KD-1** v1 dates (`created_at` of treatments and devicestatus): a numeric string at or after `946684800000`
+- **KD-1** v1 dates (`created_at` of treatments and devicestatus, and treatment `eventTime`): a numeric string at or after `946684800000`
   (2000-01-01, after truncation toward zero) is read as epoch ms; a smaller one answers 400. Nightscout v1 reads
   numeric strings with moment: `"2026"`/`"20260115"` as an ISO date, `"120"` through `Date()` as year 120,
   `"1768464000000"` not at all (stores now). Product decision, pending the maintainer's answer on #125 (the
   alternative, reading every numeric string as epoch ms, stores a different instant than Nightscout for `"2026"`,
   `"20260115"` and `"120"`).
-- **KD-2** v1 dates, including entries `date` and `dateString`: strings only JavaScript `Date()` reads
+- **KD-2** v1 dates, including entries `date` and `dateString` and treatment `eventTime`: strings only JavaScript `Date()` reads
   (`"Thu Jan 15 2026 08:00:00 GMT+0000"`, `"2026/01/15 08:00"`) and ASP.NET `"/Date(1768464000000)/"` answer 400.
-- **KD-3** v1 dates, including entries `date` and `dateString`: booleans, arrays and objects answer 400 (Nightscout:
-  now, or a date built from the array or object).
+- **KD-3** v1 dates, including entries `date` and `dateString` and treatment `eventTime`: booleans, arrays and objects answer 400 (Nightscout:
+  now, or a date built from the array or object). Exception: v1 treatments and profile `created_at` `false` is
+  JS-falsy and becomes now; entries `date` / `dateString` `false` stay 400.
 - **KD-4** v3: a `date` or `created_at` value that is an array answers 400 (Nightscout uses the first parseable
   item). The `date` → `created_at` fallback itself (v3-common-060) works as in Nightscout.
 - **KD-5** date forms moment reads that answer 400: ISO `T24:00:00`, week dates (`2026-W03-4`), ordinal dates
@@ -482,16 +483,18 @@ touches.
 - **KD-32** an unparsable v1 entry `date` or `dateString` answers 400 naming that field. Nightscout writes
   `sysTime` null / `utcOffset` NaN and does not fall back from a truthy bad `dateString` to `date`. With KD-17 one
   bad document fails the whole batch; Juggluco retries a non-200 forever (§7).
-- **KD-33** v1 entry `date` is cast with `Instant` to epoch ms (numbers, numeric strings per KD-1, ISO, RFC 2822).
-  The stored value and the later POST answer are a number. Nightscout stores `date` as sent, including strings.
-  Fractional ms are truncated (Instant / TimeClip). A sent `mills` is stored and echoed but reads order by `date`
-  (Nightscout v1 GET sorts by `mills` when present, else `date`; nothing sorts on `extra`).
+- **KD-33** v1 entry `date` and treatment `date` are cast with `Instant` to epoch ms (numbers, numeric strings
+  per KD-1, ISO, RFC 2822). The stored value and the later POST answer are a number. Nightscout stores `date` as
+  sent, including strings. Fractional ms are truncated (Instant / TimeClip). A sent entries `mills` is stored and
+  echoed but reads order by `date` (Nightscout v1 GET sorts by `mills` when present, else `date`; nothing sorts
+  on `extra`).
 - **KD-34** a non-string v1 entry `type` answers 400 naming `type` (Nightscout 500, v1-entries-056). Nightscout
   purifies and type-checks every document before any date work, so in a batch the index of the first reported
   error can differ from Nightscout's.
-- **KD-35** v1 entry `date` / `dateString` `""` and JS-falsy numbers (`0`, `-0`, `0.0`) are treated as absent for
-  the `sysTime` choice and stored as absent (omitted). Detection is on the JSON value before any cast. Nightscout
-  skips `""` and `0` for `sysTime` (falsy) and echoes them as sent. A truthy fraction such as `0.4` is not falsy
+- **KD-35** v1 entry `date` / `dateString` and treatment `date` `""` and JS-falsy numbers (`0`, `-0`, `0.0`) are
+  treated as absent and stored as absent (omitted). On entries they are also absent for the `sysTime` choice.
+  Detection is on the JSON value before any cast. Nightscout skips `""` and `0` for entries `sysTime` (falsy) and
+  echoes them as sent; Nightscout stores treatment `date` as sent. A truthy fraction such as `0.4` is not falsy
   and casts to instant 0. `date: 0` with a `dateString` fills `measured_at` from `dateString` (KD-20); `date: 0`
   with no `dateString` on insert answers `MissingDate` (KD-20); a merge keeps `measured_at` (KD-19). `false` stays
   a 400 (KD-3); no client sends it.
@@ -508,10 +511,11 @@ touches.
   success is unverified.
 - **KD-52** profile ordering compares `startDate` as instants; Nightscout compares the stored value by BSON type
   and string order.
-- **KD-53** unrecognised profile or store `units` answers 400; import skips the document. Nightscout stores
-  `units: "foo"`. Nightscout `getUnits` treats any string containing `mmol` as mmol/L.
-- **KD-54** `units: ""` is pinned as absent; `units_text` keeps `""`. Nightscout stores `""`. `getUnits` does not
-  treat `""` as mmol.
+- **KD-53** unrecognised profile, store or treatment `units` answers 400; import skips the document. Nightscout stores
+  `units: "foo"`. Nightscout `getUnits` treats any string containing `mmol` as mmol/L. A dropped treatment
+  `glucose` does not 400 on unknown `units`.
+- **KD-54** profile `units: ""` is pinned as absent; `units_text` keeps `""`. Treatment glucose `units: ""` pins
+  the site units and keeps `units` as `""`. Nightscout stores `""`. `getUnits` does not treat `""` as mmol.
 - **KD-55** Nightscout reads schedule `time` only when it is truthy, and then with `parseInt` (seconds ignored;
   `"1:5x"` becomes 5; `"24:00"` becomes 86400; a non-string truthy `time` throws on load). t1scout: JS-falsy
   `time` uses `timeAsSeconds`; a `H{1,2}:MM[:SS]` string wins, including over a conflicting or junk
@@ -557,6 +561,17 @@ touches.
 - **KD-70** activity fields kept as typed columns reject values Nightscout would store (wrong type, `"n/a"` on
   `bpm`, unparsable `created_at`). API answers 400; import skips and reports the document (mig-doc-010). Nightscout
   stores activity without a schema.
+- **KD-71** v1 treatments `Number()` fields (`glucose`, `targetTop`, `targetBottom`, `carbs`, `insulin`,
+  `duration`, `percent`, `absolute`, `relative`, `preBolus`): a value `Real` can't cast, including whitespace-only
+  strings, booleans, arrays and objects, answers 400 naming the field; Nightscout drops it, or stores 1 for
+  `true`. `absolute` / `duration`: `null` is absent (Nightscout stores 0); `""`, whitespace and booleans answer
+  400 (Nightscout stores 0).
+- **KD-72** PUT with `preBolus` and carbs keeps carbs on the parent and writes no companion; Nightscout drops
+  the carbs (v1-treatments-040).
+- **KD-73** PUT numeric `0` `created_at` becomes now; Nightscout stores 1970-01-01. Other falsy values already
+  become now upstream.
+- **KD-74** PUT with an array body answers 400. Nightscout `save` validates no shape and `replaceOne` of an
+  array fails as 500 `Mongo Error`.
 
 ## Alternatives considered
 

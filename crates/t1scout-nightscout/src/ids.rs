@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bson::oid::ObjectId;
+use serde_json::Value;
 use t1scout_core::text::{BoundedText, TextTooLong};
 use t1scout_core::time::EpochMillis;
 use uuid::Uuid;
@@ -93,6 +94,22 @@ pub(crate) enum SentId {
     /// `{"$oid": hex}`.
     Oid(String),
     Other,
+}
+
+impl SentId {
+    /// JSON `_id` as posted: missing, `null`, a string, `{"$oid": hex}`, or any other value.
+    pub(crate) fn from_json(value: Option<Value>) -> Self {
+        match value {
+            None => Self::Absent,
+            Some(Value::Null) => Self::Null,
+            Some(Value::String(text)) => Self::Text(text),
+            Some(Value::Object(map)) if map.len() == 1 => match map.get("$oid") {
+                Some(Value::String(hex)) => Self::Oid(hex.clone()),
+                _ => Self::Other,
+            },
+            Some(_) => Self::Other,
+        }
+    }
 }
 
 /// v1 `_id` normalisation (v1-treatments-029): 24-hex → ObjectId; any other non-empty string is dropped and

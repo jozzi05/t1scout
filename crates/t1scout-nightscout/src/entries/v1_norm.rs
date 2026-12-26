@@ -12,7 +12,7 @@ use super::doc::Sent;
 use crate::cast::CastError;
 use crate::ids::parse_object_id;
 use crate::pipeline::error::{PipelineError, Reason};
-use crate::pipeline::field::{cast_instant, field_at, js_falsy, js_falsy_number};
+use crate::pipeline::field::{cast_instant, field_at, is_kd35_absent, js_falsy};
 
 /// Result of the v1 entries date-source rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,15 +115,6 @@ pub(crate) fn normalise_entry_id(
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
             Ok(dropped)
         }
-    }
-}
-
-/// KD-35: `""` and numbers whose `as_f64()` is `0.0` (`0`, `-0`, `0.0`). `0.4` is not falsy.
-fn is_kd35_absent(value: &Value) -> bool {
-    match value {
-        Value::String(text) => text.is_empty(),
-        Value::Number(number) => js_falsy_number(number),
-        _ => false,
     }
 }
 

@@ -113,7 +113,7 @@ using `lib/server/count.js`.
 | ID | Behaviour | Source |
 |---|---|---|
 | v1-query-100 | Bodies are parsed as JSON (`application/json`; limit 50 MB for entries and treatments, 1 MB elsewhere), URL-encoded (1 MB, `extended`), or raw (1 MB). | `lib/middleware/index.js:14-32`, `lib/api/entries/index.js:47-49`, `lib/api/treatments/index.js:17-19` |
-| v1-query-101 | Entries, activity, devicestatus and food accept one object or an array of objects, at most 10 000 items: more → **400** `Too many <entries\|activity records\|devicestatus records\|food records>` (`Too many activity records` for activity), description `Maximum records per request: 10000`; a body that is neither → **400** `Invalid <entries\|activity\|devicestatus\|food> payload` (`Invalid activity payload` for activity), description `Expected an object or array of objects`. Treatments and profile do not apply this check. | `lib/api/shared/write-payload.js:6,24-42`, `lib/api/activity/index.js:77-83` |
+| v1-query-101 | Entries, activity, devicestatus and food accept one object or an array of objects, at most 10 000 items: more → **400** `Too many <entries\|activity records\|devicestatus records\|food records>` (`Too many activity records` for activity), description `Maximum records per request: 10000`; a body that is neither → **400** `Invalid <entries\|activity\|devicestatus\|food> payload` (`Invalid activity payload` for activity), description `Expected an object or array of objects`. Nightscout treatments and profile do not apply this check. t1scout applies the 10 000 cap to treatments as well (KD-29): more → **400** `Too many treatments`. | `lib/api/shared/write-payload.js:6,24-42`, `lib/api/activity/index.js:77-83` |
 | v1-query-102 | String leaves of every stored document pass an HTML sanitiser (`sanitize-html`, default allow-list plus `img`); strings without markup are unchanged. A document exceeding 10 240 objects / 51 200 properties / depth 1024, or 64 KiB of markup-bearing text, is rejected (error → the resource's 500). | `lib/server/purifier.js:48-58,85-104,136-193`, `lib/server/storage-purifier.js:6-21` |
 | v1-query-103 | The server stamps `srvModified` (epoch ms, strictly increasing per process) on every write and `srvCreated` when it inserts. Client-sent values are replaced. | `lib/server/srv-dates.js:61-75,82-97` |
 | v1-query-104 | Malformed JSON → **400** from the body parser via the final error handler: `{"error":{"message":"<parser message>","status":400}}` when JSON is acceptable, otherwise HTML or text. Body over the limit → **413** the same way. | `lib/server/error-handler.js:14-31,60-78`, `lib/server/app.js:390` |
@@ -141,6 +141,15 @@ These notes apply once POST `/api/v1/entries` is served by t1scout:
 | More than 10 000 entries (v1-query-101) | **400** `{"status":400,"message":"Too many entries","description":"Maximum records per request: 10000"}` |
 | Body that is neither one object nor an array of objects (v1-query-101) | **400** `{"status":400,"message":"Invalid entries payload","description":"Expected an object or array of objects"}` |
 | Unparsable or out-of-range entries `date` / `dateString` (KD-32, KD-8) | **400** `…,"description":"bad value in field dateString: expected a date"}` (array: `[i].dateString`) |
+
+These notes apply once POST/PUT `/api/v1/treatments` is served by t1scout:
+
+| Error | Answer |
+|---|---|
+| More than 10 000 posted treatments (KD-29) | **400** `{"status":400,"message":"Too many treatments","description":"Maximum records per request: 10000"}` |
+| A modelled field that can't be cast, including uncastable `Number()` fields (KD-71) | **400** v1-query-110 `bad value in field …` |
+| Unparsable or out-of-range treatment `date` (KD-33, KD-8) | **400** `…,"description":"bad value in field date: expected a date"}` (array: `[i].date`) |
+| PUT body that is an array (KD-74) | **400** `bad value in the document: invalid value` |
 
 ## Errors and status codes (common)
 

@@ -18,7 +18,7 @@ pub(crate) struct NsUnits {
 }
 
 impl NsUnits {
-    fn parse(s: &str) -> Result<Self, CastError> {
+    pub(crate) fn parse(s: &str) -> Result<Self, CastError> {
         let unit = if s.eq_ignore_ascii_case("mmol") {
             GlucoseUnit::MmolL
         } else {

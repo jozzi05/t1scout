@@ -22,6 +22,23 @@ impl<T> Sent<T> {
             Self::Absent | Self::Null => None,
         }
     }
+
+    /// Same as [`Option::map`]: `Absent` and `Null` stay as they are.
+    pub(crate) fn map<U>(self, f: impl FnOnce(T) -> U) -> Sent<U> {
+        match self {
+            Self::Absent => Sent::Absent,
+            Self::Null => Sent::Null,
+            Self::Value(v) => Sent::Value(f(v)),
+        }
+    }
+
+    /// `Value` becomes `Some`; `Absent` and `Null` become `None`.
+    pub(crate) fn into_option(self) -> Option<T> {
+        match self {
+            Self::Value(v) => Some(v),
+            Self::Absent | Self::Null => None,
+        }
+    }
 }
 
 /// JSON `null` → `Null`, any other value → `Value(T::deserialize)`, missing field → `Absent` via

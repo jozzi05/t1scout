@@ -1,0 +1,18 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": [
+    {
+      "eventType": "Note",
+      "notes": "synthetic created_at",
+      "enteredBy": "synthetic-tester",
+      "created_at": "<ignored>",
+      "utcOffset": 0,
+      "srvModified": "<server-time>",
+      "srvCreated": "<server-time>",
+      "_id": "<id:1>"
+    }
+  ]
+}
