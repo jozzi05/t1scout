@@ -2,6 +2,11 @@
 
 #[cfg_attr(
     not(test),
+    expect(dead_code, reason = "first used by the v1 activity routes (#155)")
+)]
+pub(crate) mod activity;
+#[cfg_attr(
+    not(test),
     expect(dead_code, reason = "first used by the v3/legacy write paths (#126)")
 )]
 pub(crate) mod cast;

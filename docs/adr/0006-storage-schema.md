@@ -160,6 +160,8 @@ tables. Each holds what only Nightscout needs:
   `extra -> '$.date'`, `'$.utcOffset'`, `'$.eventType'`, `'$.device'`, `'$.app'`, `'$.subject'` and
   `'$.modifiedBy'` for the immutable check; it does not load the whole `extra` document. When the `app` /
   `subject` / `modifiedBy` column is NULL, the matching `extra` path is the stored value (KD-63).
+- **`ns_activity`** (#132) is 1:1 with `activity` (`ON DELETE CASCADE`). It holds `ns_id` / `id_kind` /
+  `ns_id_match` and `extra`. Index: unique `ns_id_match` only. `identifier` round-trips in `extra`.
 - **Nightscout-only fields clients filter or deduplicate on** are typed, indexed columns: client ids (`uuid`, `id`,
   `syncIdentifier`, `NSCLIENT_ID`), pump ids, `profilePlugin`, `isAnnouncement`, the treatment `date`, the entry
   `dateString` instant and `sysTime`, the entry `type` as sent whenever one was sent (the dedup key, also for
@@ -601,6 +603,9 @@ touches.
   Well-formed HTTP dates, numeric `±HHMM`, `UT`/`GMT`/`Z`/`z`, and the obsolete North-American zones produce the
   same instant and offset as Nightscout. Leading and trailing JavaScript whitespace is stripped with the existing
   helper before the parse.
+- **KD-77** GET of activity `created_at` is canonical UTC ISO of the stored Instant. Nightscout GET returns
+  `created_at` as sent (`+02:00` stays `+02:00`). `created_at_text` is omitted because no client relies on the
+  spelling.
 
 ## Alternatives considered
 
