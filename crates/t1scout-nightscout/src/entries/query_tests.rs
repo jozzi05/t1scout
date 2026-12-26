@@ -1,12 +1,14 @@
 //! Nightscout entries query tests: allow-list, kind hint, store search/count/delete/history, EXPLAIN.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use sqlx::SqlitePool;
+use t1scout_core::change_feed::{ChangeFeed, Collection, Op};
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::entries::query_fixture::{FOUR_DAY_MS, SERIES_END, T as FIXTURE_T};
 use t1scout_core::entries::{EntryColumn, EntryKind, EntryTable};
-use t1scout_core::id::IdSource;
+use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::query::test_support::{
     assert_extension_contract, assert_field_map_names_unique, assert_select_columns_unique,
     explain_count, explain_delete_where, explain_search, explain_search_page,
@@ -105,18 +107,21 @@ fn live_query(filter: Filter<EntryField>, limit: u32) -> Query<EntryField> {
 struct Fx {
     db: TestDb,
     store: EntriesStore,
+    feed: ChangeFeed,
 }
 
 async fn open() -> Fx {
     let db = test_db::open().await;
+    let feed = ChangeFeed::new();
     let store = EntriesStore::new(
         db.pool.clone(),
         Clock::fixed(EpochMillis::new(FIXTURE_T + 1000)),
         Arc::new(DriftWarner::new()),
         IdSource::sequence(FIXTURE_T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        feed.clone(),
     );
-    Fx { db, store }
+    Fx { db, store, feed }
 }
 
 async fn seeded() -> Fx {
@@ -141,8 +146,12 @@ async fn plan_search(pool: &SqlitePool, q: &Query<EntryField>) -> String {
     explain_search::<NsEntriesExt>(&mut conn, &q).await
 }
 
-fn ids_of(rows: &[NsEntryHit]) -> Vec<t1scout_core::id::CoreId> {
+fn ids_of(rows: &[NsEntryHit]) -> Vec<CoreId> {
     rows.iter().map(|row| row.core.id).collect()
+}
+
+fn core_id_from_blob(bytes: Vec<u8>) -> CoreId {
+    CoreId::from_bytes(<[u8; 16]>::try_from(bytes).expect("16-byte id"))
 }
 
 fn has_kind_term(filter: &Filter<EntryField>) -> bool {
@@ -1088,6 +1097,60 @@ async fn delete_by_filter_partial_progress() {
         .await
         .expect("left");
     assert_eq!(left, 1, "chunk 1 stays deleted");
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn delete_by_filter_one_batch_per_committed_chunk() {
+    let fx = open().await;
+    insert_deletable(fx.pool(), 3, FIXTURE_T).await;
+    sqlx::query(
+        "UPDATE entries SET measured_at = ?1 WHERE id = (SELECT id FROM entries ORDER BY id DESC LIMIT 1)",
+    )
+    .bind(FIXTURE_T + 99)
+    .execute(fx.pool())
+    .await
+    .expect("mark last row");
+    sqlx::query(
+        "CREATE TRIGGER fail_second_chunk BEFORE DELETE ON entries
+         WHEN old.measured_at = 1768464000099 BEGIN SELECT RAISE(ABORT, 't'); END",
+    )
+    .execute(fx.pool())
+    .await
+    .expect("trigger");
+    let before: Vec<Vec<u8>> = sqlx::query_scalar("SELECT id FROM entries")
+        .fetch_all(fx.pool())
+        .await
+        .expect("ids before");
+    let mut rx = fx.feed.subscribe();
+    let mut store = fx.store.clone();
+    store.delete_chunk_rows = 2;
+    let err = store
+        .delete_by_filter(&date_term(CmpOp::Gte, FIXTURE_T))
+        .await
+        .expect_err("chunk 2 fails");
+    assert!(matches!(err, NsEntriesError::Query(QueryError::Db(_))));
+    let first = rx.try_recv().expect("first chunk batch");
+    assert_eq!(first.len(), 2);
+    for event in first.iter() {
+        assert_eq!(event.op, Op::Delete);
+        assert_eq!(event.collection, Collection::Entries);
+        assert_eq!(event.srv_modified, Some(EpochMillis::new(FIXTURE_T)));
+    }
+    assert!(rx.try_recv().is_err());
+    let remaining: Vec<Vec<u8>> = sqlx::query_scalar("SELECT id FROM entries")
+        .fetch_all(fx.pool())
+        .await
+        .expect("ids left");
+    assert_eq!(remaining.len(), 1);
+    let remaining_id = core_id_from_blob(remaining.into_iter().next().expect("left id"));
+    let deleted: HashSet<_> = before
+        .into_iter()
+        .map(core_id_from_blob)
+        .filter(|id| *id != remaining_id)
+        .collect();
+    let event_ids: HashSet<_> = first.iter().map(|event| event.id).collect();
+    assert_eq!(event_ids, deleted);
     fx.db.close().await;
 }
 

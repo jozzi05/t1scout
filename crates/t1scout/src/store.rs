@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use sqlx::SqlitePool;
 use sqlx::migrate::MigrateError;
+use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{self, ClockHealth};
 use t1scout_core::db;
 use t1scout_core::time::EpochMillis;
@@ -57,6 +58,7 @@ pub enum StoreError {
 #[derive(Debug, Clone)]
 pub struct Store {
     pool: SqlitePool,
+    feed: ChangeFeed,
 }
 
 impl Store {
@@ -85,7 +87,10 @@ impl Store {
             });
         }
 
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            feed: ChangeFeed::new(),
+        })
     }
 
     /// Check that the database responds to a trivial query within [`PING_TIMEOUT`].
@@ -120,6 +125,12 @@ impl Store {
 
     pub(crate) fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// In-process change feed. Realtime, alarms and the UI subscribe here.
+    /// Entries routes must build `EntriesStore` with this handle, never a fresh [`ChangeFeed`].
+    pub fn change_feed(&self) -> ChangeFeed {
+        self.feed.clone()
     }
 }
 

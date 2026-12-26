@@ -19,7 +19,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use sqlx::SqlitePool;
+use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
+use t1scout_core::db::WriteTx;
 use t1scout_core::entries::{self as core, EntriesError, MAX_WRITE_ENTRIES};
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::query::{
@@ -88,6 +90,7 @@ pub(crate) struct EntriesStore {
     warner: Arc<DriftWarner>,
     ids: IdSource,
     ns_ids: NsIdSource,
+    feed: ChangeFeed,
     /// Rows per delete-by-filter chunk. Production uses [`MAX_DELETE_ROWS`]; tests may set 2.
     pub(crate) delete_chunk_rows: u32,
 }
@@ -99,6 +102,7 @@ impl EntriesStore {
         warner: Arc<DriftWarner>,
         ids: IdSource,
         ns_ids: NsIdSource,
+        feed: ChangeFeed,
     ) -> Self {
         Self {
             pool,
@@ -106,6 +110,7 @@ impl EntriesStore {
             warner,
             ids,
             ns_ids,
+            feed,
             delete_chunk_rows: MAX_DELETE_ROWS,
         }
     }
@@ -126,7 +131,7 @@ impl EntriesStore {
         if docs.is_empty() {
             return Ok(Vec::new());
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
 
         let mut seen = HashSet::new();
         let keys: Vec<(i64, &str)> = docs
@@ -258,7 +263,7 @@ impl EntriesStore {
         if identifier.is_empty() {
             return Ok(V3Delete::NotFound);
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
         let rows = sql::delete_lookup(&mut tx, identifier, &ns_id_lookup_key(identifier)).await?;
         if rows.len() > MAX_WRITE_ENTRIES {
             return Err(NsEntriesError::Core(EntriesError::TooMany));
@@ -300,7 +305,7 @@ impl EntriesStore {
         if id.is_empty() {
             return Ok(0);
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
         let Some(entry_id) = sql::lookup_ns_id(&mut tx, &ns_id_lookup_key(id)).await? else {
             tx.commit().await?;
             return Ok(0);
@@ -384,7 +389,7 @@ impl EntriesStore {
     }
 
     async fn delete_one_chunk(&self, filter: &Filter<EntryField>) -> Result<u64, NsEntriesError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
         let ids = match delete_where::<NsEntriesExt>(
             &mut tx,
             filter,
