@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod client_ip;
 pub mod config;
 pub mod keys;
@@ -15,6 +16,7 @@ use axum::middleware::from_fn;
 use axum::routing::any;
 use axum::{Json, Router};
 use serde::Serialize;
+use t1scout_core::id::CoreId;
 use t1scout_nightscout::legacy::{LegacyFlags, LegacyFlagsError};
 use t1scout_nightscout::v1::MAX_BODY_BYTES;
 use tokio::net::TcpListener;
@@ -26,6 +28,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 use utoipa::ToSchema;
 
+use crate::auth::CredentialResolver;
 use crate::store::Store;
 
 pub use crate::serve::{HEADER_READ_TIMEOUT, SHUTDOWN_GRACE, serve_with};
@@ -37,6 +40,8 @@ pub use t1scout_nightscout::legacy;
 pub struct AppState {
     store: Store,
     legacy_flags: LegacyFlags,
+    resolver: CredentialResolver,
+    public_read_role: Option<CoreId>,
 }
 
 impl AppState {
@@ -46,11 +51,25 @@ impl AppState {
         Ok(Self {
             store,
             legacy_flags,
+            resolver: CredentialResolver::pending(),
+            public_read_role: None,
         })
     }
 
     pub fn legacy_flags(&self) -> &LegacyFlags {
         &self.legacy_flags
+    }
+
+    /// Test helper: stubs, optional public-read role, flags already loaded on `self`.
+    #[cfg(test)]
+    pub(crate) fn with_auth(
+        mut self,
+        resolver: CredentialResolver,
+        public_read_role: Option<CoreId>,
+    ) -> Self {
+        self.resolver = resolver;
+        self.public_read_role = public_read_role;
+        self
     }
 }
 
