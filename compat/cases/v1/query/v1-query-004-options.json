@@ -1,0 +1,24 @@
+{
+  "id": "v1-query-004-options",
+  "title": "CORS preflight OPTIONS answers 200 with Allow-Origin, Allow-Methods and Allow-Headers",
+  "spec": "docs/api/v1/query.md",
+  "request": {
+    "method": "OPTIONS",
+    "path": "/api/v1/compat-cors-probe",
+    "headers": {
+      "origin": "https://compat.example",
+      "access-control-request-method": "GET"
+    }
+  },
+  "expect": {
+    "status": 200
+  },
+  "compareHeaders": [
+    "access-control-allow-origin",
+    "access-control-allow-methods",
+    "access-control-allow-headers"
+  ],
+  "t1scout": {
+    "pending": true
+  }
+}

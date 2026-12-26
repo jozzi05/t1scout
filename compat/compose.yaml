@@ -30,6 +30,7 @@ services:
       API_SECRET: *api-secret
       AUTH_DEFAULT_ROLES: denied
       DISPLAY_UNITS: mg/dl
+      ENABLE: cors
     healthcheck:
       test: [CMD, node, -e, "fetch('http://localhost:1337/api/v1/status.json').then(r => process.exit(r.status < 500 ? 0 : 1), () => process.exit(1))"]
       interval: 2s

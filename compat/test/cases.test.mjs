@@ -70,7 +70,7 @@ test('validateCase checks socket fields, event names and the optional HTTP pair'
 test('validateCase reports every problem', () => {
   assert.deepEqual(validateCase({ id: 'entries-1', request: { method: 'PATCH', path: 'x' }, setup: { food: [] } }, 'other.json'), [
     'id "entries-1" is not v<N>-<area>-<NNN>[-slug]', 'file name must be entries-1.json', 'title is required',
-    'request.method must be one of GET,POST,PUT,DELETE', 'request.path must start with /',
+    'request.method must be one of GET,POST,PUT,DELETE,OPTIONS', 'request.path must start with /',
     'expect.status must be an integer', 'unknown setup key food',
   ]);
 });

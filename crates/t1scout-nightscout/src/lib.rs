@@ -60,4 +60,5 @@ pub(crate) mod querystring;
 pub(crate) mod v1_query;
 
 pub mod legacy;
+pub mod v1;
 pub mod v3;
