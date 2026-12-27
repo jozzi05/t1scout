@@ -911,7 +911,7 @@ async fn ns_food_migration_keeps_food_rows_and_cascades() {
         .expect("open");
     let files = migration_files();
     for file in &files {
-        if migration_version(file) <= 22 {
+        if migration_version(file) <= 23 {
             apply_sql_file(&pool, file).await;
         }
     }
@@ -924,7 +924,7 @@ async fn ns_food_migration_keeps_food_rows_and_cascades() {
         .expect("seed food");
     for file in &files {
         let version = migration_version(file);
-        if version == 23 || version == 24 {
+        if version == 24 || version == 25 {
             apply_sql_file(&pool, file).await;
         }
     }
