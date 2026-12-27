@@ -191,9 +191,10 @@ Every Nightscout write, v1 and v3, goes through the same steps:
    Nightscout's own (`lib/server/purifier.js:49,85-104`): a string is passed to the sanitiser **only if it matches
    `/<[!/?A-Za-z]/`** (a `<` followed by an ASCII letter, `!`, `/` or `?`), and the sanitised result is kept only
    if its HTML-decoded text differs from the decoded input; otherwise the original string is kept. Every other
-   string stays byte for byte, so `Pizza & beer`, `5 < 7` and `<3` are unchanged. The sanitiser (`ammonia`) is
-   configured like Nightscout's: sanitize-html's default allow-list plus `img`, disallowed tags discarded with
-   their content. Expected outputs come from compatibility cases; any difference is a known difference (§8).
+   string stays byte for byte, so `Pizza & beer`, `5 < 7` and `<3` are unchanged. Disallowed tags are discarded
+   and their text is kept. Content of `script`, `style`, `textarea`, `option` and `xmp` is dropped. Comments are
+   dropped. The sanitiser (`ammonia`) is configured to sanitize-html 2.17.5's default allow-list plus `img`.
+   Expected outputs come from compatibility cases; any difference is a known difference (§8).
 3. **Normalise** as Nightscout does per endpoint (table below).
 4. **Validate** v3 input in the spec's order with its verbatim messages (v3-common-032, v3-common-063).
 5. **Deserialise** into the Nightscout DTO, with unknown keys collected into `extra` at each modelled level; the
@@ -345,7 +346,7 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 | `extra` for `settings` | 1 MiB per document and per level; 4 096 keys per object | app settings (AAPS `aaps`, `aaps-state`) live almost entirely in `extra`; #131 checks these caps against synthetic fixtures of the public AAPS source shapes (`aaps`, `aaps-state`, pairing offer) |
 | JSON depth per document | 32 (Nightscout: 1024, v1-query-102) | checked while parsing, so serde_json's own limit (128) is never reached |
 | Objects / properties per document | 10 240 / 51 200 (v1-query-102) | Nightscout answers 500; t1scout 400 |
-| Markup-bearing text per document | 64 KiB (v1-query-102) | as above |
+| Markup-bearing text per request body | 65 536 UTF-16 code units (v1-query-102) | charged only on markup-bearing strings; exactly 65 536 passes. Nightscout charges 65 536 per document |
 | Text column | 1 024 characters by default; `notes` 16 384; names 256 | per column in the collection issue |
 | Child arrays | profile stores 64; schedule items 288 per kind; `predBGs` 288 | |
 | Filter leaves per request | 32 | Trio uses about 9 |
@@ -390,6 +391,23 @@ touches.
 - Profile `startDate` and `created_at` are output normalised (Nightscout keeps them as sent, v1-profile-022).
 - Two string `_id`s that differ only in hex case are one id.
 - Sanitiser output, wherever the compatibility cases show `ammonia` and sanitize-html differ.
+- Output never keeps an event handler, a `javascript:`/`data:` URL, or a script/style/iframe/svg/math
+  element; it may keep an allow-listed tag or an empty `href` that Nightscout drops.
+- **KD-80** Sanitiser serialisation spelling: the same tags, attributes and text survive, with ammonia's spelling
+  (`<img src="x">` not `<img src="x" />`, `<br>` not `<br />`, `<wbr>` not `<wbr></wbr>`, `&nbsp;` kept rather
+  than U+00A0, empty `href=""` kept). A string within a text-column or `extra` cap before sanitising can exceed
+  it after (nested lists expand about 2.25×) and answer 400 where Nightscout stores.
+- **KD-81** HTML5 tree construction versus Nightscout's htmlparser2 tokenizer: orphan table parts unwrapped,
+  `tbody` inserted, `<!b` / `<?b` treated as bogus comments, math/svg/template content dropped. Text can be lost
+  here.
+- **KD-82** When any `srcset` candidate is disallowed, t1scout drops the whole `srcset`. sanitize-html filters per
+  candidate and keeps the allowed ones.
+- **KD-83** Markup budget is 65 536 UTF-16 units per request body, charged once, answered 400. Nightscout charges
+  65 536 per document, answers 500, and on treatments/profile POST/PUT charges twice (route pass, then storage
+  pass on the sanitised output, each with a fresh budget). A body of two documents with 40 KiB markup each is
+  accepted by Nightscout and rejected by t1scout at the second document. A treatments `notes` string whose first
+  sanitised form exceeds 64 KiB is rejected by Nightscout's second pass and can pass t1scout's single charge,
+  then meet the `notes` 16 384 column cap.
 - Dotted filters only for modelled nested fields; JavaScript-only regex syntax answers 400.
 - Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500; the `extra` caps, which
   Nightscout doesn't have, answer 400 too.

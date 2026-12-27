@@ -1,8 +1,11 @@
 //! Per-document traversal caps (ADR 0006 §7), counted like Nightscout's purifier (`lib/server/purifier.js:54-56,
 //! 152-155,178-181`): the root container is depth 1 and object 1, arrays count as objects, every object member and
-//! every array element counts as a property, a root scalar counts nothing. PR3b.2 adds sanitising to this walk.
+//! every array element counts as a property, a root scalar counts nothing. Sanitising is a separate walk
+//! ([`super::sanitise::purify_document`]) so settings and migration can keep this check without purifying.
 
 use serde_json::Value;
+
+use super::sanitise::MAX_MARKUP_UTF16;
 
 /// Most nested containers in one document, the root included (Nightscout: 1024, v1-query-102).
 pub(crate) const MAX_DEPTH: usize = 32;
@@ -12,10 +15,6 @@ pub(crate) const MAX_OBJECTS: usize = 10_240;
 pub(crate) const MAX_PROPERTIES: usize = 51_200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[expect(
-    clippy::enum_variant_names,
-    reason = "each name reads as the cap it breaks (TooDeep, TooManyObjects)"
-)]
 pub(crate) enum CapError {
     #[error("nests deeper than {MAX_DEPTH} levels")]
     TooDeep,
@@ -23,6 +22,8 @@ pub(crate) enum CapError {
     TooManyObjects,
     #[error("has more than {MAX_PROPERTIES} properties")]
     TooManyProperties,
+    #[error("has more than {MAX_MARKUP_UTF16} markup-bearing text units")]
+    MarkupTooLong,
 }
 
 /// One document (one element of a v1 array, or the v3 body). Iterative, explicit stack, no recursion. Applies to

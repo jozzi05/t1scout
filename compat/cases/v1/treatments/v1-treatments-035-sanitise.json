@@ -1,0 +1,42 @@
+{
+  "id": "v1-treatments-035-sanitise",
+  "title": "POST stores HTML-sanitised notes and identifier",
+  "spec": "docs/api/v1/treatments.md",
+  "setup": {},
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/treatments",
+    "body": [
+      {
+        "eventType": "Note",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-15T08:00:00.000Z",
+        "notes": "<script>x</script>safe"
+      },
+      {
+        "eventType": "Note",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-15T08:01:00.000Z",
+        "notes": "<script>x</script>"
+      },
+      {
+        "eventType": "Note",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-15T08:02:00.000Z",
+        "notes": "<b>x</b>"
+      },
+      {
+        "eventType": "Note",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-15T08:03:00.000Z",
+        "identifier": "<script>x</script>id"
+      }
+    ]
+  },
+  "expect": {
+    "status": 200
+  },
+  "t1scout": {
+    "pending": true
+  }
+}
