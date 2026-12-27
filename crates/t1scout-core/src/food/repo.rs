@@ -215,6 +215,10 @@ pub(super) fn build_get_many_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
     query
 }
 
+/// Production and EXPLAIN tests share this statement. Covering index `food_occurred_at`.
+pub(super) const FIND_OCCURRED_AT_SQL: &str =
+    "SELECT id FROM food WHERE occurred_at = ? ORDER BY id";
+
 /// Builds the `delete` statement. Production and EXPLAIN tests share this.
 pub(super) fn build_delete_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
     let mut query = QueryBuilder::<Sqlite>::new(
@@ -313,6 +317,17 @@ pub(super) async fn soft_delete(
                 .rows_affected();
     }
     Ok(affected)
+}
+
+pub(super) async fn find_occurred_at(
+    conn: &mut SqliteConnection,
+    at: DocInstant,
+) -> Result<Vec<CoreId>, sqlx::Error> {
+    let rows = sqlx::query(FIND_OCCURRED_AT_SQL)
+        .bind(at.get().get())
+        .fetch_all(conn)
+        .await?;
+    rows.iter().map(|row| core_id(row, "id")).collect()
 }
 
 pub(super) async fn delete(

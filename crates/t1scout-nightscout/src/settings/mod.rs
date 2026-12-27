@@ -419,7 +419,7 @@ impl SettingsStore {
             .ok_or(SettingsStoreError::Core(AppSettingsError::Missing))?;
         let ns = ns_write(id, &ns_id, &put);
         if let Err(err) = sql::insert(tx, &ns).await {
-            if is_unique_violation(&err) {
+            if crate::sql::is_unique_violation(&err) {
                 return Err(SettingsStoreError::DuplicateId);
             }
             return Err(err.into());
@@ -506,11 +506,6 @@ fn flags_read_only(
 
 fn read_only(ns: &NsAppSettings) -> bool {
     flags_read_only(ns.is_read_only, ns.read_only, ns.readonly)
-}
-
-fn is_unique_violation(err: &sqlx::Error) -> bool {
-    err.as_database_error()
-        .is_some_and(sqlx::error::DatabaseError::is_unique_violation)
 }
 
 /// Caps, field pull-out and `Extra::check`. Runs off the async runtime, before the write lock.
