@@ -2151,6 +2151,7 @@ dependencies = [
  "t1scout-core",
  "thiserror",
  "tokio",
+ "tower",
  "tracing",
  "uuid",
 ]

@@ -40,11 +40,12 @@ impl TestEnv {
     }
 
     pub fn router(&self) -> Router {
-        t1scout::router(self.state(), ClientIpSource::ConnectInfo)
+        t1scout::try_router(self.state(), ClientIpSource::ConnectInfo).expect("router should build")
     }
 
     pub fn router_with_ui(&self, ui: Router) -> Router {
-        t1scout::router_with_ui(self.state(), ui, ClientIpSource::ConnectInfo)
+        t1scout::try_router_with_ui(self.state(), ui, ClientIpSource::ConnectInfo)
+            .expect("router should build")
     }
 }
 

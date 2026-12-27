@@ -244,7 +244,7 @@ fn with_security_headers(router: Router) -> Router {
 }
 
 /// The UI router for the files of `A`: GET and HEAD on any path, meant as the server's fallback. Generic so
-/// tests can embed a small fixture instead of a real web build. Mount it through `crate::router_with_ui`, which adds
+/// tests can embed a small fixture instead of a real web build. Mount it through `crate::try_router_with_ui`, which adds
 /// `X-Content-Type-Options: nosniff` router-wide; this router alone does not send it.
 pub fn router<A: RustEmbed + Send + Sync + 'static>() -> Router {
     with_security_headers(Router::new().fallback(serve::<A>))

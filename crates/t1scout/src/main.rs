@@ -79,6 +79,17 @@ async fn main() -> ExitCode {
         }
     };
 
+    let app = match t1scout::try_router(state, config.client_ip_source.clone()) {
+        Ok(app) => app,
+        Err(err) => {
+            let detail = report(&err);
+            tracing::error!(error = %detail, "failed to build HTTP router");
+            eprintln!("{detail}");
+            store.close().await;
+            return ExitCode::FAILURE;
+        }
+    };
+
     let addr = config.socket_addr();
     let listener = match TcpListener::bind(addr).await {
         Ok(listener) => listener,
@@ -104,7 +115,6 @@ async fn main() -> ExitCode {
         "t1scout server listening"
     );
 
-    let app = t1scout::router(state, config.client_ip_source.clone());
     let result = t1scout::serve(listener, app, shutdown).await;
 
     store.close().await;
