@@ -11,7 +11,7 @@ export default {
     { id: 'urgent-high-mgdl', render: () => <GlucoseValue mgdl={295} unit="mg/dL" /> },
     { id: 'urgent-low-mmol', render: () => <GlucoseValue mgdl={48} unit="mmol/L" /> },
     { id: 'low-mmol', render: () => <GlucoseValue mgdl={68} unit="mmol/L" /> },
-    { id: 'in-range-mmol', render: () => <GlucoseValue mgdl={112} unit="mmol/L" /> },
+    { id: 'in-range-mmol', render: () => <GlucoseValue mgdl={118} unit="mmol/L" /> },
     { id: 'high-mmol', render: () => <GlucoseValue mgdl={210} unit="mmol/L" /> },
     { id: 'urgent-high-mmol', render: () => <GlucoseValue mgdl={295} unit="mmol/L" /> },
     { id: 'stale', render: () => <GlucoseValue mgdl={112} unit="mg/dL" isStale /> },

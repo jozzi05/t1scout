@@ -155,4 +155,7 @@ How specs are written (details in ADR 0004):
   `Alert`, `Toast` and `Pill` live in `common.tone.*` (`Pill` keeps its own "Problem:" key, `pill.tone.danger`).
   The duplicate test in `web/src/i18n/commonDuplicates.test.ts` enforces this rule. Exceptions live in the
   allowlist in `web/src/i18n/commonDuplicates.ts`; every entry needs a reason.
-- Glucose values are stored in mg/dL and displayed in the user's unit (mg/dL or mmol/L) via one shared formatter.
+- Glucose values are stored in mg/dL and displayed in the user's unit (mg/dL or mmol/L) via one shared
+  formatter. The shared formatter (`web/src/glucose/format.ts`) converts with `MMOL_TO_MGDL = 18.01559`
+  (ADR 0006 §5); no other module in `web/` converts units or writes the factor. A later mmol/L → mg/dL
+  conversion (settings, careportal) is added to `format.ts` with Nightscout's rounding.

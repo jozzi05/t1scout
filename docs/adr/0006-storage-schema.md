@@ -295,17 +295,32 @@ targets, raw values) are REAL; INTEGER only where Nightscout says integer. **A h
 **Units:**
 
 - Entries are always mg/dL (Nightscout entries are mg/dL; backlog decision 2).
+- Every surface that converts between mg/dL and mmol/L uses Nightscout's factor **18.01559**
+  (`MMOL_TO_MGDL`, Nightscout `lib/constants.json:10`). The core type names it `MGDL_PER_MMOL`; the web
+  formatter names it `MMOL_TO_MGDL`. Conversion stays unrounded in storage; a surface that displays or emits
+  a converted value applies Nightscout's rounding after this conversion. A later Rust surface that ports
+  Nightscout `Math.round` uses `let f = x.floor(); if x - f >= 0.5 { f + 1.0 } else { f }`
+  (gives `Math.round`'s result for every finite x), or cites a compat case. `Math.round` rounds half toward +∞; `f64::round` rounds
+  half away from zero; they differ for negative halves. This is the unit-handling record.
 - Treatment `glucose`, and profile `sens`, `target_low`, `target_high` are stored **in the unit they were sent
-  in**, with the unit beside them, and converted (factor 18) where they are read, through one glucose type.
-  Converting on write would change values: `(x·18)/18 ≠ x` in floating point for thousands of three-decimal
-  values. `basal` (U/h) and `carbratio` (g/U) are never converted. This matches mig-doc-030.
+  in**, with the unit beside them. v1/v3 document echo returns the stored value unconverted. A surface that
+  converts does so through one glucose type with factor 18.01559.
+  Converting on write would change values: `(x·18.01559)/18.01559 ≠ x` in floating point for thousands of
+  three-decimal values. `basal` (U/h) and `carbratio` (g/U) are never converted. This matches mig-doc-030.
+- The finite-value guard multiplies by `MGDL_PER_MMOL` (18.01559). The SQL CHECKs in
+  `migrations/0006_treatments.sql` and `migrations/0013_profile_children.sql` keep `× 18.0` as a looser
+  backstop; the Rust guard (`× MGDL_PER_MMOL`) is the stricter one, so the CHECK is never hit by the app.
+  Write path: Rust rejects `|x| > 9.978541556853346e306` before the write; SQL still accepts up to
+  `|x| < 9.987184082568421e306`. Read path: a row stored with a value in that gap would pass the SQL CHECK
+  and fail to decode. Application writes go through the Rust guard, so the app never stores a value in the
+  gap. Nothing is released yet, so only development databases could hold such values.
 - Treatment targets (`targetTop`, `targetBottom`) are stored with their own `target_unit`. Nightscout stores
   targets in mg/dL by convention, whatever the site units. t1scout pins v1 and import targets to mg/dL. A v3
   document that sends mmol/L targets with its own `units` keeps that unit: this v3 rule is **provisional**, to be
   checked against the AAPS NSClientV3 source (the temporary-target model and its `units` field) before the treatments v3 API ships.
   Output echoes a target as stored, together with its `units`.
 - **A missing unit is pinned when the value is written**, never resolved when it is read; otherwise changing the
-  site's display units would silently change stored values by a factor of 18. At write time: a treatment's
+  site's display units would silently change stored values by a factor of 18.01559. At write time: a treatment's
   `glucose` uses the document's own `units`, else the site's display units at that moment; a profile store's
   `units`, else the profile's, else the site's. A `CHECK` makes a glucose value without a unit impossible. The
   Nightscout row remembers that `units` was absent, so output still omits it. Import uses the **source** site's
