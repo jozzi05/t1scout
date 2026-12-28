@@ -339,6 +339,9 @@ impl Table for E2eTable {
     const FROM: &'static str = "entries e";
     const ID: &'static str = "e.id";
     const DELETED_AT: &'static str = "e.deleted_at";
+    const MODIFIED_AT: &'static str = "e.modified_at";
+    const COLLECTION: t1scout_core::change_feed::Collection =
+        t1scout_core::change_feed::Collection::Entries;
 
     fn select() -> &'static str {
         "id, measured_at, sgv_mgdl, deleted_at"

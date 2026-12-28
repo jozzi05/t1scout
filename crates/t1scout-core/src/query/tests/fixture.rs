@@ -36,6 +36,8 @@ impl Table for FixtureTable {
     const FROM: &'static str = "fixture_items i";
     const ID: &'static str = "i.id";
     const DELETED_AT: &'static str = "i.deleted_at";
+    const MODIFIED_AT: &'static str = "i.modified_at";
+    const COLLECTION: crate::change_feed::Collection = crate::change_feed::Collection::Entries;
 
     fn select() -> &'static str {
         "id, modified_at, deleted_at, measured_at, kind, glucose, trend, device, is_cal"

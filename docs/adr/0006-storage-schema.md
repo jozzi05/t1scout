@@ -67,15 +67,17 @@ v15.0.9.
   migrators on one database fail on each other's versions). Test helpers embed the same directory. Nightscout
   migrations are named `NNNN_ns_<collection>.sql`, so dropping the Nightscout layer later is one additive migration
   that drops the `ns_*` tables.
-- **Transactions.** Core services work on the caller's connection and never commit a transaction they didn't open.
-  A Nightscout write opens one `BEGIN IMMEDIATE` transaction, calls the core service (core row, clock tick, audit
-  entry), writes its `ns_*` rows and commits: all or nothing. A delete-by-filter commits chunks of at most
-  `MAX_DELETE_ROWS` (5 000) matching rows; each chunk is its own `BEGIN IMMEDIATE` transaction with one audit
+- **Transactions.** Core services work on the caller's `WriteTx` and never commit a transaction they didn't open.
+  A Nightscout write opens one `WriteTx` (`BEGIN IMMEDIATE`), calls the core service (core row, clock tick, audit
+  entry), writes its `ns_*` rows and commits: all or nothing. After a successful commit, `WriteTx` sends one
+  change-feed message for that transaction. A delete-by-filter commits chunks of at most
+  `MAX_DELETE_ROWS` (5 000) matching rows; each chunk is its own `WriteTx` with one audit
   entry whose count is that chunk's deleted rows. Partial progress is visible if a later chunk fails, as with
   MongoDB `deleteMany`.
 - **Audit granularity:** one audit entry per write request (a 5 000-entry POST is one entry with collection,
   operation and count), never one per document. A delete-by-filter writes one audit entry per chunk with that
-  chunk's count. The change feed (#133) carries per-document events.
+  chunk's count. The change feed (#133) carries per-document events, delivered as one broadcast message per
+  committed transaction (record order).
 - **The change cursor and soft delete live in the core**, because sync, the change feed, realtime and migration
   re-runs need them, and v3 history must report deletions.
 
