@@ -182,6 +182,8 @@ impl Table for FoodTable {
     const FROM: &'static str = "food f";
     const ID: &'static str = "f.id";
     const DELETED_AT: &'static str = "f.deleted_at";
+    const MODIFIED_AT: &'static str = "f.modified_at";
+    const COLLECTION: crate::change_feed::Collection = crate::change_feed::Collection::Food;
 
     fn select() -> &'static str {
         SELECT.as_str()
