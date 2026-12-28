@@ -5,12 +5,15 @@ use sqlx::SqlitePool;
 
 use super::repo::{
     build_delete_query, build_get_many_query, build_soft_delete_query, insert_binds_per_row,
-    insert_rows_per_chunk, soft_delete_binds_per_row, soft_delete_rows_per_chunk,
+    insert_rows_per_chunk, loop_binds_per_row, loop_rows_per_chunk, openaps_binds_per_row,
+    openaps_rows_per_chunk, pump_binds_per_row, pump_rows_per_chunk, soft_delete_binds_per_row,
+    soft_delete_rows_per_chunk, uploader_binds_per_row, uploader_rows_per_chunk,
 };
 use super::*;
 use crate::clock::DriftWarner;
 use crate::db::{self, WRITE_BINDS_PER_STATEMENT};
 use crate::id::IdSource;
+use crate::number::FiniteF64;
 use crate::row::ids_json;
 use crate::test_db;
 use crate::time::EpochMillis;
@@ -37,17 +40,38 @@ fn text1024(s: &str) -> BoundedText<1024> {
     BoundedText::new(s.to_owned()).expect("short text")
 }
 
-fn flags(uploader: bool, pump: bool, loop_status: bool, openaps: bool) -> Subtrees {
-    Subtrees {
-        uploader,
-        pump,
-        loop_status,
-        openaps,
+fn text16384(s: &str) -> BoundedText<16384> {
+    BoundedText::new(s.to_owned()).expect("short text")
+}
+
+fn finite(f: f64) -> FiniteF64 {
+    FiniteF64::try_from(f).expect("finite")
+}
+
+fn empty_uploader() -> UploaderValues {
+    UploaderValues { battery: None }
+}
+
+fn empty_pump() -> PumpValues {
+    PumpValues {
+        reservoir: None,
+        battery_percent: None,
+        clock: None,
     }
 }
 
-fn none() -> Subtrees {
-    flags(false, false, false, false)
+fn empty_loop() -> LoopValues {
+    LoopValues {
+        iob: None,
+        cob: None,
+        enacted: false,
+        enacted_at: None,
+        failure_reason: None,
+    }
+}
+
+fn empty_openaps() -> OpenapsValues {
+    OpenapsValues { iob: None }
 }
 
 fn vals(at: i64) -> DeviceStatusValues {
@@ -55,17 +79,45 @@ fn vals(at: i64) -> DeviceStatusValues {
         recorded_at: instant(at),
         utc_offset: None,
         device: None,
-        subtrees: none(),
+        uploader: None,
+        pump: None,
+        loop_status: None,
+        openaps: None,
     }
 }
 
-fn with_flags(at: i64, subtrees: Subtrees) -> DeviceStatusValues {
+fn with_children(
+    at: i64,
+    uploader: Option<UploaderValues>,
+    pump: Option<PumpValues>,
+    loop_status: Option<LoopValues>,
+    openaps: Option<OpenapsValues>,
+) -> DeviceStatusValues {
     DeviceStatusValues {
         recorded_at: instant(at),
         utc_offset: None,
         device: Some(text1024("synthetic-uploader")),
-        subtrees,
+        uploader,
+        pump,
+        loop_status,
+        openaps,
     }
+}
+
+fn present(
+    at: i64,
+    uploader: bool,
+    pump: bool,
+    loop_status: bool,
+    openaps: bool,
+) -> DeviceStatusValues {
+    with_children(
+        at,
+        uploader.then(empty_uploader),
+        pump.then(empty_pump),
+        loop_status.then(empty_loop),
+        openaps.then(empty_openaps),
+    )
 }
 
 fn insert(id: CoreId, values: DeviceStatusValues) -> DeviceStatusWrite {
@@ -220,6 +272,12 @@ fn migration_version(path: &Path) -> u32 {
         .expect("migration version")
 }
 
+fn is_core_devicestatus_migration(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.contains("devicestatus") && !name.contains("ns_"))
+}
+
 #[tokio::test]
 async fn devicestatus_tables_are_strict_with_checks() {
     let db = test_db::open().await;
@@ -300,11 +358,144 @@ async fn devicestatus_tables_are_strict_with_checks() {
 }
 
 #[tokio::test]
+async fn devicestatus_child_columns_are_strict_with_checks() {
+    let db = test_db::open().await;
+    for table in CHILD_TABLES {
+        let row: (i64, i64) =
+            sqlx::query_as("SELECT strict, wr FROM pragma_table_list WHERE name = ?1")
+                .bind(table)
+                .fetch_one(&db.pool)
+                .await
+                .expect("child table");
+        assert_eq!(row, (1, 1), "{table} STRICT WITHOUT ROWID");
+    }
+
+    let parent = vec![0x11u8; 16];
+    sqlx::query("INSERT INTO devicestatus (id, recorded_at) VALUES (?1, 0)")
+        .bind(parent.clone())
+        .execute(&db.pool)
+        .await
+        .expect("parent");
+
+    sqlx::query("INSERT INTO devicestatus_uploader (parent_id, battery) VALUES (?1, NULL)")
+        .bind(parent.clone())
+        .execute(&db.pool)
+        .await
+        .expect("null battery");
+    sqlx::query(
+        "INSERT INTO devicestatus_pump (parent_id, reservoir, battery_percent, clock_at) \
+         VALUES (?1, NULL, NULL, NULL)",
+    )
+    .bind(parent.clone())
+    .execute(&db.pool)
+    .await
+    .expect("null pump columns");
+    sqlx::query("INSERT INTO devicestatus_openaps (parent_id, iob) VALUES (?1, NULL)")
+        .bind(parent.clone())
+        .execute(&db.pool)
+        .await
+        .expect("null openaps iob");
+    sqlx::query(
+        "INSERT INTO devicestatus_loop \
+         (parent_id, iob, cob, enacted, enacted_at, failure_reason) \
+         VALUES (?1, NULL, NULL, 0, NULL, NULL)",
+    )
+    .bind(parent.clone())
+    .execute(&db.pool)
+    .await
+    .expect("enacted 0");
+
+    let parent_b = vec![0x22u8; 16];
+    sqlx::query("INSERT INTO devicestatus (id, recorded_at) VALUES (?1, 0)")
+        .bind(parent_b.clone())
+        .execute(&db.pool)
+        .await
+        .expect("second parent");
+    sqlx::query(
+        "INSERT INTO devicestatus_loop \
+         (parent_id, iob, cob, enacted, enacted_at, failure_reason) \
+         VALUES (?1, NULL, NULL, 1, NULL, NULL)",
+    )
+    .bind(parent_b)
+    .execute(&db.pool)
+    .await
+    .expect("enacted 1");
+
+    let parent_c = vec![0x33u8; 16];
+    sqlx::query("INSERT INTO devicestatus (id, recorded_at) VALUES (?1, 0)")
+        .bind(parent_c.clone())
+        .execute(&db.pool)
+        .await
+        .expect("third parent");
+
+    for sql in [
+        "INSERT INTO devicestatus_loop (parent_id, enacted) VALUES (?1, 2)",
+        "INSERT INTO devicestatus_pump (parent_id, clock_at) VALUES (?1, 253402207201000)",
+        "INSERT INTO devicestatus_pump (parent_id, clock_at) VALUES (?1, -377705023201001)",
+        "INSERT INTO devicestatus_loop (parent_id, enacted_at) VALUES (?1, 253402207201000)",
+        "INSERT INTO devicestatus_loop (parent_id, enacted_at) VALUES (?1, -377705023201001)",
+        "INSERT INTO devicestatus_loop (parent_id, failure_reason) VALUES (?1, printf('%.16385c', 'a'))",
+        "INSERT INTO devicestatus_pump (parent_id, reservoir) VALUES (?1, 9e999)",
+        "INSERT INTO devicestatus_pump (parent_id, reservoir) VALUES (?1, -9e999)",
+        "INSERT INTO devicestatus_openaps (parent_id, iob) VALUES (?1, 9e999)",
+        "INSERT INTO devicestatus_loop (parent_id, iob) VALUES (?1, 9e999)",
+        "INSERT INTO devicestatus_loop (parent_id, cob) VALUES (?1, -9e999)",
+    ] {
+        let err = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .bind(parent_c.clone())
+            .execute(&db.pool)
+            .await
+            .expect_err(sql);
+        assert!(
+            err.to_string().contains("CHECK constraint failed"),
+            "{sql}: {err}"
+        );
+    }
+
+    let ids = ids();
+    let id = ids.next_id();
+    let with_nul = "x".repeat(8_000) + "\0" + &"x".repeat(8_383);
+    assert_eq!(with_nul.chars().count(), 16_384);
+    assert_eq!(with_nul.find('\0'), Some(8_000));
+    let mut values = vals(T);
+    values.loop_status = Some(LoopValues {
+        iob: None,
+        cob: None,
+        enacted: false,
+        enacted_at: None,
+        failure_reason: Some(text16384(&with_nul)),
+    });
+    write_at(&db.pool, T, &[insert(id, values)])
+        .await
+        .expect("write failure_reason with NUL");
+    assert_eq!(
+        get_ids(&db.pool, &[id]).await[0]
+            .values
+            .loop_status
+            .as_ref()
+            .and_then(|loop_status| loop_status.failure_reason.as_ref())
+            .map(BoundedText::as_str),
+        Some(with_nul.as_str())
+    );
+    db.close().await;
+}
+
+#[tokio::test]
 async fn write_stamps_follow_slice_order() {
     let db = test_db::open().await;
     let ids = ids();
     let rows: Vec<CoreId> = (0..3).map(|_| ids.next_id()).collect();
-    let writes: Vec<DeviceStatusWrite> = rows.iter().map(|id| insert(*id, vals(T))).collect();
+    let writes: Vec<DeviceStatusWrite> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let mut values = vals(T);
+            values.uploader = Some(UploaderValues {
+                battery: Some(70 + i as i64),
+            });
+            insert(*id, values)
+        })
+        .collect();
     let written = write_at(&db.pool, T, &writes).await.expect("write");
     assert_eq!(
         written.iter().map(|s| s.get()).collect::<Vec<_>>(),
@@ -315,6 +506,10 @@ async fn write_stamps_follow_slice_order() {
         let stamp = EpochMillis::new(T + i as i64);
         assert_eq!(row.modified_at, Some(stamp));
         assert_eq!(row.server_created_at, Some(stamp));
+        assert_eq!(
+            row.values.uploader.as_ref().and_then(|u| u.battery),
+            Some(70 + i as i64)
+        );
     }
     let more = write_at(&db.pool, T, &[insert(ids.next_id(), vals(T))])
         .await
@@ -418,8 +613,7 @@ async fn exhausted_clock_writes_nothing() {
         .execute(&db.pool)
         .await
         .expect("set last");
-    let mut values = vals(T);
-    values.subtrees = flags(true, true, true, true);
+    let values = present(T, true, true, true, true);
     let result = write_at(&db.pool, T, &[insert(ids().next_id(), values)]).await;
     assert!(
         matches!(result, Err(DeviceStatusError::ClockExhausted)),
@@ -435,8 +629,7 @@ async fn exhausted_clock_writes_nothing() {
 #[tokio::test]
 async fn rolled_back_write_leaves_no_rows_and_no_tick() {
     let db = test_db::open().await;
-    let mut values = vals(T);
-    values.subtrees = flags(true, false, true, false);
+    let values = present(T, true, false, true, false);
     let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
     write(
         &mut tx,
@@ -462,11 +655,13 @@ async fn get_many_dedups_keeps_first_order_and_includes_deleted() {
     let a = ids.next_id();
     let b = ids.next_id();
     let c = ids.next_id();
+    let mut a_values = vals(T);
+    a_values.uploader = Some(UploaderValues { battery: Some(80) });
     write_at(
         &db.pool,
         T,
         &[
-            insert(a, vals(T)),
+            insert(a, a_values),
             insert(b, vals(T)),
             DeviceStatusWrite::Insert {
                 id: c,
@@ -485,6 +680,10 @@ async fn get_many_dedups_keeps_first_order_and_includes_deleted() {
     );
     assert_eq!(got.iter().filter(|row| row.id == c).count(), 1);
     assert!(got[0].deleted_at.is_some());
+    assert_eq!(
+        got[1].values.uploader.as_ref().and_then(|u| u.battery),
+        Some(80)
+    );
     db.close().await;
 }
 
@@ -499,24 +698,129 @@ async fn subtree_flags_round_trip_per_row() {
         &db.pool,
         T,
         &[
-            insert(a, with_flags(T, flags(true, true, false, false))),
-            insert(b, with_flags(T, flags(false, false, true, true))),
-            insert(c, with_flags(T, none())),
+            insert(a, present(T, true, true, false, false)),
+            insert(b, present(T, false, false, true, true)),
+            insert(c, present(T, false, false, false, false)),
         ],
     )
     .await
     .expect("insert");
     let got = get_ids(&db.pool, &[b, c, a]).await;
     assert_eq!(got[0].id, b);
-    assert_eq!(got[0].values.subtrees, flags(false, false, true, true));
+    assert!(got[0].values.uploader.is_none());
+    assert!(got[0].values.pump.is_none());
+    assert!(got[0].values.loop_status.is_some());
+    assert!(got[0].values.openaps.is_some());
     assert_eq!(got[1].id, c);
-    assert_eq!(got[1].values.subtrees, none());
+    assert!(got[1].values.uploader.is_none());
+    assert!(got[1].values.pump.is_none());
+    assert!(got[1].values.loop_status.is_none());
+    assert!(got[1].values.openaps.is_none());
     assert_eq!(got[2].id, a);
-    assert_eq!(got[2].values.subtrees, flags(true, true, false, false));
+    assert!(got[2].values.uploader.is_some());
+    assert!(got[2].values.pump.is_some());
+    assert!(got[2].values.loop_status.is_none());
+    assert!(got[2].values.openaps.is_none());
     assert_eq!(child_ids(&db.pool, "devicestatus_uploader").await, vec![a]);
     assert_eq!(child_ids(&db.pool, "devicestatus_pump").await, vec![a]);
     assert_eq!(child_ids(&db.pool, "devicestatus_loop").await, vec![b]);
     assert_eq!(child_ids(&db.pool, "devicestatus_openaps").await, vec![b]);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn typed_child_values_round_trip_per_row() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let a = ids.next_id();
+    let b = ids.next_id();
+    let c = ids.next_id();
+    let a_values = with_children(
+        T,
+        Some(UploaderValues { battery: Some(80) }),
+        Some(PumpValues {
+            reservoir: Some(finite(112.5)),
+            battery_percent: Some(41),
+            clock: Some(instant(T - 60_000)),
+        }),
+        None,
+        None,
+    );
+    let b_values = with_children(
+        T,
+        None,
+        None,
+        Some(LoopValues {
+            iob: Some(finite(0.4)),
+            cob: Some(finite(12.0)),
+            enacted: true,
+            enacted_at: Some(instant(T - 30_000)),
+            failure_reason: Some(text16384("synthetic-loop-failure")),
+        }),
+        Some(OpenapsValues {
+            iob: Some(finite(0.5)),
+        }),
+    );
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(a, a_values.clone()),
+            insert(b, b_values.clone()),
+            insert(c, vals(T)),
+        ],
+    )
+    .await
+    .expect("insert");
+    let got = get_ids(&db.pool, &[b, c, a]).await;
+    assert_eq!(got[0].id, b);
+    assert_eq!(got[0].values.loop_status, b_values.loop_status);
+    assert_eq!(got[0].values.openaps, b_values.openaps);
+    assert!(got[0].values.uploader.is_none());
+    assert!(got[0].values.pump.is_none());
+    assert_eq!(got[1].id, c);
+    assert!(got[1].values.uploader.is_none());
+    assert!(got[1].values.pump.is_none());
+    assert!(got[1].values.loop_status.is_none());
+    assert!(got[1].values.openaps.is_none());
+    assert_eq!(got[2].id, a);
+    assert_eq!(got[2].values.uploader, a_values.uploader);
+    assert_eq!(got[2].values.pump, a_values.pump);
+    assert!(got[2].values.loop_status.is_none());
+    assert!(got[2].values.openaps.is_none());
+    assert_eq!(child_ids(&db.pool, "devicestatus_uploader").await, vec![a]);
+    assert_eq!(child_ids(&db.pool, "devicestatus_pump").await, vec![a]);
+    assert_eq!(child_ids(&db.pool, "devicestatus_loop").await, vec![b]);
+    assert_eq!(child_ids(&db.pool, "devicestatus_openaps").await, vec![b]);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn empty_subtree_object_reads_back_present() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    let mut values = vals(T);
+    values.uploader = Some(UploaderValues { battery: None });
+    write_at(&db.pool, T, &[insert(id, values)])
+        .await
+        .expect("insert");
+    let got = get_ids(&db.pool, &[id]).await;
+    assert_eq!(
+        got[0].values.uploader,
+        Some(UploaderValues { battery: None })
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn absent_subtree_reads_back_none() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, vals(T))])
+        .await
+        .expect("insert");
+    let got = get_ids(&db.pool, &[id]).await;
+    assert_eq!(got[0].values.uploader, None);
     db.close().await;
 }
 
@@ -530,8 +834,8 @@ async fn delete_cascades_children_and_counts() {
         &db.pool,
         T,
         &[
-            insert(a, with_flags(T, flags(true, true, true, true))),
-            insert(b, with_flags(T, flags(true, false, false, false))),
+            insert(a, present(T, true, true, true, true)),
+            insert(b, present(T, true, false, false, false)),
         ],
     )
     .await
@@ -559,7 +863,7 @@ async fn soft_delete_keeps_first_deletion() {
     write_at(
         &db.pool,
         T,
-        &[insert(id, with_flags(T, flags(true, false, false, false)))],
+        &[insert(id, present(T, true, false, false, false))],
     )
     .await
     .expect("insert");
@@ -633,12 +937,38 @@ async fn writes_across_chunk_boundaries_round_trip() {
             .iter()
             .enumerate()
             .map(|(i, id)| {
-                let subtrees = if i % 2 == 0 {
-                    flags(true, false, true, false)
+                let values = if i % 2 == 0 {
+                    with_children(
+                        T + i as i64,
+                        Some(UploaderValues {
+                            battery: Some(i as i64),
+                        }),
+                        None,
+                        Some(LoopValues {
+                            iob: Some(finite(i as f64)),
+                            cob: Some(finite((i as f64) + 0.5)),
+                            enacted: i % 4 == 0,
+                            enacted_at: Some(instant(T + i as i64)),
+                            failure_reason: Some(text16384(&format!("synthetic-loop-{i}"))),
+                        }),
+                        None,
+                    )
                 } else {
-                    flags(false, true, false, true)
+                    with_children(
+                        T + i as i64,
+                        None,
+                        Some(PumpValues {
+                            reservoir: Some(finite(100.0 + (i as f64) * 0.1)),
+                            battery_percent: Some(i as i64),
+                            clock: Some(instant(T + i as i64)),
+                        }),
+                        None,
+                        Some(OpenapsValues {
+                            iob: Some(finite((i as f64) * 0.01)),
+                        }),
+                    )
                 };
-                insert(*id, with_flags(T + i as i64, subtrees))
+                insert(*id, values)
             })
             .collect();
         write_at(&db.pool, T, &writes).await.expect("inserts");
@@ -648,15 +978,41 @@ async fn writes_across_chunk_boundaries_round_trip() {
         for (i, row) in stored.iter().enumerate() {
             assert_eq!(row.id, rows[i]);
             if i % 2 == 0 {
-                assert!(row.values.subtrees.uploader);
-                assert!(!row.values.subtrees.pump);
-                assert!(row.values.subtrees.loop_status);
-                assert!(!row.values.subtrees.openaps);
+                assert_eq!(
+                    row.values.uploader,
+                    Some(UploaderValues {
+                        battery: Some(i as i64),
+                    })
+                );
+                assert!(row.values.pump.is_none());
+                assert_eq!(
+                    row.values.loop_status,
+                    Some(LoopValues {
+                        iob: Some(finite(i as f64)),
+                        cob: Some(finite((i as f64) + 0.5)),
+                        enacted: i % 4 == 0,
+                        enacted_at: Some(instant(T + i as i64)),
+                        failure_reason: Some(text16384(&format!("synthetic-loop-{i}"))),
+                    })
+                );
+                assert!(row.values.openaps.is_none());
             } else {
-                assert!(!row.values.subtrees.uploader);
-                assert!(row.values.subtrees.pump);
-                assert!(!row.values.subtrees.loop_status);
-                assert!(row.values.subtrees.openaps);
+                assert!(row.values.uploader.is_none());
+                assert_eq!(
+                    row.values.pump,
+                    Some(PumpValues {
+                        reservoir: Some(finite(100.0 + (i as f64) * 0.1)),
+                        battery_percent: Some(i as i64),
+                        clock: Some(instant(T + i as i64)),
+                    })
+                );
+                assert!(row.values.loop_status.is_none());
+                assert_eq!(
+                    row.values.openaps,
+                    Some(OpenapsValues {
+                        iob: Some(finite((i as f64) * 0.01)),
+                    })
+                );
             }
         }
         sqlx::query("DELETE FROM devicestatus")
@@ -668,6 +1024,65 @@ async fn writes_across_chunk_boundaries_round_trip() {
             .await
             .expect("reset clock");
     }
+
+    let n = 2_049;
+    let rows: Vec<CoreId> = (0..n).map(|_| ids.next_id()).collect();
+    let writes: Vec<DeviceStatusWrite> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            insert(
+                *id,
+                with_children(
+                    T + i as i64,
+                    None,
+                    Some(PumpValues {
+                        reservoir: Some(finite(90.0 + (i as f64) * 0.1)),
+                        battery_percent: Some(i as i64),
+                        clock: Some(instant(T + i as i64)),
+                    }),
+                    Some(LoopValues {
+                        iob: Some(finite(i as f64)),
+                        cob: Some(finite((i as f64) + 0.25)),
+                        enacted: i % 2 == 0,
+                        enacted_at: Some(instant(T + i as i64 + 1)),
+                        failure_reason: Some(text16384(&format!("chunk-loop-{i}"))),
+                    }),
+                    None,
+                ),
+            )
+        })
+        .collect();
+    write_at(&db.pool, T, &writes)
+        .await
+        .expect("child chunk inserts");
+    assert_eq!(child_count(&db.pool, "devicestatus_loop").await, 2_049);
+    assert_eq!(child_count(&db.pool, "devicestatus_pump").await, 2_049);
+    let stored = get_ids(&db.pool, &rows).await;
+    assert_eq!(stored.len(), n);
+    for (i, row) in stored.iter().enumerate() {
+        assert_eq!(row.id, rows[i]);
+        assert_eq!(
+            row.values.pump,
+            Some(PumpValues {
+                reservoir: Some(finite(90.0 + (i as f64) * 0.1)),
+                battery_percent: Some(i as i64),
+                clock: Some(instant(T + i as i64)),
+            })
+        );
+        assert_eq!(
+            row.values.loop_status,
+            Some(LoopValues {
+                iob: Some(finite(i as f64)),
+                cob: Some(finite((i as f64) + 0.25)),
+                enacted: i % 2 == 0,
+                enacted_at: Some(instant(T + i as i64 + 1)),
+                failure_reason: Some(text16384(&format!("chunk-loop-{i}"))),
+            })
+        );
+        assert!(row.values.uploader.is_none());
+        assert!(row.values.openaps.is_none());
+    }
     db.close().await;
 }
 
@@ -675,9 +1090,21 @@ async fn writes_across_chunk_boundaries_round_trip() {
 fn insert_chunk_stays_below_bind_limit() {
     assert_eq!(insert_binds_per_row(), 7);
     assert_eq!(insert_rows_per_chunk(), 1_170);
+    assert_eq!(uploader_binds_per_row(), 2);
+    assert_eq!(uploader_rows_per_chunk(), 4_096);
+    assert_eq!(pump_binds_per_row(), 4);
+    assert_eq!(pump_rows_per_chunk(), 2_048);
+    assert_eq!(loop_binds_per_row(), 6);
+    assert_eq!(loop_rows_per_chunk(), 1_365);
+    assert_eq!(openaps_binds_per_row(), 2);
+    assert_eq!(openaps_rows_per_chunk(), 4_096);
     assert_eq!(soft_delete_binds_per_row(), 2);
     assert_eq!(soft_delete_rows_per_chunk(), 4_096);
     assert!(insert_rows_per_chunk() * insert_binds_per_row() <= WRITE_BINDS_PER_STATEMENT);
+    assert!(uploader_rows_per_chunk() * uploader_binds_per_row() <= WRITE_BINDS_PER_STATEMENT);
+    assert!(pump_rows_per_chunk() * pump_binds_per_row() <= WRITE_BINDS_PER_STATEMENT);
+    assert!(loop_rows_per_chunk() * loop_binds_per_row() <= WRITE_BINDS_PER_STATEMENT);
+    assert!(openaps_rows_per_chunk() * openaps_binds_per_row() <= WRITE_BINDS_PER_STATEMENT);
     assert!(
         soft_delete_rows_per_chunk() * soft_delete_binds_per_row() <= WRITE_BINDS_PER_STATEMENT
     );
@@ -731,10 +1158,7 @@ async fn seed_rows(pool: &SqlitePool, n: usize) -> Vec<CoreId> {
         .map(|(i, id)| {
             insert(
                 *id,
-                with_flags(
-                    T + i as i64,
-                    flags(i % 2 == 0, i % 3 == 0, i % 5 == 0, i % 7 == 0),
-                ),
+                present(T + i as i64, i % 2 == 0, i % 3 == 0, i % 5 == 0, i % 7 == 0),
             )
         })
         .collect();
@@ -763,20 +1187,35 @@ fn assert_parent_pk(plan: &str, alias: &str) {
     );
 }
 
-fn assert_child_pk(plan: &str) {
-    assert!(plan.contains("CORRELATED SCALAR SUBQUERY"), "{plan}");
-    assert_eq!(
-        plan.lines()
-            .filter(|line| line.contains("SEARCH c USING PRIMARY KEY (parent_id=?)"))
-            .count(),
-        4,
-        "{plan}"
-    );
-    assert!(
-        plan.lines()
-            .all(|line| !line.starts_with("SCAN c") && !line.contains("SCAN c ")),
-        "{plan}"
-    );
+fn assert_child_left_join(plan: &str) {
+    for alias in ["u", "p", "l", "o"] {
+        let prefix = format!("SEARCH {alias} USING PRIMARY KEY (parent_id=?)");
+        assert!(
+            plan.lines().any(|line| line.contains(&prefix)),
+            "{alias}: {plan}"
+        );
+        assert!(
+            plan.lines()
+                .all(|line| !line.starts_with(&format!("SCAN {alias}"))
+                    && !line.contains(&format!("SCAN {alias} "))),
+            "{alias}: {plan}"
+        );
+    }
+    for table in CHILD_TABLES {
+        assert!(
+            plan.lines()
+                .all(|line| !line.contains(&format!("SCAN {table}"))),
+            "{table}: {plan}"
+        );
+    }
+}
+
+fn assert_temp_btree_only_for_key_order(plan: &str) {
+    for line in plan.lines() {
+        if line.contains("USE TEMP B-TREE") {
+            assert!(line.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+        }
+    }
 }
 
 async fn assert_plans(pool: &SqlitePool, rows: &[CoreId]) {
@@ -788,7 +1227,8 @@ async fn assert_plans(pool: &SqlitePool, rows: &[CoreId]) {
     )
     .await;
     assert_parent_pk(&one_plan, "t");
-    assert_child_pk(&one_plan);
+    assert_child_left_join(&one_plan);
+    assert_temp_btree_only_for_key_order(&one_plan);
 
     let full_plan = query_plan_bound(
         pool,
@@ -797,7 +1237,8 @@ async fn assert_plans(pool: &SqlitePool, rows: &[CoreId]) {
     )
     .await;
     assert_parent_pk(&full_plan, "t");
-    assert_child_pk(&full_plan);
+    assert_child_left_join(&full_plan);
+    assert_temp_btree_only_for_key_order(&full_plan);
 
     let soft_full: Vec<_> = rows
         .iter()
@@ -877,9 +1318,11 @@ async fn migration_applies_on_populated_db() {
     let current = files
         .iter()
         .find(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.contains("devicestatus") && !name.contains("ns_"))
+            is_core_devicestatus_migration(path)
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| !name.contains("columns"))
         })
         .expect("devicestatus migration");
     let current_version = migration_version(current);
@@ -932,6 +1375,69 @@ async fn migration_applies_on_populated_db() {
             .await
             .expect("parent strict");
     assert_eq!(parent_strict, 1);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn migration_columns_apply_on_populated_db() {
+    let db = open_unmigrated().await;
+    let files = migration_files();
+    let current = files
+        .iter()
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains("devicestatus_columns"))
+        })
+        .expect("devicestatus columns migration");
+    let current_version = migration_version(current);
+    for path in &files {
+        if migration_version(path) < current_version {
+            apply_sql_file(&db.pool, path).await;
+        }
+    }
+
+    let parent = vec![3u8; 16];
+    sqlx::query("INSERT INTO devicestatus (id, recorded_at, device) VALUES (?1, ?2, 'synthetic')")
+        .bind(parent.clone())
+        .bind(T)
+        .execute(&db.pool)
+        .await
+        .expect("seed parent");
+    sqlx::query("INSERT INTO devicestatus_loop (parent_id) VALUES (?1)")
+        .bind(parent.clone())
+        .execute(&db.pool)
+        .await
+        .expect("seed loop presence");
+
+    apply_sql_file(&db.pool, current).await;
+
+    let surviving: Vec<u8> = sqlx::query_scalar("SELECT parent_id FROM devicestatus_loop")
+        .fetch_one(&db.pool)
+        .await
+        .expect("loop row survives");
+    assert_eq!(surviving, parent);
+    for table in CHILD_TABLES {
+        let row: (i64, i64) =
+            sqlx::query_as("SELECT strict, wr FROM pragma_table_list WHERE name = ?1")
+                .bind(table)
+                .fetch_one(&db.pool)
+                .await
+                .expect("child table");
+        assert_eq!(row, (1, 1), "{table} STRICT WITHOUT ROWID");
+    }
+
+    let id = CoreId::from_bytes(<[u8; 16]>::try_from(parent).expect("16-byte id"));
+    let got = get_ids(&db.pool, &[id]).await;
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        got[0]
+            .values
+            .loop_status
+            .as_ref()
+            .map(|loop_status| loop_status.enacted),
+        Some(false)
+    );
     db.close().await;
 }
 

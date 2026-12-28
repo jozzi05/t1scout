@@ -56,14 +56,17 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - Values that become HTTP headers (dates, ETags) are range-checked before formatting; header formatting never
      panics.
    - Unknown fields go only into `extra`, with the size, depth and key caps of ADR 0006 §7; nothing filters, sorts
-     or indexes on `extra`.
+     or indexes on `extra`, except a recorded full-document copy (devicestatus `original`, KD-42), which has the
+     same no-filter/sort/index rule and its own cap.
    - Expected results of every cast and normalisation rule come from the Nightscout spec and compatibility cases,
      never from what a library happens to do.
    - A value whose meaning depends on a mutable setting (e.g. a glucose value without `units`) is pinned when it is
      written, never resolved when it is read.
    - For a collection Nightscout stores without a schema, each typed column names the client, compat dataset row or
-     spec case that reads, writes or filters it; everything else goes to `extra`, and the type rejection is a listed
-     known difference.
+     spec case that reads, writes or filters it; everything else goes to `extra` (or, for a collection with a
+     recorded full-document copy such as devicestatus `original`, KD-42, stays only in that copy, which has the
+     same no-filter/sort/index rule and its own cap); a type rejection, or a recorded NULL-on-mismatch rule such as
+     KD-39, is a listed known difference.
    - For a schemaless collection, import of a value that fails its typed cast is either “field dropped and reported”
      or “document skipped”, as the collection KD states (food: KD-78, field dropped).
    - Building blocks ahead of their caller: `expect(dead_code)` does not cover unused re-exports.
