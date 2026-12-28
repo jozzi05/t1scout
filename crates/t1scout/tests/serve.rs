@@ -16,7 +16,9 @@ use tokio::task::JoinHandle;
 
 use t1scout::ClientIpSource;
 
-use crate::common::{TestEnv, capture_logs};
+use t1scout_core::test_db::capture_logs;
+
+use crate::common::TestEnv;
 
 const HEADER_TIMEOUT: Duration = Duration::from_millis(300);
 const GRACE: Duration = Duration::from_millis(300);

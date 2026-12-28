@@ -16,7 +16,9 @@ use tower::ServiceExt;
 use t1scout::ClientIpSource;
 use t1scout::client_ip::ResolvedClientIp;
 
-use crate::common::{TestEnv, capture_logs};
+use t1scout_core::test_db::capture_logs;
+
+use crate::common::TestEnv;
 
 const PEER: ([u8; 4], u16) = ([203, 0, 113, 10], 40000);
 

@@ -1,8 +1,8 @@
 import type { HtmlTagDescriptor, Plugin } from 'vite';
+import type { ManifestOptions } from 'vite-plugin-pwa';
 
 import en from '../src/i18n/locales/en.json' with { type: 'json' };
 import { tokenHex } from './oklch.js';
-import { emitServiceWorker } from './sw-build.js';
 
 /** Output file name of the web app manifest, at the root of `dist/` (never under `assets/`). */
 export const MANIFEST_FILE = 'manifest.webmanifest';
@@ -20,10 +20,10 @@ export const FAVICON = '/icons/favicon.svg';
 
 /**
  * The web app manifest. The UI is served from the root only, so id, start URL and scope are `/`. There is no
- * `description` or `lang`: a static file can't follow the user's language, and the app name is the same in
- * every language. The colours are the light theme's surface, so the splash screen matches the first paint.
+ * `description`. `lang` is `"en"` because it describes `name` / `short_name`, which are the same in every
+ * language. The colours are the light theme's surface, so the splash screen matches the first paint.
  */
-export function webManifest(css: string) {
+export function webManifest(css: string): Partial<ManifestOptions> {
   const surface = tokenHex(css, 'surface', 'light');
   return {
     id: '/',
@@ -34,13 +34,15 @@ export function webManifest(css: string) {
     display: 'standalone',
     background_color: surface,
     theme_color: surface,
-    icons: MANIFEST_ICONS,
+    lang: 'en',
+    icons: [...MANIFEST_ICONS],
   };
 }
 
 /**
- * Head tags for the manifest, the icons and the browser UI colour. `theme-color` follows the system colour
+ * Head tags for the icons and the browser UI colour. `theme-color` follows the system colour
  * scheme, not the in-app theme override: the tags are static and nothing rewrites them at runtime.
+ * The manifest `<link>` is added by `vite-plugin-pwa`.
  */
 export function headTags(css: string): HtmlTagDescriptor[] {
   const link = (rel: string, href: string, type?: string): HtmlTagDescriptor => ({
@@ -58,7 +60,6 @@ export function headTags(css: string): HtmlTagDescriptor[] {
     injectTo: 'head',
   });
   return [
-    link('manifest', `/${MANIFEST_FILE}`),
     link('icon', FAVICON, 'image/svg+xml'),
     link('apple-touch-icon', APPLE_TOUCH_ICON),
     themeColor('light'),
@@ -67,37 +68,15 @@ export function headTags(css: string): HtmlTagDescriptor[] {
 }
 
 /**
- * Production builds only: emits `dist/manifest.webmanifest` and `dist/sw.js`, and links the manifest,
- * the icons and `theme-color` from `index.html`. Dev server, Vitest and the catalog are unchanged.
+ * Production builds only: links the icons and `theme-color` from `index.html`. The manifest and the
+ * service worker are written by `vite-plugin-pwa`. Dev server, Vitest and the catalog are unchanged.
  */
-export function pwa(): Plugin {
-  let root = '';
-  let buildOutDir = 'dist';
-  let css = '';
+export function pwa(css: string): Plugin {
   return {
     name: 't1scout:pwa',
     apply: 'build',
-    configResolved(config) {
-      root = config.root;
-      buildOutDir = config.build.outDir;
-    },
-    async buildStart() {
-      const stylesPath = `${root}/src/styles.css`;
-      this.addWatchFile(stylesPath);
-      css = await this.fs.readFile(stylesPath, { encoding: 'utf8' });
-    },
     transformIndexHtml() {
       return headTags(css);
-    },
-    generateBundle() {
-      this.emitFile({
-        type: 'asset',
-        fileName: MANIFEST_FILE,
-        source: `${JSON.stringify(webManifest(css), null, 2)}\n`,
-      });
-    },
-    closeBundle() {
-      emitServiceWorker(root, buildOutDir);
     },
   };
 }

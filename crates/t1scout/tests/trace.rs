@@ -9,7 +9,9 @@ use axum::http::{HeaderValue, Request, Response, header};
 use axum::routing::get;
 use tower::ServiceExt;
 
-use crate::common::{TestEnv, capture_logs};
+use t1scout_core::test_db::capture_logs;
+
+use crate::common::TestEnv;
 
 async fn logged_response(app: Router, request: Request<Body>) -> (String, Response<Body>) {
     let (capture, _guard) = capture_logs();
@@ -106,6 +108,21 @@ async fn unknown_api_path_is_logged_as_the_api_catch_all() {
     let text = logged(env.router(), get_uri("/api/v1/test-path-value")).await;
     assert!(text.contains("path=/api/{*rest}"), "{text}");
     assert!(!text.contains("test-path-value"), "{text}");
+}
+
+#[tokio::test]
+async fn suffixed_api_path_logs_matched_template() {
+    let env = TestEnv::new().await;
+    let text = logged(
+        env.router(),
+        get_uri("/api/v1/test-path-value.json?token=test-token-value"),
+    )
+    .await;
+    assert!(text.contains("path=/api/{*rest}"), "{text}");
+    assert!(!text.contains("<unmatched>"), "{text}");
+    for leaked in ["test-path-value", ".json", "test-token-value"] {
+        assert!(!text.contains(leaked), "{leaked:?} logged: {text}");
+    }
 }
 
 #[tokio::test]

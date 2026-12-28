@@ -78,6 +78,10 @@ pub struct FlagInfo {
 }
 
 /// Catalogue route constants. Endpoint tickets bind handlers to these.
+///
+/// Paths that end in `.json` are the client-facing contract. The v1 suffix rewrite strips a
+/// recognised suffix and sets `Accept` before routing, so handlers register the unsuffixed path
+/// only.
 pub mod route {
     use super::{Flag, LegacyRoute};
     use axum::http::Method;

@@ -5,7 +5,9 @@ use super::repo::{
     build_soft_delete_query,
 };
 use super::*;
+use crate::change_feed::{ChangeFeed, Collection, Op};
 use crate::clock::DriftWarner;
+use crate::db::WriteTx;
 use crate::id::IdSource;
 use crate::row::ids_json;
 use crate::test_db;
@@ -47,7 +49,9 @@ async fn write_at(
     now: i64,
     writes: &[AppSettingsWrite],
 ) -> Result<Vec<AppSettingsWritten>, AppSettingsError> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
     match result {
         Ok(written) => {
@@ -478,7 +482,9 @@ async fn soft_delete_sets_deleted_at_and_get_still_returns_row() {
         .await
         .expect("insert");
     let now = T - 3_600_000;
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let stamps = soft_delete(&mut tx, EpochMillis::new(now), &DriftWarner::new(), &[id])
         .await
         .expect("soft_delete");
@@ -500,7 +506,9 @@ async fn soft_delete_twice_keeps_first_deleted_at() {
     write_at(&db.pool, T, &[insert(id, vals("aaps"))])
         .await
         .expect("insert");
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     soft_delete(
         &mut tx,
         EpochMillis::new(T + 100),
@@ -510,7 +518,9 @@ async fn soft_delete_twice_keeps_first_deleted_at() {
     .await
     .expect("first");
     tx.commit().await.expect("commit");
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let stamps = soft_delete(
         &mut tx,
         EpochMillis::new(T + 200),
@@ -531,7 +541,9 @@ async fn soft_delete_twice_keeps_first_deleted_at() {
 async fn soft_delete_unknown_is_missing_and_rollback_changes_nothing() {
     let db = test_db::open().await;
     let unknown = ids().next_id();
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let missing = soft_delete(
         &mut tx,
         EpochMillis::new(T),
@@ -571,11 +583,13 @@ async fn hard_delete_removes_one_row_and_counts() {
     .expect("insert");
     let clock = last(&db.pool).await;
     let unknown = source.next_id();
-    let mut conn = db.pool.acquire().await.expect("acquire");
-    assert_eq!(delete(&mut conn, &[a]).await.expect("delete one"), 1);
-    assert_eq!(delete(&mut conn, &[unknown]).await.expect("unknown"), 0);
-    assert_eq!(delete(&mut conn, &[]).await.expect("empty"), 0);
-    drop(conn);
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
+    assert_eq!(delete(&mut tx, &[a]).await.expect("delete one"), 1);
+    assert_eq!(delete(&mut tx, &[unknown]).await.expect("unknown"), 0);
+    assert_eq!(delete(&mut tx, &[]).await.expect("empty"), 0);
+    tx.commit().await.expect("commit");
     assert_eq!(count(&db.pool).await, 1);
     assert!(read(&db.pool, a).await.is_none());
     assert!(read(&db.pool, b).await.is_some());
@@ -606,7 +620,9 @@ async fn exhausted_clock_rejects_write_and_soft_delete() {
     assert_eq!(count(&db.pool).await, 1);
     assert_eq!(read(&db.pool, id).await.expect("unchanged"), before);
 
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let delete_err = soft_delete(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &[id]).await;
     tx.rollback().await.expect("rollback");
     assert!(
@@ -654,7 +670,9 @@ async fn soft_delete_over_max_is_too_many() {
     let over: Vec<CoreId> = (0..=MAX_WRITE_APP_SETTINGS)
         .map(|_| source.next_id())
         .collect();
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let result = soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &over).await;
     tx.rollback().await.expect("rollback");
     assert!(
@@ -690,7 +708,9 @@ async fn duplicate_ids_panic_in_debug_soft_delete() {
     write_at(&db.pool, T, &[insert(id, vals("aaps"))])
         .await
         .expect("insert");
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let _ = soft_delete(
         &mut tx,
         EpochMillis::new(T + 1),
@@ -835,7 +855,9 @@ async fn app_settings_write_shares_the_callers_warner() {
 
     let warner = DriftWarner::new();
     let now = EpochMillis::new(T);
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let written = write(
         &mut tx,
         now,
@@ -863,7 +885,9 @@ async fn app_settings_soft_delete_shares_the_callers_warner() {
 
     let warner = DriftWarner::new();
     let now = EpochMillis::new(T);
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let stamps = soft_delete(&mut tx, now, &warner, &[id])
         .await
         .expect("soft_delete");
@@ -871,5 +895,64 @@ async fn app_settings_soft_delete_shares_the_callers_warner() {
     let last = *stamps.last().expect("stamp");
     assert!(DriftWarner::new().maybe_warn(last, now));
     assert!(!warner.maybe_warn(last, now));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn app_settings_soft_delete_emits_delete() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, vals("aaps"))])
+        .await
+        .expect("insert");
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let stamps = soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &[id])
+        .await
+        .expect("soft_delete");
+    tx.commit().await.expect("commit");
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("event");
+    assert_eq!(event.collection, Collection::AppSettings);
+    assert_eq!(event.op, Op::Delete);
+    assert_eq!(event.id, id);
+    assert_eq!(event.srv_modified, stamps.first().copied());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn app_settings_hard_delete_returning_carries_last_stored_stamp() {
+    let db = test_db::open().await;
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let source = ids();
+    let a = source.next_id();
+    let b = source.next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[insert(a, vals("aaps")), insert(b, vals("aaps-state"))],
+    )
+    .await
+    .expect("insert");
+    let stored_a = read(&db.pool, a).await.expect("stored");
+    sqlx::query("UPDATE app_settings SET modified_at = NULL WHERE id = ?1")
+        .bind(b.as_bytes().to_vec())
+        .execute(&db.pool)
+        .await
+        .expect("null stamp");
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    assert_eq!(delete(&mut tx, &[a, b]).await.expect("delete"), 2);
+    tx.commit().await.expect("commit");
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 2);
+    let a_event = batch.iter().find(|event| event.id == a).expect("a");
+    let b_event = batch.iter().find(|event| event.id == b).expect("b");
+    assert_eq!(a_event.op, Op::Delete);
+    assert_eq!(a_event.collection, Collection::AppSettings);
+    assert_eq!(a_event.srv_modified, stored_a.modified_at);
+    assert_eq!(b_event.srv_modified, None);
     db.close().await;
 }

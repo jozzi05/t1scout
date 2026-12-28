@@ -71,6 +71,19 @@ GET /api/v1/devicestatus.json?count=1&find[created_at][$gte]=2026-01-15T00:00:00
 
 Returns the same document as a one-element array.
 
+## Storage notes
+
+A resent 24-hex `_id` is skipped, including when the stored row is soft-deleted. That matches Nightscout’s raw
+find (`lib/server/devicestatus.js:63`), which does not go through `softDeleted.visible`. Hex-case `_id`s are one
+id (ADR 0006 §2 / §8).
+
+Storage known differences: a typed device leaf that does not cast is stored empty and kept in the original
+document (KD-39); the Nightscout row keeps the full original document (KD-42); `$exists` on a subtree matches a
+JSON object only (KD-43); a v1 write is all or nothing for remaining conversion failures (KD-44); `original` over
+512 KiB or 256 keys in one object answers 400 (KD-45). `original` is not sanitised yet; the write-time markup
+sanitiser (#125) must run on device-status writes before any route serves `original`. The route issue fills the
+HTTP wording.
+
 ## Unknowns
 
 - U-devicestatus-1: The in-memory answer comes from the cache, which stores documents after

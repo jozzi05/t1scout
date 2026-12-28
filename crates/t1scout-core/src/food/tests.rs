@@ -1,13 +1,13 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
 use sqlx::SqlitePool;
 use tempfile::TempDir;
 
 use super::repo::{
-    build_delete_query, build_get_many_query, build_replace_query, build_soft_delete_query,
-    insert_rows_per_chunk, replace_rows_per_chunk, soft_delete_rows_per_chunk,
+    FIND_OCCURRED_AT_SQL, build_delete_query, build_get_many_query, build_replace_query,
+    build_soft_delete_query, insert_rows_per_chunk, replace_rows_per_chunk,
+    soft_delete_rows_per_chunk,
 };
 use super::*;
 use crate::change_feed::{ChangeFeed, Collection, Op};
@@ -23,7 +23,7 @@ use crate::query::{
     Value, Visibility, delete_where,
 };
 use crate::row::ids_json;
-use crate::test_db;
+use crate::test_db::{self, apply_sql_file, migration_files};
 use crate::time::EpochMillis;
 
 const T: i64 = 1_768_464_000_000;
@@ -86,7 +86,9 @@ async fn write_at(
     now: i64,
     writes: &[FoodWrite],
 ) -> Result<Vec<FoodWritten>, FoodError> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
     match result {
         Ok(written) => {
@@ -278,14 +280,16 @@ async fn batch_stamps_and_mixed_written_follow_slice_order() {
 #[tokio::test]
 async fn empty_write_and_cap_skip_the_clock() {
     let db = test_db::open().await;
-    let mut conn = db.pool.acquire().await.expect("acquire");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     assert_eq!(
-        write(&mut conn, EpochMillis::new(T), &DriftWarner::new(), &[])
+        write(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &[])
             .await
             .expect("empty"),
         Vec::<FoodWritten>::new()
     );
-    drop(conn);
+    tx.commit().await.expect("commit");
     assert_eq!(last(&db.pool).await, 0);
 
     let ids = ids();
@@ -356,7 +360,9 @@ async fn duplicate_ids_are_caller_bugs_soft_delete() {
     write_at(&db.pool, T, &[insert(id, vals(T))])
         .await
         .expect("insert");
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let _ = soft_delete(
         &mut tx,
         EpochMillis::new(T + 1),
@@ -379,7 +385,9 @@ async fn insert_existing_id_is_db_error_and_rolls_back() {
         .await
         .expect("first insert");
     let clock = last(&db.pool).await;
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let second = write(
         &mut tx,
         EpochMillis::new(T + 10),
@@ -469,7 +477,9 @@ async fn soft_delete_sets_stamps_and_keeps_first_deletion() {
         .await
         .expect("insert");
 
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let stamps = soft_delete(
         &mut tx,
         EpochMillis::new(T + 100),
@@ -484,7 +494,9 @@ async fn soft_delete_sets_stamps_and_keeps_first_deletion() {
     assert_eq!(stored[0].modified_at, Some(EpochMillis::new(T + 100)));
     assert_eq!(stored[0].deleted_at, Some(EpochMillis::new(T + 100)));
 
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let again = soft_delete(
         &mut tx,
         EpochMillis::new(T + 200),
@@ -500,7 +512,9 @@ async fn soft_delete_sets_stamps_and_keeps_first_deletion() {
     assert_eq!(stored[0].deleted_at, Some(EpochMillis::new(T + 100)));
 
     let unknown = ids.next_id();
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let missing = soft_delete(
         &mut tx,
         EpochMillis::new(T + 300),
@@ -512,7 +526,9 @@ async fn soft_delete_sets_stamps_and_keeps_first_deletion() {
     assert!(matches!(missing, Err(FoodError::Missing)), "{missing:?}");
 
     let clock = last(&db.pool).await;
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let empty = soft_delete(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &[])
         .await
         .expect("empty");
@@ -521,7 +537,9 @@ async fn soft_delete_sets_stamps_and_keeps_first_deletion() {
     assert_eq!(last(&db.pool).await, clock);
 
     let over: Vec<CoreId> = (0..=MAX_WRITE_FOOD).map(|_| ids.next_id()).collect();
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let too_many = soft_delete(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &over).await;
     tx.rollback().await.expect("rollback");
     assert!(matches!(too_many, Err(FoodError::TooMany)), "{too_many:?}");
@@ -551,7 +569,9 @@ async fn insert_and_soft_delete_after_backwards_clock_store_returned_stamp() {
     assert_eq!(stored[0].modified_at, Some(stamp));
     assert_eq!(stored[0].deleted_at, None);
 
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let deleted = soft_delete(&mut tx, EpochMillis::new(now), &DriftWarner::new(), &[id])
         .await
         .expect("soft_delete after backwards clock");
@@ -577,10 +597,12 @@ async fn delete_removes_and_counts() {
         .expect("insert");
     let clock = last(&db.pool).await;
     let unknown = ids.next_id();
-    let mut conn = db.pool.acquire().await.expect("acquire");
-    assert_eq!(delete(&mut conn, &[a, unknown]).await.expect("delete"), 1);
-    assert_eq!(delete(&mut conn, &[]).await.expect("empty"), 0);
-    drop(conn);
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
+    assert_eq!(delete(&mut tx, &[a, unknown]).await.expect("delete"), 1);
+    assert_eq!(delete(&mut tx, &[]).await.expect("empty"), 0);
+    tx.commit().await.expect("commit");
     assert_eq!(count(&db.pool).await, 1);
     assert_eq!(get_ids(&db.pool, &[b]).await.len(), 1);
     assert_eq!(last(&db.pool).await, clock);
@@ -853,16 +875,16 @@ async fn occurred_at_is_required_and_stores_the_caller_instant() {
     db.close().await;
 }
 
-/// 14. Index list after migrate: only `sqlite_autoindex_food_1`.
+/// 14. Index list after migrate: PK autoindex and `food_occurred_at`.
 #[tokio::test]
-async fn migration_creates_only_pk_index() {
+async fn migration_creates_pk_and_occurred_at_indexes() {
     let db = test_db::open().await;
     let indexes: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_index_list('food') ORDER BY name")
             .fetch_all(&db.pool)
             .await
             .expect("index list");
-    assert_eq!(indexes, ["sqlite_autoindex_food_1"]);
+    assert_eq!(indexes, ["food_occurred_at", "sqlite_autoindex_food_1"]);
     db.close().await;
 }
 
@@ -948,20 +970,6 @@ async fn explain_replace_soft_delete_get_many_and_delete_use_pk() {
     db.close().await;
 }
 
-fn migrations_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../migrations")
-}
-
-fn migration_files() -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = fs::read_dir(migrations_dir())
-        .expect("migrations dir")
-        .map(|entry| entry.expect("dir entry").path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sql"))
-        .collect();
-    files.sort();
-    files
-}
-
 fn migration_version(path: &Path) -> u64 {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -975,14 +983,6 @@ fn is_core_food_table_migration(path: &Path) -> bool {
         .and_then(|stem| stem.to_str())
         .and_then(|stem| stem.split_once('_'))
         .is_some_and(|(_, rest)| rest == "food")
-}
-
-async fn apply_sql_file(pool: &SqlitePool, path: &Path) {
-    let sql = fs::read_to_string(path).expect("read migration");
-    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-        .execute(pool)
-        .await
-        .expect("apply migration");
 }
 
 async fn table_count(pool: &SqlitePool, table: &str) -> i64 {
@@ -1472,7 +1472,7 @@ fn assert_pk_order(plan: &str) {
 }
 
 /// 25. EXPLAIN the unfiltered `limit=1000` read on ≥ 2 000 rows, with and without `ANALYZE`:
-/// PK order; record any temp B-tree. Index list unchanged (`sqlite_autoindex_food_1` only).
+/// PK order; record any temp B-tree. Index list: PK autoindex and `food_occurred_at`.
 #[tokio::test]
 async fn explain_unfiltered_limit_1000_uses_pk_order() {
     let db = test_db::open().await;
@@ -1482,7 +1482,7 @@ async fn explain_unfiltered_limit_1000_uses_pk_order() {
             .fetch_all(&db.pool)
             .await
             .expect("index list");
-    assert_eq!(indexes, ["sqlite_autoindex_food_1"]);
+    assert_eq!(indexes, ["food_occurred_at", "sqlite_autoindex_food_1"]);
 
     let q = unfiltered_live_query();
     let plan = plan_food(&db.pool, &q).await;
@@ -1502,7 +1502,81 @@ async fn explain_unfiltered_limit_1000_uses_pk_order() {
             .fetch_all(&db.pool)
             .await
             .expect("index list after ANALYZE");
-    assert_eq!(indexes_after, ["sqlite_autoindex_food_1"]);
+    assert_eq!(
+        indexes_after,
+        ["food_occurred_at", "sqlite_autoindex_food_1"]
+    );
+    db.close().await;
+}
+
+async fn find_at(pool: &SqlitePool, at: i64) -> Vec<CoreId> {
+    let mut conn = pool.acquire().await.expect("acquire");
+    find_occurred_at(&mut conn, instant(at))
+        .await
+        .expect("find_occurred_at")
+}
+
+/// `find_occurred_at` returns matching ids in core-id order, including a soft-deleted row.
+#[tokio::test]
+async fn find_occurred_at_orders_by_id_and_includes_deleted() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let first = ids.next_id();
+    let other_at = ids.next_id();
+    let deleted = ids.next_id();
+    let later = ids.next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(first, vals(T)),
+            insert(other_at, vals(T + 1)),
+            FoodWrite::Insert {
+                id: deleted,
+                values: vals(T),
+                validity: Validity::Deleted,
+            },
+            insert(later, vals(T)),
+        ],
+    )
+    .await
+    .expect("insert");
+    assert_eq!(find_at(&db.pool, T).await, vec![first, deleted, later]);
+    assert_eq!(find_at(&db.pool, T + 1).await, vec![other_at]);
+    assert!(find_at(&db.pool, T + 2).await.is_empty());
+    db.close().await;
+}
+
+fn assert_occurred_at_plan(plan: &str) {
+    assert!(
+        plan.lines().any(|line| {
+            line.starts_with("SEARCH food USING COVERING INDEX food_occurred_at (occurred_at=?)")
+        }),
+        "{plan}"
+    );
+    assert!(
+        plan.lines().all(|line| !line.starts_with("SCAN food")),
+        "{plan}"
+    );
+}
+
+/// 31a. Core fallback EXPLAIN. ≥ 2 000 rows, production `find_occurred_at` SQL, with and without `ANALYZE`:
+/// `SEARCH food USING COVERING INDEX food_occurred_at (occurred_at=?)`; no `SCAN food`.
+#[tokio::test]
+async fn explain_find_occurred_at_uses_covering_index() {
+    let db = test_db::open().await;
+    seed_plan_table(&db.pool).await;
+    let plan = query_plan_sql(&db.pool, FIND_OCCURRED_AT_SQL).await;
+    eprintln!("EXPLAIN find_occurred_at without ANALYZE:\n{plan}");
+    assert_occurred_at_plan(&plan);
+
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+    let analyzed = query_plan_sql(&db.pool, FIND_OCCURRED_AT_SQL).await;
+    eprintln!("EXPLAIN find_occurred_at with ANALYZE:\n{analyzed}");
+    assert_occurred_at_plan(&analyzed);
     db.close().await;
 }
 
@@ -1546,5 +1620,103 @@ async fn delete_where_publishes_food_delete_event() {
     assert_eq!(event.id, gone);
     assert_eq!(event.srv_modified, stamp);
     assert_eq!(get_ids(&db.pool, &[keep, gone]).await.len(), 1);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn food_write_emits_create_and_update() {
+    let db = test_db::open().await;
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let id = ids().next_id();
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let inserted = write(
+        &mut tx,
+        EpochMillis::new(T),
+        &DriftWarner::new(),
+        &[insert(id, vals(T))],
+    )
+    .await
+    .expect("insert");
+    tx.commit().await.expect("commit");
+    let created = rx.try_recv().expect("create batch");
+    assert_eq!(created.len(), 1);
+    let create = created.first().expect("create");
+    assert_eq!(create.collection, Collection::Food);
+    assert_eq!(create.op, Op::Create);
+    assert_eq!(create.id, id);
+    assert_eq!(create.srv_modified, inserted.first().map(|row| row.stamp));
+
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let replaced = write(
+        &mut tx,
+        EpochMillis::new(T + 1),
+        &DriftWarner::new(),
+        &[replace(id, vals(T))],
+    )
+    .await
+    .expect("replace");
+    tx.commit().await.expect("commit");
+    let updated = rx.try_recv().expect("update batch");
+    assert_eq!(updated.len(), 1);
+    let update = updated.first().expect("update");
+    assert_eq!(update.op, Op::Update);
+    assert_eq!(update.id, id);
+    assert_eq!(update.srv_modified, replaced.first().map(|row| row.stamp));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn food_soft_delete_emits_delete() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, vals(T))])
+        .await
+        .expect("insert");
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let stamps = soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &[id])
+        .await
+        .expect("soft_delete");
+    tx.commit().await.expect("commit");
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("event");
+    assert_eq!(event.collection, Collection::Food);
+    assert_eq!(event.op, Op::Delete);
+    assert_eq!(event.id, id);
+    assert_eq!(event.srv_modified, stamps.first().copied());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn food_hard_delete_returning_carries_last_stored_stamp() {
+    let db = test_db::open().await;
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let source = ids();
+    let a = source.next_id();
+    let b = source.next_id();
+    write_at(&db.pool, T, &[insert(a, vals(T)), insert(b, vals(T))])
+        .await
+        .expect("insert");
+    let stored_a = get_ids(&db.pool, &[a]).await;
+    sqlx::query("UPDATE food SET modified_at = NULL WHERE id = ?1")
+        .bind(b.as_bytes().to_vec())
+        .execute(&db.pool)
+        .await
+        .expect("null stamp");
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    assert_eq!(delete(&mut tx, &[a, b]).await.expect("delete"), 2);
+    tx.commit().await.expect("commit");
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 2);
+    let a_event = batch.iter().find(|event| event.id == a).expect("a");
+    let b_event = batch.iter().find(|event| event.id == b).expect("b");
+    assert_eq!(a_event.op, Op::Delete);
+    assert_eq!(a_event.collection, Collection::Food);
+    assert_eq!(a_event.srv_modified, stored_a[0].modified_at);
+    assert_eq!(b_event.srv_modified, None);
     db.close().await;
 }

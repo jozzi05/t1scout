@@ -8,7 +8,7 @@ use super::repo::{
     replace_rows_per_chunk,
 };
 use super::*;
-use crate::change_feed::ChangeFeed;
+use crate::change_feed::{ChangeFeed, Collection, Op};
 use crate::clock::DriftWarner;
 use crate::db::{self, WriteTx};
 use crate::entries::{self, EntryValues, EntryWrite};
@@ -84,7 +84,9 @@ async fn write_at(
     now: i64,
     writes: &[ActivityWrite],
 ) -> Result<Vec<ActivityWritten>, ActivityError> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
     match result {
         Ok(written) => {
@@ -374,14 +376,16 @@ async fn batch_stamps_and_mixed_written_follow_slice_order() {
 #[tokio::test]
 async fn empty_write_and_cap_skip_the_clock() {
     let db = test_db::open().await;
-    let mut conn = db.pool.acquire().await.expect("acquire");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     assert_eq!(
-        write(&mut conn, EpochMillis::new(T), &DriftWarner::new(), &[])
+        write(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &[])
             .await
             .expect("empty"),
         Vec::<ActivityWritten>::new()
     );
-    drop(conn);
+    tx.commit().await.expect("commit");
     assert_eq!(last(&db.pool).await, 0);
 
     let ids = ids();
@@ -420,7 +424,9 @@ async fn replace_unknown_id_is_missing() {
 async fn duplicate_insert_is_db_error_and_rolls_back() {
     let db = test_db::open().await;
     let id = ids().next_id();
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     write(
         &mut tx,
         EpochMillis::new(T),
@@ -729,17 +735,19 @@ async fn delete_removes_and_counts() {
     .expect("insert");
     let clock = last(&db.pool).await;
     let unknown = ids.next_id();
-    let mut conn = db.pool.acquire().await.expect("acquire");
-    assert_eq!(delete(&mut conn, &[a, unknown]).await.expect("delete"), 1);
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
+    assert_eq!(delete(&mut tx, &[a, unknown]).await.expect("delete"), 1);
     // A row stored with `isValid: false` is deleted too (Nightscout `deleteMany` by `_id`).
     assert_eq!(
-        delete(&mut conn, &[stored_invalid])
+        delete(&mut tx, &[stored_invalid])
             .await
             .expect("delete invalid"),
         1
     );
-    assert_eq!(delete(&mut conn, &[]).await.expect("empty"), 0);
-    drop(conn);
+    assert_eq!(delete(&mut tx, &[]).await.expect("empty"), 0);
+    tx.commit().await.expect("commit");
     assert_eq!(count(&db.pool).await, 1);
     assert_eq!(get_ids(&db.pool, &[b]).await.len(), 1);
     assert_eq!(last(&db.pool).await, clock);
@@ -993,7 +1001,9 @@ async fn activity_write_shares_the_callers_warner() {
 
     let warner = DriftWarner::new();
     let now = EpochMillis::new(T);
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let written = write(&mut tx, now, &warner, &[insert(ids.next_id(), vals(T))])
         .await
         .expect("write");
@@ -1403,4 +1413,94 @@ async fn duplicate_ids_panic_in_debug_write() {
     let db = test_db::open().await;
     let id = ids().next_id();
     let _ = write_at(&db.pool, T, &[insert(id, vals(T)), insert(id, vals(T + 1))]).await;
+}
+
+#[tokio::test]
+async fn activity_insert_emits_create() {
+    let db = test_db::open().await;
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let id = ids().next_id();
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let written = write(
+        &mut tx,
+        EpochMillis::new(T),
+        &DriftWarner::new(),
+        &[insert(id, hr_vals(T, 70.0))],
+    )
+    .await
+    .expect("write");
+    tx.commit().await.expect("commit");
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("event");
+    assert_eq!(event.collection, Collection::Activity);
+    assert_eq!(event.op, Op::Create);
+    assert_eq!(event.id, id);
+    assert_eq!(event.srv_modified, written.first().map(|row| row.stamp));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn activity_replace_emits_update() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, hr_vals(T, 70.0))])
+        .await
+        .expect("insert");
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let written = write(
+        &mut tx,
+        EpochMillis::new(T + 1),
+        &DriftWarner::new(),
+        &[replace(id, hr_vals(T, 80.0))],
+    )
+    .await
+    .expect("replace");
+    tx.commit().await.expect("commit");
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("event");
+    assert_eq!(event.collection, Collection::Activity);
+    assert_eq!(event.op, Op::Update);
+    assert_eq!(event.id, id);
+    assert_eq!(event.srv_modified, written.first().map(|row| row.stamp));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn activity_hard_delete_returning_carries_last_stored_stamp() {
+    let db = test_db::open().await;
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let source = ids();
+    let a = source.next_id();
+    let b = source.next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[insert(a, hr_vals(T, 70.0)), insert(b, hr_vals(T, 71.0))],
+    )
+    .await
+    .expect("insert");
+    let stored_a = get_ids(&db.pool, &[a]).await;
+    sqlx::query("UPDATE activity SET modified_at = NULL WHERE id = ?1")
+        .bind(b.as_bytes().to_vec())
+        .execute(&db.pool)
+        .await
+        .expect("null stamp");
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    assert_eq!(delete(&mut tx, &[a, b]).await.expect("delete"), 2);
+    tx.commit().await.expect("commit");
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 2);
+    let a_event = batch.iter().find(|event| event.id == a).expect("a");
+    let b_event = batch.iter().find(|event| event.id == b).expect("b");
+    assert_eq!(a_event.op, Op::Delete);
+    assert_eq!(a_event.collection, Collection::Activity);
+    assert_eq!(a_event.srv_modified, stored_a[0].modified_at);
+    assert_eq!(b_event.srv_modified, None);
+    db.close().await;
 }

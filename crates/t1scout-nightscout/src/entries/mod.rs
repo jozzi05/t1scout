@@ -26,7 +26,7 @@ use t1scout_core::entries::{self as core, EntriesError, MAX_WRITE_ENTRIES};
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::query::{
     DEFAULT_STATEMENT_BUDGET, Filter, MAX_DELETE_ROWS, Page, PageQuery, Query, QueryError,
-    Visibility, count, delete_where, search, search_page, validate_delete,
+    Visibility, count, delete_by_filter, search, search_page,
 };
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::EpochMillis;
@@ -47,8 +47,10 @@ use crate::pipeline::extra::ExtraError;
 ///
 /// Logging, done where the route converts this to HTTP: `Extra` and `MissingDate` at `warn` with the variant name and
 /// `doc` only (an uploader stuck retrying a 400 must be visible to the operator); query `Invalid` at `warn` with the
-/// variant only; every other variant at `error` with the variant name only. A delete-chunk failure also logs
-/// `deleted_so_far` (count only). Never values, ids or health data.
+/// variant only; every other variant at `error` with the variant name only. A delete-by-filter chunk failure is
+/// logged by [`t1scout_core::query::delete_by_filter`] with the collection name, the error variant and
+/// `deleted_so_far` (count only). Begin and commit failures of that loop are `Query(Db)` (still 500). Never values,
+/// ids or health data.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NsEntriesError {
     /// 400. The merged unknown fields of a row exceed a cap; `doc` is the last document folded into the row.
@@ -358,56 +360,22 @@ impl EntriesStore {
         Ok(n)
     }
 
-    /// v1-entries-071/072. Loops [`delete_where`] with [`Self::delete_chunk_rows`]. Each chunk is
-    /// its own `BEGIN IMMEDIATE`; `ns_entries` cascade. Soft-deleted rows match. Partial progress
-    /// if a later chunk fails. Returns the total deleted count.
+    /// v1-entries-071/072. Kind hint, then [`delete_by_filter`] with [`Self::delete_chunk_rows`].
+    /// Each chunk is its own [`WriteTx`]; `ns_entries` cascade. Soft-deleted rows match.
+    /// Partial progress if a later chunk fails. Returns the total deleted count.
     pub(crate) async fn delete_by_filter(
         &self,
         filter: &Filter<EntryField>,
     ) -> Result<u64, NsEntriesError> {
         let filter = hinted_delete_filter(filter, self.delete_chunk_rows);
-        validate_delete(&filter, self.delete_chunk_rows).map_err(QueryError::from)?;
-        let mut deleted_so_far = 0_u64;
-        loop {
-            match self.delete_one_chunk(&filter).await {
-                Ok(n) => {
-                    deleted_so_far = deleted_so_far.saturating_add(n);
-                    if n < u64::from(self.delete_chunk_rows) {
-                        return Ok(deleted_so_far);
-                    }
-                }
-                Err(err) => {
-                    tracing::error!(
-                        variant = delete_failure_variant(&err),
-                        deleted_so_far,
-                        "entries delete-by-filter chunk failed"
-                    );
-                    return Err(err);
-                }
-            }
-        }
-    }
-
-    async fn delete_one_chunk(&self, filter: &Filter<EntryField>) -> Result<u64, NsEntriesError> {
-        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
-        let ids = match delete_where::<NsEntriesExt>(
-            &mut tx,
-            filter,
+        delete_by_filter::<NsEntriesExt>(
+            &self.pool,
+            self.feed.clone(),
+            &filter,
             self.delete_chunk_rows,
-            DEFAULT_STATEMENT_BUDGET,
         )
         .await
-        {
-            Ok(ids) => ids,
-            Err(err) => {
-                drop(tx);
-                return Err(err.into());
-            }
-        };
-        // #161: one audit entry (collection entries, operation delete-by-filter, count = ids.len())
-        let n = u64::try_from(ids.len()).unwrap_or(u64::MAX);
-        tx.commit().await?;
-        Ok(n)
+        .map_err(Into::into)
     }
 
     /// v3-history-002…006. Includes soft-deleted. `exclusive`: path form `>`; header form `>=`.
@@ -419,26 +387,6 @@ impl EntriesStore {
     ) -> Result<Vec<NsEntryHit>, NsEntriesError> {
         let q = history_query(since, exclusive, limit).map_err(QueryError::from)?;
         self.search(&q).await
-    }
-}
-
-fn sqlite_busy(err: &sqlx::Error) -> bool {
-    err.as_database_error()
-        .and_then(sqlx::error::DatabaseError::code)
-        .and_then(|code| code.parse::<i32>().ok())
-        .is_some_and(|code| matches!(code & 0xff, 5 | 6))
-}
-
-fn delete_failure_variant(err: &NsEntriesError) -> &'static str {
-    match err {
-        NsEntriesError::Query(QueryError::Timeout) => "Timeout",
-        NsEntriesError::Query(QueryError::Cursor) => "Cursor",
-        NsEntriesError::Query(QueryError::Invalid(_)) => "Invalid",
-        NsEntriesError::Query(QueryError::Db(db)) if sqlite_busy(db) => "Busy",
-        NsEntriesError::Query(QueryError::Db(_)) => "Db",
-        NsEntriesError::Db(db) if sqlite_busy(db) => "Busy",
-        NsEntriesError::Db(_) => "Db",
-        _ => "Other",
     }
 }
 

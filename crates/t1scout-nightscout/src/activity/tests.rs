@@ -8,12 +8,14 @@ use bson::oid::ObjectId;
 use serde_json::json;
 use sqlx::{Row, SqlitePool};
 use t1scout_core::activity::{self as core, ActivityError, MAX_WRITE_ACTIVITY};
+use t1scout_core::change_feed::{ChangeFeed, Collection, Op};
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::number::FiniteF64;
 use t1scout_core::test_db::{self, TestDb};
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis};
+use tokio::sync::broadcast::error::TryRecvError;
 
 use super::doc::{NsActivity, NsActivityRow, V1ActivityDoc, WrittenActivity};
 use super::plan::{IdHit, plan_v1};
@@ -85,19 +87,27 @@ struct Fx {
     db: TestDb,
     store: ActivityStore,
     clock: Clock,
+    feed: ChangeFeed,
 }
 
 async fn fx() -> Fx {
     let db = test_db::open().await;
     let clock = Clock::fixed(EpochMillis::new(T + 1000));
+    let feed = ChangeFeed::new();
     let store = ActivityStore::new(
         db.pool.clone(),
         clock.clone(),
         Arc::new(DriftWarner::new()),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        feed.clone(),
     );
-    Fx { db, store, clock }
+    Fx {
+        db,
+        store,
+        clock,
+        feed,
+    }
 }
 
 impl Fx {
@@ -485,6 +495,68 @@ async fn ns_insert_failure_rolls_back_core_rows_and_tick() {
     fx.db.close().await;
 }
 
+#[tokio::test]
+async fn v1_activity_create_publishes_one_create_event() {
+    let fx = fx().await;
+    let mut rx = fx.feed.subscribe();
+    let written = fx.ok(T + 1000, vec![hr_doc(T)]).await;
+    let stored = get_by_ns_id(&fx.store, &written[0].ns_id)
+        .await
+        .expect("stored");
+    let batch = rx.try_recv().expect("create batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("create");
+    assert_eq!(event.collection, Collection::Activity);
+    assert_eq!(event.op, Op::Create);
+    assert_eq!(event.id, stored.core.id);
+    assert_eq!(event.srv_modified, stored.core.modified_at);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_activity_delete_publishes_one_delete_event() {
+    let fx = fx().await;
+    let written = fx.ok(T + 1000, vec![hr_doc(T)]).await;
+    let stored = get_by_ns_id(&fx.store, &written[0].ns_id)
+        .await
+        .expect("stored");
+    let mut rx = fx.feed.subscribe();
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id(&written[0].ns_id)
+            .await
+            .expect("delete"),
+        1
+    );
+    let batch = rx.try_recv().expect("delete batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("delete");
+    assert_eq!(event.collection, Collection::Activity);
+    assert_eq!(event.op, Op::Delete);
+    assert_eq!(event.id, stored.core.id);
+    assert_eq!(event.srv_modified, stored.core.modified_at);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn rolled_back_activity_write_publishes_nothing() {
+    let fx = fx().await;
+    let planted = NsIdSource::sequence(1_768_464_000, 1);
+    let _first = planted.next_object_id();
+    let second = planted.next_object_id();
+    fx.raw([9; 16], &second.to_hex(), 0).await;
+    let mut rx = fx.feed.subscribe();
+    let err = fx
+        .write(T + 1000, vec![hr_doc(T), hr_doc(T + 1)])
+        .await
+        .expect_err("collision");
+    assert!(matches!(err, NsActivityError::Db(_)), "{err:?}");
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    assert_eq!(fx.rows().await, 1);
+    assert_eq!(fx.last().await, 0);
+    fx.db.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_writes_of_one_id_make_one_row() {
     let fx = fx().await;
@@ -564,6 +636,7 @@ async fn write_v1_uses_the_stores_drift_warner() {
         Arc::clone(&warner),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        ChangeFeed::new(),
     );
     store
         .write_v1(vec![hr_doc(T)])

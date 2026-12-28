@@ -16,7 +16,9 @@ use sqlx::Connection;
 use sqlx::SqliteConnection;
 use sqlx::error::DatabaseError;
 
+use crate::change_feed::{ChangeEvent, Collection, Op};
 use crate::clock::{DriftWarner, TickError, tick};
+use crate::db::WriteTx;
 use crate::glucose::{Glucose, GlucoseUnit};
 use crate::id::CoreId;
 use crate::number::FiniteF64;
@@ -231,16 +233,17 @@ fn insert_error(err: sqlx::Error) -> ProfileError {
     }
 }
 
-/// Writes `writes` in the caller's open `BEGIN IMMEDIATE` transaction; never commits. One clock tick for all parent
+/// Writes `writes` in the caller's open [`WriteTx`]; never commits. One clock tick for all parent
 /// rows: row i gets stamp `first + i`. Empty → `Ok(vec![])` with no SQL. More than [`MAX_WRITE_PROFILES`] → `TooMany`
 /// before any SQL. Same-batch duplicate `id` → [`ProfileError::DuplicateId`] before the tick. Child caps, duplicate
 /// store names and glucose-point units ([`ProfileError::StoreUnitMismatch`]) are checked before the tick. After the
 /// tick: parents, then stores, then schedules.
 /// Returns one stamp per write, in slice order. Insert: `modified_at = server_created_at = stamp`; `Deleted` →
 /// `deleted_at = stamp`. A UNIQUE failure on store names is [`ProfileError::Db`], never `DuplicateId`.
+/// Records one Create event per parent row after children are written.
 /// `warner` gets the drift check of the tick; pass the process-wide one.
 pub async fn write(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     now: EpochMillis,
     warner: &DriftWarner,
     writes: &[ProfileInsert],
@@ -256,7 +259,7 @@ pub async fn write(
     }
     check_children(writes)?;
     let stamps: Vec<EpochMillis> = tick(
-        conn,
+        tx,
         now,
         tick_count(writes.len()).ok_or(ProfileError::TooMany)?,
         warner,
@@ -265,15 +268,23 @@ pub async fn write(
     .iter()
     .collect();
     // #161: one audit entry per request (collection profile, operation, count) in this transaction.
-    repo::insert(conn, writes, &stamps)
+    repo::insert(tx, writes, &stamps)
         .await
         .map_err(insert_error)?;
-    repo::insert_stores(conn, writes)
+    repo::insert_stores(tx, writes)
         .await
         .map_err(ProfileError::Db)?;
-    repo::insert_schedules(conn, writes)
+    repo::insert_schedules(tx, writes)
         .await
         .map_err(ProfileError::Db)?;
+    for (write, stamp) in writes.iter().zip(&stamps) {
+        tx.record(ChangeEvent {
+            collection: Collection::Profile,
+            op: Op::Create,
+            id: write.id,
+            srv_modified: Some(*stamp),
+        });
+    }
     Ok(stamps)
 }
 

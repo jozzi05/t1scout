@@ -50,7 +50,7 @@ test('background and theme colour are the light surface colour', () => {
 
 test('the manifest has no text that would need translating', () => {
   assert.equal('description' in manifest, false);
-  assert.equal('lang' in manifest, false);
+  assert.equal(manifest.lang, 'en');
 });
 
 test('icons: 192 and 512 px PNGs for both the any and maskable purposes', () => {
@@ -84,10 +84,9 @@ test('icons are root files, never under assets/ (cached as immutable)', () => {
   );
 });
 
-test('head tags link the manifest and icons and set theme-color per colour scheme', () => {
+test('head tags link the icons and set theme-color per colour scheme', () => {
   const tags = headTags(css).map(({ tag, attrs }) => ({ tag, ...attrs }));
   assert.deepEqual(tags, [
-    { tag: 'link', rel: 'manifest', href: `/${MANIFEST_FILE}` },
     { tag: 'link', rel: 'icon', href: FAVICON, type: 'image/svg+xml' },
     { tag: 'link', rel: 'apple-touch-icon', href: APPLE_TOUCH_ICON },
     {

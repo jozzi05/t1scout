@@ -2,13 +2,17 @@
 //!
 //! Parsers call [`Query::validate`] / [`PageQuery::validate`] (and [`Pattern::new`]) before any
 //! database work. [`search`], [`search_page`] and [`count`] validate again, then run one
-//! non-persistent statement under a progress-handler deadline.
+//! non-persistent statement under a progress-handler deadline. [`delete_by_filter`] commits
+//! chunks of at most [`MAX_DELETE_ROWS`] on the pool; [`history_query`] builds the v3 history
+//! filter.
 
 use std::time::Duration;
 
-use sqlx::SqliteConnection;
+use sqlx::{SqliteConnection, SqlitePool};
 
+use crate::change_feed::ChangeFeed;
 use crate::db::WriteTx;
+use crate::time::EpochMillis;
 
 mod column;
 mod filter;
@@ -211,6 +215,111 @@ pub fn validate_delete<C: Column>(
         return Err(InvalidQuery::TooManyBinds);
     }
     Ok(binds)
+}
+
+/// Chunked delete-by-filter. Validates first (no write lock on failure). Each chunk is one
+/// [`WriteTx`]: [`delete_where`] (one Delete event per removed row), the `#161` audit
+/// placeholder, `COMMIT` (events send after commit). Stops when a chunk returns fewer than
+/// `chunk_rows`. On failure logs the variant and `deleted_so_far` (count only) and returns
+/// the error. A failed chunk rolls back and publishes nothing. Partial progress matches
+/// MongoDB `deleteMany`.
+pub async fn delete_by_filter<X: QueryExtension>(
+    pool: &SqlitePool,
+    feed: ChangeFeed,
+    filter: &Filter<FieldOf<X>>,
+    chunk_rows: u32,
+) -> Result<u64, QueryError> {
+    validate_delete(filter, chunk_rows)?;
+    let mut deleted_so_far = 0_u64;
+    loop {
+        match delete_one_chunk::<X>(pool, feed.clone(), filter, chunk_rows).await {
+            Ok(n) => {
+                deleted_so_far = deleted_so_far.saturating_add(n);
+                if n < u64::from(chunk_rows) {
+                    return Ok(deleted_so_far);
+                }
+            }
+            Err(err) => {
+                tracing::error!(
+                    collection = <X::Base as Table>::TABLE,
+                    variant = delete_failure_variant(&err),
+                    deleted_so_far,
+                    "delete-by-filter chunk failed"
+                );
+                return Err(err);
+            }
+        }
+    }
+}
+
+async fn delete_one_chunk<X: QueryExtension>(
+    pool: &SqlitePool,
+    feed: ChangeFeed,
+    filter: &Filter<FieldOf<X>>,
+    chunk_rows: u32,
+) -> Result<u64, QueryError> {
+    let mut tx = WriteTx::begin(pool, feed).await.map_err(QueryError::Db)?;
+    let ids = match delete_where::<X>(&mut tx, filter, chunk_rows, DEFAULT_STATEMENT_BUDGET).await {
+        Ok(ids) => ids,
+        Err(err) => {
+            drop(tx);
+            return Err(err);
+        }
+    };
+    // #161: one audit entry (collection X::Base::TABLE, delete-by-filter, count = ids.len())
+    let n = u64::try_from(ids.len()).unwrap_or(u64::MAX);
+    tx.commit().await.map_err(QueryError::Db)?;
+    Ok(n)
+}
+
+/// History query: `modified_at` present and compared, all rows, oldest stamp first.
+/// `limit` outside `1..=MAX_LIMIT` → `InvalidQuery::Limit`. The engine appends `id ASC`.
+pub fn history_query<C: Column>(
+    modified_at: C,
+    since: EpochMillis,
+    exclusive: bool,
+    limit: u32,
+) -> Result<Query<C>, InvalidQuery> {
+    if !(1..=MAX_LIMIT).contains(&limit) {
+        return Err(InvalidQuery::Limit);
+    }
+    Ok(Query {
+        filter: Filter::And(vec![
+            Filter::Exists {
+                col: modified_at,
+                exists: true,
+            },
+            Filter::Cmp {
+                col: modified_at,
+                op: if exclusive { CmpOp::Gt } else { CmpOp::Gte },
+                value: Value::Instant(since),
+            },
+        ]),
+        visibility: Visibility::All,
+        sort: vec![SortKey {
+            col: modified_at,
+            dir: Dir::Asc,
+        }],
+        limit,
+        skip: 0,
+    })
+}
+
+fn sqlite_busy(err: &sqlx::Error) -> bool {
+    err.as_database_error()
+        .and_then(sqlx::error::DatabaseError::code)
+        .and_then(|code| code.parse::<i32>().ok())
+        .is_some_and(|code| matches!(code & 0xff, 5 | 6))
+}
+
+fn delete_failure_variant(err: &QueryError) -> &'static str {
+    match err {
+        QueryError::Timeout => "Timeout",
+        QueryError::Cursor => "Cursor",
+        QueryError::Invalid(_) => "Invalid",
+        QueryError::Db(db) if sqlite_busy(db) => "Busy",
+        QueryError::Db(_) => "Db",
+    }
 }
 
 #[cfg(test)]

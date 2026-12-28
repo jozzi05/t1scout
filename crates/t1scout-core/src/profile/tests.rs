@@ -6,7 +6,9 @@ use super::repo::{
     schedule_rows_per_chunk, store_rows_per_chunk,
 };
 use super::*;
+use crate::change_feed::ChangeFeed;
 use crate::clock::DriftWarner;
+use crate::db::WriteTx;
 use crate::glucose::{Glucose, GlucoseUnit};
 use crate::id::IdSource;
 use crate::number::FiniteF64;
@@ -128,7 +130,9 @@ async fn write_at(
     now: i64,
     writes: &[ProfileInsert],
 ) -> Result<Vec<EpochMillis>, ProfileError> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
     match result {
         Ok(written) => {
@@ -273,7 +277,9 @@ async fn a4_cross_call_duplicate() {
     assert_eq!(last(&db.pool).await, T);
     let before = get_ids(&db.pool, &[a]).await;
 
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let result = write(
         &mut tx,
         EpochMillis::new(T),
@@ -604,7 +610,9 @@ async fn profile_write_shares_the_callers_warner() {
 
     let warner = DriftWarner::new();
     let now = EpochMillis::new(T);
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let stamps = write(&mut tx, now, &warner, &[insert(ids.next_id(), vals())])
         .await
         .expect("write");
@@ -1106,7 +1114,9 @@ async fn b10_snapshot_api() {
     assert_eq!(pooled_current.expect("current").values, values);
     drop(conn);
 
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let in_tx = get_many(&mut tx, &[a]).await.expect("savepoint get_many");
     assert_eq!(in_tx[0].values, values);
     let in_tx_current = current(&mut tx).await.expect("savepoint current");

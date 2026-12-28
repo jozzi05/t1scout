@@ -1,8 +1,8 @@
 //! Nightscout activity store: v1 writes that replace by `_id`, and v1 hard delete by `_id`.
 //!
 //! The store runs SQL only on `ns_activity` and reaches `activity` through `t1scout_core::activity`. A write
-//! is one `BEGIN IMMEDIATE` transaction holding the lookup, the clock tick, the core rows and the ns rows:
-//! all or nothing.
+//! is one [`WriteTx`] (`BEGIN IMMEDIATE`) holding the lookup, the clock tick, the core rows and the ns rows:
+//! all or nothing. After a successful commit, `WriteTx` sends one change-feed message for that transaction.
 
 mod doc;
 mod plan;
@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use sqlx::SqlitePool;
 use t1scout_core::activity::{self as core, ActivityError, MAX_WRITE_ACTIVITY};
+use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
+use t1scout_core::db::WriteTx;
 use t1scout_core::id::IdSource;
 
 pub(crate) use doc::{V1ActivityDoc, WrittenActivity};
@@ -63,6 +65,7 @@ pub(crate) struct ActivityStore {
     warner: Arc<DriftWarner>,
     ids: IdSource,
     ns_ids: NsIdSource,
+    feed: ChangeFeed,
 }
 
 impl ActivityStore {
@@ -72,6 +75,7 @@ impl ActivityStore {
         warner: Arc<DriftWarner>,
         ids: IdSource,
         ns_ids: NsIdSource,
+        feed: ChangeFeed,
     ) -> Self {
         Self {
             pool,
@@ -79,6 +83,7 @@ impl ActivityStore {
             warner,
             ids,
             ns_ids,
+            feed,
         }
     }
 
@@ -107,7 +112,7 @@ impl ActivityStore {
         if docs.len() > MAX_WRITE_ACTIVITY {
             return Err(NsActivityError::Core(ActivityError::TooMany));
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
 
         let keys = distinct_posted_ids(&docs);
         let hits = sql::lookup_ids(&mut tx, &keys).await?;
@@ -145,7 +150,7 @@ impl ActivityStore {
         if id.is_empty() {
             return Ok(0);
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
         let Some(activity_id) = sql::lookup_activity_id(&mut tx, &ns_id_lookup_key(id)).await?
         else {
             tx.commit().await?;

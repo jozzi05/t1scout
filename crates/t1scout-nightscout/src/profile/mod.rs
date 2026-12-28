@@ -20,7 +20,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use sqlx::{Connection, SqliteConnection, SqlitePool};
+use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
+use t1scout_core::db::WriteTx;
 use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::number::FiniteF64;
@@ -391,6 +393,7 @@ pub(crate) struct NsProfileStore {
     warner: Arc<DriftWarner>,
     ids: IdSource,
     ns_ids: NsIdSource,
+    feed: ChangeFeed,
 }
 
 impl NsProfileStore {
@@ -400,6 +403,7 @@ impl NsProfileStore {
         warner: Arc<DriftWarner>,
         ids: IdSource,
         ns_ids: NsIdSource,
+        feed: ChangeFeed,
     ) -> Self {
         Self {
             pool,
@@ -407,6 +411,7 @@ impl NsProfileStore {
             warner,
             ids,
             ns_ids,
+            feed,
         }
     }
 
@@ -427,7 +432,7 @@ impl NsProfileStore {
             return Err(NsProfileError::DuplicateId);
         }
 
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
         let keys = lookup_keys(&writes);
         if sql::id_taken(&mut tx, &keys).await? {
             return Err(NsProfileError::DuplicateId);

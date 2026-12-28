@@ -18,7 +18,7 @@ use axum::{Json, Router};
 use serde::Serialize;
 use t1scout_core::id::CoreId;
 use t1scout_nightscout::legacy::{LegacyFlags, LegacyFlagsError, LegacyRouteError, LegacyRoutes};
-use t1scout_nightscout::v1::MAX_BODY_BYTES;
+use t1scout_nightscout::v1::{MAX_BODY_BYTES, strip_suffix};
 use tokio::net::TcpListener;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::decompression::RequestDecompressionLayer;
@@ -169,6 +169,14 @@ pub(crate) fn http_layers(inner: Router) -> Router {
         )
 }
 
+/// Rewrites `/api/v1/….<suffix>` before the inner router matches. `Router::layer` cannot rewrite
+/// the URI, so this wraps `inner` as the only fallback. Probe tests apply the same wrap.
+pub(crate) fn with_v1_suffix(inner: Router) -> Router {
+    Router::new()
+        .fallback_service(inner)
+        .layer(from_fn(strip_suffix))
+}
+
 /// `/api`, `/api/` and `/api/{*rest}` answer with [`api_not_found`]. Shared by [`unrouted`] and
 /// [`try_router_with`] so the unknown-route reference and production stay the same.
 fn with_api_catch_alls<S>(router: Router<S>) -> Router<S>
@@ -218,7 +226,8 @@ fn legacy_routes(r: LegacyRoutes<AppState>) -> Result<LegacyRoutes<AppState>, Le
 
 /// The HTTP router with `ui` as the fallback for every path no route matches. Routes are registered
 /// here, before the fallback; layers go on with `Router::layer` after them, so the trace span sees
-/// `MatchedPath`.
+/// `MatchedPath`. [`with_v1_suffix`] wraps everything, so `/api/v1/….<suffix>` is rewritten before
+/// routing and before the outer layers.
 pub fn try_router_with_ui(
     state: AppState,
     ui: Router,
@@ -244,7 +253,7 @@ pub fn try_router_with(
     let inner = with_api_catch_alls(openapi::native_routes().split_for_parts().0.merge(legacy))
         .with_state(state)
         .fallback_service(ui);
-    Ok(with_outer_layers(inner, client_ip_source))
+    Ok(with_v1_suffix(with_outer_layers(inner, client_ip_source)))
 }
 
 /// Run the HTTP server on `listener` until `shutdown` resolves, with [`HEADER_READ_TIMEOUT`] and

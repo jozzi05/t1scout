@@ -149,7 +149,8 @@ impl Store {
     }
 
     /// In-process change feed. Realtime, alarms and the UI subscribe here.
-    /// Entries routes must build `EntriesStore` with this handle, never a fresh [`ChangeFeed`].
+    /// Every Nightscout store must be built with this handle, never a fresh [`ChangeFeed`]:
+    /// a store built with a fresh feed publishes to nobody.
     pub fn change_feed(&self) -> ChangeFeed {
         self.feed.clone()
     }

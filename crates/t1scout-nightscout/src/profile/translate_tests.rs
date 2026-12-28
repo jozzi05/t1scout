@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
+use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::IdSource;
@@ -137,6 +138,7 @@ async fn fx() -> Fx {
         Arc::new(DriftWarner::new()),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        ChangeFeed::new(),
     );
     Fx { db, store, clock }
 }

@@ -33,7 +33,7 @@ A suffix on the last path segment is stripped and turned into an `Accept` header
 
 | ID | Behaviour | Source |
 |---|---|---|
-| v1-query-010 | Recognised suffixes: `json svg csv txt png html tsv` (case-insensitive). `/entries.json` routes as `/entries` with `Accept: application/json`; `.csv` → `text/csv`, `.tsv` → `text/tab-separated-values`, `.txt` → `text/plain`. Any other suffix is left in the path. | `lib/api/index.js:42-44`, `lib/middleware/express-extension-to-accept.js:10-39` |
+| v1-query-010 | Recognised suffixes: `json svg csv txt png html tsv` (lower-case names only). `/entries.json` routes as `/entries` with `Accept: application/json`; `.csv` → `text/csv`, `.tsv` → `text/tab-separated-values`, `.txt` → `text/plain`. `.JSON` and `.CSV` leave the path and `Accept` unchanged (the matcher is case-insensitive, the type lookup is not) and then 404. Any other suffix is left in the path. | `lib/api/index.js:42-44`, `lib/middleware/express-extension-to-accept.js:10-39` |
 | v1-query-011 | The suffix only changes the `Accept` header. Only [entries](entries.md#formats) and [status](status.md) honour it; treatments, devicestatus, profile, food and activity always answer JSON, so `/treatments.csv` returns JSON. `GET /api/v1/activity` with no suffix recorded JSON ([v1-activity-011](activity.md#get-activity)). | `lib/api/treatments/index.js:79`, `lib/api/devicestatus/index.js:120,136`, `lib/api/profile/index.js:50,61`, `lib/api/food/index.js:27`, `lib/api/activity/index.js:70` |
 | v1-query-012 | The suffix may sit on any segment that ends the path, e.g. `/entries/sgv.json`, `/entries/current.json`, `/profile/current.json`. | `lib/middleware/express-extension-to-accept.js:22,36` (matches `req.path`) |
 

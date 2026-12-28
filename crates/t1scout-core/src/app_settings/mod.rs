@@ -10,7 +10,9 @@ use std::collections::HashMap;
 
 use sqlx::SqliteConnection;
 
+use crate::change_feed::{ChangeEvent, Collection, Op};
 use crate::clock::{DriftWarner, TickError, tick};
+use crate::db::WriteTx;
 use crate::id::CoreId;
 use crate::time::EpochMillis;
 #[cfg(debug_assertions)]
@@ -148,13 +150,13 @@ fn write_id(write: &AppSettingsWrite) -> CoreId {
     }
 }
 
-/// Writes `writes` in the caller's open `BEGIN IMMEDIATE` transaction; never commits. One clock tick for all rows:
+/// Writes `writes` in the caller's open [`WriteTx`]; never commits. One clock tick for all rows:
 /// row i gets stamp `first + i`. At most one INSERT and one UPDATE. Empty → `Ok(vec![])` with no SQL. More than
 /// [`MAX_WRITE_APP_SETTINGS`] → `TooMany` before any SQL. Returns one [`AppSettingsWritten`] per write, in slice
-/// order.
+/// order. Records one Create or Update event per row after the replace count matches.
 /// `warner` gets the drift check of the tick; pass the process-wide one.
 pub async fn write(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     now: EpochMillis,
     warner: &DriftWarner,
     writes: &[AppSettingsWrite],
@@ -171,7 +173,7 @@ pub async fn write(
         "write ids must be unique within a write"
     );
     let stamps: Vec<EpochMillis> = tick(
-        conn,
+        tx,
         now,
         tick_count(writes.len()).ok_or(AppSettingsError::TooMany)?,
         warner,
@@ -180,14 +182,14 @@ pub async fn write(
     .iter()
     .collect();
     // #161: one audit entry per request (collection app_settings, operation, count) in this transaction.
-    repo::insert(conn, writes, &stamps)
+    repo::insert(tx, writes, &stamps)
         .await
         .map_err(AppSettingsError::Db)?;
     let replace_count = writes
         .iter()
         .filter(|write| matches!(write, AppSettingsWrite::Replace { .. }))
         .count();
-    let returned = repo::replace(conn, writes, &stamps)
+    let returned = repo::replace(tx, writes, &stamps)
         .await
         .map_err(AppSettingsError::Db)?;
     if returned.len() != replace_count {
@@ -196,15 +198,23 @@ pub async fn write(
     let created: HashMap<CoreId, _> = returned.into_iter().collect();
     let mut written = Vec::with_capacity(writes.len());
     for (write, stamp) in writes.iter().zip(&stamps) {
-        let server_created_at = match write {
-            AppSettingsWrite::Insert { .. } => Some(*stamp),
-            AppSettingsWrite::Replace { id, .. } => {
-                *created.get(id).ok_or(AppSettingsError::Missing)?
-            }
+        let (op, id, server_created_at) = match write {
+            AppSettingsWrite::Insert { id, .. } => (Op::Create, *id, Some(*stamp)),
+            AppSettingsWrite::Replace { id, .. } => (
+                Op::Update,
+                *id,
+                *created.get(id).ok_or(AppSettingsError::Missing)?,
+            ),
         };
         written.push(AppSettingsWritten {
             stamp: *stamp,
             server_created_at,
+        });
+        tx.record(ChangeEvent {
+            collection: Collection::AppSettings,
+            op,
+            id,
+            srv_modified: Some(*stamp),
         });
     }
     Ok(written)
@@ -223,7 +233,7 @@ pub async fn get(
 /// [`MAX_WRITE_APP_SETTINGS`] → `TooMany` before the tick.
 /// `warner` gets the drift check of the tick; pass the process-wide one.
 pub async fn soft_delete(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     now: EpochMillis,
     warner: &DriftWarner,
     ids: &[CoreId],
@@ -240,7 +250,7 @@ pub async fn soft_delete(
         "soft_delete ids must be unique within a call"
     );
     let stamps: Vec<EpochMillis> = tick(
-        conn,
+        tx,
         now,
         tick_count(ids.len()).ok_or(AppSettingsError::TooMany)?,
         warner,
@@ -249,23 +259,41 @@ pub async fn soft_delete(
     .iter()
     .collect();
     // #161: one audit entry per request (collection app_settings, operation, count) in this transaction.
-    let affected = repo::soft_delete(conn, ids, &stamps)
+    let affected = repo::soft_delete(tx, ids, &stamps)
         .await
         .map_err(AppSettingsError::Db)?;
     if usize::try_from(affected).ok() != Some(ids.len()) {
         return Err(AppSettingsError::Missing);
     }
+    for (id, stamp) in ids.iter().zip(&stamps) {
+        tx.record(ChangeEvent {
+            collection: Collection::AppSettings,
+            op: Op::Delete,
+            id: *id,
+            srv_modified: Some(*stamp),
+        });
+    }
     Ok(stamps)
 }
 
-/// Hard delete: removes the rows (Nightscout-side rows cascade once that table exists). Returns the count; no
-/// tick. Empty → `0` with no SQL.
-pub async fn delete(conn: &mut SqliteConnection, ids: &[CoreId]) -> Result<u64, AppSettingsError> {
+/// Hard delete: removes the rows (`ns_app_settings` cascades). Returns the count; no tick.
+/// Records one Delete event per deleted row; `srv_modified` is the last stored `modified_at` from `RETURNING`.
+/// Empty → `0` with no SQL. Unknown ids skipped.
+pub async fn delete(tx: &mut WriteTx, ids: &[CoreId]) -> Result<u64, AppSettingsError> {
     if ids.is_empty() {
         return Ok(0);
     }
     // #161: one audit entry per request (collection app_settings, operation, count) in this transaction.
-    repo::delete(conn, ids).await.map_err(AppSettingsError::Db)
+    let deleted = repo::delete(tx, ids).await.map_err(AppSettingsError::Db)?;
+    for (id, srv_modified) in &deleted {
+        tx.record(ChangeEvent {
+            collection: Collection::AppSettings,
+            op: Op::Delete,
+            id: *id,
+            srv_modified: *srv_modified,
+        });
+    }
+    Ok(u64::try_from(deleted.len()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

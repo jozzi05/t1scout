@@ -215,13 +215,17 @@ pub(super) fn build_get_many_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
     query
 }
 
+/// Production and EXPLAIN tests share this statement. Covering index `food_occurred_at`.
+pub(super) const FIND_OCCURRED_AT_SQL: &str =
+    "SELECT id FROM food WHERE occurred_at = ? ORDER BY id";
+
 /// Builds the `delete` statement. Production and EXPLAIN tests share this.
 pub(super) fn build_delete_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
     let mut query = QueryBuilder::<Sqlite>::new(
         "DELETE FROM food WHERE id IN (SELECT unhex(value) FROM json_each(",
     );
     query.push_bind(ids_json(ids));
-    query.push("))");
+    query.push(")) RETURNING id, modified_at");
     query
 }
 
@@ -315,12 +319,28 @@ pub(super) async fn soft_delete(
     Ok(affected)
 }
 
+pub(super) async fn find_occurred_at(
+    conn: &mut SqliteConnection,
+    at: DocInstant,
+) -> Result<Vec<CoreId>, sqlx::Error> {
+    let rows = sqlx::query(FIND_OCCURRED_AT_SQL)
+        .bind(at.get().get())
+        .fetch_all(conn)
+        .await?;
+    rows.iter().map(|row| core_id(row, "id")).collect()
+}
+
 pub(super) async fn delete(
     conn: &mut SqliteConnection,
     ids: &[CoreId],
-) -> Result<u64, sqlx::Error> {
+) -> Result<Vec<(CoreId, Option<EpochMillis>)>, sqlx::Error> {
     let mut query = build_delete_query(ids);
-    Ok(query.build().execute(conn).await?.rows_affected())
+    let rows = query.build().fetch_all(conn).await?;
+    let mut deleted = Vec::with_capacity(rows.len());
+    for row in &rows {
+        deleted.push((core_id(row, "id")?, instant(row, "modified_at")?));
+    }
+    Ok(deleted)
 }
 
 fn bounded<const MAX: usize>(
