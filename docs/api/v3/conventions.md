@@ -103,7 +103,7 @@ Known differences (t1scout) in request bodies, each described in
 ## Authentication and permissions
 
 Credentials, JWT issuing and roles are specified in [auth.md](../auth.md) (issue #16). This section lists only
-what is specific to v3.
+what is specific to v3. The request-auth extractor enforces v3-common-040…045.
 
 | ID | Behaviour | Source |
 |---|---|---|
