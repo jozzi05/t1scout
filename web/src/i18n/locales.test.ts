@@ -76,4 +76,16 @@ describe('translations', () => {
       expect(typeof value === 'string' && value.trim() !== '', `${lng}: ${key}`).toBe(true);
     }
   });
+
+  test.each(languages)('%s shows each glucose unit symbol under one key only', (lng) => {
+    const texts = leaves(resources[lng].translation).map(
+      ([key, value]) => [key, String(value).toLocaleLowerCase('en')] as const,
+    );
+    const keysShowing = (unitKey: string) => {
+      const unit = texts.find(([key]) => key === unitKey)?.[1].trim() ?? unitKey;
+      return texts.filter(([, value]) => value.includes(unit)).map(([key]) => key);
+    };
+    expect(keysShowing('common.unit.mgdl')).toEqual(['common.unit.mgdl']);
+    expect(keysShowing('common.unit.mmol')).toEqual(['common.unit.mmol']);
+  });
 });

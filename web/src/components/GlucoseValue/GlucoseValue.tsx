@@ -57,7 +57,7 @@ export function GlucoseValue({
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const reading = readGlucose(mgdl, unit, locale);
-  const unitText = unit === 'mmol/L' ? t('glucose.unit.mmol') : t('glucose.unit.mgdl');
+  const unitText = unit === 'mmol/L' ? t('common.unit.mmol') : t('common.unit.mgdl');
 
   const rangeText = (range: GlucoseRange): string => {
     switch (range) {

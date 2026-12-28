@@ -242,6 +242,8 @@ impl Table for TreatmentTable {
     const FROM: &'static str = "treatments t";
     const ID: &'static str = "t.id";
     const DELETED_AT: &'static str = "t.deleted_at";
+    const MODIFIED_AT: &'static str = "t.modified_at";
+    const COLLECTION: crate::change_feed::Collection = crate::change_feed::Collection::Treatments;
 
     fn select() -> &'static str {
         SELECT.as_str()

@@ -1,13 +1,16 @@
 //! Entries store tests (#126 REQUIRED TESTS). Store tests run on the shared migrated test database; the planner's
 //! rules also have a pure `plan_v1` twin named `plan_<test>`.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use bson::oid::ObjectId;
 use serde_json::{Map, Value, json};
 use sqlx::{Connection, SqlitePool};
+use t1scout_core::change_feed::{ChangeFeed, Collection, Op};
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::db::WRITE_BINDS_PER_STATEMENT;
+use t1scout_core::db::WriteTx;
 use t1scout_core::entries::{
     Change, Direction, EntriesError, EntryKind, EntryWrite, MAX_WRITE_ENTRIES, Validity,
 };
@@ -134,19 +137,27 @@ struct Fx {
     db: TestDb,
     store: EntriesStore,
     clock: Clock,
+    feed: ChangeFeed,
 }
 
 async fn fx() -> Fx {
     let db = test_db::open().await;
     let clock = Clock::fixed(EpochMillis::new(T + 1000));
+    let feed = ChangeFeed::new();
     let store = EntriesStore::new(
         db.pool.clone(),
         clock.clone(),
         Arc::new(DriftWarner::new()),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        feed.clone(),
     );
-    Fx { db, store, clock }
+    Fx {
+        db,
+        store,
+        clock,
+        feed,
+    }
 }
 
 impl Fx {
@@ -1619,7 +1630,9 @@ async fn ns_full_and_partial_chunks_write_and_only_full_ones_stay_cached() {
         .map(|i| sgv(T + i64::try_from(i).expect("small") * 60_000, 100.0))
         .collect();
     let p = plan(&docs, vec![]).expect("plan");
-    let mut tx = fx.pool().begin().await.expect("begin");
+    let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
+        .await
+        .expect("begin");
     t1scout_core::entries::write(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &p.core)
         .await
         .expect("core rows");
@@ -1673,7 +1686,9 @@ async fn extra_full_and_partial_chunks_write_and_only_full_ones_stay_cached() {
         .map(|i| sgv(T + i64::try_from(i).expect("small") * 60_000, 100.0))
         .collect();
     let p = plan(&docs, vec![]).expect("plan");
-    let mut tx = fx.pool().begin().await.expect("begin");
+    let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
+        .await
+        .expect("begin");
     t1scout_core::entries::write(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &p.core)
         .await
         .expect("core rows");
@@ -2286,9 +2301,7 @@ async fn ns_id_text_matches_the_checks() {
     let nul = NsId::text("\u{0}abc".to_owned()).expect("non-empty");
     let fx = fx().await;
     let id = CoreId::from_bytes([7; 16]);
-    let mut tx = fx
-        .pool()
-        .begin_with("BEGIN IMMEDIATE")
+    let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
         .await
         .expect("begin");
     let values = plan(&[doc(T)], vec![]).expect("plan").core.remove(0);
@@ -2383,6 +2396,7 @@ async fn write_v1_uses_the_stores_drift_warner() {
         Arc::clone(&warner),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        ChangeFeed::new(),
     );
     clock.set(EpochMillis::new(T + 600_000));
     store
@@ -2977,6 +2991,7 @@ async fn v3_soft_delete_uses_the_stores_drift_warner() {
         Arc::clone(&warner),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        ChangeFeed::new(),
     );
     clock.set(EpochMillis::new(T + 600_000));
     let written = store
@@ -2999,4 +3014,171 @@ async fn v3_soft_delete_uses_the_stores_drift_warner() {
     assert!(DriftWarner::new().maybe_warn(modified_at, now));
     assert!(!warner.maybe_warn(modified_at, now));
     db.close().await;
+}
+
+#[tokio::test]
+async fn empty_write_404_and_read_only_delete_send_nothing() {
+    let fx = fx().await;
+    let mut rx = fx.feed.subscribe();
+    fx.store.write_v1(Vec::new()).await.expect("empty write");
+    assert!(rx.try_recv().is_err());
+
+    assert_eq!(
+        fx.store
+            .delete_v3("missing-identifier", false, None)
+            .await
+            .expect("unknown"),
+        V3Delete::NotFound
+    );
+    assert!(rx.try_recv().is_err());
+
+    fx.put(eid(1), FORM_X, 0, Some(FORM_X)).await;
+    sqlx::query("UPDATE ns_entries SET is_read_only = 1")
+        .execute(fx.pool())
+        .await
+        .expect("flag");
+    assert_eq!(
+        fx.store
+            .delete_v3(FORM_X, false, None)
+            .await
+            .expect("read only"),
+        V3Delete::ReadOnly
+    );
+    assert!(rx.try_recv().is_err());
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_entries_post_insert_and_merge() {
+    let fx = fx().await;
+    let mut rx = fx.feed.subscribe();
+    let inserted = fx.ok(T + 1000, vec![sgv(T, 100.0)]).await;
+    let created = rx.try_recv().expect("create batch");
+    assert_eq!(created.len(), 1);
+    let create = created.first().expect("create");
+    assert_eq!(create.collection, Collection::Entries);
+    assert_eq!(create.op, Op::Create);
+    assert_eq!(create.id, inserted.first().expect("written").row);
+    assert_eq!(
+        create.srv_modified,
+        Some(inserted.first().expect("written").modified_at)
+    );
+
+    let merged = fx.ok(T + 2000, vec![sgv(T, 105.0)]).await;
+    let updated = rx.try_recv().expect("update batch");
+    assert_eq!(updated.len(), 1);
+    let update = updated.first().expect("update");
+    assert_eq!(update.op, Op::Update);
+    assert_eq!(update.id, merged.first().expect("merged").row);
+    assert_eq!(
+        update.srv_modified,
+        Some(merged.first().expect("merged").modified_at)
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_entries_delete_by_id() {
+    let fx = fx().await;
+    let mut rx = fx.feed.subscribe();
+    let written = fx.ok(T + 1000, vec![sgv(T, 100.0)]).await;
+    let _created = rx.try_recv().expect("create");
+    let row = written.first().expect("written");
+    let stored = fx
+        .store
+        .get_by_ns_id(&row.ns_id)
+        .await
+        .expect("get")
+        .expect("stored");
+    assert_eq!(
+        fx.store.delete_v1_by_id(&row.ns_id).await.expect("delete"),
+        1
+    );
+    let batch = rx.try_recv().expect("delete batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("delete");
+    assert_eq!(event.op, Op::Delete);
+    assert_eq!(event.id, row.row);
+    assert_eq!(event.srv_modified, stored.core.modified_at);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_entries_soft_delete_every_form_one_event_per_row() {
+    let fx = fx().await;
+    fx.put(eid(2), FORM_V, 0, Some(FORM_X)).await;
+    fx.put(eid(1), FORM_X, 0, None).await;
+    let mut rx = fx.feed.subscribe();
+    fx.clock.set(EpochMillis::new(T + 2000));
+    assert_eq!(
+        fx.store.delete_v3(FORM_X, false, None).await.expect("soft"),
+        V3Delete::Deleted(2)
+    );
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 2);
+    let ids: HashSet<_> = batch.iter().map(|event| event.id).collect();
+    assert_eq!(ids, HashSet::from([core_of(eid(1)), core_of(eid(2))]));
+    let v = fx.row(FORM_V).await;
+    let w = fx.row(FORM_X).await;
+    let v_event = batch
+        .iter()
+        .find(|event| event.id == core_of(eid(2)))
+        .expect("FORM_V");
+    let w_event = batch
+        .iter()
+        .find(|event| event.id == core_of(eid(1)))
+        .expect("FORM_X");
+    for event in [v_event, w_event] {
+        assert_eq!(event.op, Op::Delete);
+        assert_eq!(event.collection, Collection::Entries);
+    }
+    assert_eq!(v_event.srv_modified, v.core.modified_at);
+    assert_eq!(w_event.srv_modified, w.core.modified_at);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_entries_permanent_delete_one_event_per_row() {
+    let fx = fx().await;
+    fx.put(eid(1), FORM_V, 0, Some(FORM_X)).await;
+    fx.put(eid(2), FORM_X, 0, None).await;
+    sqlx::query("UPDATE entries SET modified_at = NULL WHERE id = ?1")
+        .bind(eid(2).to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("null stamp");
+    let before_v: Option<i64> = sqlx::query_scalar("SELECT modified_at FROM entries WHERE id = ?1")
+        .bind(eid(1).to_vec())
+        .fetch_one(fx.pool())
+        .await
+        .expect("stamp V");
+    let mut rx = fx.feed.subscribe();
+    assert_eq!(
+        fx.store
+            .delete_v3(FORM_X, true, None)
+            .await
+            .expect("permanent"),
+        V3Delete::Deleted(2)
+    );
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 2);
+    let ids: HashSet<_> = batch.iter().map(|event| event.id).collect();
+    assert_eq!(ids, HashSet::from([core_of(eid(1)), core_of(eid(2))]));
+    let v_event = batch
+        .iter()
+        .find(|event| event.id == core_of(eid(1)))
+        .expect("FORM_V");
+    let w_event = batch
+        .iter()
+        .find(|event| event.id == core_of(eid(2)))
+        .expect("FORM_X");
+    assert_eq!(
+        v_event.srv_modified,
+        before_v.map(t1scout_core::time::EpochMillis::new)
+    );
+    assert_eq!(w_event.srv_modified, None);
+    for event in [v_event, w_event] {
+        assert_eq!(event.op, Op::Delete);
+    }
+    fx.db.close().await;
 }

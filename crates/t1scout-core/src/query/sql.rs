@@ -14,7 +14,10 @@ use super::filter::{CmpOp, Dir, Filter, Query, SortKey, Value, Visibility};
 use super::page::{Cursor, KeyValue, Page, PageQuery};
 use super::table::{FieldOf, QueryExtension, RowOf, Table};
 use super::{MAX_SORT_KEYS, QueryError, SQLITE_INTERRUPT, validate_delete};
+use crate::change_feed::{ChangeEvent, Op};
+use crate::db::WriteTx;
 use crate::id::CoreId;
+use crate::time::EpochMillis;
 
 /// How often SQLite invokes the progress handler, in virtual-machine opcodes.
 const PROGRESS_STEP_OPS: i32 = 1_000;
@@ -758,6 +761,10 @@ fn decode_id_cell(row: &SqliteRow, index: usize) -> Result<CoreId, sqlx::Error> 
     Ok(CoreId::from_bytes(array))
 }
 
+fn decode_modified_cell(row: &SqliteRow, index: usize) -> Result<Option<EpochMillis>, sqlx::Error> {
+    Ok(row.try_get::<Option<i64>, _>(index)?.map(EpochMillis::new))
+}
+
 fn decode_cursor<C: Column>(row: &SqliteRow, sort: &[SortKey<C>]) -> Result<Cursor, sqlx::Error> {
     let n = sort.len();
     let cols = row.len();
@@ -779,9 +786,16 @@ fn decode_cursor<C: Column>(row: &SqliteRow, sort: &[SortKey<C>]) -> Result<Curs
 }
 
 fn table_id_column(id: &'static str) -> Result<&'static str, sqlx::Error> {
-    match id.split_once('.') {
+    table_column(id, "table id is not alias.column")
+}
+
+fn table_column(
+    qualified: &'static str,
+    reason: &'static str,
+) -> Result<&'static str, sqlx::Error> {
+    match qualified.split_once('.') {
         Some((_, col)) if !col.is_empty() && !col.contains('.') => Ok(col),
-        _ => Err(decode_error("table id is not alias.column")),
+        _ => Err(decode_error(reason)),
     }
 }
 
@@ -792,6 +806,7 @@ fn render_delete_where<X: QueryExtension>(
 ) -> Result<QueryBuilder<Sqlite>, sqlx::Error> {
     type T<X> = <X as QueryExtension>::Base;
     let id_col = table_id_column(T::<X>::ID)?;
+    let modified_col = table_column(T::<X>::MODIFIED_AT, "table modified_at is not alias.column")?;
     let mut b = QueryBuilder::<Sqlite>::new(prefix);
     push_static(&mut b, "DELETE FROM ");
     push_static(&mut b, T::<X>::TABLE);
@@ -806,6 +821,8 @@ fn render_delete_where<X: QueryExtension>(
     b.push_bind(i64::from(max_rows));
     push_static(&mut b, ") RETURNING ");
     push_static(&mut b, id_col);
+    push_static(&mut b, ", ");
+    push_static(&mut b, modified_col);
     Ok(b)
 }
 
@@ -860,7 +877,7 @@ pub(super) async fn search_page_rows<X: QueryExtension>(
 }
 
 pub(super) async fn delete_where_rows<X: QueryExtension>(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     filter: &Filter<FieldOf<X>>,
     max_rows: u32,
     budget: std::time::Duration,
@@ -869,22 +886,32 @@ pub(super) async fn delete_where_rows<X: QueryExtension>(
     type T<X> = <X as QueryExtension>::Base;
     let leaves = count_leaves(filter);
     let mut builder = render_delete_where::<X>("", filter, max_rows).map_err(QueryError::Db)?;
-    let start = install_deadline(conn, budget).await?;
+    let start = install_deadline(tx, budget).await?;
     let result = async {
         let fetched: Vec<SqliteRow> = builder
             .build()
             .persistent(false)
-            .fetch_all(&mut *conn)
+            .fetch_all(&mut **tx)
             .await?;
-        let mut ids = Vec::with_capacity(fetched.len());
+        let mut deleted = Vec::with_capacity(fetched.len());
         for row in &fetched {
-            ids.push(decode_id_cell(row, 0)?);
+            deleted.push((decode_id_cell(row, 0)?, decode_modified_cell(row, 1)?));
         }
-        ids.sort();
-        Ok(ids)
+        Ok(deleted)
     }
     .await;
-    finish_deadline(conn, result, T::<X>::TABLE, leaves, start).await
+    let deleted = finish_deadline(tx, result, T::<X>::TABLE, leaves, start).await?;
+    for (id, srv_modified) in &deleted {
+        tx.record(ChangeEvent {
+            collection: T::<X>::COLLECTION,
+            op: Op::Delete,
+            id: *id,
+            srv_modified: *srv_modified,
+        });
+    }
+    let mut ids: Vec<CoreId> = deleted.into_iter().map(|(id, _)| id).collect();
+    ids.sort();
+    Ok(ids)
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use sqlx::SqliteConnection;
 
+use crate::db::WriteTx;
+
 mod column;
 mod filter;
 mod page;
@@ -164,9 +166,10 @@ pub async fn search_page<X: QueryExtension>(
 /// Returns the deleted [`crate::id::CoreId`]s sorted ascending (`deletedCount` of one chunk =
 /// `ids.len()`).
 ///
-/// Runs **inside the caller's** `BEGIN IMMEDIATE` transaction and never commits. `max_rows`
-/// outside `1..=MAX_DELETE_ROWS` is [`InvalidQuery::DeleteRows`]. Filter validation (including
-/// the extra `LIMIT` bind) runs before SQL.
+/// Runs **inside the caller's** [`WriteTx`] and never commits. Records one Delete event per
+/// deleted row from `RETURNING id, modified_at`. `max_rows` outside `1..=MAX_DELETE_ROWS` is
+/// [`InvalidQuery::DeleteRows`]. Filter validation (including the extra `LIMIT` bind) runs
+/// before SQL.
 ///
 /// A full delete of a large match set is **not atomic**: the service commits each chunk,
 /// matching MongoDB `deleteMany` partial progress.
@@ -180,17 +183,17 @@ pub async fn search_page<X: QueryExtension>(
 /// transaction may roll back the whole transaction and leave the connection in autocommit while
 /// sqlx still holds a `Transaction`. The same may happen for any [`QueryError::Db`] that SQLite
 /// treats as a fatal statement error in that transaction. On any error the caller drops the
-/// `Transaction` (`rollback()` is `Ok`). A failure audit, if any, is written in a **new**
+/// `WriteTx` (`rollback()` is `Ok`). A failure audit, if any, is written in a **new**
 /// `BEGIN IMMEDIATE` transaction. A statement run on the same connection after the interrupt,
-/// still through the stale `Transaction`, would autocommit; dropping the transaction is
+/// still through the stale `WriteTx`, would autocommit; dropping the transaction is
 /// required.
 pub async fn delete_where<X: QueryExtension>(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     filter: &Filter<FieldOf<X>>,
     max_rows: u32,
     budget: Duration,
 ) -> Result<Vec<crate::id::CoreId>, QueryError> {
-    sql::delete_where_rows::<X>(conn, filter, max_rows, budget).await
+    sql::delete_where_rows::<X>(tx, filter, max_rows, budget).await
 }
 
 /// Checks a delete-by-filter chunk before SQL: `max_rows` in `1..=MAX_DELETE_ROWS`, the filter,

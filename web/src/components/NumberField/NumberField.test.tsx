@@ -13,7 +13,7 @@ import { NumberFieldObject } from './NumberField.po';
 describe('NumberField', () => {
   test('mgdl: renders mg/dL number field accessibly', async () => {
     const label = en('catalog.sample.numberFieldMgdlLabel');
-    const unit = en('unit.mgdl');
+    const unit = en('common.unit.mgdl');
     const { container, locator } = await renderWithProviders(
       <NumberField label={label} unit={unit} minValue={0} step={1} defaultValue={70} />,
     );
@@ -26,7 +26,7 @@ describe('NumberField', () => {
 
   test('mmol: renders mmol/L number field accessibly', async () => {
     const label = en('catalog.sample.numberFieldMmolLabel');
-    const unit = en('unit.mmol');
+    const unit = en('common.unit.mmol');
     const { container, locator } = await renderWithProviders(
       <NumberField label={label} unit={unit} minValue={0} step={0.1} defaultValue={5.5} />,
     );
@@ -72,7 +72,7 @@ describe('NumberField', () => {
 
   test('out-of-range: renders invalid number field with translated error accessibly', async () => {
     const label = en('catalog.sample.numberFieldMgdlLabel');
-    const unit = en('unit.mgdl');
+    const unit = en('common.unit.mgdl');
     const errorMessage = en('field.error.rangeUnderflow', {
       min: en('field.valueWithUnit', { value: '40', unit }),
     });
@@ -99,7 +99,7 @@ describe('NumberField', () => {
 
   test('disabled: renders disabled number field accessibly', async () => {
     const label = en('catalog.sample.numberFieldMgdlLabel');
-    const unit = en('unit.mgdl');
+    const unit = en('common.unit.mgdl');
     const { container, locator } = await renderWithProviders(
       <NumberField label={label} unit={unit} minValue={0} step={1} defaultValue={100} isDisabled />,
     );
@@ -113,7 +113,7 @@ describe('NumberField', () => {
 
   test('focus ring is visible on keyboard focus', async () => {
     const label = en('catalog.sample.numberFieldMgdlLabel');
-    const unit = en('unit.mgdl');
+    const unit = en('common.unit.mgdl');
     const { container, locator } = await renderWithProviders(
       <NumberField label={label} unit={unit} minValue={0} step={1} />,
     );
@@ -129,7 +129,7 @@ describe('NumberField', () => {
 
   test('includes unit in accessible name when provided and omits it otherwise', async () => {
     const label = en('catalog.sample.numberFieldMgdlLabel');
-    const unit = en('unit.mgdl');
+    const unit = en('common.unit.mgdl');
     const screen = await renderWithProviders(
       <NumberField label={label} unit={unit} minValue={0} />,
     );
@@ -145,7 +145,7 @@ describe('NumberField', () => {
   test('typing 5.5 with step 0.1 calls onChange with 5.5 and displays 5.5', async () => {
     const onChange = vi.fn();
     const label = en('catalog.sample.numberFieldMmolLabel');
-    const unit = en('unit.mmol');
+    const unit = en('common.unit.mmol');
     const { locator } = await renderWithProviders(
       <NumberField label={label} unit={unit} minValue={0} step={0.1} onChange={onChange} />,
     );
@@ -161,7 +161,7 @@ describe('NumberField', () => {
   test('typing 5,5 in en gives 5.5, never 55', async () => {
     const onChange = vi.fn();
     const label = en('catalog.sample.numberFieldMmolLabel');
-    const unit = en('unit.mmol');
+    const unit = en('common.unit.mmol');
     const { locator } = await renderWithProviders(
       <NumberField label={label} unit={unit} minValue={0} step={0.1} onChange={onChange} />,
     );
@@ -218,7 +218,7 @@ describe('NumberField', () => {
   test('rangeUnderflow, rangeOverflow and stepMismatch keep typed value and show translated errors', async () => {
     const onChange = vi.fn();
     const mmolLabel = en('catalog.sample.numberFieldMmolLabel');
-    const mmolUnit = en('unit.mmol');
+    const mmolUnit = en('common.unit.mmol');
     const screen = await renderWithProviders(
       <NumberField
         key="mmol"
@@ -318,7 +318,7 @@ describe('NumberField', () => {
   test('pasting 5,5 in en normalises to 5.5 and rejects ambiguous pastes', async () => {
     const onChange = vi.fn();
     const label = en('catalog.sample.numberFieldMmolLabel');
-    const unit = en('unit.mmol');
+    const unit = en('common.unit.mmol');
     const screen = await renderWithProviders(
       <NumberField
         key="normalise"
@@ -374,7 +374,7 @@ describe('NumberField', () => {
   test('pasting " 5,5\\n" in en trims and normalises to 5.5', async () => {
     const onChange = vi.fn();
     const label = en('catalog.sample.numberFieldMmolLabel');
-    const unit = en('unit.mmol');
+    const unit = en('common.unit.mmol');
     const { locator } = await renderWithProviders(
       <NumberField label={label} unit={unit} minValue={0} step={0.1} onChange={onChange} />,
     );
@@ -392,7 +392,7 @@ describe('NumberField', () => {
     const onChange = vi.fn();
     const onPaste = vi.fn();
     const label = en('catalog.sample.numberFieldMmolLabel');
-    const unit = en('unit.mmol');
+    const unit = en('common.unit.mmol');
     const { locator } = await renderWithProviders(
       <NumberField
         label={label}
@@ -416,7 +416,7 @@ describe('NumberField', () => {
   test("pasting 5.5 in en (no normalisation) calls the caller's onPaste once", async () => {
     const onPaste = vi.fn();
     const label = en('catalog.sample.numberFieldMmolLabel');
-    const unit = en('unit.mmol');
+    const unit = en('common.unit.mmol');
     const { locator } = await renderWithProviders(
       <NumberField label={label} unit={unit} minValue={0} step={0.1} onPaste={onPaste} />,
     );
@@ -434,7 +434,7 @@ describe('NumberField', () => {
       event.preventDefault();
     });
     const label = en('catalog.sample.numberFieldMgdlLabel');
-    const unit = en('unit.mgdl');
+    const unit = en('common.unit.mgdl');
     const { locator } = await renderWithProviders(
       <form onSubmit={onSubmit}>
         <NumberField label={label} unit={unit} minValue={40} maxValue={400} step={1} />
@@ -460,7 +460,7 @@ describe('NumberField', () => {
 
   test('rejects non-numeric characters and a second decimal separator', async () => {
     const label = en('catalog.sample.numberFieldMmolLabel');
-    const unit = en('unit.mmol');
+    const unit = en('common.unit.mmol');
     const { locator } = await renderWithProviders(
       <NumberField label={label} unit={unit} minValue={0} step={0.1} />,
     );
@@ -472,9 +472,9 @@ describe('NumberField', () => {
 
   test('supports disabled, read-only, and finding two fields by test id', async () => {
     const firstLabel = en('catalog.sample.numberFieldMgdlLabel');
-    const firstUnit = en('unit.mgdl');
+    const firstUnit = en('common.unit.mgdl');
     const secondLabel = en('catalog.sample.numberFieldMmolLabel');
-    const secondUnit = en('unit.mmol');
+    const secondUnit = en('common.unit.mmol');
     const screen = await renderWithProviders(
       <div>
         <Button data-testid="before-button">{en('common.action.close')}</Button>

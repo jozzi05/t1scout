@@ -11,7 +11,7 @@ function MgdlNumberField() {
   return (
     <NumberField
       label={t('catalog.sample.numberFieldMgdlLabel')}
-      unit={t('unit.mgdl')}
+      unit={t('common.unit.mgdl')}
       minValue={0}
       step={1}
       defaultValue={70}
@@ -24,7 +24,7 @@ function MmolNumberField() {
   return (
     <NumberField
       label={t('catalog.sample.numberFieldMmolLabel')}
-      unit={t('unit.mmol')}
+      unit={t('common.unit.mmol')}
       minValue={0}
       step={0.1}
       defaultValue={5.5}
@@ -70,14 +70,14 @@ function OutOfRangeNumberField() {
   return (
     <NumberField
       label={t('catalog.sample.numberFieldMgdlLabel')}
-      unit={t('unit.mgdl')}
+      unit={t('common.unit.mgdl')}
       minValue={40}
       maxValue={400}
       step={1}
       defaultValue={30}
       isInvalid
       errorMessage={t('field.error.rangeUnderflow', {
-        min: t('field.valueWithUnit', { value: min, unit: t('unit.mgdl') }),
+        min: t('field.valueWithUnit', { value: min, unit: t('common.unit.mgdl') }),
       })}
     />
   );
@@ -88,7 +88,7 @@ function DisabledNumberField() {
   return (
     <NumberField
       label={t('catalog.sample.numberFieldMgdlLabel')}
-      unit={t('unit.mgdl')}
+      unit={t('common.unit.mgdl')}
       minValue={0}
       step={1}
       defaultValue={100}

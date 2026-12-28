@@ -10,8 +10,9 @@ use super::repo::{
     insert_rows_per_chunk, replace_rows_per_chunk, soft_delete_rows_per_chunk,
 };
 use super::*;
+use crate::change_feed::{ChangeFeed, Collection, Op};
 use crate::clock::DriftWarner;
-use crate::db;
+use crate::db::{self, WriteTx};
 use crate::id::IdSource;
 use crate::query::sql::explain_search;
 use crate::query::test_support::{
@@ -19,7 +20,7 @@ use crate::query::test_support::{
 };
 use crate::query::{
     CmpOp, DEFAULT_STATEMENT_BUDGET, Dir, Field, FieldMap, Filter, NoExt, Query, SortKey, Table,
-    Value, Visibility,
+    Value, Visibility, delete_where,
 };
 use crate::row::ids_json;
 use crate::test_db;
@@ -1502,5 +1503,48 @@ async fn explain_unfiltered_limit_1000_uses_pk_order() {
             .await
             .expect("index list after ANALYZE");
     assert_eq!(indexes_after, ["sqlite_autoindex_food_1"]);
+    db.close().await;
+}
+
+/// `delete_where` on food deletes only the matching row and publishes a `Food` delete event with that row's
+/// `modified_at` once the transaction commits.
+#[tokio::test]
+async fn delete_where_publishes_food_delete_event() {
+    let db = test_db::open().await;
+    let source = ids();
+    let (keep, gone) = (source.next_id(), source.next_id());
+    let mut kept = vals(T);
+    kept.name = Some(text1024("synthetic-keep"));
+    let mut deleted = vals(T);
+    deleted.name = Some(text1024("synthetic-gone"));
+    write_at(&db.pool, T, &[insert(keep, kept), insert(gone, deleted)])
+        .await
+        .expect("insert");
+    let stamp = get_ids(&db.pool, &[gone]).await[0].modified_at;
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let removed = delete_where::<NoExt<FoodTable>>(
+        &mut tx,
+        &cmp(
+            FoodColumn::Name,
+            CmpOp::Eq,
+            Value::Text("synthetic-gone".into()),
+        ),
+        100,
+        DEFAULT_STATEMENT_BUDGET,
+    )
+    .await
+    .expect("delete");
+    tx.commit().await.expect("commit");
+    assert_eq!(removed, vec![gone]);
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("event");
+    assert_eq!(event.collection, Collection::Food);
+    assert_eq!(event.op, Op::Delete);
+    assert_eq!(event.id, gone);
+    assert_eq!(event.srv_modified, stamp);
+    assert_eq!(get_ids(&db.pool, &[keep, gone]).await.len(), 1);
     db.close().await;
 }
