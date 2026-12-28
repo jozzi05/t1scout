@@ -76,10 +76,13 @@ enum Resolution<'a> {
     NotFound,
 }
 
-/// Maps a request path to what the UI serves. No percent-decoding: any `%`, `\`, NUL, `.`/`..` segment,
-/// empty segment (`//`; only a trailing `/` is allowed) or over-long path is a 404. Reserved prefixes and the
-/// hashed-assets folder are matched ignoring ASCII case, so `/API/...` and `//api/...` never get `index.html`.
-/// `is_embedded` tells whether a file name exists in the embed.
+/// Maps a request path to what the UI serves. No percent-decoding: any `%`, `\`, NUL, empty segment
+/// (`//`; only a trailing `/` is allowed) or over-long path is a 404. Any `.`-prefixed segment (hidden
+/// file or folder, including `.well-known`) is a 404 even when the file is embedded; a future
+/// `.well-known` need must be an explicit route registered before the UI fallback, not a file in
+/// `web/public`. Reserved prefixes and the hashed-assets folder are matched ignoring ASCII case, so
+/// `/API/...` and `//api/...` never get `index.html`. `is_embedded` tells whether a file name exists
+/// in the embed.
 fn resolve(path: &str, is_embedded: impl Fn(&str) -> bool) -> Resolution<'_> {
     if path.len() > MAX_PATH_LEN || path.contains(['%', '\\', '\0']) {
         return Resolution::NotFound;
@@ -91,7 +94,7 @@ fn resolve(path: &str, is_embedded: impl Fn(&str) -> bool) -> Resolution<'_> {
     let segments = name.strip_suffix('/').unwrap_or(name);
     if segments
         .split('/')
-        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+        .any(|segment| segment.is_empty() || segment.starts_with('.'))
     {
         return Resolution::NotFound;
     }
@@ -344,6 +347,12 @@ mod tests {
             ("/../etc/passwd", Resolution::NotFound),
             ("/assets/../index.html", Resolution::NotFound),
             ("/./index.html", Resolution::NotFound),
+            ("/.vite/manifest.json", Resolution::NotFound),
+            ("/.vite/", Resolution::NotFound),
+            ("/.vite", Resolution::NotFound),
+            ("/assets/.hidden.js", Resolution::NotFound),
+            ("/assets/.hidden.js/", Resolution::NotFound),
+            ("/.well-known/x", Resolution::NotFound),
             ("/%2e%2e/x", Resolution::NotFound),
             ("/a%2fb", Resolution::NotFound),
             ("/a\\b", Resolution::NotFound),
@@ -353,6 +362,7 @@ mod tests {
         for (path, expected) in cases {
             assert_eq!(resolve(path, embedded), *expected, "path {path:?}");
         }
+        assert!(Fixture::get(".vite/manifest.json").is_some());
     }
 
     #[test]
