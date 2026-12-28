@@ -436,6 +436,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn every_catalogue_method_has_a_method_filter() {
+        for flag in Flag::ALL {
+            for route in flag.info().routes {
+                assert!(
+                    axum::routing::MethodFilter::try_from(route.method.clone()).is_ok(),
+                    "{} {} should convert to a MethodFilter",
+                    route.method,
+                    route.path
+                );
+            }
+        }
+    }
+
     /// File-reading test: every client slug has `docs/api/clients/<slug>.md`.
     #[test]
     fn clients_match_the_survey() {

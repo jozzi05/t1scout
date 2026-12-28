@@ -42,7 +42,8 @@ fn request(uri: &str, peer: SocketAddr, forwarded_for: Option<&str>) -> Request<
 
 async fn resolved(source: ClientIpSource, forwarded_for: Option<&str>) -> (StatusCode, String) {
     let env = TestEnv::new().await;
-    let app = t1scout::router_with_ui(env.state(), echo_ip(), source);
+    let app =
+        t1scout::try_router_with_ui(env.state(), echo_ip(), source).expect("router should build");
     let response = app
         .oneshot(request("/ip", PEER.into(), forwarded_for))
         .await
@@ -79,7 +80,8 @@ async fn rightmost_x_forwarded_for_uses_the_rightmost_address() {
 async fn rightmost_x_forwarded_for_without_header_serves_healthz_and_logs_the_peer() {
     let env = TestEnv::new().await;
     let (capture, guard) = capture_logs();
-    let app = t1scout::router(env.state(), ClientIpSource::RightmostXForwardedFor);
+    let app = t1scout::try_router(env.state(), ClientIpSource::RightmostXForwardedFor)
+        .expect("router should build");
     let response = app
         .oneshot(request("/healthz", PEER.into(), None))
         .await

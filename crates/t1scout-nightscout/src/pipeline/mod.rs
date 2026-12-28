@@ -3,8 +3,9 @@
 //! 1. **Parse**: [`parse::parse_body`] (body-parser's strict rules, duplicate keys keep their first position and take
 //!    the last value, at most [`parse::MAX_BODY_VALUES`] values per body, document depth checked while parsing).
 //!    The caller then checks the shape (v1-query-101, v3-common-012) and splits a v1 array into documents.
-//! 2. **Caps** per document: [`caps::check_document`] (depth, objects, properties; ADR §7). Sanitising joins this
-//!    walk in PR3b.2.
+//! 2. **Caps** per document: [`caps::check_document`] (depth, objects, properties; ADR §7). Then **sanitise**
+//!    markup-bearing string leaves: [`sanitise::purify_document`] with one [`sanitise::MarkupBudget`] per request
+//!    body. `settings` and migration skip sanitising.
 //! 3. **Normalise** (#126+): `Map::shift_remove` only; clippy bans `Map::remove` (it reorders keys).
 //! 4. **Validate** v3 input (#126+) with the spec's verbatim messages.
 //! 5. **Deserialise**: [`error::deserialize_document`] into the DTO; the error names the field path.
@@ -40,6 +41,7 @@ pub(crate) use error::PipelineError;
 pub(crate) mod extra;
 pub(crate) mod field;
 pub(crate) mod parse;
+pub(crate) mod sanitise;
 
 /// Documents per v1 write array (v1-query-101). The store's write cap is at least this large.
 pub(crate) const MAX_V1_WRITE_DOCUMENTS: usize = 10_000;

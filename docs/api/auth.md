@@ -276,8 +276,19 @@ the [decisions](#decisions) below.
 | Throttling: 5 s cumulative delay per failure, before checking, keyed by IP and credential; IP spoofable without `TRUST_PROXY` | auth-throttle-001…005 | **Change:** rate limiting on every auth path (ADR) without delaying successful requests by a different credential; trusted-proxy setting required to key on IP. Exact algorithm is an implementation issue. | AAPS retries once after 401/403 and then backs off; must not be locked out by a single failed refresh. |
 | Failed-auth admin notification | auth-throttle-004 | **Change:** recorded as an audit entry (ADR: every auth event); UI may summarise. | None. |
 | Subject/role create/update/delete via v2 | auth-v2-004…005 | **Keep** API; each write records an audit entry (ADR: every token change). | None. |
-| No audit trail for auth events | | **Change:** sign-ins, failed auth, token create/revoke, role changes, secret enable/disable/rotate are audited. Reads only if opted in. | None. |
+| No audit trail for auth events | | **Change:** sign-ins, failed auth, token create/revoke, role changes, secret enable/disable/rotate are audited. Reads only if opted in. Failed-auth audit rows are aggregated (issue #161). | None. |
 | People sign in with the API secret (web UI) | auth-ws-005 | **Change:** people use passkeys or GitHub (ADR); the API secret is for devices only. | Web UI is t1scout's own; no client impact. |
+
+t1scout request authentication (issue #141) adds these differences on top of the table:
+
+- Public read is off by default. A request that presented a credential, including one that failed, never receives the public-read role.
+- Query arrays and duplicate keys (`?token=a&token=b`, `?token[]=`, `?token[0]=`, and the same forms for `secret`) are a presented credential that does not resolve. Duplicate `api-secret` headers are the same.
+- More than one `Authorization` header is a presented credential that does not resolve on v1, and `Bad access token or JWT` on v3.
+- A presented credential longer than 4096 bytes does not resolve and is not hashed or looked up.
+- The `api-secret` header is read only while `api-secret.header` is served. Query `?secret=` is read only while `api-secret.query` is served (default off). A value from a disabled source is a failed credential.
+- Body `secret` and body `token` are not read yet (#374). Until that lands, v1 write parsing must drop those keys.
+- `permissions_of_token` / role load `Corrupt` or `Db` answers **500**, never an empty permission set and never public read. v1/v2 body: `{"error":{"message":"Internal Server Error","status":500}}`. v3 body: `{"status":500,"message":"Internal Server Error"}`. `Content-Type` is `application/json`.
+- API v3 never uses public read.
 
 ## Decisions
 

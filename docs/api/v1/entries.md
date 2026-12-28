@@ -93,7 +93,7 @@ Fields written by the server on POST (`server/entries:117-163`). Everything else
 | v1-entries-054 | `_id`: 24-hex → stored as ObjectId on insert; for an untyped entry the `_id` also selects the entry to update (052). Non-hex string (e.g. UUID) → dropped, copied to `identifier` when `UUID_HANDLING` is on and `identifier` is empty. `null`, `""`, numbers, other objects → dropped. Extended JSON `{"$oid": "<hex>"}` → that ObjectId. | `server/entries:330-346`, `lib/server/object-id-forms.js:57-69` |
 | v1-entries-055 | Response: **200**, JSON array of the documents as stored, in request order, each with `_id` (the stored record's id when deduplicated), `sysTime`, `utcOffset`, normalised `dateString`, `srvModified`, and `srvCreated` for inserts. Always JSON, regardless of `Accept`. | `server/entries:194-233`, `api/entries:262-271` |
 | v1-entries-056 | A non-string `type` → **500** `Mongo Error`. Database errors → 500 `Mongo Error`. | `server/entries:105-114`, `api/entries:264-267` |
-| v1-entries-057 | Strings are HTML-sanitised before storage ([v1-query-102](query.md#write-payloads)). | `server/entries:104` |
+| v1-entries-057 | Strings are HTML-sanitised before storage ([v1-query-102](query.md#write-payloads)). Recorded case `v1-entries-057-sanitise` (plain strings: `v1-entries-057-plain`). Known differences: KD-80 (`<img>` and non-breaking-space spelling), KD-81 (`<td>` outside a table is unwrapped) and KD-83 (markup budget, see `v1-query-102-markup-budget`). | `server/entries:104` |
 | v1-entries-058 | `POST /entries/preview` runs the same validation and sanitising and echoes the payload without storing. | `api/entries:300-322,849-853` |
 
 t1scout notes on POST (ADR 0006 §8):

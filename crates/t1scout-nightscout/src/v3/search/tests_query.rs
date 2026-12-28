@@ -54,6 +54,7 @@ fn query_err(raw: &str) -> SearchError {
     query(&decode(raw), &ENTRIES).expect_err("query error")
 }
 
+/// v3-search-030: `sort` ascending, `sort$desc` descending; both given answer 400.
 #[test]
 fn t01_v3_search_030_sort_and_sort_desc() {
     assert_eq!(
@@ -95,6 +96,7 @@ fn t01_v3_search_030_sort_and_sort_desc() {
     );
 }
 
+/// v3-search-031: the parser keeps only the requested sort key; with no sort parameter the sort list is empty (tie-breakers are the engine's core `id`, search.md KD).
 #[test]
 fn t02_v3_search_031_requested_key_only() {
     let none = query_entries("");
@@ -109,6 +111,7 @@ fn t02_v3_search_031_requested_key_only() {
     );
 }
 
+/// v3-search-040: `limit` default 1000, empty means default, surrounding spaces allowed; out of range or non-digits answer 400.
 #[test]
 fn t03_v3_search_040_limit() {
     assert_eq!(decode("").limit().expect("default"), 1000);
@@ -162,6 +165,7 @@ fn t03_v3_search_040_limit() {
     );
 }
 
+/// v3-search-041: `skip` default 0; `2.7` truncates to 2, `0x10` becomes 0; negative or non-numeric answers 400.
 #[test]
 fn t04_v3_search_041_skip() {
     assert_eq!(skip(&decode("")).expect("default"), 0);
@@ -228,6 +232,7 @@ fn t04_v3_search_041_skip() {
     );
 }
 
+/// v3-search-042: when several parameters are invalid, filter then sort then limit then skip decides the answer.
 #[test]
 fn t05_v3_search_042_error_order_through_query() {
     assert_eq!(
@@ -276,6 +281,7 @@ fn t05_v3_search_042_error_order_through_query() {
     assert_eq!(query_err(&too_many).to_string(), "too many fields");
 }
 
+/// v3-search-052: `fields` absent or `_all` is the whole document; a comma list is split without trimming; a dotted entry is kept as given.
 #[test]
 fn t06_v3_search_052_fields() {
     assert_eq!(decode("").fields().expect("absent"), Projection::All);
@@ -339,6 +345,9 @@ impl Table for E2eTable {
     const FROM: &'static str = "entries e";
     const ID: &'static str = "e.id";
     const DELETED_AT: &'static str = "e.deleted_at";
+    const MODIFIED_AT: &'static str = "e.modified_at";
+    const COLLECTION: t1scout_core::change_feed::Collection =
+        t1scout_core::change_feed::Collection::Entries;
 
     fn select() -> &'static str {
         "id, measured_at, sgv_mgdl, deleted_at"

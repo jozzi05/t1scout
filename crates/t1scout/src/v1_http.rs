@@ -125,7 +125,7 @@ async fn production_router() -> (TempDir, Router) {
         .await
         .expect("store");
     let state = AppState::load(store).await.expect("legacy flags");
-    let app = crate::router(state, ClientIpSource::ConnectInfo);
+    let app = crate::try_router(state, ClientIpSource::ConnectInfo).expect("router should build");
     (dir, app)
 }
 

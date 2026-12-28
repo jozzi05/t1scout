@@ -143,6 +143,7 @@ KD-10…KD-16). `[i]` is the document's index in an array body; a single-object 
 | Inflated body over 16 MiB, or a chunked stream over the 16 MiB wire cap | **413** `{"error":{"message":"request entity too large","status":413}}` (Nightscout raw-body text, v1-query-104 shape) |
 | More than 1 048 576 JSON values in the body (ADR §7) | **400** `{"status":400,"message":"Bad Request","description":"request body has more than 1048576 JSON values"}` |
 | Depth / objects / properties per document (ADR §7; Nightscout's 500 in v1-query-102) | **400** `…,"description":"document [3] nests deeper than 32 levels"}` (`has more than 10240 objects`, `has more than 51200 properties`) |
+| Markup budget (ADR §7; Nightscout charges 64 KiB per document and answers 500) | **400** `…,"description":"document [i] has more than 65536 markup-bearing text units"}`. t1scout charges 64 KiB per request (KD-83). Recorded case `v1-query-102-markup-budget`. |
 | `extra` caps (ADR §7) | **400** `…,"description":"document [2]: unknown fields in loop exceed 131072 bytes"}` |
 | A modelled field that can't be cast | **400** `…,"description":"bad value in field [0].sgv: expected a number"}`; `bad value in field [3]: invalid value` when array element 3 isn't an object (treatments and profile, which skip v1-query-101's check), `bad value in field [0]: required field <name> is missing` for a field the DTO requires |
 

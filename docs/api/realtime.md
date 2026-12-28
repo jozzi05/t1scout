@@ -176,8 +176,16 @@ Examples (generated):
 
 1. Implement `/storage` and `/alarm` exactly (event names, ack shapes, message strings verbatim, `srvModified` in
    every `create`/`update` doc); AAPS depends on them and stops polling while connected.
-2. Emit `create`/`update`/`delete` from **one place in the storage layer**, after the write commits. Whether
-   v1 writes should also emit (fixing rt-storage-020 for xDrip+ → AAPS setups) is a maintainer decision; see the PR.
+2. Emit `create`/`update`/`delete` from **one place in the storage layer**, after the write commits. v1 writes
+   also emit (backlog decision 7, #122), which closes the rt-storage-020 gap for xDrip+ → AAPS setups.
+   The in-process feed fires at commit, before the later HTTP route writes the response. Nightscout emits
+   `/storage` events after the HTTP response (rt-storage-014). A client can therefore receive a `/storage`
+   echo before its own HTTP response (`_id` / `identifier`) and fail to match the echo to the pending upload.
+   M4 chooses whether `/storage` waits until after the response.
+   `srvModified` is not monotonic across feed batches: listeners advance a history cursor with
+   `max(srvModified)` over the events they apply. A lower stamp is not a gap.
+   If the request future is dropped after `WriteTx::commit` has spawned, COMMIT and the feed send still
+   complete. Runtime shutdown drops spawned tasks; that is the crash case, and listeners resync from storage.
 3. Accept EIO v4 / SIO v5; EIO v3 only if older clients must be served (rt-proto-002).
 4. Glucose in pushes stays mg/dL on the wire; units are a display concern (rt-delta-010).
 5. The legacy `/` namespace (`dataUpdate`, `retroUpdate`, `db*`) can wait until a client needs it; t1scout's UI

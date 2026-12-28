@@ -12,7 +12,9 @@ mod repo;
 
 use sqlx::SqliteConnection;
 
+use crate::change_feed::{ChangeEvent, Collection, Op};
 use crate::clock::{DriftWarner, TickError, tick};
+use crate::db::WriteTx;
 use crate::id::CoreId;
 use crate::number::FiniteF64;
 use crate::text::BoundedText;
@@ -287,13 +289,14 @@ impl From<TickError> for EntriesError {
     }
 }
 
-/// Writes `writes` in the caller's open `BEGIN IMMEDIATE` transaction; never commits. One clock tick for all rows:
+/// Writes `writes` in the caller's open [`WriteTx`]; never commits. One clock tick for all rows:
 /// row i gets stamp `first + i`, so stamps follow slice order. Returns the stamps in slice order.
+/// Records one Create or Update event per row after the patch count matches.
 /// `warner` gets the drift check of the tick; pass the process-wide one.
 ///
 /// Empty → `Ok(vec![])` without ticking. More than [`MAX_WRITE_ENTRIES`] → `TooMany` before any SQL.
 pub async fn write(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     now: EpochMillis,
     warner: &DriftWarner,
     writes: &[EntryWrite],
@@ -313,7 +316,7 @@ pub async fn write(
         "patch ids must be unique within a write"
     );
     let stamps: Vec<EpochMillis> = tick(
-        conn,
+        tx,
         now,
         tick_count(writes.len()).ok_or(EntriesError::TooMany)?,
         warner,
@@ -322,18 +325,30 @@ pub async fn write(
     .iter()
     .collect();
     // #161: one audit entry per request (collection, operation, count) in this transaction.
-    repo::insert(conn, writes, &stamps)
+    repo::insert(tx, writes, &stamps)
         .await
         .map_err(EntriesError::Db)?;
     let patches = writes
         .iter()
         .filter(|w| matches!(w, EntryWrite::Patch { .. }))
         .count();
-    let patched = repo::patch(conn, writes, &stamps)
+    let patched = repo::patch(tx, writes, &stamps)
         .await
         .map_err(EntriesError::Db)?;
     if usize::try_from(patched).ok() != Some(patches) {
         return Err(EntriesError::Missing);
+    }
+    for (write, stamp) in writes.iter().zip(&stamps) {
+        let (op, id) = match write {
+            EntryWrite::Insert { id, .. } => (Op::Create, *id),
+            EntryWrite::Patch { id, .. } => (Op::Update, *id),
+        };
+        tx.record(ChangeEvent {
+            collection: Collection::Entries,
+            op,
+            id,
+            srv_modified: Some(*stamp),
+        });
     }
     Ok(stamps)
 }
@@ -349,7 +364,7 @@ pub async fn get(conn: &mut SqliteConnection, id: CoreId) -> Result<Option<Entry
 /// `warner` gets the drift check of the tick; pass the process-wide one.
 /// `delete` has no tick and stays warner-free.
 pub async fn soft_delete(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     now: EpochMillis,
     warner: &DriftWarner,
     ids: &[CoreId],
@@ -366,7 +381,7 @@ pub async fn soft_delete(
         "soft_delete ids must be unique within a call"
     );
     let stamps: Vec<EpochMillis> = tick(
-        conn,
+        tx,
         now,
         tick_count(ids.len()).ok_or(EntriesError::TooMany)?,
         warner,
@@ -375,19 +390,28 @@ pub async fn soft_delete(
     .iter()
     .collect();
     // #161: one audit entry per request (collection, operation, count) in this transaction.
-    let affected = repo::soft_delete(conn, ids, &stamps)
+    let affected = repo::soft_delete(tx, ids, &stamps)
         .await
         .map_err(EntriesError::Db)?;
     if usize::try_from(affected).ok() != Some(ids.len()) {
         return Err(EntriesError::Missing);
     }
+    for (id, stamp) in ids.iter().zip(&stamps) {
+        tx.record(ChangeEvent {
+            collection: Collection::Entries,
+            op: Op::Delete,
+            id: *id,
+            srv_modified: Some(*stamp),
+        });
+    }
     Ok(stamps)
 }
 
 /// Hard delete (v1 DELETE, v3 permanent): removes the rows (`ns_entries` cascades). Returns the count; no tick.
+/// Records one Delete event per deleted row; `srv_modified` is the last stored `modified_at` from `RETURNING`.
 /// Empty → `0` with no SQL. Unknown ids skipped (count may be `< ids.len()`). More than [`MAX_WRITE_ENTRIES`] →
 /// `TooMany` with no SQL.
-pub async fn delete(conn: &mut SqliteConnection, ids: &[CoreId]) -> Result<u64, EntriesError> {
+pub async fn delete(tx: &mut WriteTx, ids: &[CoreId]) -> Result<u64, EntriesError> {
     if ids.is_empty() {
         return Ok(0);
     }
@@ -395,7 +419,16 @@ pub async fn delete(conn: &mut SqliteConnection, ids: &[CoreId]) -> Result<u64, 
         return Err(EntriesError::TooMany);
     }
     // #161: one audit entry per request (collection, operation, count) in this transaction.
-    repo::delete(conn, ids).await.map_err(EntriesError::Db)
+    let deleted = repo::delete(tx, ids).await.map_err(EntriesError::Db)?;
+    for (id, srv_modified) in &deleted {
+        tx.record(ChangeEvent {
+            collection: Collection::Entries,
+            op: Op::Delete,
+            id: *id,
+            srv_modified: *srv_modified,
+        });
+    }
+    Ok(u64::try_from(deleted.len()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

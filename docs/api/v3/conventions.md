@@ -38,7 +38,7 @@ CORS is applied by the outer app, as for v1 (v1-query-004 in [v1/query.md](../v1
 | v3-common-010 | Bodies are parsed as JSON for every route, before authentication, with a limit of 50 MiB (52 428 800 bytes). | `index.js:40-42` |
 | v3-common-011 | A body-parser error (malformed JSON, over the limit), including a JSON scalar or whitespace-only body (body-parser strict mode), answers **500** `{"status":500,"message":"Internal Server Error"}`, also for unauthenticated requests. | `index.js:42-47`, `const.json:43` |
 | v3-common-012 | Write operations take exactly one JSON object. A missing body, a body that is not JSON (`Content-Type` other than JSON) or `{}` (an empty body parses to `{}`) → **400** `Bad or missing request body`; a non-empty array passes that check and fails validation later ([v3-doc-001](documents.md#create-post-col)). | `generic/create/operation.js:21-23`, `generic/update/operation.js:19-21`, `generic/patch/operation.js:21-23` |
-| v3-common-013 | String values in written documents are HTML-sanitised by the same purifier as v1 (v1-query-102) for `devicestatus`, `entries`, `food`, `profile`, `treatments`. **`settings` documents are not sanitised.** Keys are not changed. | `shared/writePurifier.js:3-27`, `lib/server/purifier.js:136-193` |
+| v3-common-013 | String values in written documents are HTML-sanitised by the same purifier as v1 (v1-query-102) for `devicestatus`, `entries`, `food`, `profile`, `treatments`. **`settings` documents are not sanitised.** Keys are not changed. t1scout settings PUT keeps markup in extra/app fields. | `shared/writePurifier.js:3-27`, `lib/server/purifier.js:136-193` |
 
 Known differences (t1scout) in request bodies, each described in
 [ADR 0006 §8](../../adr/0006-storage-schema.md#8-known-differences-from-nightscout):
@@ -103,7 +103,7 @@ Known differences (t1scout) in request bodies, each described in
 ## Authentication and permissions
 
 Credentials, JWT issuing and roles are specified in [auth.md](../auth.md) (issue #16). This section lists only
-what is specific to v3.
+what is specific to v3. The request-auth extractor enforces v3-common-040…045.
 
 | ID | Behaviour | Source |
 |---|---|---|

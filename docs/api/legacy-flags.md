@@ -10,10 +10,11 @@ A fresh install serves only API v3: every group and every flag is **off**. The v
 choice in one constant.
 
 A disabled legacy endpoint is answered like an unknown route: the same status, headers and body as a
-path that was never registered, for every method, including HEAD and OPTIONS. That equality holds
-while no outer router layer bases its response on which route matched. Future body limits, timeouts,
-rate limits and CORS must stay independent of the matched path (rate-limit by client, CORS
-router-wide).
+path that was never registered, for every method, including HEAD and OPTIONS. HEAD follows GET. The
+answer carries no `Allow` header. That equality holds while no outer router layer bases its response
+on which route matched. CORS answers OPTIONS for every path. Body limits and `nosniff` wrap disabled
+and unknown paths alike. Later timeouts and rate limits stay independent of the matched path
+(rate-limit by client).
 
 Ids below are the stable contract with the database, the admin API and the settings UI. They are
 never renamed.
@@ -70,7 +71,10 @@ the body-source follow-up. See [auth.md](auth.md#compatibility-vs-our-defaults).
 Changed switches live in `ns_legacy_flags`. A missing row means the release default from the
 catalogue. Ids the running release does not know are ignored and logged, never served.
 
-Each later endpoint ticket adds its flag to the catalogue, a row here, and its tests.
+Each later endpoint ticket adds its flag to the catalogue, a row here, and its tests. Handlers bind
+only through the catalogue route constants, inside `legacy_routes` in `crates/t1scout`. A new legacy
+path is added to the known-legacy-path list used by the all-flags-off probe and to the catalogue in
+the same PR.
 
 ## Operators
 

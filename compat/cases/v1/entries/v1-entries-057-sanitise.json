@@ -1,0 +1,44 @@
+{
+  "id": "v1-entries-057-sanitise",
+  "title": "POST stores HTML-sanitised string fields",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {},
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/entries",
+    "body": {
+      "type": "sgv",
+      "sgv": 120,
+      "device": "synthetic-cgm",
+      "date": 1768464000000,
+      "t_amp": "a & b",
+      "t_lt": "5 < 7",
+      "t_heart": "<3",
+      "t_lone": "<",
+      "t_ab": "a<b",
+      "t_entity": "&amp;",
+      "t_quoted": "\"120\"",
+      "t_bold": "<b>x</b>",
+      "t_unclosed": "<b>x",
+      "t_img": "<img src=x onerror=alert(1)>",
+      "t_script": "<script>alert(1)</script>safe",
+      "t_js_href": "<a href=\"javascript:alert(1)\">open</a>",
+      "t_foo": "<foo>text</foo>",
+      "t_textarea": "<textarea>x</textarea>",
+      "t_comment": "<!-- c -->",
+      "t_td": "<td>x</td>",
+      "t_misnest": "<b><i>x</b></i>",
+      "t_nbsp_script": "<b>a&nbsp;b</b><script>x</script>",
+      "t_title": "<p title=\"q\">x</p>",
+      "t_amp_bold": "A&B <b>bold</b>",
+      "t_nested_disallowed": "<foo><bar>text</bar></foo>",
+      "t_comment_in_b": "<b><!-- c -->x</b>"
+    }
+  },
+  "expect": {
+    "status": 200
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

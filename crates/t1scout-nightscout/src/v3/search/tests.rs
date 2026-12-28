@@ -272,6 +272,7 @@ fn t01_qs_vectors_through_v3_decode() {
     assert_eq!(one_pair("sgv=a]=b"), ("sgv=a]".into(), "b".into()));
 }
 
+/// v3-search-002: `now` is dropped after decode and is not a filter.
 #[test]
 fn t02_now_is_dropped_after_v3_decode() {
     let params = decode("now=1&sgv=100");
@@ -288,6 +289,7 @@ fn t02_now_is_dropped_after_v3_decode() {
     );
 }
 
+/// v3-search-002: `token` is dropped at decode, has no effect, and is not echoed.
 #[test]
 fn t03_token_is_gone_and_not_in_display_or_debug() {
     let params = decode("token=HOSTILE_MARKER_xyz");
@@ -336,6 +338,7 @@ fn t06_operator_suffix_leftover_still_same_field_op() {
     );
 }
 
+/// v3-search-014: repeated `filter_parameters` apply both packs.
 #[test]
 fn t07_repeated_filter_parameters_apply_both_packs() {
     let (tree, _) = parse_entries("filter_parameters=type$eq=sgv&filter_parameters=sgv$gte=100");
@@ -356,6 +359,7 @@ fn t07_repeated_filter_parameters_apply_both_packs() {
     );
 }
 
+/// v3-search-014: a packed `filter_parameters` key overwrites a direct key of the same field and operator.
 #[test]
 fn t08_packed_key_overwrites_direct_key() {
     let (tree, _) = parse_entries("type=sgv&filter_parameters=type$eq=mbg");
@@ -369,6 +373,7 @@ fn t08_packed_key_overwrites_direct_key() {
     );
 }
 
+/// v3-search-002: `token` and `now` produce no filter leaves.
 #[test]
 fn t09_reserved_keys_produce_no_leaves() {
     let (tree, vis) = parse_entries("token=abc&now=1&sgv=100");
@@ -383,6 +388,33 @@ fn t09_reserved_keys_produce_no_leaves() {
     );
 }
 
+/// v3-search-002: reserved keys `token`, `now`, `sort`, `sort$desc`, `limit`, `skip` and `fields` are not filters.
+#[test]
+fn v3_search_002_reserved_keys_are_not_filters() {
+    let (tree, vis) = parse_entries("token=x&now=1&sort=date&limit=1&skip=1&fields=sgv&sgv=100");
+    assert_eq!(vis, Visibility::Live);
+    assert_eq!(
+        leaves(&tree),
+        &[Filter::Cmp {
+            col: EntryCol::Sgv,
+            op: CmpOp::Eq,
+            value: real(100.0),
+        }]
+    );
+    let (tree_desc, vis_desc) =
+        parse_entries("token=x&now=1&sort$desc=date&limit=1&skip=1&fields=sgv&sgv=100");
+    assert_eq!(vis_desc, Visibility::Live);
+    assert_eq!(
+        leaves(&tree_desc),
+        &[Filter::Cmp {
+            col: EntryCol::Sgv,
+            op: CmpOp::Eq,
+            value: real(100.0),
+        }]
+    );
+}
+
+/// v3-search-003: an empty query adds no time window (parser half; the endpoint half is #151).
 #[test]
 fn t10_empty_query_is_and_empty_live() {
     let (tree, vis) = parse_entries("");
@@ -390,6 +422,7 @@ fn t10_empty_query_is_and_empty_live() {
     assert_eq!(vis, Visibility::Live);
 }
 
+/// v3-search-010: the last `$<letters>` suffix is the operator; no suffix means `eq`.
 #[test]
 fn t11_operator_split_unanchored_suffix() {
     let (eq, _) = parse_entries("sgv=100");
@@ -442,6 +475,7 @@ fn t11_operator_split_unanchored_suffix() {
     );
 }
 
+/// v3-search-011: each listed operator is accepted; any other letters answer 400 `Unsupported filter operator <op>`.
 #[test]
 fn t12_each_operator_and_unsupported_messages() {
     let (eq, _) = parse_entries("sgv$eq=1");
@@ -507,6 +541,7 @@ fn t12_each_operator_and_unsupported_messages() {
     );
 }
 
+/// v3-search-012: unknown and dotted field names answer 400 (t1scout difference: search.md KD; Nightscout uses the name as given).
 #[test]
 fn t13_unknown_and_hostile_fields_are_static_400() {
     let carbs = err_entries("carbs=1");
@@ -523,6 +558,7 @@ fn t13_unknown_and_hostile_fields_are_static_400() {
     assert!(!json.to_string().contains("json_extract"));
 }
 
+/// v3-search-013: filters combine with AND; several operators on one field combine on that field.
 #[test]
 fn t14_filters_and_together_and_packed_same_op_later_wins() {
     let (tree, vis) = parse_entries(&format!("date$gte={T}&date$lt={}", T + 1));
@@ -553,6 +589,7 @@ fn t14_filters_and_together_and_packed_same_op_later_wins() {
     );
 }
 
+/// v3-search-014: `filter_parameters` splits on whitespace-preceded `field$op=` with a known operator; a text without such a start is one filter.
 #[test]
 fn t15_filter_parameters_rules_and_query_cap_boundary() {
     let (two, _) = parse_entries("filter_parameters=type$eq=sgv sgv$gte=100");
@@ -675,6 +712,10 @@ fn t15_filter_parameters_rules_and_query_cap_boundary() {
     assert_packed_scan_linear(&worst_dollar);
 }
 
+/// v3-search-020: a numeric string on a numeric column becomes a number; text `identifier=123` stays the string `"123"` (search.md KD).
+/// v3-search-021: `true` / `false` become booleans.
+/// v3-search-022: a single-quoted value loses the quotes and stays a string (`identifier='123'` → `"123"`); a quoted numeric on a numeric column answers 400 (search.md KD).
+/// v3-search-025: `in` lists are split on `|`; on a numeric column the items match numbers (search.md KD).
 #[test]
 fn t16_typed_coercion_quotes_in_and_re() {
     assert_eq!(
@@ -815,6 +856,7 @@ fn t16_typed_coercion_quotes_in_and_re() {
     );
 }
 
+/// v3-search-023: an RFC 2822 `date` value parses to epoch milliseconds (KD-5, KD-75).
 #[test]
 fn v3_search_date_rfc2822() {
     assert_eq!(
@@ -827,6 +869,8 @@ fn v3_search_date_rfc2822() {
     );
 }
 
+/// v3-search-023: `date` and `srvModified` ISO strings and Unix seconds become epoch milliseconds; an unparsable Instant operand answers 400 (search.md KD).
+/// v3-search-024: `created_at$gt=2026-01-15T10:00:00+02:00` becomes the instant `2026-01-15T08:00:00Z` (search.md KD: compared as an instant).
 #[test]
 fn t17_instant_parse_fallback_fraction_and_space_offset() {
     assert_eq!(
@@ -923,6 +967,7 @@ fn t17_instant_parse_fallback_fraction_and_space_offset() {
     );
 }
 
+/// v3-search-013: a user `isValid` filter is ignored; search stays live-only (search.md KD).
 #[test]
 fn t18_isvalid_is_ignored_after_operator_check() {
     let (tree, vis) = parse_entries("isValid=false");
@@ -1091,4 +1136,38 @@ fn from_invalid_query_delete_rows_maps_to_delete_rows() {
         err.to_string(),
         t1scout_core::query::InvalidQuery::DeleteRows.to_string()
     );
+}
+
+#[test]
+fn v3_search_ids_all_have_tests() {
+    const SPEC: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/api/v3/search.md"
+    ));
+    const TESTS: &str = concat!(include_str!("tests.rs"), include_str!("tests_query.rs"));
+    let mut ids = Vec::new();
+    for line in SPEC.lines() {
+        let Some(rest) = line.strip_prefix("| v3-search-") else {
+            continue;
+        };
+        let Some((num, _)) = rest.split_once(' ') else {
+            continue;
+        };
+        ids.push(format!("v3-search-{num}"));
+    }
+    assert!(
+        ids.len() >= 22,
+        "expected at least 22 v3-search IDs in search.md, found {}",
+        ids.len()
+    );
+    for id in &ids {
+        if id == "v3-search-001" || id == "v3-search-050" || id == "v3-search-051" {
+            continue;
+        }
+        let label = format!("/// {id}:");
+        assert!(
+            TESTS.contains(&label),
+            "{id} has no `/// {id}:` label in the v3 search tests"
+        );
+    }
 }
