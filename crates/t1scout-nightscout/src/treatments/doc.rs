@@ -140,3 +140,7 @@ pub(crate) struct NsTreatment {
     pub(crate) core: Treatment,
     pub(crate) ns: NsTreatmentRow,
 }
+
+/// Query-engine extension row. `None` when the core treatment has no `ns_treatments` companion.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NsJoinRow(pub(crate) Option<NsTreatmentRow>);
