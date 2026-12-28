@@ -6,7 +6,7 @@ import test from 'node:test';
 const cli = createRequire(import.meta.resolve('@commitlint/cli'));
 const { default: load } = cli('@commitlint/load');
 const { default: lint } = cli('@commitlint/lint');
-const { rules, parserPreset } = await load();
+const { rules, parserPreset, ignores, defaultIgnores } = await load();
 
 for (const [header, valid] of [
   ['feature: x', false],
@@ -23,9 +23,17 @@ for (const [header, valid] of [
   ['fixup! feat(api): add x', true],
   ['squash! feat(api): add x', true],
   ["Merge branch 'staging'", true],
+  ['ci(deps): bump jdx/mise-action from 5.6.2 to 5.7.0 in the actions-minor-patch group', true],
+  ['build(deps): bump the npm-minor-patch group in /web with 8 updates', true],
+  ['feat(deps): '.padEnd(73, 'x'), false],
+  ['chore: bump '.padEnd(73, 'x'), false],
 ]) {
   test(`${valid ? 'accepts' : 'rejects'} ${header}`, async () => {
-    const result = await lint(header, rules, { parserOpts: parserPreset.parserOpts });
+    const result = await lint(header, rules, {
+      parserOpts: parserPreset.parserOpts,
+      ignores,
+      defaultIgnores,
+    });
     assert.equal(result.valid, valid);
   });
 }
