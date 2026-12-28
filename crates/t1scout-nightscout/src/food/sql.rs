@@ -17,8 +17,9 @@ use t1scout_core::id::CoreId;
 use t1scout_core::time::DocInstant;
 
 use super::NsFoodError;
+use super::doc::NsFoodRow;
 use crate::doc::NsId;
-use crate::sql::ids_json;
+use crate::sql::{ids_json, ns_name};
 
 const INSERT_BINDS_PER_ROW: usize = 12;
 const REPLACE_BINDS_PER_ROW: usize = 10;
@@ -117,24 +118,27 @@ fn core_id(row: &SqliteRow, col: &str) -> Result<CoreId, sqlx::Error> {
         })
 }
 
-fn flag(row: &SqliteRow, col: &str) -> Result<Option<bool>, sqlx::Error> {
-    Ok(row.try_get::<Option<i64>, _>(col)?.map(|v| v != 0))
+fn flag(row: &SqliteRow, prefix: &str, col: &str) -> Result<Option<bool>, sqlx::Error> {
+    Ok(row
+        .try_get::<Option<i64>, _>(ns_name(prefix, col).as_str())?
+        .map(|v| v != 0))
 }
 
-fn ns_id_of(row: &SqliteRow) -> Result<NsId, sqlx::Error> {
-    let id_kind: i64 = row.try_get("id_kind")?;
-    let ns_id_text: String = row.try_get("ns_id")?;
+fn ns_id_of(row: &SqliteRow, prefix: &str) -> Result<NsId, sqlx::Error> {
+    let id_kind: i64 = row.try_get(ns_name(prefix, "id_kind").as_str())?;
+    let ns_id_text: String = row.try_get(ns_name(prefix, "ns_id").as_str())?;
     NsId::stored(ns_id_text, id_kind).map_err(|_| sqlx::Error::ColumnDecode {
-        index: "ns_id".to_owned(),
+        index: ns_name(prefix, "ns_id"),
         source: "stored _id failed NsId".into(),
     })
 }
 
-fn date_at_of(row: &SqliteRow) -> Result<Option<DocInstant>, sqlx::Error> {
-    row.try_get::<Option<i64>, _>("date_at")?
+fn date_at_of(row: &SqliteRow, prefix: &str) -> Result<Option<DocInstant>, sqlx::Error> {
+    let col = ns_name(prefix, "date_at");
+    row.try_get::<Option<i64>, _>(col.as_str())?
         .map(|ms| {
             DocInstant::new(ms).map_err(|_| sqlx::Error::ColumnDecode {
-                index: "date_at".to_owned(),
+                index: col.clone(),
                 source: "stored date_at is out of range".into(),
             })
         })
@@ -183,15 +187,15 @@ pub(super) struct IdentifyingRow {
 fn identifying_from_row(row: &SqliteRow) -> Result<IdentifyingRow, NsFoodError> {
     Ok(IdentifyingRow {
         food_id: core_id(row, "food_id")?,
-        ns_id: ns_id_of(row)?,
+        ns_id: ns_id_of(row, "")?,
         identifier: row.try_get("identifier")?,
-        date_at: date_at_of(row)?,
+        date_at: date_at_of(row, "")?,
         app: row.try_get("app")?,
         subject: row.try_get("subject")?,
         modified_by: row.try_get("modified_by")?,
-        is_read_only: flag(row, "is_read_only")?,
-        read_only: flag(row, "read_only")?,
-        readonly: flag(row, "readonly")?,
+        is_read_only: flag(row, "", "is_read_only")?,
+        read_only: flag(row, "", "read_only")?,
+        readonly: flag(row, "", "readonly")?,
         date: json_path(row, "date")?,
         utc_offset: json_path(row, "utc_offset")?,
         event_type: json_path(row, "event_type")?,
@@ -204,36 +208,13 @@ fn identifying_from_row(row: &SqliteRow) -> Result<IdentifyingRow, NsFoodError> 
 
 pub(super) struct FindOneRow {
     pub food_id: CoreId,
-    pub ns_id: NsId,
-    pub identifier: Option<String>,
-    pub date_at: Option<DocInstant>,
-    pub app: Option<String>,
-    pub subject: Option<String>,
-    pub modified_by: Option<String>,
-    pub is_read_only: Option<bool>,
-    pub read_only: Option<bool>,
-    pub readonly: Option<bool>,
-    pub extra: Option<Value>,
+    pub ns: NsFoodRow,
 }
 
 fn find_one_from_row(row: &SqliteRow) -> Result<FindOneRow, NsFoodError> {
-    let extra_text: Option<String> = row.try_get("extra")?;
-    let extra = match extra_text {
-        None => None,
-        Some(text) => Some(serde_json::from_str(&text).map_err(|_| NsFoodError::Internal)?),
-    };
     Ok(FindOneRow {
         food_id: core_id(row, "food_id")?,
-        ns_id: ns_id_of(row)?,
-        identifier: row.try_get("identifier")?,
-        date_at: date_at_of(row)?,
-        app: row.try_get("app")?,
-        subject: row.try_get("subject")?,
-        modified_by: row.try_get("modified_by")?,
-        is_read_only: flag(row, "is_read_only")?,
-        read_only: flag(row, "read_only")?,
-        readonly: flag(row, "readonly")?,
-        extra,
+        ns: ns_food_row(row, "")?,
     })
 }
 
@@ -334,6 +315,34 @@ pub(super) async fn insert_rows(
             .await?;
     }
     Ok(())
+}
+
+/// Decodes an `ns_food` companion. `prefix` is `""` on the get path and `"ext_"` on query aliases.
+/// A stored `extra` that is not JSON is [`sqlx::Error::ColumnDecode`].
+pub(super) fn ns_food_row(row: &SqliteRow, prefix: &str) -> Result<NsFoodRow, sqlx::Error> {
+    let extra_col = ns_name(prefix, "extra");
+    let extra_text: Option<String> = row.try_get(extra_col.as_str())?;
+    let extra = match extra_text {
+        None => None,
+        Some(text) => Some(
+            serde_json::from_str(&text).map_err(|_| sqlx::Error::ColumnDecode {
+                index: extra_col,
+                source: "stored extra is not JSON".into(),
+            })?,
+        ),
+    };
+    Ok(NsFoodRow {
+        ns_id: ns_id_of(row, prefix)?,
+        identifier: row.try_get(ns_name(prefix, "identifier").as_str())?,
+        date_at: date_at_of(row, prefix)?,
+        app: row.try_get(ns_name(prefix, "app").as_str())?,
+        subject: row.try_get(ns_name(prefix, "subject").as_str())?,
+        modified_by: row.try_get(ns_name(prefix, "modified_by").as_str())?,
+        is_read_only: flag(row, prefix, "is_read_only")?,
+        read_only: flag(row, prefix, "read_only")?,
+        readonly: flag(row, prefix, "readonly")?,
+        extra,
+    })
 }
 
 /// Replaces ns rows. Returns the summed affected-row count.

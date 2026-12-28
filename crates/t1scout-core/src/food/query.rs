@@ -205,5 +205,6 @@ impl<'r> FromRow<'r, SqliteRow> for Food {
 
 /// Default core food sort: empty. The engine appends `id ASC`.
 ///
-/// Callers pass this when the client gives no sort. Nightscout v3 default order is a later slice.
+/// Callers pass this when the client gives no sort. Nightscout v3 default order lives in the
+/// Nightscout layer.
 pub const FOOD_CORE_DEFAULT_SORT: &[SortKey<Field<FoodColumn, NoColumn>>] = &[];

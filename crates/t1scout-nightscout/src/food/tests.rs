@@ -900,6 +900,24 @@ fn migration_version(path: &Path) -> u64 {
         .expect("migration file starts with a version")
 }
 
+fn migration_stem_rest(path: &Path) -> Option<&str> {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.split_once('_'))
+        .map(|(_, rest)| rest)
+}
+
+fn is_core_food_table_migration(path: &Path) -> bool {
+    migration_stem_rest(path) == Some("food")
+}
+
+fn is_ns_food_slice_migration(path: &Path) -> bool {
+    matches!(
+        migration_stem_rest(path),
+        Some("food_occurred_at" | "ns_food")
+    )
+}
+
 async fn apply_sql_file(pool: &SqlitePool, path: &Path) {
     let sql = fs::read_to_string(path).expect("read migration");
     sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
@@ -924,8 +942,13 @@ async fn ns_food_migration_keeps_food_rows_and_cascades() {
         .await
         .expect("open");
     let files = migration_files();
+    let food_migration = files
+        .iter()
+        .find(|path| is_core_food_table_migration(path))
+        .expect("food migration");
+    let food_version = migration_version(food_migration);
     for file in &files {
-        if migration_version(file) <= 23 {
+        if migration_version(file) <= food_version {
             apply_sql_file(&pool, file).await;
         }
     }
@@ -937,8 +960,7 @@ async fn ns_food_migration_keeps_food_rows_and_cascades() {
         .await
         .expect("seed food");
     for file in &files {
-        let version = migration_version(file);
-        if version == 24 || version == 25 {
+        if is_ns_food_slice_migration(file) {
             apply_sql_file(&pool, file).await;
         }
     }
