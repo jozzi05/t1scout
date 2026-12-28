@@ -304,7 +304,8 @@ async fn healthz_returns_200_when_healthy_and_503_after_close() {
         .await
         .expect("legacy flags should load");
 
-    let ok_response = t1scout::router(state.clone(), t1scout::ClientIpSource::ConnectInfo)
+    let ok_response = t1scout::try_router(state.clone(), t1scout::ClientIpSource::ConnectInfo)
+        .expect("router should build")
         .oneshot(
             Request::builder()
                 .uri("/healthz")
@@ -342,7 +343,8 @@ async fn healthz_returns_200_when_healthy_and_503_after_close() {
     // Close the pool to simulate an unavailable database.
     store.close().await;
 
-    let fail_response = t1scout::router(state, t1scout::ClientIpSource::ConnectInfo)
+    let fail_response = t1scout::try_router(state, t1scout::ClientIpSource::ConnectInfo)
+        .expect("router should build")
         .oneshot(
             Request::builder()
                 .uri("/healthz")
