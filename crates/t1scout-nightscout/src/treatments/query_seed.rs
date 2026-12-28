@@ -21,12 +21,14 @@ pub(crate) async fn seed_ns(pool: &SqlitePool) {
     query_fixture::seed(pool).await;
     sqlx::query(
         "INSERT INTO ns_treatments (
-             treatment_id, ns_id, id_kind, app, client_uuid, identifier, units_text, profile_plugin
+             treatment_id, ns_id, id_kind, app, client_id, client_uuid, identifier, units_text,
+             profile_plugin
          )
          SELECT id,
                 lower(hex(id)),
                 1,
                 'synthetic-app',
+                CASE WHEN (rowid % 50) = 0 THEN printf('trio-%d', rowid) ELSE NULL END,
                 CASE WHEN (rowid % 200) = 0 THEN printf('xdrip-%d', rowid) ELSE NULL END,
                 CASE WHEN (rowid % 150) = 0 THEN printf('ident-%d', rowid) ELSE NULL END,
                 CASE WHEN glucose_unit = 'mmol/L' THEN 'mmol' ELSE NULL END,
@@ -159,6 +161,49 @@ pub(crate) async fn seed_ns(pool: &SqlitePool) {
     .await
     .expect("distinct uuid");
     assert_eq!(distinct_uuids, uuids, "each seeded client_uuid is unique");
+
+    let ids: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ns_treatments WHERE client_id IS NOT NULL")
+            .fetch_one(pool)
+            .await
+            .expect("client_id count");
+    assert!(ids >= 1, "fixture needs at least one client_id");
+
+    let window_ids: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ns_treatments n
+         JOIN treatments t ON t.id = n.treatment_id
+         WHERE n.client_id IS NOT NULL AND t.occurred_at >= ?",
+    )
+    .bind(SERIES_END - FOUR_DAY_MS)
+    .fetch_one(pool)
+    .await
+    .expect("window client_id count");
+    assert!(
+        window_ids >= 1,
+        "fixture needs at least one client_id inside the 4-day window"
+    );
+
+    let older_ids: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ns_treatments n
+         JOIN treatments t ON t.id = n.treatment_id
+         WHERE n.client_id IS NOT NULL AND t.occurred_at < ?",
+    )
+    .bind(SERIES_END - FOUR_DAY_MS)
+    .fetch_one(pool)
+    .await
+    .expect("older client_id count");
+    assert!(
+        older_ids >= 1,
+        "fixture needs at least one client_id older than 4 days"
+    );
+
+    let distinct_ids: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT client_id) FROM ns_treatments WHERE client_id IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("distinct client_id");
+    assert_eq!(distinct_ids, ids, "each seeded client_id is unique");
 
     let core_n: i64 = sqlx::query_scalar("SELECT count(*) FROM treatments")
         .fetch_one(pool)
