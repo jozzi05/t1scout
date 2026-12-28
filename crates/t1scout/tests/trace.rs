@@ -9,7 +9,9 @@ use axum::http::{HeaderValue, Request, Response, header};
 use axum::routing::get;
 use tower::ServiceExt;
 
-use crate::common::{TestEnv, capture_logs};
+use t1scout_core::test_db::capture_logs;
+
+use crate::common::TestEnv;
 
 async fn logged_response(app: Router, request: Request<Body>) -> (String, Response<Body>) {
     let (capture, _guard) = capture_logs();

@@ -156,6 +156,12 @@ tables. Each holds what only Nightscout needs:
   `identifier` does not exist and `_id` equals it. When several match, sort `{identifier:-1, _id:-1}`: the largest
   stored identifier wins (byte order, absent/null last), then the larger `_id` (ObjectId before string). This
   answers U-mig-7. Index `ns_entries_identifier` (`WHERE identifier IS NOT NULL`) serves the entries lookup (#126.2). #126 also creates partial indexes `ns_entries_client_id` and `ns_entries_date_string`.
+- **`ns_devicestatus`** (#128) is 1:1 with `devicestatus` (`ON DELETE CASCADE`). It holds `ns_id` / `id_kind` /
+  `ns_id_match`, `identifier`, `subject`, `modifiedBy`, `app`, the read-only flags, top-level `uploaderBattery`,
+  and `original` (JSONB, NOT NULL): the complete document after parse, caps and predBGs truncation. Companion
+  `extra` rows are not created for this collection. Index: unique `ns_id_match` only. `original` is not
+  sanitised yet; the write-time markup sanitiser (#125) must run on device-status writes before any route
+  serves `original`.
 - **`ns_app_settings`** (#131) is 1:1 with `app_settings` (`ON DELETE CASCADE`). It holds `ns_id` / `id_kind` /
   `ns_id_match`, `identifier` (NULL = absent and JSON `null`; `""` is stored as sent), `subject`, `modifiedBy`,
   `app`, the read-only flags and `extra`. Indexes: unique `ns_id_match`, and `identifier`. PUT lookup reads
@@ -589,6 +595,13 @@ touches.
   collection. Dropping the Nightscout layer drops `original` and keeps the typed core columns. One AAPS user at a
   5-minute cadence stores about 3 KB per typical document (4×48-point `predBGs`) and about 11 KB at the 288-point
   cap, about 0.4–1.2 GiB per year. Retention is #428 (delete old device status by age in chunks).
+- **KD-43** `$exists` on `uploader` / `pump` / `loop` / `openaps` / `loop.enacted` matches a JSON object only. A
+  non-object value lives in `original` and does not match presence. A KD-39 NULL column does not match `$exists`.
+  The query slice implements the filter; this store writes presence this way.
+- **KD-44** A v1 devicestatus write is all or nothing (one transaction) for conversion failures that still reject
+  (`_id`, `created_at`, parent `device` / `utcOffset`, Nightscout identity fields, `original` caps). Nightscout
+  `insertMany` can keep earlier documents of a failing batch. A KD-39 NULL column does not fail the batch.
+- **KD-45** `original` over 512 KiB or 256 keys in one object answers 400. Nightscout has no such cap.
 - **KD-50** a profile write of more than 10 000 documents answers 400. Nightscout has no such cap. The JSON-values
   cap of 1 048 576 allows about 350 000 schedule items and about 1 s of writer lock (review measurement); there is
   no extra total-row cap at single-user scale. The pipeline answers 400 before core.

@@ -1,5 +1,4 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
 use sqlx::SqlitePool;
@@ -24,7 +23,7 @@ use crate::query::{
     Value, Visibility, delete_where,
 };
 use crate::row::ids_json;
-use crate::test_db;
+use crate::test_db::{self, apply_sql_file, migration_files};
 use crate::time::EpochMillis;
 
 const T: i64 = 1_768_464_000_000;
@@ -971,20 +970,6 @@ async fn explain_replace_soft_delete_get_many_and_delete_use_pk() {
     db.close().await;
 }
 
-fn migrations_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../migrations")
-}
-
-fn migration_files() -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = fs::read_dir(migrations_dir())
-        .expect("migrations dir")
-        .map(|entry| entry.expect("dir entry").path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sql"))
-        .collect();
-    files.sort();
-    files
-}
-
 fn migration_version(path: &Path) -> u64 {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -998,14 +983,6 @@ fn is_core_food_table_migration(path: &Path) -> bool {
         .and_then(|stem| stem.to_str())
         .and_then(|stem| stem.split_once('_'))
         .is_some_and(|(_, rest)| rest == "food")
-}
-
-async fn apply_sql_file(pool: &SqlitePool, path: &Path) {
-    let sql = fs::read_to_string(path).expect("read migration");
-    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-        .execute(pool)
-        .await
-        .expect("apply migration");
 }
 
 async fn table_count(pool: &SqlitePool, table: &str) -> i64 {
