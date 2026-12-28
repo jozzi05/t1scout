@@ -1,5 +1,5 @@
 // Client route matcher mirroring `resolve()` in crates/t1scout/src/ui.rs.
-// Kept in sync with Rust by web/pwa/sw.test.js.
+// Imported by web/pwa/sw.js. Kept in sync with Rust by web/pwa/sw.test.js.
 // Intended differences from Rust:
 // - `HASHED_ASSETS_DIR` omits the trailing slash (Rust stores `"assets/"`).
 // - No embedded-file check; safe because `matchFetch()` checks the precache set first.

@@ -8,7 +8,7 @@
 
 mod common;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
@@ -36,14 +36,17 @@ async fn get(uri: &str) -> Response {
         .expect("router should respond")
 }
 
-async fn text(response: Response) -> String {
-    let bytes = response
+async fn bytes(response: Response) -> Bytes {
+    response
         .into_body()
         .collect()
         .await
         .expect("body should read")
-        .to_bytes();
-    String::from_utf8(bytes.to_vec()).expect("UTF-8 body")
+        .to_bytes()
+}
+
+async fn text(response: Response) -> String {
+    String::from_utf8(bytes(response).await.to_vec()).expect("UTF-8 body")
 }
 
 /// Values of `attr="..."` in `html`.
@@ -92,9 +95,13 @@ async fn every_file_referenced_by_index_is_served() {
         referenced.iter().any(|path| path.starts_with("/assets/")),
         "index.html references no hashed assets: {referenced:?}"
     );
-    assert!(
-        referenced.contains(&"/manifest.webmanifest"),
-        "index.html does not link the manifest: {referenced:?}"
+    assert_eq!(
+        referenced
+            .iter()
+            .filter(|path| **path == "/manifest.webmanifest")
+            .count(),
+        1,
+        "index.html must link the manifest exactly once: {referenced:?}"
     );
     for path in referenced {
         let response = get(path).await;
@@ -109,6 +116,15 @@ async fn manifest_and_every_icon_it_lists_are_embedded() {
     let manifest = Dist::get("manifest.webmanifest").expect("manifest.webmanifest is embedded");
     let manifest: serde_json::Value =
         serde_json::from_slice(&manifest.data).expect("manifest is JSON");
+    assert_eq!(
+        manifest.get("lang").and_then(serde_json::Value::as_str),
+        Some("en"),
+        "shipped manifest lang"
+    );
+    assert!(
+        manifest.get("description").is_none(),
+        "shipped manifest must not include description"
+    );
     let icons = manifest
         .get("icons")
         .and_then(serde_json::Value::as_array)
@@ -147,25 +163,33 @@ async fn service_worker_is_embedded_and_served_with_js_content_type() {
 }
 
 #[tokio::test]
-async fn every_precached_path_in_sw_is_served() {
+async fn every_embedded_file_is_served() {
+    let names: Vec<String> = Dist::iter().map(|name| name.into_owned()).collect();
+    assert!(
+        names.iter().any(|name| name == "index.html"),
+        "index.html is not embedded: {names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "sw.js"),
+        "sw.js is not embedded: {names:?}"
+    );
+    for name in names {
+        let file = Dist::get(&name).expect("embedded file");
+        let response = get(&format!("/{name}")).await;
+        assert_eq!(response.status(), StatusCode::OK, "{name}");
+        let body = bytes(response).await;
+        assert_eq!(body.as_ref(), file.data.as_ref(), "{name}");
+    }
+}
+
+#[test]
+fn service_worker_has_its_precache_list_injected() {
     let sw = Dist::get("sw.js").expect("sw.js is embedded");
     let source = std::str::from_utf8(&sw.data).expect("sw.js is UTF-8");
-    let start = source
-        .find("const PRECACHE = [")
-        .expect("PRECACHE array in sw.js")
-        + "const PRECACHE = ".len();
-    let rest = source.get(start..).expect("slice after PRECACHE");
-    let end = rest.find("];").expect("closing ]; for PRECACHE") + 1;
-    let json = rest.get(..end).expect("PRECACHE JSON array");
-    let paths: Vec<String> = serde_json::from_str(json).expect("PRECACHE is a JSON string array");
     assert!(
-        paths.iter().any(|path| path == "/index.html"),
-        "PRECACHE does not include /index.html: {paths:?}"
+        !source.contains("self.__WB_MANIFEST"),
+        "sw.js still contains the injectManifest placeholder"
     );
-    for path in paths {
-        let response = get(&path).await;
-        assert_eq!(response.status(), StatusCode::OK, "{path}");
-    }
 }
 
 #[test]

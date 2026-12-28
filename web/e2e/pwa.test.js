@@ -5,15 +5,36 @@
 // every non-persistent Playwright context is. Runs with `node --test 'e2e/*.test.js'` via
 // `mise run test:ui:embedded`; not part of `mise run test:web`.
 import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { chromium } from 'playwright';
 
+import { webManifest } from '../pwa/plugin.ts';
+import { readStyles } from '../pwa/read-styles.js';
 import { startServer } from './server.js';
+
+const DIST_DIR = fileURLToPath(new URL('../dist/', import.meta.url));
+
+/** Every file under `web/dist` except `sw.js`, as sorted root-absolute paths. */
+function distPrecachePaths() {
+  const paths = [];
+  for (const entry of readdirSync(DIST_DIR, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) {
+      continue;
+    }
+    const rel = relative(DIST_DIR, join(entry.parentPath, entry.name)).split(sep).join('/');
+    if (rel === 'sw.js') {
+      continue;
+    }
+    paths.push(`/${rel}`);
+  }
+  return paths.sort();
+}
 
 const ARTIFACTS_DIR = fileURLToPath(new URL('../test-results/pwa/', import.meta.url));
 
@@ -65,6 +86,12 @@ test('the manifest linked from the UI parses without errors', async () => {
     const manifest = await cdp.send('Page.getAppManifest');
     assert.equal(manifest.url, `${server.baseUrl}/manifest.webmanifest`);
     assert.deepEqual(manifest.errors, []);
+    const shippedResponse = await fetch(`${server.baseUrl}/manifest.webmanifest`);
+    assert.equal(shippedResponse.status, 200);
+    const shipped = await shippedResponse.json();
+    const expected = webManifest(readStyles());
+    assert.equal(shipped.theme_color, expected.theme_color);
+    assert.equal(shipped.background_color, expected.background_color);
   } catch (error) {
     await saveFailureArtifacts(page, 'manifest');
     throw error;
@@ -103,7 +130,7 @@ test('the installability check does report errors for a page without a manifest'
   }
 });
 
-test('service worker activates, controls the page and caches only PRECACHE', async () => {
+test('service worker activates, controls the page and caches only the built shell', async () => {
   const page = await context.newPage();
   const networkResponses = new Map();
   page.on('response', (response) => {
@@ -114,12 +141,8 @@ test('service worker activates, controls the page and caches only PRECACHE', asy
   });
 
   try {
-    const swResponse = await fetch(`${server.baseUrl}/sw.js`);
-    assert.equal(swResponse.status, 200);
-    const swSource = await swResponse.text();
-    const precacheMatch = swSource.match(/const PRECACHE = (\[[\s\S]*?\]);/);
-    assert.ok(precacheMatch, 'PRECACHE array not found in /sw.js');
-    const expectedPrecache = JSON.parse(precacheMatch[1]).sort();
+    const expectedPrecache = distPrecachePaths();
+    assert.ok(expectedPrecache.includes('/index.html'), 'dist is missing /index.html');
 
     await page.goto(`${server.baseUrl}/`, { waitUntil: 'networkidle' });
     await waitForController(page);

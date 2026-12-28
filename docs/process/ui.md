@@ -79,10 +79,11 @@ them, not `/apiary`) to `mise run dev:server`. Vitest never gets this proxy: spe
 
 ### Installable app (PWA)
 
-- **Manifest:** the local Vite plugin `web/pwa/plugin.ts` runs in production builds only. It emits
-  `dist/manifest.webmanifest` and adds the manifest, icon and `theme-color` tags to `index.html`. The dev
-  server, Vitest and the catalog don't change. The manifest has no `description` or `lang`, because a static file
-  can't follow the user's language. Its colours are the light `--color-surface`, converted from the theme by
+- **Manifest:** production builds only. `vite-plugin-pwa` writes `dist/manifest.webmanifest` from
+  `webManifest()` and adds the manifest `<link>` to `index.html`. The local plugin `web/pwa/plugin.ts` adds
+  the icon and `theme-color` tags. The dev server, Vitest and the catalog don't change. The shipped manifest
+  has no `description`. `lang` is `"en"` because it describes `name` / `short_name`, which are the same in
+  every language. Its colours are the light `--color-surface`, converted from the theme by
   `web/pwa/oklch.js`, and a node test keeps them equal.
 - **`theme-color` follows the system colour scheme** (`prefers-color-scheme`), not the in-app light/dark
   override: the tags are static and nothing rewrites them at runtime.
@@ -95,12 +96,13 @@ them, not `/apiary`) to `mise run dev:server`. Vitest never gets this proxy: spe
 - **Installing needs a secure context** (HTTPS, or `localhost`). A plain-HTTP LAN address still serves the UI,
   but browsers won't offer to install it. There's no workaround by design.
 - **Checked in CI:** `web/e2e/pwa.test.js` (`mise run test:ui:embedded`) asks Chromium for installability
-  errors on the release build and expects none, verifies Cache Storage matches exact `PRECACHE` with API and
-  `/socket.io` requests bypassing the worker (cache privacy), and verifies `/` and `/reports` load offline
-  from the worker with CSP and the offline banner (offline shell).
-- **Service worker and privacy:** `web/pwa/plugin.ts` emits a hand-written classic script at `dist/sw.js`
-  (inlining `web/pwa/routes.js` and `web/pwa/sw-logic.js`) that precaches the app shell only, keyed by a
-  content-and-path hash (`t1scout-shell-<VERSION>`). There is **no runtime caching**: `cache.put` is banned,
+  errors on the release build and expects none, verifies Cache Storage matches every file in the build output
+  except `sw.js` with API and `/socket.io` requests bypassing the worker (cache privacy), and verifies `/` and
+  `/reports` load offline from the worker with CSP and the offline banner (offline shell).
+- **Service worker and privacy:** `vite-plugin-pwa` injectManifest bundles `web/pwa/sw.js` (which imports
+  `routes.js` and `sw-logic.js`) into a classic `dist/sw.js` and injects the Workbox precache list. The worker
+  precaches the app shell only, keyed by a hash of that list (`t1scout-shell-<VERSION>`). There is
+  **no runtime caching**: `cache.put` is banned,
   and API responses (including auth), `/socket.io`, `/pebble` and `/healthz` must never be stored in Cache
   Storage. Non-shell requests bypass the worker completely. Client-route navigations fall back to cached
   `/index.html` on network failure or reverse-proxy `502`/`503`/`504` responses; other HTTP errors pass

@@ -1,5 +1,5 @@
 // Pure service worker logic (ESM, unit-tested in web/pwa/sw.test.js).
-// web/pwa/plugin.ts inlines this file and web/pwa/routes.js into a classic script at dist/sw.js.
+// Imported by web/pwa/sw.js, which vite-plugin-pwa bundles into a classic script at dist/sw.js.
 //
 // No runtime caching: the only cache write is `cache.addAll` during install.
 // API responses, auth, /socket.io, /pebble and /healthz are never stored in Cache Storage.
@@ -12,6 +12,29 @@ const PROXY_UNAVAILABLE_STATUSES = new Set([502, 503, 504]);
 
 export function cacheName(version) {
   return `${CACHE_PREFIX}${version}`;
+}
+
+/** Root-absolute pathnames for Workbox `{ url, revision }` entries, resolved against the worker scope. */
+export function precachePaths(entries, scope) {
+  return entries.map((entry) => new URL(entry.url, scope).pathname);
+}
+
+/**
+ * First 16 lowercase hex characters of the SHA-256 over the sorted `url + '\0' + (revision ?? '')` list.
+ * Independent of Workbox array order; any url or revision change changes the result.
+ */
+export async function precacheVersion(entries) {
+  const canonical = entries
+    .map((entry) => `${entry.url}\0${entry.revision ?? ''}`)
+    .sort()
+    .join('\n');
+  const digest = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(canonical),
+  );
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 16);
 }
 
 export function precacheRequests(precache, RequestCtor = Request) {
@@ -64,7 +87,7 @@ export function matchFetch(request, origin, precacheSet) {
 }
 
 export async function cacheFirst(request, { cachesApi, name, fetchFn = fetch }) {
-  const cache = await cachesApi.open(name);
+  const cache = await cachesApi.open(await name);
   const cached = await cache.match(request);
   if (cached) {
     return cached;
@@ -82,7 +105,7 @@ export async function networkFirstIndex(request, { cachesApi, name, fetchFn = fe
   } catch {
     // Fall through to cached index.html on network failure.
   }
-  const cache = await cachesApi.open(name);
+  const cache = await cachesApi.open(await name);
   const cached = await cache.match(INDEX_URL);
   // Without a cached shell, keep the proxy's own error page rather than a generic network error.
   return cached ?? upstream ?? Response.error();
