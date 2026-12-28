@@ -14,8 +14,8 @@ type FormSubmitEvent = Parameters<NonNullable<ComponentProps<typeof Form>['onSub
 
 function unitItems(): ReadonlyArray<RadioOption> {
   return [
-    { id: 'mgdl', label: en('unit.mgdl') },
-    { id: 'mmol', label: en('unit.mmol') },
+    { id: 'mgdl', label: en('common.unit.mgdl') },
+    { id: 'mmol', label: en('common.unit.mmol') },
   ];
 }
 
@@ -69,8 +69,8 @@ describe('RadioGroup', () => {
 
     const group = RadioGroupObject.find(locator, { label });
     await group.expectAccessible({ name: label, orientation: 'vertical' });
-    await group.expectOptionAccessible('mgdl', { name: en('unit.mgdl'), checked: false });
-    await group.expectOptionAccessible('mmol', { name: en('unit.mmol'), checked: false });
+    await group.expectOptionAccessible('mgdl', { name: en('common.unit.mgdl'), checked: false });
+    await group.expectOptionAccessible('mmol', { name: en('common.unit.mmol'), checked: false });
     await expectNoAxeViolations(container);
     await screenshot();
   });

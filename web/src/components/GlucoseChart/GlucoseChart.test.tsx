@@ -101,7 +101,7 @@ function dateTime(at: number): string {
 function mgdl(value: string, range: 'urgentLow' | 'low' | 'inRange' | 'high' | 'urgentHigh') {
   return en('glucose.valueLabel', {
     value,
-    unit: en('glucose.unit.mgdl'),
+    unit: en('common.unit.mgdl'),
     range: en(`glucose.range.${range}`),
   });
 }
@@ -146,7 +146,7 @@ describe('GlucoseChart', () => {
       .last(
         en('glucose.valueLabel', {
           value: '6.5',
-          unit: en('glucose.unit.mmol'),
+          unit: en('common.unit.mmol'),
           range: en('glucose.range.inRange'),
         }),
       )
@@ -315,7 +315,7 @@ describe('GlucoseChart', () => {
       .last(
         en('glucose.valueLabelStale', {
           value: '118',
-          unit: en('glucose.unit.mgdl'),
+          unit: en('common.unit.mgdl'),
           range: en('glucose.range.inRange'),
         }),
       )
@@ -466,7 +466,7 @@ describe('GlucoseChart', () => {
   test('hovering the plot shows a tooltip that Escape closes', async () => {
     const { glucoseChart } = await renderChart({ readings: THREE_HOURS_READINGS, ...threeHours });
     await glucoseChart.hoverPlot();
-    await glucoseChart.expectTooltipIncludes(en('glucose.unit.mgdl'));
+    await glucoseChart.expectTooltipIncludes(en('common.unit.mgdl'));
     await glucoseChart.expectTooltipOnScreen();
     await screenshot({ viewportOnly: true });
     await glucoseChart.pressKey('{Escape}');
@@ -491,7 +491,7 @@ describe('GlucoseChart', () => {
   test('pressing outside the plot closes the tooltip', async () => {
     const { glucoseChart } = await renderChart({ readings: THREE_HOURS_READINGS, ...threeHours });
     await glucoseChart.hoverPlot();
-    await glucoseChart.expectTooltipIncludes(en('glucose.unit.mgdl'));
+    await glucoseChart.expectTooltipIncludes(en('common.unit.mgdl'));
     await glucoseChart.preset('3h').press();
     await glucoseChart.expectTooltipHidden();
   });

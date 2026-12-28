@@ -67,12 +67,12 @@ describe('fieldErrorMessage', () => {
         validation: makeValidation({ rangeUnderflow: true }),
         t,
         minValue: 3.9,
-        unit: t('unit.mmol'),
+        unit: t('common.unit.mmol'),
         formatNumber: (n) => new Intl.NumberFormat('en', { useGrouping: false }).format(n),
       }),
     ).toBe(
       t('field.error.rangeUnderflow', {
-        min: t('field.valueWithUnit', { value: '3.9', unit: t('unit.mmol') }),
+        min: t('field.valueWithUnit', { value: '3.9', unit: t('common.unit.mmol') }),
       }),
     );
     expect(
@@ -88,12 +88,12 @@ describe('fieldErrorMessage', () => {
         validation: makeValidation({ stepMismatch: true }),
         t,
         step: 0.1,
-        unit: t('unit.mmol'),
+        unit: t('common.unit.mmol'),
         formatNumber: (n) => new Intl.NumberFormat('en', { useGrouping: false }).format(n),
       }),
     ).toBe(
       t('field.error.stepMismatch', {
-        step: t('field.valueWithUnit', { value: '0.1', unit: t('unit.mmol') }),
+        step: t('field.valueWithUnit', { value: '0.1', unit: t('common.unit.mmol') }),
       }),
     );
     expect(
@@ -212,12 +212,12 @@ describe('fieldErrorMessage', () => {
         t,
         hasCallerValidation: true,
         minValue: 40,
-        unit: t('unit.mgdl'),
+        unit: t('common.unit.mgdl'),
         formatNumber: (n) => String(n),
       }),
     ).toBe(
       t('field.error.rangeUnderflow', {
-        min: t('field.valueWithUnit', { value: '40', unit: t('unit.mgdl') }),
+        min: t('field.valueWithUnit', { value: '40', unit: t('common.unit.mgdl') }),
       }),
     );
     expect(

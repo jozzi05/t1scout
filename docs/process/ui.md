@@ -154,6 +154,7 @@ How specs are written (details in ADR 0004):
   "Delete reading"). Do not add a second key whose English text copies a `common.*` value. Catalog sample keys
   stay for demo sentences; generic button labels on the catalog use `common.action.*`. Tone prefixes for
   `Alert`, `Toast` and `Pill` live in `common.tone.*` (`Pill` keeps its own "Problem:" key, `pill.tone.danger`).
+  Glucose unit labels use `common.unit.mgdl` and `common.unit.mmol`.
   The duplicate test in `web/src/i18n/commonDuplicates.test.ts` enforces this rule. Exceptions live in the
   allowlist in `web/src/i18n/commonDuplicates.ts`; every entry needs a reason.
 - Glucose values are stored in mg/dL and displayed in the user's unit (mg/dL or mmol/L) via one shared formatter.

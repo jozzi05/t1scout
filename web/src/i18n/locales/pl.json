@@ -78,6 +78,10 @@
       "success": "Sukces:",
       "warning": "Ostrzeżenie:",
       "critical": "Krytyczne:"
+    },
+    "unit": {
+      "mgdl": "mg/dL",
+      "mmol": "mmol/L"
     }
   },
   "errorState": {
@@ -124,8 +128,6 @@
     }
   },
   "unit": {
-    "mgdl": "mg/dL",
-    "mmol": "mmol/L",
     "insulin": "j.",
     "carbs": "g"
   },
@@ -298,10 +300,6 @@
     }
   },
   "glucose": {
-    "unit": {
-      "mgdl": "mg/dl",
-      "mmol": "mmol/l"
-    },
     "range": {
       "urgentLow": "bardzo niski",
       "low": "niski",
