@@ -238,7 +238,7 @@ export function GlucoseChart({
 
   const text = useMemo<ChartText>(
     () => ({
-      unit: unit === 'mmol/L' ? t('glucose.unit.mmol') : t('glucose.unit.mgdl'),
+      unit: unit === 'mmol/L' ? t('common.unit.mmol') : t('common.unit.mgdl'),
       range: {
         'urgent-low': t('glucose.range.urgentLow'),
         low: t('glucose.range.low'),
