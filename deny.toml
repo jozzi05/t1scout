@@ -19,6 +19,13 @@ allow = [
     # foldhash (via hashbrown -> hashlink -> sqlx-core)
     "Zlib",
 ]
+exceptions = [
+    # ammonia 4.2.7 → cssparser 0.38.0 (MPL-2.0). Remove if ammonia drops cssparser.
+    { crate = "cssparser", allow = ["MPL-2.0"] },
+    # ammonia 4.2.7 → cssparser 0.38.0 → dtoa-short 0.3.5 (MPL-2.0).
+    # cssparser 0.38.0 requires dtoa-short ^0.3. Remove if ammonia drops cssparser.
+    { crate = "dtoa-short", allow = ["MPL-2.0"] },
+]
 
 [bans]
 multiple-versions = "warn"
@@ -37,6 +44,9 @@ deny = [
     { crate = "t1scout-nightscout", wrappers = ["t1scout"] },
     # Layering (ADR 0006 §1): bson is only for the Nightscout layer.
     { crate = "bson", wrappers = ["t1scout-nightscout"] },
+    # Nightscout write-pipeline sanitiser (ADR 0006 §3 step 2).
+    { crate = "ammonia", wrappers = ["t1scout-nightscout"] },
+    { crate = "htmlize", wrappers = ["t1scout-nightscout"] },
 ]
 
 [sources]

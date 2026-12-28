@@ -27,8 +27,8 @@ function SampleRadioGroup(props: Omit<RadioGroupProps, 'label' | 'items'>) {
 function UnitUnselectedRadioGroup() {
   const { t } = useTranslation();
   const items: ReadonlyArray<RadioOption> = [
-    { id: 'mgdl', label: t('unit.mgdl') },
-    { id: 'mmol', label: t('unit.mmol') },
+    { id: 'mgdl', label: t('common.unit.mgdl') },
+    { id: 'mmol', label: t('common.unit.mmol') },
   ];
   return <RadioGroup label={t('catalog.sample.radioGroupUnitLabel')} items={items} />;
 }

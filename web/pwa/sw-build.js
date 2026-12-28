@@ -13,6 +13,7 @@ const SW_LOGIC_SOURCE_PATH = fileURLToPath(new URL('./sw-logic.js', import.meta.
 
 /**
  * Walks `outDir` recursively and returns every file except `sw.js` as sorted root-absolute POSIX paths.
+ * Hidden names (`.`-prefixed files and folders, including `.vite/`) are skipped and never walked.
  * Throws if any resolved path escapes `outDir`.
  */
 export function collectPrecacheFiles(outDir) {
@@ -22,6 +23,9 @@ export function collectPrecacheFiles(outDir) {
 
   function walk(dir) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith('.')) {
+        continue;
+      }
       const fullPath = resolve(dir, entry.name);
       if (!fullPath.startsWith(rootPrefix)) {
         throw new Error(`precache path escapes outDir: ${fullPath}`);

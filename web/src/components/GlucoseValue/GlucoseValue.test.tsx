@@ -13,7 +13,7 @@ describe('GlucoseValue', () => {
     const glucoseValue = GlucoseValueObject.find(locator, {
       name: en('glucose.valueLabel', {
         value: '48',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.urgentLow'),
       }),
     });
@@ -29,7 +29,7 @@ describe('GlucoseValue', () => {
     const glucoseValue = GlucoseValueObject.find(locator, {
       name: en('glucose.valueLabel', {
         value: '68',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.low'),
       }),
     });
@@ -45,7 +45,7 @@ describe('GlucoseValue', () => {
     const glucoseValue = GlucoseValueObject.find(locator, {
       name: en('glucose.valueLabel', {
         value: '112',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.inRange'),
       }),
     });
@@ -61,7 +61,7 @@ describe('GlucoseValue', () => {
     const glucoseValue = GlucoseValueObject.find(locator, {
       name: en('glucose.valueLabel', {
         value: '210',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.high'),
       }),
     });
@@ -77,7 +77,7 @@ describe('GlucoseValue', () => {
     const glucoseValue = GlucoseValueObject.find(locator, {
       name: en('glucose.valueLabel', {
         value: '295',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.urgentHigh'),
       }),
     });
@@ -93,7 +93,7 @@ describe('GlucoseValue', () => {
     const glucoseValue = GlucoseValueObject.find(locator, {
       name: en('glucose.valueLabel', {
         value: '2.7',
-        unit: en('glucose.unit.mmol'),
+        unit: en('common.unit.mmol'),
         range: en('glucose.range.urgentLow'),
       }),
     });
@@ -109,7 +109,7 @@ describe('GlucoseValue', () => {
     const glucoseValue = GlucoseValueObject.find(locator, {
       name: en('glucose.valueLabel', {
         value: '3.8',
-        unit: en('glucose.unit.mmol'),
+        unit: en('common.unit.mmol'),
         range: en('glucose.range.low'),
       }),
     });
@@ -125,7 +125,7 @@ describe('GlucoseValue', () => {
     const glucoseValue = GlucoseValueObject.find(locator, {
       name: en('glucose.valueLabel', {
         value: '6.5',
-        unit: en('glucose.unit.mmol'),
+        unit: en('common.unit.mmol'),
         range: en('glucose.range.inRange'),
       }),
     });
@@ -141,7 +141,7 @@ describe('GlucoseValue', () => {
     const glucoseValue = GlucoseValueObject.find(locator, {
       name: en('glucose.valueLabel', {
         value: '11.7',
-        unit: en('glucose.unit.mmol'),
+        unit: en('common.unit.mmol'),
         range: en('glucose.range.high'),
       }),
     });
@@ -157,7 +157,7 @@ describe('GlucoseValue', () => {
     const glucoseValue = GlucoseValueObject.find(locator, {
       name: en('glucose.valueLabel', {
         value: '16.4',
-        unit: en('glucose.unit.mmol'),
+        unit: en('common.unit.mmol'),
         range: en('glucose.range.urgentHigh'),
       }),
     });
@@ -173,7 +173,7 @@ describe('GlucoseValue', () => {
     const glucoseValue = GlucoseValueObject.find(locator, {
       name: en('glucose.valueLabelStale', {
         value: '112',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.inRange'),
       }),
     });
@@ -237,7 +237,7 @@ describe('GlucoseValue', () => {
     const glucoseValue = GlucoseValueObject.find(locator, {
       name: en('glucose.valueLabel', {
         value: '6.2',
-        unit: en('glucose.unit.mmol'),
+        unit: en('common.unit.mmol'),
         range: en('glucose.range.inRange'),
       }),
     });
@@ -249,12 +249,12 @@ describe('GlucoseValue', () => {
   test('updates accessible name when re-rendered with a new value', async () => {
     const firstName = en('glucose.valueLabel', {
       value: '112',
-      unit: en('glucose.unit.mgdl'),
+      unit: en('common.unit.mgdl'),
       range: en('glucose.range.inRange'),
     });
     const nextName = en('glucose.valueLabel', {
       value: '210',
-      unit: en('glucose.unit.mgdl'),
+      unit: en('common.unit.mgdl'),
       range: en('glucose.range.high'),
     });
     const screen = await renderWithProviders(<GlucoseValue mgdl={112} unit="mg/dL" />);

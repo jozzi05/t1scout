@@ -61,7 +61,7 @@ describe('GlucoseChart under the Content Security Policy', () => {
     );
     const glucoseChart = GlucoseChartObject.find(locator, { label: LABEL });
     await glucoseChart.hoverPlot();
-    await glucoseChart.expectTooltipIncludes(en('glucose.unit.mgdl'));
+    await glucoseChart.expectTooltipIncludes(en('common.unit.mgdl'));
     await glucoseChart.wheelZoomIn();
     await glucoseChart.dragPlot(200);
     await glucoseChart.dragSliderWindow(-100);

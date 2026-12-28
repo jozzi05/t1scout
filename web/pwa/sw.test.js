@@ -92,6 +92,12 @@ test('isClientRoute mirrors resolves_paths in crates/t1scout/src/ui.rs', () => {
     ['/../etc/passwd', false],
     ['/assets/../index.html', false],
     ['/./index.html', false],
+    ['/.vite/manifest.json', false],
+    ['/.vite/', false],
+    ['/.vite', false],
+    ['/assets/.hidden.js', false],
+    ['/assets/.hidden.js/', false],
+    ['/.well-known/x', false],
     ['/%2e%2e/x', false],
     ['/a%2fb', false],
     ['/a\\b', false],
@@ -116,6 +122,34 @@ test('collectPrecacheFiles includes index.html, excludes sw.js and keeps sorted 
     const files = collectPrecacheFiles(dir);
     assert.deepEqual(files, ['/assets/app-abc12345.js', '/icons/icon-192.png', '/index.html']);
     assert.equal(files.includes(`/${SERVICE_WORKER_FILE}`), false);
+  });
+});
+
+test('collectPrecacheFiles skips .vite/manifest.json and a root .hidden file', () => {
+  withTempDir((dir) => {
+    mkdirSync(join(dir, 'assets'), { recursive: true });
+    mkdirSync(join(dir, '.vite'), { recursive: true });
+    writeFileSync(join(dir, 'index.html'), '<html></html>');
+    writeFileSync(join(dir, SERVICE_WORKER_FILE), '// sw');
+    writeFileSync(join(dir, 'assets', 'app-abc12345.js'), 'console.log(1);');
+    writeFileSync(join(dir, '.vite', 'manifest.json'), '{}');
+    writeFileSync(join(dir, '.hidden'), 'secret');
+
+    const files = collectPrecacheFiles(dir);
+    assert.deepEqual(files, ['/assets/app-abc12345.js', '/index.html']);
+  });
+});
+
+test('computePrecacheVersion is unchanged when only .vite/manifest.json changes', () => {
+  withTempDir((dir) => {
+    mkdirSync(join(dir, '.vite'), { recursive: true });
+    writeFileSync(join(dir, 'index.html'), '<html></html>');
+    writeFileSync(join(dir, '.vite', 'manifest.json'), '{"v":1}');
+    const files = collectPrecacheFiles(dir);
+    const initial = computePrecacheVersion(dir, files);
+    writeFileSync(join(dir, '.vite', 'manifest.json'), '{"v":2}');
+    const afterManifestChange = computePrecacheVersion(dir, collectPrecacheFiles(dir));
+    assert.equal(afterManifestChange, initial);
   });
 });
 

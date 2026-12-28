@@ -431,6 +431,11 @@ fn is_uuid_matches_query_regex() {
     assert!(!is_uuid(&U[..35]));
     assert!(!is_uuid(&format!("{U}0")));
     assert!(!is_uuid("A1B2C3D4-0000-4000-8000-00000000000g"));
+    assert!(!is_uuid("A1B2C3D-40000-4000-8000-000000000001"));
+    assert!(!is_uuid("A1B2C3D4000040008000000000000001ABCD"));
+    assert!(!is_uuid("A1B2C3D4000040008000000000000001"));
+    assert!(!is_uuid("{A1B2C3D4-0000-4000-8000-000000000001}"));
+    assert!(!is_uuid("urn:uuid:A1B2C3D4-0000-4000-8000-000000000001"));
 }
 
 // ---- rules 1/2 store + planner ----

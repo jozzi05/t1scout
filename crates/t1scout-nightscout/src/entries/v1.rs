@@ -19,6 +19,7 @@ use crate::pipeline::error::{PipelineError, deserialize_document};
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
 use crate::pipeline::field::sent_text;
 use crate::pipeline::parse::parse_body;
+use crate::pipeline::sanitise::{MarkupBudget, purify_document};
 
 /// Modelled v1 entry fields except `_id`, `sysTime`, `utcOffset`, `date` and `dateString`.
 /// Every `Sent` field carries `#[serde(default)]` so a missing key is `Absent`, not `Null`.
@@ -111,9 +112,10 @@ pub(crate) fn prepare_v1_entries_sync(
     now: DocInstant,
 ) -> Result<Vec<V1EntryDoc>, PipelineError> {
     let value = parse_body(bytes)?;
+    let mut budget = MarkupBudget::per_request();
     match value {
-        Value::Array(docs) => prepare_array(docs, now),
-        Value::Object(map) => prepare_single(map, now),
+        Value::Array(docs) => prepare_array(docs, now, &mut budget),
+        Value::Object(map) => prepare_single(map, now, &mut budget),
         _ => Err(PipelineError::InvalidPayload { what: "entries" }),
     }
 }
@@ -131,7 +133,11 @@ pub(crate) async fn prepare_v1_entries(
         .map_err(PrepareV1Error::Pipeline)
 }
 
-fn prepare_array(docs: Vec<Value>, now: DocInstant) -> Result<Vec<V1EntryDoc>, PipelineError> {
+fn prepare_array(
+    docs: Vec<Value>,
+    now: DocInstant,
+    budget: &mut MarkupBudget,
+) -> Result<Vec<V1EntryDoc>, PipelineError> {
     if docs.len() > MAX_V1_WRITE_DOCUMENTS {
         return Err(PipelineError::TooManyDocuments { what: "entries" });
     }
@@ -140,7 +146,7 @@ fn prepare_array(docs: Vec<Value>, now: DocInstant) -> Result<Vec<V1EntryDoc>, P
     }
     let mut out = Vec::with_capacity(docs.len());
     for (i, doc) in docs.into_iter().enumerate() {
-        out.push(prepare_one(doc, now, Some(i))?);
+        out.push(prepare_one(doc, now, Some(i), budget)?);
     }
     Ok(out)
 }
@@ -148,22 +154,25 @@ fn prepare_array(docs: Vec<Value>, now: DocInstant) -> Result<Vec<V1EntryDoc>, P
 fn prepare_single(
     map: Map<String, Value>,
     now: DocInstant,
+    budget: &mut MarkupBudget,
 ) -> Result<Vec<V1EntryDoc>, PipelineError> {
     // v1-entries-051: a single object without a `date` key stores nothing. `"date": null` and
     // `"date": ""` still have the key.
     if !map.contains_key("date") {
         return Ok(Vec::new());
     }
-    Ok(vec![prepare_one(Value::Object(map), now, None)?])
+    Ok(vec![prepare_one(Value::Object(map), now, None, budget)?])
 }
 
-/// Per-document order: caps, `_id` / copied `identifier`, strip consumed keys, DTO, `entry_times`, convert.
+/// Per-document order: caps, sanitise, `_id` / copied `identifier`, strip consumed keys, DTO, `entry_times`, convert.
 fn prepare_one(
-    value: Value,
+    mut value: Value,
     now: DocInstant,
     doc: Option<usize>,
+    budget: &mut MarkupBudget,
 ) -> Result<V1EntryDoc, PipelineError> {
     check_document(&value).map_err(|cap| PipelineError::Cap { doc, cap })?;
+    purify_document(&mut value, budget).map_err(|cap| PipelineError::Cap { doc, cap })?;
     let Value::Object(mut map) = value else {
         return Err(PipelineError::InvalidPayload { what: "entries" });
     };
@@ -1096,5 +1105,45 @@ mod tests {
                 panic!("expected Clock, got {err:?}")
             }
         }
+    }
+
+    #[test]
+    fn entries_prepare_sanitises_device() {
+        let body = format!(r#"{{"date":{T},"device":"<script>alert(1)</script>safe"}}"#);
+        let got = one(&body);
+        assert_eq!(got.device, Sent::Value(txt("safe")));
+    }
+
+    #[test]
+    fn entries_prepare_plain_device_unchanged() {
+        let body = format!(r#"{{"date":{T},"device":"a & b"}}"#);
+        let got = one(&body);
+        assert_eq!(got.device, Sent::Value(txt("a & b")));
+    }
+
+    #[test]
+    fn entries_prepare_markup_budget_400() {
+        let device = format!("<b>{}", "x".repeat(64 * 1024));
+        let body = format!(r#"{{"date":{T},"device":"{device}"}}"#);
+        assert_eq!(
+            prep_err(&body),
+            PipelineError::Cap {
+                doc: None,
+                cap: CapError::MarkupTooLong
+            }
+        );
+    }
+
+    #[test]
+    fn entries_batch_markup_budget_is_per_request() {
+        let note = format!("<b>{}", "x".repeat(40 * 1024));
+        let body = format!(r#"[{{"date":{T},"note":"{note}"}},{{"date":{T},"note":"{note}"}}]"#);
+        assert_eq!(
+            prep_err(&body),
+            PipelineError::Cap {
+                doc: Some(1),
+                cap: CapError::MarkupTooLong
+            }
+        );
     }
 }

@@ -12,8 +12,13 @@ workspace = true
 [dependencies]
 # `http::Method` on catalogue routes.
 axum = "0.8"
+# HTML sanitiser for markup-bearing Nightscout string leaves (ADR 0006 §3 step 2). Only this crate may depend on
+# ammonia (deny.toml). 4.2.7 patches RUSTSEC-2026-0716.
+ammonia = "4.2.7"
 # Nightscout ObjectIds (ADR 0006 §6). Only this crate may depend on bson (deny.toml).
 bson = { version = "3.1.0", default-features = false, features = ["compat-3-0-0"] }
+# Keep-rule HTML-entity decode matching Nightscout's `entities` decodeHTML (legacy semicolonless refs).
+htmlize = { version = "1.1.0", default-features = false, features = ["unescape"] }
 # Profile `store` maps keep sent key order (KD-10). Already in the lock through serde_json `preserve_order`.
 indexmap = { version = "2", features = ["serde"] }
 # Nightscout dates (ADR 0006 §5): ISO 8601 pieces and civil date checks; no time zone database.
@@ -37,6 +42,8 @@ t1scout-core = { path = "../t1scout-core" }
 thiserror = "2"
 # `rt`: `spawn_blocking` for the entries write planner and the `extra` merge (#126).
 tokio = { version = "1", features = ["sync", "rt"] }
+# `ServiceExt::oneshot` forwards a disabled legacy request to the unmatched-request router.
+tower = { version = "0.5", default-features = false, features = ["util"] }
 tracing = "0.1"
 # v3 identifiers are UUID v5 in Nightscout's namespace (v3-common-052).
 uuid = { version = "1.29.3", default-features = false, features = ["std", "v5"] }
