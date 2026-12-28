@@ -281,10 +281,12 @@ values of props, and template literals in attributes (`` aria-label={`Close`} ``
 
 ### Installable app (PWA)
 
-Added 2026-12-23 (#224). A local Vite plugin (`web/pwa/plugin.ts`) emits the web app manifest and a
-hand-written classic service worker (`dist/sw.js`, inlining `web/pwa/routes.js` and `web/pwa/sw-logic.js`)
-at build time, and the icons are generated from SVG sources and committed (details in `docs/process/ui.md`).
-There's no PWA dependency.
+Added 2026-12-23 (#224), build plumbing moved to `vite-plugin-pwa` 2026-12-28 (#394). `vite-plugin-pwa` in
+`injectManifest` mode writes the web app manifest and bundles the hand-written worker (`web/pwa/sw.js`, which
+imports `web/pwa/routes.js` and `web/pwa/sw-logic.js`) into classic `dist/sw.js`. Caching stays in
+`sw-logic.js`. Workbox runtime modules are deliberately not imported (no `workbox-precaching` /
+`workbox-routing` / `workbox-strategies`). A local Vite plugin (`web/pwa/plugin.ts`) still adds the icon and
+`theme-color` tags. Icons are generated from SVG sources and committed (details in `docs/process/ui.md`).
 
 The service worker precaches the app shell only (`t1scout-shell-<VERSION>`), with no runtime caching:
 `cache.put` is never used, and API responses, auth, `/socket.io`, `/pebble` and `/healthz` bypass the worker
@@ -309,9 +311,12 @@ same directive order, in `crates/t1scout/tests/ui.rs` and `web/e2e/csp-smoke.tes
   Chart.js depends on a slow-moving annotation plugin. Nivo is larger (about 94 kB gzip) and slower than uPlot,
   with one maintainer and no recent release. Observable Plot fails the CSP. Details in
   `docs/spikes/chart-library-comparison.md`.
-- **`vite-plugin-pwa` / Workbox for the manifest and service worker:** the usual choice, but Workbox brings
-  ~100+ transitive packages, its Vite 8 support is unverified, and we'd use none of its caching strategies.
-  Rejected for a small local plugin and a hand-written worker.
+- **`vite-plugin-pwa` / Workbox for the manifest and service worker:** adopted 2026-12-28 (#394) for
+  injectManifest build plumbing only. 2.0.0 lists Vite 8 in its peer range. Caching stays hand-written:
+  Workbox strategies cannot keep this app's cache names, the 502/503/504 navigation split, or the no-`cache.put`
+  rule. Cost at adoption: `web/pnpm-lock.yaml` `packages:` grows from 340 to 631 entries (+291), dev-only, 3
+  moderate audit advisories (`glob` / `minimatch`, build-time). `audit:web` (`--audit-level high`) still
+  passes. Nothing from that tree reaches the binary.
 
 - **Biome instead of ESLint + Prettier:** one fast tool, but no type-aware rules comparable to
   `strictTypeChecked` and no equivalent of the i18next literal-string rule. Rejected: the lint rules are the point.
