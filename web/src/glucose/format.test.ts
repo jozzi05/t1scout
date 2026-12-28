@@ -40,13 +40,13 @@ describe('toDisplay', () => {
     [99.5, 5.5],
     [100, 5.6],
     [180, 10.0],
-    [181, 10.0],
+    [181, 10.0], // /18 would give 10.1
     [260, 14.4],
     [261, 14.5],
     [400, 22.2],
     // Near x.x5 boundaries after dividing by 18.01559
     [109, 6.1], // 109 / 18.01559 = 6.0503...
-    [118, 6.5], // 118 / 18.01559 = 6.5498...
+    [118, 6.5], // 118 / 18.01559 = 6.5498...; /18 would give 6.6
     [100.887304, 5.6], // exact 5.6
   ])('mmol/L rounds %s to %s', (mgdl, expected) => {
     expect(toDisplay(mgdl, 'mmol/L')).toBe(expected);
@@ -72,10 +72,11 @@ describe('readGlucose', () => {
     [99.5, '5.5', 5.5],
     [100, '5.6', 5.6],
     [180, '10.0', 10.0],
-    [181, '10.0', 10.0],
+    [181, '10.0', 10.0], // /18 would give 10.1
     [260, '14.4', 14.4],
     [261, '14.5', 14.5],
     [400, '22.2', 22.2],
+    [118, '6.5', 6.5], // /18 would give 6.6
   ])('formats mmol/L %s as %s in en', (mgdl, text, display) => {
     expect(readGlucose(mgdl, 'mmol/L', 'en')).toEqual({ kind: 'value', mgdl, display, text });
   });
@@ -149,7 +150,7 @@ describe('classifyGlucose', () => {
     [79, 'in-range'], // 79 → 4.4, bgTargetBottom 80 → 4.4
     [80, 'in-range'],
     [180, 'in-range'],
-    [181, 'in-range'], // both 180 and 181 round to 10.0 mmol/L
+    [181, 'in-range'], // both 180 and 181 round to 10.0 mmol/L; /18 would give 'high'
     [260, 'high'],
     [261, 'urgent-high'], // 260 → 14.4, 261 → 14.5
   ])('mmol/L threshold check (rounded both sides): %s → %s', (mgdl, expected) => {
@@ -204,6 +205,20 @@ describe('formatDelta', () => {
       kind: 'value',
       value: 0.5,
       text: '+0,5',
+    });
+  });
+
+  test('mmol 118 vs 109 delta uses nightscout factor', () => {
+    // 118 → 6.5, 109 → 6.1, diff = +0.4; /18 would give +0.5
+    expect(formatDelta(118, 109, 'mmol/L', 'en')).toEqual({
+      kind: 'value',
+      value: 0.4,
+      text: '+0.4',
+    });
+    expect(formatDelta(109, 118, 'mmol/L', 'en')).toEqual({
+      kind: 'value',
+      value: -0.4,
+      text: '-0.4',
     });
   });
 

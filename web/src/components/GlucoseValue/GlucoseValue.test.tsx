@@ -120,11 +120,11 @@ describe('GlucoseValue', () => {
 
   test('in-range-mmol: renders in-range mmol/L reading accessibly', async () => {
     const { container, locator } = await renderWithProviders(
-      <GlucoseValue mgdl={112} unit="mmol/L" />,
+      <GlucoseValue mgdl={118} unit="mmol/L" />,
     );
     const glucoseValue = GlucoseValueObject.find(locator, {
       name: en('glucose.valueLabel', {
-        value: '6.2',
+        value: '6.5',
         unit: en('common.unit.mmol'),
         range: en('glucose.range.inRange'),
       }),
