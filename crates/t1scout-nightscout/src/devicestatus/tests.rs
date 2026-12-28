@@ -952,6 +952,7 @@ async fn original_jsonb_round_trip_including_kd11_numbers() {
 #[tokio::test]
 async fn ns_insert_failure_rolls_back_core_and_tick() {
     let fx = fx().await;
+    let mut rx = fx.feed.subscribe();
     let ids = NsIdSource::sequence(1_768_464_000, 1);
     let _first = ids.next_object_id();
     let second = ids.next_object_id().to_hex();
@@ -976,6 +977,7 @@ async fn ns_insert_failure_rolls_back_core_and_tick() {
         .await
         .expect_err("collision");
     assert!(matches!(err, NsDevicestatusError::Db(_)), "{err:?}");
+    assert!(rx.try_recv().is_err());
     assert_eq!(
         fx.scalar("SELECT count(*) FROM devicestatus").await,
         1,
@@ -1469,35 +1471,28 @@ async fn v1_devicestatus_delete_by_id_emits_delete() {
 }
 
 #[tokio::test]
-async fn rolled_back_v1_devicestatus_write_emits_nothing() {
+async fn v1_devicestatus_resent_id_emits_no_create() {
     let fx = fx().await;
     let mut rx = fx.feed.subscribe();
-    let ids = NsIdSource::sequence(1_768_464_000, 1);
-    let _first = ids.next_object_id();
-    let second = ids.next_object_id().to_hex();
-    sqlx::query("INSERT INTO devicestatus (id, recorded_at) VALUES (?1, ?2)")
-        .bind([9u8; 16].to_vec())
-        .bind(T)
-        .execute(fx.pool())
-        .await
-        .expect("core");
-    sqlx::query(
-        "INSERT INTO ns_devicestatus (devicestatus_id, ns_id, id_kind, original) VALUES (?1, ?2, 0, jsonb('{}'))",
-    )
-    .bind([9u8; 16].to_vec())
-    .bind(&second)
-    .execute(fx.pool())
-    .await
-    .expect("ns");
-    let err = fx
-        .write(prepare(&format!(
-            r#"[{{"created_at":{T},"device":"a","uploader":{{"battery":80}}}},{{"created_at":{T},"device":"b"}}]"#
-        )))
-        .await
-        .expect_err("collision");
-    assert!(matches!(err, NsDevicestatusError::Db(_)), "{err:?}");
+    fx.post(&format!(r#"[{{"_id":"{ID_A}","created_at":{T}}}]"#))
+        .await;
+    let _created = rx.try_recv().expect("create");
+    let written = fx
+        .post(&format!(
+            r#"[{{"_id":"{ID_A}","created_at":{T}}},{{"_id":"{ID_B}","created_at":{T}}}]"#
+        ))
+        .await;
+    let batch = rx.try_recv().expect("create batch");
     assert!(rx.try_recv().is_err());
-    assert_eq!(fx.rows().await, 1);
-    assert_eq!(fx.last().await, 0);
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("create");
+    let row_b = written.get(1).expect("written b");
+    assert_eq!(event.collection, Collection::DeviceStatus);
+    assert_eq!(event.op, Op::Create);
+    assert_eq!(event.id, row_b.row);
+    assert_eq!(event.srv_modified, row_b.modified_at);
+    fx.post(&format!(r#"[{{"_id":"{ID_A}","created_at":{T}}}]"#))
+        .await;
+    assert!(rx.try_recv().is_err());
     fx.db.close().await;
 }
