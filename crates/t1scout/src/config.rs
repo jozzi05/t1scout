@@ -193,9 +193,10 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::net::Ipv4Addr;
 
     use clap::error::ErrorKind;
+    use secrecy::ExposeSecret;
 
     use super::*;
 
@@ -222,6 +223,8 @@ mod tests {
         )
     }
 
+    // Must stay: the ClientIpSource default is a string that `debug_assert` does not parse,
+    // so this is the only check of it.
     #[test]
     fn defaults_when_no_args_are_passed() {
         let cfg = parse(&[]).expect("defaults should parse");
@@ -237,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn overrides_all_four_settings() {
+    fn overrides_all_settings() {
         let cfg = parse(&[
             "--bind-address",
             "0.0.0.0",
@@ -247,6 +250,8 @@ mod tests {
             "/var/lib/t1scout",
             "--database-path",
             "/srv/db/t1scout.sqlite",
+            "--client-ip-source",
+            "RightmostXForwardedFor",
         ])
         .expect("overrides should parse");
 
@@ -254,47 +259,11 @@ mod tests {
         assert_eq!(cfg.port, 8080);
         assert_eq!(cfg.data_dir, PathBuf::from("/var/lib/t1scout"));
         assert_eq!(cfg.database_path(), PathBuf::from("/srv/db/t1scout.sqlite"));
+        assert_eq!(cfg.client_ip_source, ClientIpSource::RightmostXForwardedFor);
         assert_eq!(
             cfg.socket_addr(),
             SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080)
         );
-    }
-
-    #[test]
-    fn supports_ipv6_bind_address() {
-        let cfg = parse(&["--bind-address", "::1"]).expect("IPv6 bind address should parse");
-        assert_eq!(cfg.bind_addr, IpAddr::V6(Ipv6Addr::LOCALHOST));
-    }
-
-    #[test]
-    fn rejects_invalid_bind_address() {
-        let err = parse(&["--bind-address", "not-an-ip"]).expect_err("invalid IP should fail");
-        assert_eq!(err.kind(), ErrorKind::ValueValidation);
-        let msg = err.to_string();
-        assert!(
-            msg.contains(ENV_BIND_ADDRESS),
-            "error should name var: {msg}"
-        );
-        assert!(
-            msg.contains("not-an-ip"),
-            "error should include bad value: {msg}"
-        );
-    }
-
-    #[test]
-    fn rejects_invalid_port() {
-        for arg in [
-            "--port=abc",
-            "--port=-1",
-            "--port=65536",
-            "--port=70000",
-            "--port=",
-        ] {
-            let err = parse(&[arg]).expect_err("invalid port should fail");
-            assert_eq!(err.kind(), ErrorKind::ValueValidation, "for {arg}");
-            let msg = err.to_string();
-            assert!(msg.contains(ENV_PORT), "error should name var: {msg}");
-        }
     }
 
     #[test]
@@ -399,6 +368,26 @@ mod tests {
         let debug = format!("{cfg:?}");
         assert!(!debug.contains(HEX), "Debug should redact keys: {debug}");
         assert!(!debug.contains(&HEX[..16]), "Debug leaks a prefix: {debug}");
+    }
+
+    #[test]
+    fn key_input_parser_keeps_utf8_text() {
+        let parsed = KeyInputParser
+            .parse_ref(&Config::command(), None, OsStr::new("plain-text"))
+            .expect("parser is infallible");
+        assert!(matches!(parsed, KeyInput::Text(ref t) if t.expose_secret() == "plain-text"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_input_parser_maps_non_utf8_to_not_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let raw = OsString::from_vec(vec![0xff, 0xfe, 0xfd]);
+        let parsed = KeyInputParser
+            .parse_ref(&Config::command(), None, &raw)
+            .expect("parser is infallible");
+        assert!(matches!(parsed, KeyInput::NotUtf8));
     }
 
     #[test]

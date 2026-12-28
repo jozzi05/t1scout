@@ -36,7 +36,7 @@ export function isClientRoute(pathname) {
   }
   const segments = name.endsWith('/') ? name.slice(0, -1) : name;
   const parts = segments.split('/');
-  if (parts.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+  if (parts.some((segment) => segment === '' || segment.startsWith('.'))) {
     return false;
   }
   const first = asciiLower(parts[0]);

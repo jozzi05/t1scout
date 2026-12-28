@@ -76,10 +76,13 @@ enum Resolution<'a> {
     NotFound,
 }
 
-/// Maps a request path to what the UI serves. No percent-decoding: any `%`, `\`, NUL, `.`/`..` segment,
-/// empty segment (`//`; only a trailing `/` is allowed) or over-long path is a 404. Reserved prefixes and the
-/// hashed-assets folder are matched ignoring ASCII case, so `/API/...` and `//api/...` never get `index.html`.
-/// `is_embedded` tells whether a file name exists in the embed.
+/// Maps a request path to what the UI serves. No percent-decoding: any `%`, `\`, NUL, empty segment
+/// (`//`; only a trailing `/` is allowed) or over-long path is a 404. Any `.`-prefixed segment (hidden
+/// file or folder, including `.well-known`) is a 404 even when the file is embedded; a future
+/// `.well-known` need must be an explicit route registered before the UI fallback, not a file in
+/// `web/public`. Reserved prefixes and the hashed-assets folder are matched ignoring ASCII case, so
+/// `/API/...` and `//api/...` never get `index.html`. `is_embedded` tells whether a file name exists
+/// in the embed.
 fn resolve(path: &str, is_embedded: impl Fn(&str) -> bool) -> Resolution<'_> {
     if path.len() > MAX_PATH_LEN || path.contains(['%', '\\', '\0']) {
         return Resolution::NotFound;
@@ -91,7 +94,7 @@ fn resolve(path: &str, is_embedded: impl Fn(&str) -> bool) -> Resolution<'_> {
     let segments = name.strip_suffix('/').unwrap_or(name);
     if segments
         .split('/')
-        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+        .any(|segment| segment.is_empty() || segment.starts_with('.'))
     {
         return Resolution::NotFound;
     }
@@ -130,15 +133,7 @@ fn cache_control(resolution: Resolution<'_>) -> &'static str {
 
 /// Strong, quoted ETag from the file's SHA-256.
 fn etag(hash: &[u8; 32]) -> String {
-    let mut tag = String::with_capacity(66);
-    tag.push('"');
-    for byte in hash {
-        for nibble in [byte >> 4, byte & 0x0f] {
-            tag.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
-        }
-    }
-    tag.push('"');
-    tag
+    format!("\"{:x}\"", base16ct::HexDisplay(hash))
 }
 
 /// Whether an `If-None-Match` header value matches `etag` (weak comparison, as RFC 9110 requires for
@@ -352,6 +347,12 @@ mod tests {
             ("/../etc/passwd", Resolution::NotFound),
             ("/assets/../index.html", Resolution::NotFound),
             ("/./index.html", Resolution::NotFound),
+            ("/.vite/manifest.json", Resolution::NotFound),
+            ("/.vite/", Resolution::NotFound),
+            ("/.vite", Resolution::NotFound),
+            ("/assets/.hidden.js", Resolution::NotFound),
+            ("/assets/.hidden.js/", Resolution::NotFound),
+            ("/.well-known/x", Resolution::NotFound),
             ("/%2e%2e/x", Resolution::NotFound),
             ("/a%2fb", Resolution::NotFound),
             ("/a\\b", Resolution::NotFound),
@@ -361,6 +362,7 @@ mod tests {
         for (path, expected) in cases {
             assert_eq!(resolve(path, embedded), *expected, "path {path:?}");
         }
+        assert!(Fixture::get(".vite/manifest.json").is_some());
     }
 
     #[test]
@@ -390,13 +392,15 @@ mod tests {
 
     #[test]
     fn etag_is_quoted_lowercase_hex() {
-        let mut hash = [0u8; 32];
-        hash[0] = 0xab;
-        hash[31] = 0x0f;
-        let tag = etag(&hash);
-        assert_eq!(tag.len(), 66);
-        assert!(tag.starts_with("\"ab00"));
-        assert!(tag.ends_with("0f\""));
+        let hash: [u8; 32] = std::array::from_fn(|i| u8::try_from(i).unwrap());
+        assert_eq!(
+            etag(&hash),
+            "\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\""
+        );
+        assert_eq!(
+            etag(&[0xab; 32]),
+            "\"abababababababababababababababababababababababababababababababab\""
+        );
     }
 
     #[test]

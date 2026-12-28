@@ -20,7 +20,7 @@ import { startServer } from './server.js';
 
 const DIST_DIR = fileURLToPath(new URL('../dist/', import.meta.url));
 
-/** Every file under `web/dist` except `sw.js`, as sorted root-absolute paths. */
+/** Every file under `web/dist` except `sw.js` and hidden (`.`-prefixed) paths such as `.vite/`, as sorted root-absolute paths. */
 function distPrecachePaths() {
   const paths = [];
   for (const entry of readdirSync(DIST_DIR, { recursive: true, withFileTypes: true })) {
@@ -28,7 +28,7 @@ function distPrecachePaths() {
       continue;
     }
     const rel = relative(DIST_DIR, join(entry.parentPath, entry.name)).split(sep).join('/');
-    if (rel === 'sw.js') {
+    if (rel === 'sw.js' || rel.split('/').some((segment) => segment.startsWith('.'))) {
       continue;
     }
     paths.push(`/${rel}`);

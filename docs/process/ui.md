@@ -64,6 +64,7 @@ them, not `/apiary`) to `mise run dev:server`. Vitest never gets this proxy: spe
 
 - **Client routes never contain dots** in any path segment (`/settings/profile`, not `/report.v2`): a path whose
   last segment has a dot is treated as a file and is a 404 when no such file exists, never `index.html`.
+- **Hidden (`.`-prefixed) path segments are never served**, even when the file is embedded.
 - **Client routes never contain empty segments** (`/settings//x`); only a trailing `/` is allowed.
 - **Client routes never start with a server prefix**, in any letter case: `/api`, `/pebble`, `/socket.io`,
   `/healthz` (and each Nightscout root route added later) are never answered with the UI, nor is `/assets/`.
