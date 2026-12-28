@@ -74,15 +74,10 @@ pub(crate) fn ns_id_lookup_key(id: &str) -> Cow<'_, str> {
 }
 
 /// v1-query-071 UUID form: 8-4-4-4-12 hex, either case, anchored at both ends, no trailing newline.
+/// The length guard leaves only the hyphenated form (`Uuid::try_parse` also accepts simple, braced
+/// and urn forms).
 pub(crate) fn is_uuid(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    if bytes.len() != 36 {
-        return false;
-    }
-    bytes.iter().enumerate().all(|(i, b)| match i {
-        8 | 13 | 18 | 23 => *b == b'-',
-        _ => b.is_ascii_hexdigit(),
-    })
+    s.len() == 36 && Uuid::try_parse(s).is_ok()
 }
 
 /// Client `_id` as v1 treatments (and entries) send it, before [`V1Id::from_sent`].

@@ -27,17 +27,12 @@ pub const ENV_JWT_KEY: &str = "T1SCOUT_JWT_KEY";
 const GENERATE: &str = "`openssl rand -hex 32`";
 
 /// One 32-byte key. Wiped from memory on drop; `Debug` never shows the bytes.
+#[derive(Debug)]
 pub struct Key(SecretBox<[u8; KEY_LEN]>);
 
 impl ExposeSecret<[u8; KEY_LEN]> for Key {
     fn expose_secret(&self) -> &[u8; KEY_LEN] {
         self.0.expose_secret()
-    }
-}
-
-impl std::fmt::Debug for Key {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Key(<redacted>)")
     }
 }
 
@@ -411,7 +406,8 @@ mod tests {
             .enumerate()
         {
             let key_debug = format!("{key:?}");
-            assert_eq!(key_debug, "Key(<redacted>)");
+            assert!(key_debug.starts_with("Key("), "{key_debug}");
+            assert!(key_debug.contains("[REDACTED]"), "{key_debug}");
             let secret = bytes(key);
             assert_eq!(secret, sample(u8::try_from(seed).unwrap() + 1));
             for text in [&keys_debug, &key_debug, &sources_debug, &input_debug] {

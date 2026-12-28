@@ -56,6 +56,7 @@ t1scout notes on GET (ADR 0006 §8, KD-76): a `find` on an unmapped name answers
 | v1-treatments-032 | Response **200**: JSON array of the stored documents in request order, each with normalised `created_at`, `utcOffset`, `srvModified`, `srvCreated`. `_id` is set for inserts, rule-2 and identifier documents only; a document replaced by the fallback rules without an identifier gets no `_id`. A single object body still yields an array. t1scout notes: KD-25, KD-26, KD-27, KD-28, KD-30, KD-31. | `api/treatments:135-143`, `server/treatments:122-163,196-209,268` |
 | v1-treatments-033 | Database errors → **500** `{"status":500,"message":"Mongo Error","description":…}`. | `api/treatments:136-139` |
 | v1-treatments-034 | `targetTop` / `targetBottom` are stored in mg/dL by convention, whatever the site units. Careportal converts mmol form values by 18 before POST; Trio Temporary Target uploads send targets with no `units`. t1scout pins v1 targets to mg/dL and ignores document `units` and site units. | `client-core/careportal/normalize-treatment.js:66-69`, `client/renderer.js:217-220`, Trio `TempTargetsStorage.swift:310-327` @ `3491b2b` |
+| v1-treatments-035 | Strings are HTML-sanitised before storage ([v1-query-102](query.md#write-payloads)). Notes emptied by sanitising are then dropped by the empty-notes rule; `<b>x</b>` is kept; 030 sees a purified `identifier`. Recorded case `v1-treatments-035-sanitise`. | `lib/api/treatments/index.js`, `lib/server/treatments.js:38-39` |
 
 ## PUT `/treatments`
 

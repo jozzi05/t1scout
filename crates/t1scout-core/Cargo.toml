@@ -24,6 +24,8 @@ regex-syntax = { version = "0.8.12", default-features = false, features = ["std"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "regexp"] }
 tempfile = { version = "3.27", optional = true }
 thiserror = "2"
+# Change feed: `sync` for `broadcast`, `rt` for `tokio::spawn` of commit+send.
+tokio = { version = "1", features = ["rt", "sync"] }
 # Operator warnings: change clock drift, and a statement hitting its deadline.
 tracing = "0.1.45"
 # Core row ids are UUID v7 (ADR 0006 §6).

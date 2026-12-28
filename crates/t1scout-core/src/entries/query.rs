@@ -212,6 +212,8 @@ impl Table for EntryTable {
     const FROM: &'static str = "entries e";
     const ID: &'static str = "e.id";
     const DELETED_AT: &'static str = "e.deleted_at";
+    const MODIFIED_AT: &'static str = "e.modified_at";
+    const COLLECTION: crate::change_feed::Collection = crate::change_feed::Collection::Entries;
 
     fn select() -> &'static str {
         SELECT.as_str()

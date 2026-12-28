@@ -5,7 +5,11 @@
 //! statements of at most [`WRITE_BINDS_PER_STATEMENT`](crate::db::WRITE_BINDS_PER_STATEMENT) binds.
 //!
 //! Nightscout field names stay out of this module. Unknown keys will live in the Nightscout layer's `extra`.
+//!
+//! Reads go through [`crate::query::search`] over [`FoodTable`]. Callers pass [`FOOD_CORE_DEFAULT_SORT`] when the
+//! client gives no sort.
 
+mod query;
 mod repo;
 
 use std::collections::HashMap;
@@ -22,6 +26,7 @@ use crate::write::all_unique;
 use crate::write::{first_seen, tick_count};
 
 pub use crate::row::Validity;
+pub use query::{FOOD_CORE_DEFAULT_SORT, FoodColumn, FoodTable};
 
 /// Documents per write request (ADR 0006 §7, v1-query-101). Checked here too, so a caller bug can't move the change
 /// clock far ahead. The pipeline answers a larger body with 400 before it gets here.
