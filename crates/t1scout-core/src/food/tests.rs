@@ -86,7 +86,9 @@ async fn write_at(
     now: i64,
     writes: &[FoodWrite],
 ) -> Result<Vec<FoodWritten>, FoodError> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
     match result {
         Ok(written) => {
@@ -278,14 +280,16 @@ async fn batch_stamps_and_mixed_written_follow_slice_order() {
 #[tokio::test]
 async fn empty_write_and_cap_skip_the_clock() {
     let db = test_db::open().await;
-    let mut conn = db.pool.acquire().await.expect("acquire");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     assert_eq!(
-        write(&mut conn, EpochMillis::new(T), &DriftWarner::new(), &[])
+        write(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &[])
             .await
             .expect("empty"),
         Vec::<FoodWritten>::new()
     );
-    drop(conn);
+    tx.commit().await.expect("commit");
     assert_eq!(last(&db.pool).await, 0);
 
     let ids = ids();
@@ -356,7 +360,9 @@ async fn duplicate_ids_are_caller_bugs_soft_delete() {
     write_at(&db.pool, T, &[insert(id, vals(T))])
         .await
         .expect("insert");
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let _ = soft_delete(
         &mut tx,
         EpochMillis::new(T + 1),
@@ -379,7 +385,9 @@ async fn insert_existing_id_is_db_error_and_rolls_back() {
         .await
         .expect("first insert");
     let clock = last(&db.pool).await;
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let second = write(
         &mut tx,
         EpochMillis::new(T + 10),
@@ -469,7 +477,9 @@ async fn soft_delete_sets_stamps_and_keeps_first_deletion() {
         .await
         .expect("insert");
 
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let stamps = soft_delete(
         &mut tx,
         EpochMillis::new(T + 100),
@@ -484,7 +494,9 @@ async fn soft_delete_sets_stamps_and_keeps_first_deletion() {
     assert_eq!(stored[0].modified_at, Some(EpochMillis::new(T + 100)));
     assert_eq!(stored[0].deleted_at, Some(EpochMillis::new(T + 100)));
 
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let again = soft_delete(
         &mut tx,
         EpochMillis::new(T + 200),
@@ -500,7 +512,9 @@ async fn soft_delete_sets_stamps_and_keeps_first_deletion() {
     assert_eq!(stored[0].deleted_at, Some(EpochMillis::new(T + 100)));
 
     let unknown = ids.next_id();
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let missing = soft_delete(
         &mut tx,
         EpochMillis::new(T + 300),
@@ -512,7 +526,9 @@ async fn soft_delete_sets_stamps_and_keeps_first_deletion() {
     assert!(matches!(missing, Err(FoodError::Missing)), "{missing:?}");
 
     let clock = last(&db.pool).await;
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let empty = soft_delete(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &[])
         .await
         .expect("empty");
@@ -521,7 +537,9 @@ async fn soft_delete_sets_stamps_and_keeps_first_deletion() {
     assert_eq!(last(&db.pool).await, clock);
 
     let over: Vec<CoreId> = (0..=MAX_WRITE_FOOD).map(|_| ids.next_id()).collect();
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let too_many = soft_delete(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &over).await;
     tx.rollback().await.expect("rollback");
     assert!(matches!(too_many, Err(FoodError::TooMany)), "{too_many:?}");
@@ -551,7 +569,9 @@ async fn insert_and_soft_delete_after_backwards_clock_store_returned_stamp() {
     assert_eq!(stored[0].modified_at, Some(stamp));
     assert_eq!(stored[0].deleted_at, None);
 
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let deleted = soft_delete(&mut tx, EpochMillis::new(now), &DriftWarner::new(), &[id])
         .await
         .expect("soft_delete after backwards clock");
@@ -577,10 +597,12 @@ async fn delete_removes_and_counts() {
         .expect("insert");
     let clock = last(&db.pool).await;
     let unknown = ids.next_id();
-    let mut conn = db.pool.acquire().await.expect("acquire");
-    assert_eq!(delete(&mut conn, &[a, unknown]).await.expect("delete"), 1);
-    assert_eq!(delete(&mut conn, &[]).await.expect("empty"), 0);
-    drop(conn);
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
+    assert_eq!(delete(&mut tx, &[a, unknown]).await.expect("delete"), 1);
+    assert_eq!(delete(&mut tx, &[]).await.expect("empty"), 0);
+    tx.commit().await.expect("commit");
     assert_eq!(count(&db.pool).await, 1);
     assert_eq!(get_ids(&db.pool, &[b]).await.len(), 1);
     assert_eq!(last(&db.pool).await, clock);
@@ -1546,5 +1568,103 @@ async fn delete_where_publishes_food_delete_event() {
     assert_eq!(event.id, gone);
     assert_eq!(event.srv_modified, stamp);
     assert_eq!(get_ids(&db.pool, &[keep, gone]).await.len(), 1);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn food_write_emits_create_and_update() {
+    let db = test_db::open().await;
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let id = ids().next_id();
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let inserted = write(
+        &mut tx,
+        EpochMillis::new(T),
+        &DriftWarner::new(),
+        &[insert(id, vals(T))],
+    )
+    .await
+    .expect("insert");
+    tx.commit().await.expect("commit");
+    let created = rx.try_recv().expect("create batch");
+    assert_eq!(created.len(), 1);
+    let create = created.first().expect("create");
+    assert_eq!(create.collection, Collection::Food);
+    assert_eq!(create.op, Op::Create);
+    assert_eq!(create.id, id);
+    assert_eq!(create.srv_modified, inserted.first().map(|row| row.stamp));
+
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let replaced = write(
+        &mut tx,
+        EpochMillis::new(T + 1),
+        &DriftWarner::new(),
+        &[replace(id, vals(T))],
+    )
+    .await
+    .expect("replace");
+    tx.commit().await.expect("commit");
+    let updated = rx.try_recv().expect("update batch");
+    assert_eq!(updated.len(), 1);
+    let update = updated.first().expect("update");
+    assert_eq!(update.op, Op::Update);
+    assert_eq!(update.id, id);
+    assert_eq!(update.srv_modified, replaced.first().map(|row| row.stamp));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn food_soft_delete_emits_delete() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, vals(T))])
+        .await
+        .expect("insert");
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let stamps = soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &[id])
+        .await
+        .expect("soft_delete");
+    tx.commit().await.expect("commit");
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("event");
+    assert_eq!(event.collection, Collection::Food);
+    assert_eq!(event.op, Op::Delete);
+    assert_eq!(event.id, id);
+    assert_eq!(event.srv_modified, stamps.first().copied());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn food_hard_delete_returning_carries_last_stored_stamp() {
+    let db = test_db::open().await;
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let source = ids();
+    let a = source.next_id();
+    let b = source.next_id();
+    write_at(&db.pool, T, &[insert(a, vals(T)), insert(b, vals(T))])
+        .await
+        .expect("insert");
+    let stored_a = get_ids(&db.pool, &[a]).await;
+    sqlx::query("UPDATE food SET modified_at = NULL WHERE id = ?1")
+        .bind(b.as_bytes().to_vec())
+        .execute(&db.pool)
+        .await
+        .expect("null stamp");
+    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    assert_eq!(delete(&mut tx, &[a, b]).await.expect("delete"), 2);
+    tx.commit().await.expect("commit");
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 2);
+    let a_event = batch.iter().find(|event| event.id == a).expect("a");
+    let b_event = batch.iter().find(|event| event.id == b).expect("b");
+    assert_eq!(a_event.op, Op::Delete);
+    assert_eq!(a_event.collection, Collection::Food);
+    assert_eq!(a_event.srv_modified, stored_a[0].modified_at);
+    assert_eq!(b_event.srv_modified, None);
     db.close().await;
 }
