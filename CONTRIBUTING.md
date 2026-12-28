@@ -53,7 +53,8 @@ Types: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `build`, `ci`, `chore`
 Add `!` for breaking changes. Keep the entire header at 72 characters or fewer. Start scopes with a
 lowercase letter or digit, then use lowercase letters, digits, `/` or `-`. Put one space after `:`.
 
-The `commit-msg` hook and CI use the same [commitlint rules](commitlint.config.mjs).
+The `commit-msg` hook and CI use the same [commitlint rules](commitlint.config.mjs). Dependabot titles
+(`build(deps): bump …`, `ci(deps): bump …`) skip these checks because Dependabot writes them.
 **PR titles must follow the same format**, because PRs are squash-merged and the PR title becomes
 the commit header on `staging`.
 
