@@ -46,7 +46,7 @@ describe('NumberField locale plumbing', () => {
     const i18n = createI18n('pl');
     syncLangForTest(i18n);
     const label = i18n.t('catalog.sample.numberFieldMmolLabel');
-    const unit = i18n.t('unit.mmol');
+    const unit = i18n.t('common.unit.mmol');
     const expectedPl = new Intl.NumberFormat('pl', { useGrouping: false }).format(5.5);
 
     const screen = await render(

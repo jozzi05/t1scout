@@ -136,6 +136,8 @@ impl crate::query::Table for NullableMeasuredAtTable {
     const FROM: &'static str = "broken_items i";
     const ID: &'static str = "i.id";
     const DELETED_AT: &'static str = "i.deleted_at";
+    const MODIFIED_AT: &'static str = "i.modified_at";
+    const COLLECTION: crate::change_feed::Collection = crate::change_feed::Collection::Entries;
 
     fn select() -> &'static str {
         "id, deleted_at, measured_at"
@@ -165,7 +167,7 @@ async fn h6_table_contract_rejects_nullable_schema_column() {
     let db = open_empty().await;
     let mut conn = db.pool.acquire().await.expect("acquire");
     sqlx::raw_sql(
-        "CREATE TABLE broken_items (id BLOB PRIMARY KEY, deleted_at INTEGER, measured_at INTEGER) STRICT;",
+        "CREATE TABLE broken_items (id BLOB PRIMARY KEY, deleted_at INTEGER, measured_at INTEGER, modified_at INTEGER) STRICT;",
     )
     .execute(&mut *conn)
     .await
@@ -183,6 +185,8 @@ impl crate::query::Table for WrongDeclaredTypeTable {
     const FROM: &'static str = "broken_items i";
     const ID: &'static str = "i.id";
     const DELETED_AT: &'static str = "i.deleted_at";
+    const MODIFIED_AT: &'static str = "i.modified_at";
+    const COLLECTION: crate::change_feed::Collection = crate::change_feed::Collection::Entries;
 
     fn select() -> &'static str {
         "id, deleted_at, measured_at"
@@ -202,7 +206,7 @@ async fn h7_table_contract_rejects_wrong_declared_type() {
     let db = open_empty().await;
     let mut conn = db.pool.acquire().await.expect("acquire");
     sqlx::raw_sql(
-        "CREATE TABLE broken_items (id BLOB PRIMARY KEY, deleted_at INTEGER, measured_at TEXT NOT NULL) STRICT;",
+        "CREATE TABLE broken_items (id BLOB PRIMARY KEY, deleted_at INTEGER, measured_at TEXT NOT NULL, modified_at INTEGER) STRICT;",
     )
     .execute(&mut *conn)
     .await

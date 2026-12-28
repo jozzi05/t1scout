@@ -12,7 +12,7 @@ When a spec in [api/](api/README.md) defines a term more precisely, the spec win
 | **SGV** | Sensor glucose value: one CGM reading. Stored as an `sgv` entry, always in mg/dL. |
 | **MBG** | Meter blood glucose: a fingerstick reading. Stored as an `mbg` entry. |
 | **Calibration** | Values used to correct CGM raw data against a meter reading. Stored as a `cal` entry. |
-| **mg/dL, mmol/L** | Glucose units. 1 mmol/L ≈ 18.02 mg/dL. Nightscout stores mg/dL and converts for display; a profile's `units` says which unit its targets and sensitivities use. |
+| **mg/dL, mmol/L** | Glucose units. 1 mmol/L ≈ 18.02 mg/dL. Nightscout and t1scout convert with 18.01559. Nightscout stores mg/dL and converts for display; a profile's `units` says which unit its targets and sensitivities use. |
 | **Direction, trend** | The arrow for how fast glucose is changing (`Flat`, `FortyFiveUp`, `SingleUp`, `DoubleUp`, …). |
 | **Delta** | Change between the last two readings. |
 | **Bolus** | A single insulin dose, for a meal or a correction. |

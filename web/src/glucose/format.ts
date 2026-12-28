@@ -7,7 +7,10 @@
 
 export type GlucoseUnit = 'mg/dL' | 'mmol/L';
 
-/** Conversion factor between mmol/L and mg/dL (`lib/constants.json:10`). */
+/**
+ * Conversion factor between mmol/L and mg/dL (Nightscout `lib/constants.json:10`; ADR 0006 §5).
+ * Same value as the server's `MGDL_PER_MMOL` by that decision.
+ */
 export const MMOL_TO_MGDL = 18.01559;
 
 export type GlucoseRange = 'urgent-low' | 'low' | 'in-range' | 'high' | 'urgent-high';

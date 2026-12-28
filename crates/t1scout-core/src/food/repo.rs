@@ -225,7 +225,7 @@ pub(super) fn build_delete_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
         "DELETE FROM food WHERE id IN (SELECT unhex(value) FROM json_each(",
     );
     query.push_bind(ids_json(ids));
-    query.push("))");
+    query.push(")) RETURNING id, modified_at");
     query
 }
 
@@ -333,9 +333,14 @@ pub(super) async fn find_occurred_at(
 pub(super) async fn delete(
     conn: &mut SqliteConnection,
     ids: &[CoreId],
-) -> Result<u64, sqlx::Error> {
+) -> Result<Vec<(CoreId, Option<EpochMillis>)>, sqlx::Error> {
     let mut query = build_delete_query(ids);
-    Ok(query.build().execute(conn).await?.rows_affected())
+    let rows = query.build().fetch_all(conn).await?;
+    let mut deleted = Vec::with_capacity(rows.len());
+    for row in &rows {
+        deleted.push((core_id(row, "id")?, instant(row, "modified_at")?));
+    }
+    Ok(deleted)
 }
 
 fn bounded<const MAX: usize>(

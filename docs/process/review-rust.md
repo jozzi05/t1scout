@@ -23,6 +23,8 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - Unauthenticated routes (`/healthz`, `/api/v1/status.json` where public, `/api/v3/version`) expose nothing
      derived from stored data: no last-write times, cursors, counts or sizes. Nightscout guards `lastModified` and
      v3 `status` behind authentication; t1scout is never more open than that.
+   - Test doubles that accept credentials exist only under cfg(test); no credential-accepting stub is constructible in a release build.
+   - A credential source behind a legacy flag is checked per request; a value from a disabled source counts as a failed credential.
 2. **Architecture**
    - Fits the ADRs and the existing modules; layering HTTP ↔ domain ↔ storage.
    - One error type per module, converted to HTTP in one place (`IntoResponse`).
@@ -56,14 +58,17 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - Values that become HTTP headers (dates, ETags) are range-checked before formatting; header formatting never
      panics.
    - Unknown fields go only into `extra`, with the size, depth and key caps of ADR 0006 §7; nothing filters, sorts
-     or indexes on `extra`.
+     or indexes on `extra`, except a recorded full-document copy (devicestatus `original`, KD-42), which has the
+     same no-filter/sort/index rule and its own cap.
    - Expected results of every cast and normalisation rule come from the Nightscout spec and compatibility cases,
      never from what a library happens to do.
    - A value whose meaning depends on a mutable setting (e.g. a glucose value without `units`) is pinned when it is
      written, never resolved when it is read.
    - For a collection Nightscout stores without a schema, each typed column names the client, compat dataset row or
-     spec case that reads, writes or filters it; everything else goes to `extra`, and the type rejection is a listed
-     known difference.
+     spec case that reads, writes or filters it; everything else goes to `extra` (or, for a collection with a
+     recorded full-document copy such as devicestatus `original`, KD-42, stays only in that copy, which has the
+     same no-filter/sort/index rule and its own cap); a type rejection, or a recorded NULL-on-mismatch rule such as
+     KD-39, is a listed known difference.
    - For a schemaless collection, import of a value that fails its typed cast is either “field dropped and reported”
      or “document skipped”, as the collection KD states (food: KD-78, field dropped).
    - Building blocks ahead of their caller: `expect(dead_code)` does not cover unused re-exports.
@@ -89,6 +94,8 @@ Clippy's `-D warnings` does not cover them.
 **Libraries first:** no hand-written code for what std, the framework or a maintained crate already does, and no
 handling of edge cases the product does not face. Either is a major, with the replacement or the cut named.
 
+**Single-user scope:** no warn-once latches, rate-limit state, hop caps or settings nobody asked for; log per occurrence at the right level instead.
+
 **Errors**
 - No `unwrap`, `expect`, `panic!`, panicking indexing or truncating `as` outside tests (clippy enforces this;
   `#[allow]` needs a `reason`). Start-up code may fail with a clear message.
@@ -108,7 +115,11 @@ handling of edge cases the product does not face. Either is a major, with the re
 - No blocking calls in async code (std file I/O, `std::thread::sleep`, CPU-heavy loops, blocking SQLite): use
   tokio equivalents or `spawn_blocking`.
 - Parsing or validating request bodies larger than a few hundred KiB is CPU-heavy: do it in `spawn_blocking`.
-- No std lock guard held across `.await`; no lock held while calling the database.
+- No std lock guard held across `.await`; no lock held while calling the database. One exception: a rare admin
+  write (a settings or flags change, not a request path) that must update an in-memory cache in commit order may
+  hold an async lock across its database call. The field's doc comment says so and names the writer.
+- A cache updated after a commit must not miss the update when the caller is cancelled: do the commit and the
+  cache update in one spawned task (or another step a dropped future can't interrupt), and test it.
 - Spawned tasks are owned and tied to shutdown; their errors are logged.
 - Timeouts on outbound requests and long operations.
 - State set on a pooled connection for one call (progress handler, hooks, pragmas) is reset in the pool's
@@ -174,6 +185,7 @@ handling of edge cases the product does not face. Either is a major, with the re
 - Client IP: read the `ResolvedClientIp` extension, never a forwarding header directly. It comes from
   `axum-client-ip` with the `T1SCOUT_CLIENT_IP_SOURCE` setting and falls back to the TCP peer, so a missing or
   bad header never fails a request.
+- The auth extractor is the first handler argument (its 401 comes before any extractor 400). Where the spec puts 403 (v3) or 401 (v1) before a query/path 400, take `Query`/`Path` as `Result<_, _Rejection>` and call `require*` first. Follow the v3-common-046 order table.
 
 **Types and logging**
 - Newtypes or enums where they prevent mistakes (mg/dL vs mmol/L, epoch ms vs s, ids); minimal `pub`; no `unsafe`.

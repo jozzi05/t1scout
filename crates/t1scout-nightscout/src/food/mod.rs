@@ -1,7 +1,8 @@
 //! Nightscout food storage primitives (#130): `ns_food` lookups and transaction-scoped insert / replace.
 //!
 //! The Nightscout layer runs SQL only on `ns_food` and reaches `food` through `t1scout_core::food`
-//! (ADR 0006 §1). Callers of a write hold `BEGIN IMMEDIATE`. Callers of a read hold a transaction
+//! (ADR 0006 §1). Writes run in the caller's `WriteTx` (`BEGIN IMMEDIATE`, change-feed events sent after
+//! commit). Callers of a read hold a transaction
 //! (deferred `BEGIN` for reads, `BEGIN IMMEDIATE` for writes) so the ns row and the core row are one
 //! snapshot. These primitives never open or commit a transaction.
 //!
@@ -20,6 +21,7 @@ mod sql;
 
 use sqlx::SqliteConnection;
 use t1scout_core::clock::DriftWarner;
+use t1scout_core::db::WriteTx;
 use t1scout_core::food::{self as core, Food, FoodError, FoodWrite};
 use t1scout_core::id::CoreId;
 use t1scout_core::text::BoundedText;
@@ -205,9 +207,9 @@ pub(crate) async fn find_dedup_target(
 /// (v3-doc-013) via [`crate::sql::is_unique_violation`].
 /// `doc` is already-checked `Extra` and already-capped text.
 ///
-/// Caller holds `BEGIN IMMEDIATE`. Cost: 1 tick + 1 core write + 1 ns write.
+/// Runs in the caller's [`WriteTx`]; never commits. Cost: 1 tick + 1 core write + 1 ns write.
 pub(crate) async fn insert(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     now: EpochMillis,
     warner: &DriftWarner,
     core_id: CoreId,
@@ -219,14 +221,14 @@ pub(crate) async fn insert(
         values: doc.values.clone(),
         validity: doc.validity,
     }];
-    let written = core::write(conn, now, warner, &writes).await?;
+    let written = core::write(tx, now, warner, &writes).await?;
     let stamp = written
         .first()
         .map(|w| w.stamp)
         .ok_or(NsFoodError::Internal)?;
     let server_created_at = written.first().and_then(|w| w.server_created_at);
     let row = ns_write(core_id, &ns_id, doc);
-    if let Err(err) = sql::insert_rows(conn, std::slice::from_ref(&row)).await {
+    if let Err(err) = sql::insert_rows(tx, std::slice::from_ref(&row)).await {
         if crate::sql::is_unique_violation(&err) {
             return Err(NsFoodError::DuplicateId);
         }
@@ -245,9 +247,9 @@ pub(crate) async fn insert(
 /// Core `Replace` sets every value column (absent → NULL) and `deleted_at` from validity (re-post of a
 /// soft-deleted row restores it, v3-doc-022). `identifier` comes from the posted doc.
 ///
-/// Caller holds `BEGIN IMMEDIATE`. Cost: 1 tick + 1 core write + 1 ns write.
+/// Runs in the caller's [`WriteTx`]; never commits. Cost: 1 tick + 1 core write + 1 ns write.
 pub(crate) async fn replace(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     now: EpochMillis,
     warner: &DriftWarner,
     target: &IdentifyingFood,
@@ -258,14 +260,14 @@ pub(crate) async fn replace(
         values: doc.values.clone(),
         validity: doc.validity,
     }];
-    let written = core::write(conn, now, warner, &writes).await?;
+    let written = core::write(tx, now, warner, &writes).await?;
     let stamp = written
         .first()
         .map(|w| w.stamp)
         .ok_or(NsFoodError::Internal)?;
     let server_created_at = written.first().and_then(|w| w.server_created_at);
     let row = ns_write(target.food_id, &target.ns_id, doc);
-    let affected = sql::replace_rows(conn, std::slice::from_ref(&row)).await?;
+    let affected = sql::replace_rows(tx, std::slice::from_ref(&row)).await?;
     if affected != 1 {
         return Err(NsFoodError::MissingNsRow);
     }

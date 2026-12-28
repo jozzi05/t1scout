@@ -25,6 +25,7 @@ use crate::pipeline::error::{PipelineError, Reason, deserialize_document};
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
 use crate::pipeline::field::{V1WriteCtx, field_at, field_invalid, sent_text};
 use crate::pipeline::parse::parse_body;
+use crate::pipeline::sanitise::{MarkupBudget, purify_document};
 
 const _: () = assert!(2 * MAX_V1_WRITE_DOCUMENTS <= t1scout_core::treatments::MAX_WRITE_TREATMENTS);
 
@@ -240,14 +241,18 @@ impl Mode {
     }
 }
 
-/// Pass 1 over every document (object, caps, then 030), then pass 2 conversion. POST then splits.
+/// First loop: object, caps, sanitise for every document. Second loop: 030. Then conversion. POST then splits.
 fn convert_batch(
-    docs: Vec<Value>,
+    mut docs: Vec<Value>,
     ctx: V1WriteCtx,
     mode: Mode,
 ) -> Result<Vec<V1TreatmentDoc>, PrepareV1TreatmentsError> {
+    let mut budget = MarkupBudget::per_request();
+    for (i, doc) in docs.iter_mut().enumerate() {
+        pass_caps_purify(doc, mode.doc_index(i), &mut budget)?;
+    }
     for (i, doc) in docs.iter().enumerate() {
-        pass1(doc, mode.doc_index(i))?;
+        pass_dedup(doc, mode.doc_index(i))?;
     }
     let mut out = Vec::with_capacity(docs.len());
     for (i, doc) in docs.into_iter().enumerate() {
@@ -261,12 +266,25 @@ fn convert_batch(
     Ok(out)
 }
 
-/// Pass 1: not an object → invalid; then caps; then 030 on raw `identifier` and `eventType`.
-fn pass1(value: &Value, doc: Option<usize>) -> Result<(), PrepareV1TreatmentsError> {
+/// Not an object → invalid; then caps; then sanitise with the body budget.
+fn pass_caps_purify(
+    value: &mut Value,
+    doc: Option<usize>,
+    budget: &mut MarkupBudget,
+) -> Result<(), PrepareV1TreatmentsError> {
+    if !value.is_object() {
+        return Err(field_invalid(doc, "").into());
+    }
+    check_document(value).map_err(|cap| PipelineError::Cap { doc, cap })?;
+    purify_document(value, budget).map_err(|cap| PipelineError::Cap { doc, cap })?;
+    Ok(())
+}
+
+/// 030 on purified `identifier` and `eventType`.
+fn pass_dedup(value: &Value, doc: Option<usize>) -> Result<(), PrepareV1TreatmentsError> {
     let Some(map) = value.as_object() else {
         return Err(field_invalid(doc, "").into());
     };
-    check_document(value).map_err(|cap| PipelineError::Cap { doc, cap })?;
     dedup_field_type(map, "identifier", doc)?;
     dedup_field_type(map, "eventType", doc)?;
     Ok(())

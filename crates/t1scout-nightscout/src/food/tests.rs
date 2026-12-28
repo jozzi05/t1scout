@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sqlx::{Row, SqlitePool};
+use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::DriftWarner;
+use t1scout_core::db::WriteTx;
 use t1scout_core::food::{self as core, FoodValues, Validity};
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::test_db::{self, TestDb};
@@ -122,7 +124,9 @@ async fn insert_committed(
     ns_id: NsId,
     doc: &FoodDoc,
 ) -> FoodWrittenNs {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let written = insert(
         &mut tx,
         EpochMillis::new(T),
@@ -307,7 +311,9 @@ async fn ns_id_store_and_lookup_folds_24_hex() {
     assert_eq!(kind, 1);
 
     let collide = ids.next_id();
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let err = insert(
         &mut tx,
         EpochMillis::new(T + 10),
@@ -427,7 +433,9 @@ async fn find_one_tie_break_prefers_larger_identifier() {
     assert_eq!(first.core.id, b);
     drop(conn);
 
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     core::delete(&mut tx, &[b]).await.expect("delete b");
     tx.commit().await.expect("commit");
     let c = ids.next_id();
@@ -439,7 +447,9 @@ async fn find_one_tie_break_prefers_larger_identifier() {
     assert_eq!(second.core.id, a);
     drop(conn);
 
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     core::delete(&mut tx, &[c]).await.expect("delete c");
     tx.commit().await.expect("commit");
     let d = ids.next_id();
@@ -630,7 +640,9 @@ async fn fallback_matches_instant_parsed_from_non_ms_spelling() {
         &doc(parsed.as_millisecond()),
     )
     .await;
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let hit = find_dedup_target(&mut tx, "posted-spelling", Some(instant(T)))
         .await
         .expect("dedup")
@@ -841,7 +853,9 @@ async fn replace_restores_soft_deleted_row() {
     stored.identifier = Some(text1024("restore-me"));
     stored.validity = Validity::Deleted;
     insert_committed(&db.pool, id, string_id("restore-id"), &stored).await;
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let hit = find_dedup_target(&mut tx, "restore-me", None)
         .await
         .expect("dedup")
@@ -984,7 +998,9 @@ async fn colliding_ns_id_rolls_back_core_row_and_clock() {
     insert_committed(&db.pool, first, string_id("shared-id"), &doc(T)).await;
     let clock = last(&db.pool).await;
     let second = ids.next_id();
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let err = insert(
         &mut tx,
         EpochMillis::new(T + 10),
@@ -1019,7 +1035,9 @@ async fn second_post_composition_replaces_same_identifier() {
         core::get_many(&mut conn, &[id]).await.expect("get")[0].server_created_at
     };
 
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let hit = find_dedup_target(&mut tx, "post-ident", None)
         .await
         .expect("dedup")
@@ -1038,7 +1056,9 @@ async fn second_post_composition_replaces_same_identifier() {
     .expect("replace");
     tx.commit().await.expect("commit");
 
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let hit = find_dedup_target(&mut tx, "post-ident", None)
         .await
         .expect("dedup")
@@ -1073,7 +1093,9 @@ async fn put_upsert_composition_inserts_or_replaces() {
     let mut identified = doc(T);
     identified.identifier = Some(text1024("I"));
     insert_committed(&db.pool, stored, string_id("path-x"), &identified).await;
-    let mut tx = db.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     assert!(
         find_identifying(&mut tx, "path-x")
             .await
@@ -1099,7 +1121,9 @@ async fn put_upsert_composition_inserts_or_replaces() {
     let db2 = open().await;
     let only = ids.next_id();
     insert_committed(&db2.pool, only, string_id("path-x"), &doc(T)).await;
-    let mut tx = db2.pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&db2.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let hit = find_identifying(&mut tx, "path-x")
         .await
         .expect("identifying")

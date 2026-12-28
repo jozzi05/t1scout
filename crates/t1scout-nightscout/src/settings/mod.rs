@@ -16,7 +16,9 @@ use sqlx::SqlitePool;
 use t1scout_core::app_settings::{
     self as core, AppKey, AppSettingsError, AppSettingsValues, AppSettingsWrite, Validity,
 };
+use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
+use t1scout_core::db::WriteTx;
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::EpochMillis;
@@ -199,6 +201,7 @@ pub(crate) struct SettingsStore {
     warner: Arc<DriftWarner>,
     ids: IdSource,
     ns_ids: NsIdSource,
+    feed: ChangeFeed,
 }
 
 impl SettingsStore {
@@ -208,6 +211,7 @@ impl SettingsStore {
         warner: Arc<DriftWarner>,
         ids: IdSource,
         ns_ids: NsIdSource,
+        feed: ChangeFeed,
     ) -> Self {
         Self {
             pool,
@@ -215,6 +219,7 @@ impl SettingsStore {
             warner,
             ids,
             ns_ids,
+            feed,
         }
     }
 
@@ -320,7 +325,7 @@ impl SettingsStore {
         &self,
         identifier: String,
     ) -> Result<u64, SettingsStoreError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
         let result = self.delete_permanent_in_tx(&mut tx, &identifier).await;
         match result {
             Ok(count) => {
@@ -338,7 +343,7 @@ impl SettingsStore {
 
     async fn delete_permanent_in_tx(
         &self,
-        tx: &mut sqlx::SqliteConnection,
+        tx: &mut WriteTx,
         identifier: &str,
     ) -> Result<u64, SettingsStoreError> {
         let key = ns_id_lookup_key(identifier);
@@ -366,7 +371,7 @@ impl SettingsStore {
         &self,
         put: SettingsPut,
     ) -> Result<SettingsPutResult, SettingsStoreError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
         let result = self.put_in_tx(&mut tx, put).await;
         match result {
             Ok(written) => {
@@ -384,7 +389,7 @@ impl SettingsStore {
 
     async fn put_in_tx(
         &self,
-        tx: &mut sqlx::SqliteConnection,
+        tx: &mut WriteTx,
         put: SettingsPut,
     ) -> Result<SettingsPutResult, SettingsStoreError> {
         let key = ns_id_lookup_key(&put.identifier);
@@ -397,7 +402,7 @@ impl SettingsStore {
 
     async fn insert(
         &self,
-        tx: &mut sqlx::SqliteConnection,
+        tx: &mut WriteTx,
         put: SettingsPut,
     ) -> Result<SettingsPutResult, SettingsStoreError> {
         let id = self.ids.next_id();
@@ -433,7 +438,7 @@ impl SettingsStore {
 
     async fn replace_found(
         &self,
-        tx: &mut sqlx::SqliteConnection,
+        tx: &mut WriteTx,
         put: SettingsPut,
         ns: NsAppSettings,
     ) -> Result<SettingsPutResult, SettingsStoreError> {

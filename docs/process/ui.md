@@ -64,6 +64,7 @@ them, not `/apiary`) to `mise run dev:server`. Vitest never gets this proxy: spe
 
 - **Client routes never contain dots** in any path segment (`/settings/profile`, not `/report.v2`): a path whose
   last segment has a dot is treated as a file and is a 404 when no such file exists, never `index.html`.
+- **Hidden (`.`-prefixed) path segments are never served**, even when the file is embedded.
 - **Client routes never contain empty segments** (`/settings//x`); only a trailing `/` is allowed.
 - **Client routes never start with a server prefix**, in any letter case: `/api`, `/pebble`, `/socket.io`,
   `/healthz` (and each Nightscout root route added later) are never answered with the UI, nor is `/assets/`.
@@ -153,6 +154,10 @@ How specs are written (details in ADR 0004):
   "Delete reading"). Do not add a second key whose English text copies a `common.*` value. Catalog sample keys
   stay for demo sentences; generic button labels on the catalog use `common.action.*`. Tone prefixes for
   `Alert`, `Toast` and `Pill` live in `common.tone.*` (`Pill` keeps its own "Problem:" key, `pill.tone.danger`).
+  Glucose unit labels use `common.unit.mgdl` and `common.unit.mmol`.
   The duplicate test in `web/src/i18n/commonDuplicates.test.ts` enforces this rule. Exceptions live in the
   allowlist in `web/src/i18n/commonDuplicates.ts`; every entry needs a reason.
-- Glucose values are stored in mg/dL and displayed in the user's unit (mg/dL or mmol/L) via one shared formatter.
+- Glucose values are stored in mg/dL and displayed in the user's unit (mg/dL or mmol/L) via one shared
+  formatter. The shared formatter (`web/src/glucose/format.ts`) converts with `MMOL_TO_MGDL = 18.01559`
+  (ADR 0006 §5); no other module in `web/` converts units or writes the factor. A later mmol/L → mg/dL
+  conversion (settings, careportal) is added to `format.ts` with Nightscout's rounding.

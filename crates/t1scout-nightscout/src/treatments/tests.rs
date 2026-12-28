@@ -1,13 +1,15 @@
 //! Treatments store tests. Store tests run on the shared migrated test database; each planner rule also has a
 //! pure `plan_v1` twin.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use bson::oid::ObjectId;
 use serde_json::json;
 use sqlx::{Row, SqlitePool};
+use t1scout_core::change_feed::{ChangeFeed, Collection, Op};
 use t1scout_core::clock::{Clock, DriftWarner};
-use t1scout_core::db::WRITE_BINDS_PER_STATEMENT;
+use t1scout_core::db::{WRITE_BINDS_PER_STATEMENT, WriteTx};
 use t1scout_core::glucose::{Glucose, GlucoseUnit};
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::number::FiniteF64;
@@ -130,19 +132,27 @@ struct Fx {
     db: TestDb,
     store: TreatmentsStore,
     clock: Clock,
+    feed: ChangeFeed,
 }
 
 async fn fx() -> Fx {
     let db = test_db::open().await;
     let clock = Clock::fixed(EpochMillis::new(T + 1000));
+    let feed = ChangeFeed::new();
     let store = TreatmentsStore::new(
         db.pool.clone(),
         clock.clone(),
         Arc::new(DriftWarner::new()),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        feed.clone(),
     );
-    Fx { db, store, clock }
+    Fx {
+        db,
+        store,
+        clock,
+        feed,
+    }
 }
 
 impl Fx {
@@ -431,6 +441,11 @@ fn is_uuid_matches_query_regex() {
     assert!(!is_uuid(&U[..35]));
     assert!(!is_uuid(&format!("{U}0")));
     assert!(!is_uuid("A1B2C3D4-0000-4000-8000-00000000000g"));
+    assert!(!is_uuid("A1B2C3D-40000-4000-8000-000000000001"));
+    assert!(!is_uuid("A1B2C3D4000040008000000000000001ABCD"));
+    assert!(!is_uuid("A1B2C3D4000040008000000000000001"));
+    assert!(!is_uuid("{A1B2C3D4-0000-4000-8000-000000000001}"));
+    assert!(!is_uuid("urn:uuid:A1B2C3D4-0000-4000-8000-000000000001"));
 }
 
 // ---- rules 1/2 store + planner ----
@@ -1963,10 +1978,13 @@ async fn deleting_core_row_cascades() {
     let fx = fx().await;
     let written = fx.ok(T + 1000, vec![doc(T)]).await;
     {
-        let mut conn = fx.pool().acquire().await.expect("acquire");
-        core::delete(&mut conn, &[written[0].row])
+        let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
+            .await
+            .expect("begin");
+        core::delete(&mut tx, &[written[0].row])
             .await
             .expect("delete");
+        tx.commit().await.expect("commit");
     }
     assert_eq!(fx.scalar("SELECT count(*) FROM ns_treatments").await, 0);
     fx.db.close().await;
@@ -2204,6 +2222,7 @@ async fn p2_write_v1_timings() {
         Arc::new(DriftWarner::new()),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        ChangeFeed::new(),
     );
     let mut seeded = 0;
     while seeded < 200_000 {
@@ -2320,6 +2339,7 @@ async fn write_v1_uses_the_stores_drift_warner() {
         Arc::clone(&warner),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        ChangeFeed::new(),
     );
     store.write_v1(vec![doc(T)]).await.expect("advance clock");
     clock.set(EpochMillis::new(T));
@@ -4130,6 +4150,7 @@ async fn p3_write_v1_fallback_timings() {
         Arc::new(DriftWarner::new()),
         IdSource::System,
         NsIdSource::sequence(1_768_464_000, 1),
+        ChangeFeed::new(),
     );
     let mut seeded = 0;
     while seeded < 200_000 {
@@ -4914,6 +4935,7 @@ async fn v3_soft_delete_uses_the_stores_drift_warner() {
         Arc::clone(&warner),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        ChangeFeed::new(),
     );
     store.write_v1(vec![doc(T)]).await.expect("advance clock");
     clock.set(EpochMillis::new(T));
@@ -5096,9 +5118,7 @@ async fn modified_by_update_count_mismatch_fails() {
         .await
         .expect("stamp");
     let before_clock = fx.last().await;
-    let mut tx = fx
-        .pool()
-        .begin_with("BEGIN IMMEDIATE")
+    let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
         .await
         .expect("begin");
     core::soft_delete(
@@ -5215,5 +5235,151 @@ async fn explain_identifier_and_delete_lookups() {
         .await
         .expect("ANALYZE");
     assert_delete_plans(fx.pool()).await;
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_treatments_post_insert_and_replace() {
+    let fx = fx().await;
+    let mut rx = fx.feed.subscribe();
+    let inserted = fx
+        .ok(
+            T + 1000,
+            vec![V1TreatmentDoc {
+                id: Some(oid(O)),
+                ..doc(T)
+            }],
+        )
+        .await;
+    let created = rx.try_recv().expect("create batch");
+    assert_eq!(created.len(), 1);
+    let create = created.first().expect("create");
+    assert_eq!(create.collection, Collection::Treatments);
+    assert_eq!(create.op, Op::Create);
+    assert_eq!(create.id, inserted.first().expect("written").row);
+    assert_eq!(
+        create.srv_modified,
+        Some(inserted.first().expect("written").modified_at)
+    );
+
+    let replaced = fx
+        .ok(
+            T + 2000,
+            vec![V1TreatmentDoc {
+                id: Some(oid(O)),
+                carbs: Some(num(30.0)),
+                ..doc(T)
+            }],
+        )
+        .await;
+    let updated = rx.try_recv().expect("update batch");
+    assert_eq!(updated.len(), 1);
+    let update = updated.first().expect("update");
+    assert_eq!(update.op, Op::Update);
+    assert_eq!(update.id, replaced.first().expect("replaced").row);
+    assert_eq!(
+        update.srv_modified,
+        Some(replaced.first().expect("replaced").modified_at)
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_treatments_delete_by_id() {
+    let fx = fx().await;
+    let mut rx = fx.feed.subscribe();
+    let written = fx
+        .ok(
+            T + 1000,
+            vec![V1TreatmentDoc {
+                id: Some(oid(O)),
+                ..doc(T)
+            }],
+        )
+        .await;
+    let _created = rx.try_recv().expect("create");
+    let row = written.first().expect("written");
+    let stored = fx.one(O).await;
+    assert_eq!(fx.store.delete_v1_by_id(O).await.expect("delete"), 1);
+    let batch = rx.try_recv().expect("delete batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("delete");
+    assert_eq!(event.op, Op::Delete);
+    assert_eq!(event.id, row.row);
+    assert_eq!(event.srv_modified, stored.core.modified_at);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_treatments_soft_delete_every_form_one_event_per_row() {
+    let fx = fx().await;
+    fx.raw(tid(2), FORM_V, 0, Some(FORM_X), T).await;
+    fx.raw(tid(1), FORM_X, 0, None, T).await;
+    let mut rx = fx.feed.subscribe();
+    assert_eq!(fx.soft(FORM_X, None).await, V3Delete::Deleted(2));
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 2);
+    let ids: HashSet<_> = batch.iter().map(|event| event.id).collect();
+    assert_eq!(ids, HashSet::from([core_of(tid(1)), core_of(tid(2))]));
+    let v = fx.one(FORM_V).await;
+    let w = fx.one(FORM_X).await;
+    let v_event = batch
+        .iter()
+        .find(|event| event.id == core_of(tid(2)))
+        .expect("FORM_V");
+    let w_event = batch
+        .iter()
+        .find(|event| event.id == core_of(tid(1)))
+        .expect("FORM_X");
+    for event in [v_event, w_event] {
+        assert_eq!(event.op, Op::Delete);
+        assert_eq!(event.collection, Collection::Treatments);
+    }
+    assert_eq!(v_event.srv_modified, v.core.modified_at);
+    assert_eq!(w_event.srv_modified, w.core.modified_at);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v3_treatments_permanent_delete_one_event_per_row() {
+    let fx = fx().await;
+    fx.raw(tid(1), FORM_V, 0, Some(FORM_X), T).await;
+    fx.raw(tid(2), FORM_X, 0, None, T).await;
+    sqlx::query("UPDATE treatments SET modified_at = NULL WHERE id = ?1")
+        .bind(tid(2).to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("null stamp");
+    sqlx::query("UPDATE treatments SET modified_at = ?1 WHERE id = ?2")
+        .bind(T)
+        .bind(tid(1).to_vec())
+        .execute(fx.pool())
+        .await
+        .expect("stamp V");
+    let mut rx = fx.feed.subscribe();
+    assert_eq!(
+        fx.store
+            .delete_permanently(FORM_X)
+            .await
+            .expect("permanent"),
+        V3Delete::Deleted(2)
+    );
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 2);
+    let ids: HashSet<_> = batch.iter().map(|event| event.id).collect();
+    assert_eq!(ids, HashSet::from([core_of(tid(1)), core_of(tid(2))]));
+    let v_event = batch
+        .iter()
+        .find(|event| event.id == core_of(tid(1)))
+        .expect("FORM_V");
+    let w_event = batch
+        .iter()
+        .find(|event| event.id == core_of(tid(2)))
+        .expect("FORM_X");
+    assert_eq!(v_event.srv_modified, Some(EpochMillis::new(T)));
+    assert_eq!(w_event.srv_modified, None);
+    for event in [v_event, w_event] {
+        assert_eq!(event.op, Op::Delete);
+    }
     fx.db.close().await;
 }

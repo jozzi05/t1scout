@@ -1,12 +1,13 @@
 //! Nightscout treatments store: v1 writes with rules 1/2/P/3/4 (v1-treatments-027), reads by `_id` or identifier,
-//! and v1/v3 deletes.
+//! v1/v3 deletes, and allow-listed search / count / page.
 //!
 //! The store runs SQL only on `ns_treatments` and reaches `treatments` through `t1scout_core::treatments`. A write
 //! is one `BEGIN IMMEDIATE` transaction holding the lookups, the clock tick, the core rows and the ns rows: all or
-//! nothing.
+//! nothing. Search, count and each page run one statement on an acquired connection.
 
 mod doc;
 mod plan;
+mod query;
 mod sql;
 #[cfg_attr(
     not(test),
@@ -19,19 +20,29 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use sqlx::SqlitePool;
+use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
+use t1scout_core::db::WriteTx;
 use t1scout_core::id::{CoreId, IdSource};
+use t1scout_core::query::{
+    DEFAULT_STATEMENT_BUDGET, Filter, Page, PageQuery, Query, QueryError, Visibility, count,
+    search, search_page,
+};
 use t1scout_core::text::BoundedText;
 use t1scout_core::treatments::{self as core, MAX_WRITE_TREATMENTS, TreatmentKey, TreatmentsError};
 
 pub(crate) use doc::{NsTreatment, V1TreatmentDoc, WrittenTreatment};
 use plan::{distinct_fallback_keys, distinct_rule1_identifiers, distinct_rule2_ids, plan_v1};
+pub(crate) use query::{NsTreatmentHit, NsTreatmentsExt, TreatmentField};
 
 use crate::doc::V3Delete;
 use crate::ids::{NsIdSource, is_uuid, ns_id_lookup_key};
 
-/// Errors of the treatments store. Every variant is a 500. Logged at `error` with the variant name only, never
-/// values, ids or health data.
+/// Errors of the treatments store.
+///
+/// `Query(Invalid)` is later answered with 400. Every other variant, including `Query` Timeout /
+/// Db / Cursor, is later answered with 500. Logged with the variant name only, never values, ids
+/// or health data.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NsTreatmentsError {
     #[error(transparent)]
@@ -46,6 +57,9 @@ pub(crate) enum NsTreatmentsError {
     Internal,
     #[error("write planning failed")]
     Plan(#[source] tokio::task::JoinError),
+    /// Invalid → later 400; Timeout / Db / Cursor → later 500.
+    #[error(transparent)]
+    Query(#[from] QueryError),
 }
 
 impl From<sqlx::Error> for NsTreatmentsError {
@@ -61,6 +75,7 @@ pub(crate) struct TreatmentsStore {
     warner: Arc<DriftWarner>,
     ids: IdSource,
     ns_ids: NsIdSource,
+    feed: ChangeFeed,
 }
 
 impl TreatmentsStore {
@@ -70,6 +85,7 @@ impl TreatmentsStore {
         warner: Arc<DriftWarner>,
         ids: IdSource,
         ns_ids: NsIdSource,
+        feed: ChangeFeed,
     ) -> Self {
         Self {
             pool,
@@ -77,6 +93,7 @@ impl TreatmentsStore {
             warner,
             ids,
             ns_ids,
+            feed,
         }
     }
 
@@ -92,7 +109,7 @@ impl TreatmentsStore {
         if docs.len() > MAX_WRITE_TREATMENTS {
             return Err(NsTreatmentsError::Core(TreatmentsError::TooMany));
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
 
         let identifiers = distinct_rule1_identifiers(&docs);
         let ident_hits = sql::lookup_identifiers(&mut tx, &identifiers).await?;
@@ -222,7 +239,7 @@ impl TreatmentsStore {
         if id.is_empty() {
             return Ok(0);
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
         let ids = if is_uuid(id) {
             let ids = sql::v1_delete_uuid_ids(&mut tx, id).await?;
             if ids.len() > MAX_WRITE_TREATMENTS {
@@ -261,7 +278,7 @@ impl TreatmentsStore {
         if identifier.is_empty() {
             return Ok(V3Delete::NotFound);
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
         let ids = match v3_delete_prep(&mut tx, identifier).await? {
             V3Prep::Early(outcome) => {
                 tx.commit().await?;
@@ -289,7 +306,7 @@ impl TreatmentsStore {
         if identifier.is_empty() {
             return Ok(V3Delete::NotFound);
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
         let ids = match v3_delete_prep(&mut tx, identifier).await? {
             V3Prep::Early(outcome) => {
                 tx.commit().await?;
@@ -302,6 +319,52 @@ impl TreatmentsStore {
         let n = expect_all(n, ids.len())?;
         tx.commit().await?;
         Ok(V3Delete::Deleted(n))
+    }
+
+    /// One SELECT, `limit` ≤ [`t1scout_core::query::MAX_LIMIT`].
+    pub(crate) async fn search(
+        &self,
+        q: &Query<TreatmentField>,
+    ) -> Result<Vec<NsTreatmentHit>, NsTreatmentsError> {
+        let mut conn = self.pool.acquire().await?;
+        let rows = search::<NsTreatmentsExt>(&mut conn, q, DEFAULT_STATEMENT_BUDGET).await?;
+        drop(conn);
+        Ok(rows.into_iter().map(NsTreatmentHit::from_row).collect())
+    }
+
+    /// Keyset page for large v1 reads.
+    pub(crate) async fn search_page(
+        &self,
+        q: &PageQuery<TreatmentField>,
+        after: Option<&t1scout_core::query::Cursor>,
+    ) -> Result<Page<NsTreatmentHit>, NsTreatmentsError> {
+        let mut conn = self.pool.acquire().await?;
+        let page =
+            search_page::<NsTreatmentsExt>(&mut conn, q, after, DEFAULT_STATEMENT_BUDGET).await?;
+        drop(conn);
+        Ok(Page {
+            rows: page
+                .rows
+                .into_iter()
+                .map(NsTreatmentHit::from_row)
+                .collect(),
+            next: page.next,
+        })
+    }
+
+    /// Counts rows matching `filter` under `visibility`.
+    /// Production caller: `GET /api/v1/count/treatments/where` (v1-entries-080), same filter
+    /// and date window as a list.
+    pub(crate) async fn count(
+        &self,
+        filter: &Filter<TreatmentField>,
+        visibility: Visibility,
+    ) -> Result<u64, NsTreatmentsError> {
+        let mut conn = self.pool.acquire().await?;
+        let n = count::<NsTreatmentsExt>(&mut conn, filter, visibility, DEFAULT_STATEMENT_BUDGET)
+            .await?;
+        drop(conn);
+        Ok(n)
     }
 }
 
@@ -347,5 +410,9 @@ async fn v3_delete_prep(
     Ok(V3Prep::Ids(ids))
 }
 
+#[cfg(test)]
+mod query_seed;
+#[cfg(test)]
+mod query_tests;
 #[cfg(test)]
 mod tests;

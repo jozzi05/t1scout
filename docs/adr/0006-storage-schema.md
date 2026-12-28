@@ -67,15 +67,17 @@ v15.0.9.
   migrators on one database fail on each other's versions). Test helpers embed the same directory. Nightscout
   migrations are named `NNNN_ns_<collection>.sql`, so dropping the Nightscout layer later is one additive migration
   that drops the `ns_*` tables.
-- **Transactions.** Core services work on the caller's connection and never commit a transaction they didn't open.
-  A Nightscout write opens one `BEGIN IMMEDIATE` transaction, calls the core service (core row, clock tick, audit
-  entry), writes its `ns_*` rows and commits: all or nothing. A delete-by-filter commits chunks of at most
-  `MAX_DELETE_ROWS` (5 000) matching rows; each chunk is its own `BEGIN IMMEDIATE` transaction with one audit
+- **Transactions.** Core services work on the caller's `WriteTx` and never commit a transaction they didn't open.
+  A Nightscout write opens one `WriteTx` (`BEGIN IMMEDIATE`), calls the core service (core row, clock tick, audit
+  entry), writes its `ns_*` rows and commits: all or nothing. After a successful commit, `WriteTx` sends one
+  change-feed message for that transaction. A delete-by-filter commits chunks of at most
+  `MAX_DELETE_ROWS` (5 000) matching rows; each chunk is its own `WriteTx` with one audit
   entry whose count is that chunk's deleted rows. Partial progress is visible if a later chunk fails, as with
   MongoDB `deleteMany`.
 - **Audit granularity:** one audit entry per write request (a 5 000-entry POST is one entry with collection,
   operation and count), never one per document. A delete-by-filter writes one audit entry per chunk with that
-  chunk's count. The change feed (#133) carries per-document events.
+  chunk's count. The change feed (#133) carries per-document events, delivered as one broadcast message per
+  committed transaction (record order).
 - **The change cursor and soft delete live in the core**, because sync, the change feed, realtime and migration
   re-runs need them, and v3 history must report deletions.
 
@@ -106,8 +108,8 @@ Native column names, no Nightscout spelling. The key columns this ADR fixes; the
 | Table | Key columns | Indexes |
 |---|---|---|
 | `entries` (#126) | `measured_at` (`date`), `kind` (sgv, mbg, cal, other; NULL = untyped, v1-entries-011), `sgv_mgdl` and `mbg_mgdl` REAL (one column per documented field: a row can carry both after a `$set` merge, and `find[sgv]`/`find[mbg]` map one to one), `direction` (known spellings; anything else is `other` with the original text kept, never 400), `trend`, `noise`, raw values, `rssi`, `device` | `(measured_at, id)` (`entries_measured_at`); `(kind, measured_at, id)` (`entries_kind_measured_at`); `(modified_at, id)` (`entries_modified_at`). #126 creates these three indexes. |
-| `treatments` (#127) | `occurred_at` (`created_at`), `utc_offset_min`, `event_type` (free text, may be missing, v1-treatments-030; ≤ 1 024), `insulin`, `carbs`, `fat`, `protein`, `duration_min`, `rate`, `percent`, `absolute`, `relative` (all REAL), `notes` (≤ 16 384), `author` (`enteredBy`, ≤ 1 024), `glucose` + `glucose_unit` + `glucose_source`, `target_top` / `target_bottom` + `target_unit`, `profile_name` (≤ 256) | `(event_type, occurred_at, id)`; `(occurred_at, id)` (`treatments_occurred_at`). The `modified_at` index arrives with history. |
-| `devicestatus` (#128) | `recorded_at` (`created_at`), `utc_offset_min`, `device` (≤ 1 024); child tables `devicestatus_uploader`, `devicestatus_pump`, `devicestatus_loop`, `devicestatus_openaps`, each `STRICT, WITHOUT ROWID` with `parent_id` primary key, present exactly when that subtree object was stored. Nested documented fields are not modelled in core yet; where they live is an open question on #128. | none until the query slice |
+| `treatments` (#127) | `occurred_at` (`created_at`), `utc_offset_min`, `event_type` (free text, may be missing, v1-treatments-030; ≤ 1 024), `insulin`, `carbs`, `fat`, `protein`, `duration_min`, `rate`, `percent`, `absolute`, `relative` (all REAL), `notes` (≤ 16 384), `author` (`enteredBy`, ≤ 1 024), `glucose` + `glucose_unit` + `glucose_source`, `target_top` / `target_bottom` + `target_unit`, `profile_name` (≤ 256) | `(event_type, occurred_at, id)`; `(occurred_at, id)` (`treatments_occurred_at`). The `modified_at` index arrives with history. `uuid` (xDrip+ X5) filters always run inside the 4-day created_at window (v1-treatments-003); `treatments_occurred_at` serves them, no client-uuid index. `id` (Trio T7) also runs inside that window (v1-treatments-051); 127.5c confirms whether `treatments_occurred_at` serves the windowed DELETE. |
+| `devicestatus` (#128) | `recorded_at` (`created_at`), `utc_offset_min`, `device` (≤ 1 024); child tables `devicestatus_uploader` (`battery` INTEGER), `devicestatus_pump` (`reservoir` REAL, `battery_percent` INTEGER, `clock_at` instant), `devicestatus_loop` (`iob` REAL, `cob` REAL, `enacted` INTEGER 0/1, `enacted_at` instant, `failure_reason` TEXT ≤ 16 384), `devicestatus_openaps` (`iob` REAL), each `STRICT, WITHOUT ROWID` with `parent_id` primary key, present exactly when that subtree object was stored. Predictions and `pump.extended` stay JSON only. The Nightscout row will hold the full original document. | none until the query slice |
 | `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `(valid_from, id)`; `(recorded_at, id)`. #129 creates `profile_visible_valid_from` only (`valid_from`, `id` WHERE `deleted_at IS NULL`); `recorded_at` and `modified_at` arrive with the first query that uses them |
 | `food` (#130) | `occurred_at` (`created_at`; always filled: from `date` when `created_at` is absent; a document with neither is skipped and reported on import, KD-78), `utc_offset_min`, `kind` (`type`), `name`, `category`, `subcategory`, `portion`, `unit`, `carbs`, `fat`, `protein`, `energy`, `gi`, `hidden`, `hide_after_use`, `position`. Nightscout `_id` and v3 dedup live on `ns_food`. Quickpick `foods` stays in `extra`. `food` is an FK parent (`ns_food`); its NOT NULL/CHECKs are final; later changes are nullable ADD COLUMNs. | PK; `(occurred_at, id)` (`food_occurred_at`) for the v3 fallback lookup |
 | `activity` (#132) | `occurred_at` (`created_at`), `kind` (`type`, free text, ≤ 1 024), `bpm`, `steps`, `accuracy`, `heartrate` (all REAL), `author` (`enteredBy`, ≤ 1 024). POST-equivalent replace by core id (Nightscout `replaceOne` by `_id`). Default v1 read returns `isValid: false` (v1-activity-005). Core search supports `Live` and `All`. `deleted_at` stores `isValid: false`; no activity `soft_delete`. v1 hard DELETE by `_id` is `activity::delete`. #134 delete-by-filter remains the filter path if a later API needs it. Index `(occurred_at, id)` (`activity_occurred_at_id`). A `kind` filter with an `occurred_at` range searches that index and applies `kind` to the rows in range. A `kind`-only filter walks the index: about 75 ms per year of 1/min data. | `(occurred_at, id)` (`activity_occurred_at_id`); PK autoindex |
@@ -177,8 +179,9 @@ tables. Each holds what only Nightscout needs:
   stored as JSON numbers (import); a set bit with a NULL id column is rejected by CHECK. Each lookup has an
   `EXPLAIN QUERY PLAN` test. Plus `subject`, `modifiedBy`, `app` and the read-only flags.
 - **Companion rows at every modelled level.** Each modelled object level that can carry unknown keys (a profile
-  store, a schedule item, each devicestatus subtree) has an optional companion `ns_*` row with its own `extra`.
-  Unmodelled subtrees go into the nearest modelled level's `extra` (e.g. `openaps.suggested`). Profile store
+  store, a schedule item) has an optional companion `ns_*` row with its own `extra`. Devicestatus does not get
+  per-subtree companions; the recorded full-document copy stores the complete document on `ns_devicestatus.original`.
+  Unmodelled subtrees of other collections still go into the nearest modelled level's `extra`. Profile store
   and schedule item companions exist (`ns_profile_store`, `ns_profile_schedule`). No backfill: no production
   writer of `ns_profile` exists yet. A future core path that replaces stores would cascade these companions
   away, so store replacement must go through the Nightscout layer.
@@ -199,9 +202,10 @@ Every Nightscout write, v1 and v3, goes through the same steps:
    Nightscout's own (`lib/server/purifier.js:49,85-104`): a string is passed to the sanitiser **only if it matches
    `/<[!/?A-Za-z]/`** (a `<` followed by an ASCII letter, `!`, `/` or `?`), and the sanitised result is kept only
    if its HTML-decoded text differs from the decoded input; otherwise the original string is kept. Every other
-   string stays byte for byte, so `Pizza & beer`, `5 < 7` and `<3` are unchanged. The sanitiser (`ammonia`) is
-   configured like Nightscout's: sanitize-html's default allow-list plus `img`, disallowed tags discarded with
-   their content. Expected outputs come from compatibility cases; any difference is a known difference (§8).
+   string stays byte for byte, so `Pizza & beer`, `5 < 7` and `<3` are unchanged. Disallowed tags are discarded
+   and their text is kept. Content of `script`, `style`, `textarea`, `option` and `xmp` is dropped. Comments are
+   dropped. The sanitiser (`ammonia`) is configured to sanitize-html 2.17.5's default allow-list plus `img`.
+   Expected outputs come from compatibility cases; any difference is a known difference (§8).
 3. **Normalise** as Nightscout does per endpoint (table below).
 4. **Validate** v3 input in the spec's order with its verbatim messages (v3-common-032, v3-common-063).
 5. **Deserialise** into the Nightscout DTO, with unknown keys collected into `extra` at each modelled level; the
@@ -303,17 +307,32 @@ targets, raw values) are REAL; INTEGER only where Nightscout says integer. **A h
 **Units:**
 
 - Entries are always mg/dL (Nightscout entries are mg/dL; backlog decision 2).
+- Every surface that converts between mg/dL and mmol/L uses Nightscout's factor **18.01559**
+  (`MMOL_TO_MGDL`, Nightscout `lib/constants.json:10`). The core type names it `MGDL_PER_MMOL`; the web
+  formatter names it `MMOL_TO_MGDL`. Conversion stays unrounded in storage; a surface that displays or emits
+  a converted value applies Nightscout's rounding after this conversion. A later Rust surface that ports
+  Nightscout `Math.round` uses `let f = x.floor(); if x - f >= 0.5 { f + 1.0 } else { f }`
+  (gives `Math.round`'s result for every finite x), or cites a compat case. `Math.round` rounds half toward +∞; `f64::round` rounds
+  half away from zero; they differ for negative halves. This is the unit-handling record.
 - Treatment `glucose`, and profile `sens`, `target_low`, `target_high` are stored **in the unit they were sent
-  in**, with the unit beside them, and converted (factor 18) where they are read, through one glucose type.
-  Converting on write would change values: `(x·18)/18 ≠ x` in floating point for thousands of three-decimal
-  values. `basal` (U/h) and `carbratio` (g/U) are never converted. This matches mig-doc-030.
+  in**, with the unit beside them. v1/v3 document echo returns the stored value unconverted. A surface that
+  converts does so through one glucose type with factor 18.01559.
+  Converting on write would change values: `(x·18.01559)/18.01559 ≠ x` in floating point for thousands of
+  three-decimal values. `basal` (U/h) and `carbratio` (g/U) are never converted. This matches mig-doc-030.
+- The finite-value guard multiplies by `MGDL_PER_MMOL` (18.01559). The SQL CHECKs in
+  `migrations/0006_treatments.sql` and `migrations/0013_profile_children.sql` keep `× 18.0` as a looser
+  backstop; the Rust guard (`× MGDL_PER_MMOL`) is the stricter one, so the CHECK is never hit by the app.
+  Write path: Rust rejects `|x| > 9.978541556853346e306` before the write; SQL still accepts up to
+  `|x| < 9.987184082568421e306`. Read path: a row stored with a value in that gap would pass the SQL CHECK
+  and fail to decode. Application writes go through the Rust guard, so the app never stores a value in the
+  gap. Nothing is released yet, so only development databases could hold such values.
 - Treatment targets (`targetTop`, `targetBottom`) are stored with their own `target_unit`. Nightscout stores
   targets in mg/dL by convention, whatever the site units. t1scout pins v1 and import targets to mg/dL. A v3
   document that sends mmol/L targets with its own `units` keeps that unit: this v3 rule is **provisional**, to be
   checked against the AAPS NSClientV3 source (the temporary-target model and its `units` field) before the treatments v3 API ships.
   Output echoes a target as stored, together with its `units`.
 - **A missing unit is pinned when the value is written**, never resolved when it is read; otherwise changing the
-  site's display units would silently change stored values by a factor of 18. At write time: a treatment's
+  site's display units would silently change stored values by a factor of 18.01559. At write time: a treatment's
   `glucose` uses the document's own `units`, else the site's display units at that moment; a profile store's
   `units`, else the profile's, else the site's. A `CHECK` makes a glucose value without a unit impossible. The
   Nightscout row remembers that `units` was absent, so output still omits it. Import uses the **source** site's
@@ -353,7 +372,7 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 | `extra` for `settings` | 1 MiB per document and per level; 4 096 keys per object | app settings (AAPS `aaps`, `aaps-state`) live almost entirely in `extra`; #131 checks these caps against synthetic fixtures of the public AAPS source shapes (`aaps`, `aaps-state`, pairing offer) |
 | JSON depth per document | 32 (Nightscout: 1024, v1-query-102) | checked while parsing, so serde_json's own limit (128) is never reached |
 | Objects / properties per document | 10 240 / 51 200 (v1-query-102) | Nightscout answers 500; t1scout 400 |
-| Markup-bearing text per document | 64 KiB (v1-query-102) | as above |
+| Markup-bearing text per request body | 65 536 UTF-16 code units (v1-query-102) | charged only on markup-bearing strings; exactly 65 536 passes. Nightscout charges 65 536 per document |
 | Text column | 1 024 characters by default; `notes` 16 384; names 256 | per column in the collection issue |
 | Child arrays | profile stores 64; schedule items 288 per kind; `predBGs` 288 | |
 | Filter leaves per request | 32 | Trio uses about 9 |
@@ -398,6 +417,23 @@ touches.
 - Profile `startDate` and `created_at` are output normalised (Nightscout keeps them as sent, v1-profile-022).
 - Two string `_id`s that differ only in hex case are one id.
 - Sanitiser output, wherever the compatibility cases show `ammonia` and sanitize-html differ.
+- Output never keeps an event handler, a `javascript:`/`data:` URL, or a script/style/iframe/svg/math
+  element; it may keep an allow-listed tag or an empty `href` that Nightscout drops.
+- **KD-80** Sanitiser serialisation spelling: the same tags, attributes and text survive, with ammonia's spelling
+  (`<img src="x">` not `<img src="x" />`, `<br>` not `<br />`, `<wbr>` not `<wbr></wbr>`, `&nbsp;` kept rather
+  than U+00A0, empty `href=""` kept). A string within a text-column or `extra` cap before sanitising can exceed
+  it after (nested lists expand about 2.25×) and answer 400 where Nightscout stores.
+- **KD-81** HTML5 tree construction versus Nightscout's htmlparser2 tokenizer: orphan table parts unwrapped,
+  `tbody` inserted, `<!b` / `<?b` treated as bogus comments, math/svg/template content dropped. Text can be lost
+  here.
+- **KD-82** When any `srcset` candidate is disallowed, t1scout drops the whole `srcset`. sanitize-html filters per
+  candidate and keeps the allowed ones.
+- **KD-83** Markup budget is 65 536 UTF-16 units per request body, charged once, answered 400. Nightscout charges
+  65 536 per document, answers 500, and on treatments/profile POST/PUT charges twice (route pass, then storage
+  pass on the sanitised output, each with a fresh budget). A body of two documents with 40 KiB markup each is
+  accepted by Nightscout and rejected by t1scout at the second document. A treatments `notes` string whose first
+  sanitised form exceeds 64 KiB is rejected by Nightscout's second pass and can pass t1scout's single charge,
+  then meet the `notes` 16 384 column cap.
 - Dotted filters only for modelled nested fields; JavaScript-only regex syntax answers 400.
 - Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500; the `extra` caps, which
   Nightscout doesn't have, answer 400 too.
@@ -528,6 +564,31 @@ touches.
 - **KD-37 unused.**
 - **KD-38** a v3 delete of several stored forms of one entry gives each written row its own `srvModified`.
   Nightscout writes one `srvDates.next()` onto every form.
+- **KD-39** A typed devicestatus column (`uploader.battery`, `pump.reservoir`, `pump.battery.percent`, `pump.clock`,
+  `openaps.iob` / `openaps.iob[0].iob`, `loop.iob.iob`, `loop.cob.cob`, `loop.enacted.timestamp`,
+  `loop.failureReason` capped at 16 384 characters, and Nightscout `uploaderBattery`) is NULL when the sent value
+  has another type, fails the ADR §5 cast, or exceeds the text cap. The full original document keeps the sent
+  value. The document is stored. Conversion logs the field path at `debug`, never the value. This is a collection
+  rule for every devicestatus write path (v1 POST now; v3 create and legacy import later use the same converter).
+  This differs from KD-9 and KD-70: those INTEGER / typed-column rules answer 400. Devicestatus uploaders retry a
+  non-200 with the same queue, so rejecting one status leaf would stall later statuses; the full original is kept,
+  so nothing is lost. A NULL column from this rule does not match `$exists`. `_id` and `created_at` still answer 400.
+- **KD-42** Devicestatus (maintainer decision on #128, “full”). Core child tables keep a presence row when
+  `uploader`, `pump`, `loop` or `openaps` is a JSON object, and hold typed columns for the common device fields:
+  `uploader.battery` (INTEGER), `pump.reservoir` (REAL), `pump.battery.percent` (INTEGER), `pump.clock` (instant),
+  `openaps.iob.iob` (REAL; when `openaps.iob` is an array, `openaps.iob[0].iob`), `loop.iob.iob` (REAL),
+  `loop.cob.cob` (REAL), `loop.enacted` present (INTEGER 0/1) and `loop.enacted.timestamp` (instant),
+  `loop.failureReason` (TEXT ≤ 16 384). Predictions and `pump.extended` stay JSON only. Top-level `uploaderBattery`
+  stays a Nightscout column on `ns_devicestatus` (ADR §2). The Nightscout row also stores `original`: the complete
+  document after parse, caps and predBGs truncation, JSONB, capped at 512 KiB and 256 keys per object. String
+  leaves will be sanitised by the shared pipeline step once it lands (#125); no route serves `original` before
+  that. Truncated predictions are how `original` differs from the bytes sent until sanitising lands; after that,
+  sanitised markup is the other difference. Typed columns are the query and core-service source; `original` is the
+  reconciliation copy. Nothing filters, sorts or indexes on `original`. Casts of typed device leaves follow KD-39.
+  This is the recorded exception to decision 3 (`extra` holds only unmodelled fields) for this write-once
+  collection. Dropping the Nightscout layer drops `original` and keeps the typed core columns. One AAPS user at a
+  5-minute cadence stores about 3 KB per typical document (4×48-point `predBGs`) and about 11 KB at the 288-point
+  cap, about 0.4–1.2 GiB per year. Retention is #428 (delete old device status by age in chunks).
 - **KD-50** a profile write of more than 10 000 documents answers 400. Nightscout has no such cap. The JSON-values
   cap of 1 048 576 allows about 350 000 schedule items and about 1 s of writer lock (review measurement); there is
   no extra total-row cap at single-user scale. The pipeline answers 400 before core.
@@ -609,6 +670,13 @@ touches.
   Well-formed HTTP dates, numeric `±HHMM`, `UT`/`GMT`/`Z`/`z`, and the obsolete North-American zones produce the
   same instant and offset as Nightscout. Leading and trailing JavaScript whitespace is stripped with the existing
   helper before the parse.
+- **KD-76** treatments typed-filter differences. A `find` / v3 filter on an unmapped treatments name,
+  including extra-only query-coercion fields (`amount`, `programmed`, `unabsorbed`,
+  `insulinNeedsScaleFactor`, `absorptionTime`, `percentage`, `timeshift`, `automatic`,
+  `isBasalInsulin`, `mills`, `endmills`), answers 400 (Nightscout filters any field). `relative`,
+  `preBolus`, `isAnnouncement`, `readOnly` and `readonly` compare typed; upstream's coercion table
+  (v1-treatments-006) leaves them strings, so `find[relative]=5` matches nothing upstream and matches
+  a stored `5` here.
 - **KD-78** Food fields kept as typed columns reject values Nightscout stores (wrong type, unparsable number
   including `"NaN"`, fractional `position`). Nightscout food is schemaless. **API writes** (v1 and v3) answer
   **400**. **Import:** an uncastable numeric field (`portion`, `carbs`, `fat`, `protein`, `energy`, `gi`),

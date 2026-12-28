@@ -14,7 +14,9 @@ use std::collections::HashMap;
 
 use sqlx::SqliteConnection;
 
+use crate::change_feed::{ChangeEvent, Collection, Op};
 use crate::clock::{DriftWarner, TickError, tick};
+use crate::db::WriteTx;
 use crate::id::CoreId;
 use crate::number::FiniteF64;
 use crate::text::BoundedText;
@@ -115,12 +117,13 @@ fn write_id(write: &ActivityWrite) -> CoreId {
     }
 }
 
-/// Writes `writes` in the caller's open `BEGIN IMMEDIATE` transaction; never commits. One clock tick for all rows:
+/// Writes `writes` in the caller's open [`WriteTx`]; never commits. One clock tick for all rows:
 /// row i gets stamp `first + i`. Empty → `Ok(vec![])` with no SQL. More than [`MAX_WRITE_ACTIVITY`] → `TooMany`
 /// before any SQL. Returns one [`ActivityWritten`] per write, in slice order.
+/// Records one Create or Update event per row after the replace count matches.
 /// `warner` gets the drift check of the tick; pass the process-wide one.
 pub async fn write(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     now: EpochMillis,
     warner: &DriftWarner,
     writes: &[ActivityWrite],
@@ -137,7 +140,7 @@ pub async fn write(
         "write ids must be unique within a write"
     );
     let stamps: Vec<EpochMillis> = tick(
-        conn,
+        tx,
         now,
         tick_count(writes.len()).ok_or(ActivityError::TooMany)?,
         warner,
@@ -146,14 +149,14 @@ pub async fn write(
     .iter()
     .collect();
     // #161: one audit entry per request (collection activity, operation, count) in this transaction.
-    repo::insert(conn, writes, &stamps)
+    repo::insert(tx, writes, &stamps)
         .await
         .map_err(ActivityError::Db)?;
     let replace_count = writes
         .iter()
         .filter(|write| matches!(write, ActivityWrite::Replace { .. }))
         .count();
-    let returned = repo::replace(conn, writes, &stamps)
+    let returned = repo::replace(tx, writes, &stamps)
         .await
         .map_err(ActivityError::Db)?;
     if returned.len() != replace_count {
@@ -162,13 +165,23 @@ pub async fn write(
     let created: HashMap<CoreId, _> = returned.into_iter().collect();
     let mut written = Vec::with_capacity(writes.len());
     for (write, stamp) in writes.iter().zip(&stamps) {
-        let server_created_at = match write {
-            ActivityWrite::Insert { .. } => Some(*stamp),
-            ActivityWrite::Replace { id, .. } => *created.get(id).ok_or(ActivityError::Missing)?,
+        let (op, id, server_created_at) = match write {
+            ActivityWrite::Insert { id, .. } => (Op::Create, *id, Some(*stamp)),
+            ActivityWrite::Replace { id, .. } => (
+                Op::Update,
+                *id,
+                *created.get(id).ok_or(ActivityError::Missing)?,
+            ),
         };
         written.push(ActivityWritten {
             stamp: *stamp,
             server_created_at,
+        });
+        tx.record(ChangeEvent {
+            collection: Collection::Activity,
+            op,
+            id,
+            srv_modified: Some(*stamp),
         });
     }
     Ok(written)
@@ -190,14 +203,24 @@ pub async fn get_many(
 }
 
 /// Hard delete (v1 DELETE): removes the rows (Nightscout-side rows cascade once that table exists). Returns the
-/// count; no tick. Empty → `0` with no SQL. Unknown ids skipped. No length cap: the Nightscout caller passes
+/// count; no tick. Records one Delete event per deleted row; `srv_modified` is the last stored `modified_at` from
+/// `RETURNING`. Empty → `0` with no SQL. Unknown ids skipped. No length cap: the Nightscout caller passes
 /// exactly one id (v1 DELETE has no filter form). Same shape as [`crate::treatments::delete`].
-pub async fn delete(conn: &mut SqliteConnection, ids: &[CoreId]) -> Result<u64, ActivityError> {
+pub async fn delete(tx: &mut WriteTx, ids: &[CoreId]) -> Result<u64, ActivityError> {
     if ids.is_empty() {
         return Ok(0);
     }
     // #161: one audit entry per request (collection activity, operation, count) in this transaction.
-    repo::delete(conn, ids).await.map_err(ActivityError::Db)
+    let deleted = repo::delete(tx, ids).await.map_err(ActivityError::Db)?;
+    for (id, srv_modified) in &deleted {
+        tx.record(ChangeEvent {
+            collection: Collection::Activity,
+            op: Op::Delete,
+            id: *id,
+            srv_modified: *srv_modified,
+        });
+    }
+    Ok(u64::try_from(deleted.len()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

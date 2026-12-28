@@ -60,7 +60,8 @@ async fn server_serves_healthz_and_shuts_down_gracefully() {
     let server_task = tokio::spawn(async move {
         t1scout::serve(
             listener,
-            t1scout::router(state, t1scout::ClientIpSource::ConnectInfo),
+            t1scout::try_router(state, t1scout::ClientIpSource::ConnectInfo)
+                .expect("router should build"),
             async {
                 let _ = shutdown_rx.await;
             },

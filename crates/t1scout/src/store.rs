@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use sqlx::SqlitePool;
 use sqlx::migrate::MigrateError;
+use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{self, ClockHealth};
 use t1scout_core::db;
 use t1scout_core::time::EpochMillis;
@@ -57,6 +58,7 @@ pub enum StoreError {
 #[derive(Debug, Clone)]
 pub struct Store {
     pool: SqlitePool,
+    feed: ChangeFeed,
 }
 
 impl Store {
@@ -67,25 +69,7 @@ impl Store {
     /// is created with mode `0600` (SQLite inherits the file mode for `-wal` and `-shm`). Existing
     /// directories and files keep their permissions.
     pub async fn open(path: &Path) -> Result<Self, StoreError> {
-        ensure_owner_only_paths(path).await?;
-
-        let pool = db::sqlite_pool_options()
-            .connect_with(db::sqlite_connect_options(path))
-            .await
-            .map_err(|source| StoreError::Open {
-                path: path.to_path_buf(),
-                source,
-            })?;
-
-        if let Err(source) = sqlx::migrate!("../../migrations").run(&pool).await {
-            pool.close().await;
-            return Err(StoreError::Migrate {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-
-        Ok(Self { pool })
+        Self::open_with(path, db::sqlite_pool_options()).await
     }
 
     /// Check that the database responds to a trivial query within [`PING_TIMEOUT`].
@@ -120,6 +104,55 @@ impl Store {
 
     pub(crate) fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// Open with a custom pool size. Tests that prove the auth extractor releases its connection
+    /// use a pool of one.
+    #[cfg(test)]
+    pub(crate) async fn open_with_max_connections(
+        path: &Path,
+        max_connections: u32,
+    ) -> Result<Self, StoreError> {
+        Self::open_with(
+            path,
+            db::sqlite_pool_options().max_connections(max_connections),
+        )
+        .await
+    }
+
+    async fn open_with(
+        path: &Path,
+        options: sqlx::sqlite::SqlitePoolOptions,
+    ) -> Result<Self, StoreError> {
+        ensure_owner_only_paths(path).await?;
+
+        let pool = options
+            .connect_with(db::sqlite_connect_options(path))
+            .await
+            .map_err(|source| StoreError::Open {
+                path: path.to_path_buf(),
+                source,
+            })?;
+
+        if let Err(source) = sqlx::migrate!("../../migrations").run(&pool).await {
+            pool.close().await;
+            return Err(StoreError::Migrate {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+
+        Ok(Self {
+            pool,
+            feed: ChangeFeed::new(),
+        })
+    }
+
+    /// In-process change feed. Realtime, alarms and the UI subscribe here.
+    /// Every Nightscout store must be built with this handle, never a fresh [`ChangeFeed`]:
+    /// a store built with a fresh feed publishes to nobody.
+    pub fn change_feed(&self) -> ChangeFeed {
+        self.feed.clone()
     }
 }
 

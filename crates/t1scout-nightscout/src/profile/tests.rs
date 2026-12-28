@@ -5,7 +5,9 @@ use serde_json::json;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 
+use t1scout_core::change_feed::{ChangeFeed, Collection, Op};
 use t1scout_core::clock::{Clock, DriftWarner};
+use t1scout_core::db::WriteTx;
 use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::profile::{
@@ -116,19 +118,27 @@ struct Fx {
     db: TestDb,
     store: NsProfileStore,
     clock: Clock,
+    feed: ChangeFeed,
 }
 
 async fn fx() -> Fx {
     let db = test_db::open().await;
     let clock = Clock::fixed(EpochMillis::new(T));
+    let feed = ChangeFeed::new();
     let store = NsProfileStore::new(
         db.pool.clone(),
         clock.clone(),
         Arc::new(DriftWarner::new()),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        feed.clone(),
     );
-    Fx { db, store, clock }
+    Fx {
+        db,
+        store,
+        clock,
+        feed,
+    }
 }
 
 impl Fx {
@@ -838,9 +848,7 @@ async fn c19_missing_ns_row() {
     let fx = fx().await;
     fx.ok(T, vec![write_with(Some(oid(AAAA)), Some(T))]).await;
     let orphan = CoreId::from_bytes([9u8; 16]);
-    let mut tx = fx
-        .pool()
-        .begin_with("BEGIN IMMEDIATE")
+    let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
         .await
         .expect("begin");
     core::write(
@@ -904,6 +912,7 @@ async fn write_uses_the_stores_drift_warner() {
         Arc::clone(&warner),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        ChangeFeed::new(),
     );
     store
         .write(vec![write_with(None, Some(T))])
@@ -1623,5 +1632,21 @@ async fn orphan_companion() {
         .await
         .expect_err("orphan");
     assert!(matches!(err, NsProfileError::OrphanCompanion), "{err:?}");
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn profile_insert_emits_create() {
+    let fx = fx().await;
+    let mut rx = fx.feed.subscribe();
+    let written = fx.ok(T, vec![write_with(Some(oid(AAAA)), Some(T))]).await;
+    let batch = rx.try_recv().expect("create batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("create");
+    let row = written.first().expect("written");
+    assert_eq!(event.collection, Collection::Profile);
+    assert_eq!(event.op, Op::Create);
+    assert_eq!(event.id, row.id);
+    assert_eq!(event.srv_modified, Some(row.modified_at));
     fx.close().await;
 }

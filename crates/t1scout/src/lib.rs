@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod client_ip;
 pub mod config;
 pub mod keys;
@@ -15,7 +16,8 @@ use axum::middleware::from_fn;
 use axum::routing::any;
 use axum::{Json, Router};
 use serde::Serialize;
-use t1scout_nightscout::legacy::{LegacyFlags, LegacyFlagsError};
+use t1scout_core::id::CoreId;
+use t1scout_nightscout::legacy::{LegacyFlags, LegacyFlagsError, LegacyRouteError, LegacyRoutes};
 use t1scout_nightscout::v1::MAX_BODY_BYTES;
 use tokio::net::TcpListener;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -26,6 +28,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 use utoipa::ToSchema;
 
+use crate::auth::CredentialResolver;
 use crate::store::Store;
 
 pub use crate::serve::{HEADER_READ_TIMEOUT, SHUTDOWN_GRACE, serve_with};
@@ -37,6 +40,8 @@ pub use t1scout_nightscout::legacy;
 pub struct AppState {
     store: Store,
     legacy_flags: LegacyFlags,
+    resolver: CredentialResolver,
+    public_read_role: Option<CoreId>,
 }
 
 impl AppState {
@@ -46,11 +51,25 @@ impl AppState {
         Ok(Self {
             store,
             legacy_flags,
+            resolver: CredentialResolver::pending(),
+            public_read_role: None,
         })
     }
 
     pub fn legacy_flags(&self) -> &LegacyFlags {
         &self.legacy_flags
+    }
+
+    /// Test helper: stubs, optional public-read role, flags already loaded on `self`.
+    #[cfg(test)]
+    pub(crate) fn with_auth(
+        mut self,
+        resolver: CredentialResolver,
+        public_read_role: Option<CoreId>,
+    ) -> Self {
+        self.resolver = resolver;
+        self.public_read_role = public_read_role;
+        self
     }
 }
 
@@ -96,18 +115,32 @@ async fn healthz(State(state): State<AppState>) -> (StatusCode, Json<HealthRespo
 
 /// Unknown paths under `/api`: a plain 404, so the UI fallback can never answer them with HTML. API routes
 /// added later are more specific and win over the `/api/{*rest}` catch-all.
-async fn api_not_found() -> StatusCode {
-    StatusCode::NOT_FOUND
+///
+/// Sets `content-length` here so it is placed before the outer layers. Axum adds `content-length`
+/// only in the top-level route future; a disabled request forwarded into the unmatched router would
+/// otherwise get it before CORS and `nosniff`, unlike an unknown `/api` path.
+async fn api_not_found() -> (StatusCode, [(HeaderName, HeaderValue); 1]) {
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_LENGTH, HeaderValue::from_static("0"))],
+    )
 }
 
 /// Build the HTTP router. With the `embed-ui` feature, paths no route matches are served by the embedded UI;
 /// without it they are 404 (in development the UI comes from the Vite dev server).
-pub fn router(state: AppState, client_ip_source: ClientIpSource) -> Router {
+pub fn try_router(
+    state: AppState,
+    client_ip_source: ClientIpSource,
+) -> Result<Router, LegacyRouteError> {
     #[cfg(feature = "embed-ui")]
     let ui = ui::router::<ui::WebDist>();
     #[cfg(not(feature = "embed-ui"))]
-    let ui = Router::new();
-    router_with_ui(state, ui, client_ip_source)
+    // A handler fallback is a top-level `MethodRouter`, so unmatched paths get the same
+    // `content-length` axum sets on a registered route. `Router::new()` as a fallback service
+    // is not top-level and would omit that header, which would make a disabled `/pebble`
+    // distinguishable from an unknown path.
+    let ui = Router::new().fallback(api_not_found);
+    try_router_with_ui(state, ui, client_ip_source)
 }
 
 /// CORS, gzip request inflate, the 16 MiB wire cap and the inflated [`DefaultBodyLimit`].
@@ -136,32 +169,82 @@ pub(crate) fn http_layers(inner: Router) -> Router {
         )
 }
 
-/// The HTTP router with `ui` as the fallback for every path no route matches. Routes are registered here,
-/// before the fallback; layers go on with `Router::layer` after them, so the trace span sees `MatchedPath`.
-/// Outermost first: `X-Content-Type-Options: nosniff`, request id (set if missing, echoed), client-IP source
-/// and resolution, tracing, then [`http_layers`] (CORS, wire body cap, gzip inflate, inflated body limit).
-/// CORS, limits and timeouts stay inside `nosniff` so their own 413/408/415/429 responses also get it.
-/// Only `nosniff` goes router-wide: CSP and frame options stay UI-only.
-pub fn router_with_ui(state: AppState, ui: Router, client_ip_source: ClientIpSource) -> Router {
-    http_layers(
-        openapi::native_routes()
-            .split_for_parts()
-            .0
-            .route("/api", any(api_not_found))
-            .route("/api/", any(api_not_found))
-            .route("/api/{*rest}", any(api_not_found))
-            .with_state(state)
-            .fallback_service(ui),
-    )
-    .layer(TraceLayer::new_for_http().make_span_with(trace::make_span))
-    .layer(from_fn(client_ip::resolve_client_ip))
-    .layer(client_ip_source.into_extension())
-    .layer(PropagateRequestIdLayer::x_request_id())
-    .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
-    .layer(SetResponseHeaderLayer::overriding(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    ))
+/// `/api`, `/api/` and `/api/{*rest}` answer with [`api_not_found`]. Shared by [`unrouted`] and
+/// [`try_router_with`] so the unknown-route reference and production stay the same.
+fn with_api_catch_alls<S>(router: Router<S>) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    router
+        .route("/api", any(api_not_found))
+        .route("/api/", any(api_not_found))
+        .route("/api/{*rest}", any(api_not_found))
+}
+
+/// `/api` catch-alls plus `ui` as fallback. No outer layers. Always `Router<()>`.
+///
+/// Public for router composition and the unknown-route reference in tests. Never mount this as a
+/// second app.
+pub fn unrouted(ui: Router) -> Router {
+    with_api_catch_alls(Router::new()).fallback_service(ui)
+}
+
+/// CORS, wire cap, gzip inflate, inflated body limit, trace, client IP, request id, `nosniff`.
+/// Last `.layer` is outermost. Outermost first: `X-Content-Type-Options: nosniff`, request id (set if
+/// missing, echoed), client-IP source and resolution, tracing, then [`http_layers`] (CORS, wire body
+/// cap, gzip inflate, inflated body limit). CORS, limits and timeouts stay inside `nosniff` so their
+/// own 413/408/415/429 responses also get it. Only `nosniff` goes router-wide: CSP and frame options
+/// stay UI-only.
+///
+/// Public for router composition and the unknown-route reference in tests. Never mount this as a
+/// second app.
+pub fn with_outer_layers(inner: Router, client_ip_source: ClientIpSource) -> Router {
+    http_layers(inner)
+        .layer(TraceLayer::new_for_http().make_span_with(trace::make_span))
+        .layer(from_fn(client_ip::resolve_client_ip))
+        .layer(client_ip_source.into_extension())
+        .layer(PropagateRequestIdLayer::x_request_id())
+        .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+}
+
+/// Production bindings. Empty in this PR. Later tickets add `handle(route::…, handler)?` here.
+fn legacy_routes(r: LegacyRoutes<AppState>) -> Result<LegacyRoutes<AppState>, LegacyRouteError> {
+    Ok(r)
+}
+
+/// The HTTP router with `ui` as the fallback for every path no route matches. Routes are registered
+/// here, before the fallback; layers go on with `Router::layer` after them, so the trace span sees
+/// `MatchedPath`.
+pub fn try_router_with_ui(
+    state: AppState,
+    ui: Router,
+    client_ip_source: ClientIpSource,
+) -> Result<Router, LegacyRouteError> {
+    try_router_with(state, ui, client_ip_source, legacy_routes)
+}
+
+/// Test seam: `register` binds stub handlers. Production callers pass `legacy_routes`.
+///
+/// A path that is both a native route and a legacy route panics in [`Router::merge`] at build.
+/// That collision is caught by `try_router_builds_with_production_routes` and
+/// `native_routes_have_no_legacy_paths`.
+pub fn try_router_with(
+    state: AppState,
+    ui: Router,
+    client_ip_source: ClientIpSource,
+    register: impl FnOnce(LegacyRoutes<AppState>) -> Result<LegacyRoutes<AppState>, LegacyRouteError>,
+) -> Result<Router, LegacyRouteError> {
+    let unmatched = unrouted(ui.clone());
+    let legacy =
+        register(LegacyRoutes::new(state.legacy_flags().clone(), unmatched))?.into_router();
+    let inner = with_api_catch_alls(openapi::native_routes().split_for_parts().0.merge(legacy))
+        .with_state(state)
+        .fallback_service(ui);
+    Ok(with_outer_layers(inner, client_ip_source))
 }
 
 /// Run the HTTP server on `listener` until `shutdown` resolves, with [`HEADER_READ_TIMEOUT`] and
@@ -242,6 +325,39 @@ pub fn shutdown_signal() -> impl Future<Output = ()> + Send + 'static {
                 Err(_) => std::future::pending::<()>().await,
             }
             tracing::info!("received SIGINT, starting graceful shutdown");
+        }
+    }
+}
+
+#[cfg(test)]
+mod legacy_composition {
+    use super::*;
+    use crate::config::DATABASE_FILE_NAME;
+    use t1scout_nightscout::legacy::Flag;
+
+    #[tokio::test]
+    async fn production_routes_are_catalogue_members() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let store = Store::open(&dir.path().join(DATABASE_FILE_NAME))
+            .await
+            .expect("store");
+        let state = AppState::load(store).await.expect("legacy flags");
+        let built = legacy_routes(LegacyRoutes::new(
+            state.legacy_flags().clone(),
+            unrouted(Router::new()),
+        ))
+        .expect("production binds should succeed");
+        for (path, method) in built.bound_routes() {
+            let found = Flag::ALL.into_iter().any(|flag| {
+                flag.info()
+                    .routes
+                    .iter()
+                    .any(|route| route.path == path && route.method == *method)
+            });
+            assert!(
+                found,
+                "production bind {method} {path} is not in the catalogue"
+            );
         }
     }
 }
