@@ -109,6 +109,21 @@ async fn unknown_api_path_is_logged_as_the_api_catch_all() {
 }
 
 #[tokio::test]
+async fn suffixed_api_path_logs_matched_template() {
+    let env = TestEnv::new().await;
+    let text = logged(
+        env.router(),
+        get_uri("/api/v1/test-path-value.json?token=test-token-value"),
+    )
+    .await;
+    assert!(text.contains("path=/api/{*rest}"), "{text}");
+    assert!(!text.contains("<unmatched>"), "{text}");
+    for leaked in ["test-path-value", ".json", "test-token-value"] {
+        assert!(!text.contains(leaked), "{leaked:?} logged: {text}");
+    }
+}
+
+#[tokio::test]
 async fn handler_log_lines_carry_the_response_request_id() {
     let env = TestEnv::new().await;
     let (text, response) = logged_response(env.router_with_ui(logging_ui()), get_uri("/log")).await;

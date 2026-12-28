@@ -12,10 +12,11 @@ pub(crate) enum OperatorWhere {
 }
 
 /// Nightscout v1 JSON error body. Query-validation errors omit `description`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct ErrorBody {
     pub status: u16,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 

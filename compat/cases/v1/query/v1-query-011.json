@@ -1,0 +1,24 @@
+{
+  "id": "v1-query-011",
+  "title": "Treatments ignore the .csv suffix and answer JSON",
+  "spec": "docs/api/v1/query.md",
+  "setup": {
+    "generated": {
+      "seed": 18,
+      "readings": 40,
+      "collections": [
+        "treatments"
+      ]
+    }
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/treatments.csv?count=2&find[created_at][$gte]=2026-01-15T00:00:00.000Z"
+  },
+  "expect": {
+    "status": 200
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

@@ -8,7 +8,7 @@
 mod coerce;
 mod count;
 mod dates;
-mod error;
+pub(crate) mod error;
 mod find;
 mod id;
 mod qs;

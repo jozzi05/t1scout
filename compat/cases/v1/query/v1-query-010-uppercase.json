@@ -1,0 +1,24 @@
+{
+  "id": "v1-query-010-uppercase",
+  "title": "Upper-case .JSON suffix is left in the path and 404s",
+  "spec": "docs/api/v1/query.md",
+  "setup": {
+    "generated": {
+      "seed": 18,
+      "readings": 40,
+      "collections": [
+        "entries"
+      ]
+    }
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/entries.JSON?count=2&find[date][$gte]=1768435200000"
+  },
+  "expect": {
+    "status": 404
+  },
+  "t1scout": {
+    "pending": true
+  }
+}
