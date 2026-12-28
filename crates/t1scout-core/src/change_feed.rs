@@ -42,6 +42,7 @@ pub enum Collection {
     Profile,
     Activity,
     AppSettings,
+    Food,
 }
 
 /// Document change. Soft delete is [`Op::Delete`], matching Nightscout `delete` for soft and
