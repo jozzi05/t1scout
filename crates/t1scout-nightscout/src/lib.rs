@@ -7,6 +7,11 @@
 pub(crate) mod cast;
 #[cfg_attr(
     not(test),
+    expect(dead_code, reason = "first used by the v1 devicestatus routes (#128)")
+)]
+pub(crate) mod devicestatus;
+#[cfg_attr(
+    not(test),
     expect(dead_code, reason = "first used by the Nightscout stores")
 )]
 pub(crate) mod doc;

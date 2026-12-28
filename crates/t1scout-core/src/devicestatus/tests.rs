@@ -1,5 +1,4 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use sqlx::SqlitePool;
 
@@ -16,7 +15,7 @@ use crate::db::{self, WRITE_BINDS_PER_STATEMENT, WriteTx};
 use crate::id::IdSource;
 use crate::number::FiniteF64;
 use crate::row::ids_json;
-use crate::test_db;
+use crate::test_db::{self, apply_sql_file, migration_files};
 use crate::time::EpochMillis;
 
 const T: i64 = 1_768_464_000_000;
@@ -221,28 +220,6 @@ async fn query_plan_bound(pool: &SqlitePool, sql: &str, json: Option<&str>) -> S
 
 fn plan_sql(builder: &sqlx::QueryBuilder<sqlx::Sqlite>) -> String {
     builder.sql().as_str().to_owned()
-}
-
-fn migrations_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../migrations")
-}
-
-fn migration_files() -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = fs::read_dir(migrations_dir())
-        .expect("migrations dir")
-        .map(|entry| entry.expect("dir entry").path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sql"))
-        .collect();
-    files.sort();
-    files
-}
-
-async fn apply_sql_file(pool: &SqlitePool, path: &Path) {
-    let sql = fs::read_to_string(path).expect("read migration");
-    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-        .execute(pool)
-        .await
-        .expect("apply migration");
 }
 
 struct UnmigratedDb {

@@ -47,3 +47,4 @@ pub(crate) mod sanitise;
 pub(crate) const MAX_V1_WRITE_DOCUMENTS: usize = 10_000;
 const _: () = assert!(MAX_V1_WRITE_DOCUMENTS <= t1scout_core::entries::MAX_WRITE_ENTRIES);
 const _: () = assert!(MAX_V1_WRITE_DOCUMENTS <= t1scout_core::profile::MAX_WRITE_PROFILES);
+const _: () = assert!(MAX_V1_WRITE_DOCUMENTS <= t1scout_core::devicestatus::MAX_WRITE_DEVICESTATUS);

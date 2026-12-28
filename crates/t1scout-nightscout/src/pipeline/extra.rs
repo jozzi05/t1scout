@@ -103,7 +103,7 @@ impl Extra {
 
 /// Whether `map` or any object nested in it (through objects and arrays) has more than `max` keys. Iterative, with
 /// an explicit stack, so it doesn't rely on the caller's depth check.
-fn has_object_over(map: &Map<String, Value>, max: usize) -> bool {
+pub(crate) fn has_object_over(map: &Map<String, Value>, max: usize) -> bool {
     let mut stack: Vec<&Value> = Vec::new();
     let mut current = Some(map);
     loop {

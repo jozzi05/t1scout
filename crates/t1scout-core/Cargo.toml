@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # `test_db` (a migrated temporary database) for the tests of other crates (dev-dependency only, never the binary).
-test-support = ["dep:tempfile", "sqlx/migrate", "sqlx/macros"]
+test-support = ["dep:tempfile", "dep:tracing-subscriber", "sqlx/migrate", "sqlx/macros"]
 
 [dependencies]
 # User regexes are compiled in Rust before any SQL runs (ADR 0006 §4). Same version sqlx-sqlite's
@@ -28,6 +28,8 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync"] }
 # Operator warnings: change clock drift, and a statement hitting its deadline.
 tracing = "0.1.45"
+# Test log capture (`test_db::capture_logs`). Same 0.3 line the server crate already uses.
+tracing-subscriber = { version = "0.3", optional = true, default-features = false, features = ["fmt"] }
 # Core row ids are UUID v7 (ADR 0006 §6).
 uuid = { version = "1.29.3", default-features = false, features = ["std", "v7"] }
 
