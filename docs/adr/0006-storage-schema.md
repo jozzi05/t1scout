@@ -109,7 +109,7 @@ Native column names, no Nightscout spelling. The key columns this ADR fixes; the
 | `treatments` (#127) | `occurred_at` (`created_at`), `utc_offset_min`, `event_type` (free text, may be missing, v1-treatments-030; ≤ 1 024), `insulin`, `carbs`, `fat`, `protein`, `duration_min`, `rate`, `percent`, `absolute`, `relative` (all REAL), `notes` (≤ 16 384), `author` (`enteredBy`, ≤ 1 024), `glucose` + `glucose_unit` + `glucose_source`, `target_top` / `target_bottom` + `target_unit`, `profile_name` (≤ 256) | `(event_type, occurred_at, id)`; `(occurred_at, id)` (`treatments_occurred_at`). The `modified_at` index arrives with history. |
 | `devicestatus` (#128) | `recorded_at` (`created_at`), `utc_offset_min`, `device` (≤ 1 024); child tables `devicestatus_uploader`, `devicestatus_pump`, `devicestatus_loop`, `devicestatus_openaps`, each `STRICT, WITHOUT ROWID` with `parent_id` primary key, present exactly when that subtree object was stored. Nested documented fields are not modelled in core yet; where they live is an open question on #128. | none until the query slice |
 | `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `(valid_from, id)`; `(recorded_at, id)`. #129 creates `profile_visible_valid_from` only (`valid_from`, `id` WHERE `deleted_at IS NULL`); `recorded_at` and `modified_at` arrive with the first query that uses them |
-| `food` (#130) | `name`, `category`, `subcategory`, `portion`, `unit`, `carbs`, `fat`, `protein`, `energy`, `gi`, `hidden`, `hide_after_use`, `position`, `created_at` | `(created_at, id)` |
+| `food` (#130) | `occurred_at` (`created_at`; always filled: from `date` when `created_at` is absent; a document with neither is skipped and reported on import, KD-78), `utc_offset_min`, `kind` (`type`), `name`, `category`, `subcategory`, `portion`, `unit`, `carbs`, `fat`, `protein`, `energy`, `gi`, `hidden`, `hide_after_use`, `position`. Nightscout `_id` and v3 dedup arrive with the Nightscout layer. Quickpick `foods` stays in `extra`. `food` is an FK parent (`ns_food`); its NOT NULL/CHECKs are final; later changes are nullable ADD COLUMNs. | PK only; `(occurred_at, id)` arrives with the v3 fallback lookup (#130) |
 | `activity` (#132) | `occurred_at` (`created_at`), `kind` (`type`, free text, ≤ 1 024), `bpm`, `steps`, `accuracy`, `heartrate` (all REAL), `author` (`enteredBy`, ≤ 1 024). POST-equivalent replace by core id (Nightscout `replaceOne` by `_id`). Default v1 read returns `isValid: false` (v1-activity-005). Core search supports `Live` and `All`. `deleted_at` stores `isValid: false`; no activity `soft_delete`. v1 hard DELETE by `_id` is `activity::delete`. #134 delete-by-filter remains the filter path if a later API needs it. Index `(occurred_at, id)` (`activity_occurred_at_id`). A `kind` filter with an `occurred_at` range searches that index and applies `kind` to the rows in range. A `kind`-only filter walks the index: about 75 ms per year of 1/min data. | `(occurred_at, id)` (`activity_occurred_at_id`); PK autoindex |
 | `app_settings` (#131) | core columns (`id`, `modified_at`, `server_created_at`, `deleted_at`); `app_key` TEXT NOT NULL, non-empty, ≤ 1 024 characters: a truthy stored `identifier`, else `_id` as string. The app-defined content lives in the Nightscout row's `extra` (settings are app-owned and unsanitised, v3-common-013; only `modified_at` is a date, v3-history-022). App-settings content is opaque app data the UI renders only as text, never HTML; errors never include identifiers or content. | none yet (`app_key` deferred until a query uses it) |
 
@@ -191,9 +191,10 @@ Every Nightscout write, v1 and v3, goes through the same steps:
    Nightscout's own (`lib/server/purifier.js:49,85-104`): a string is passed to the sanitiser **only if it matches
    `/<[!/?A-Za-z]/`** (a `<` followed by an ASCII letter, `!`, `/` or `?`), and the sanitised result is kept only
    if its HTML-decoded text differs from the decoded input; otherwise the original string is kept. Every other
-   string stays byte for byte, so `Pizza & beer`, `5 < 7` and `<3` are unchanged. The sanitiser (`ammonia`) is
-   configured like Nightscout's: sanitize-html's default allow-list plus `img`, disallowed tags discarded with
-   their content. Expected outputs come from compatibility cases; any difference is a known difference (§8).
+   string stays byte for byte, so `Pizza & beer`, `5 < 7` and `<3` are unchanged. Disallowed tags are discarded
+   and their text is kept. Content of `script`, `style`, `textarea`, `option` and `xmp` is dropped. Comments are
+   dropped. The sanitiser (`ammonia`) is configured to sanitize-html 2.17.5's default allow-list plus `img`.
+   Expected outputs come from compatibility cases; any difference is a known difference (§8).
 3. **Normalise** as Nightscout does per endpoint (table below).
 4. **Validate** v3 input in the spec's order with its verbatim messages (v3-common-032, v3-common-063).
 5. **Deserialise** into the Nightscout DTO, with unknown keys collected into `extra` at each modelled level; the
@@ -345,7 +346,7 @@ Each cap answers 400 with the API's error body unless noted, and each has a test
 | `extra` for `settings` | 1 MiB per document and per level; 4 096 keys per object | app settings (AAPS `aaps`, `aaps-state`) live almost entirely in `extra`; #131 checks these caps against synthetic fixtures of the public AAPS source shapes (`aaps`, `aaps-state`, pairing offer) |
 | JSON depth per document | 32 (Nightscout: 1024, v1-query-102) | checked while parsing, so serde_json's own limit (128) is never reached |
 | Objects / properties per document | 10 240 / 51 200 (v1-query-102) | Nightscout answers 500; t1scout 400 |
-| Markup-bearing text per document | 64 KiB (v1-query-102) | as above |
+| Markup-bearing text per request body | 65 536 UTF-16 code units (v1-query-102) | charged only on markup-bearing strings; exactly 65 536 passes. Nightscout charges 65 536 per document |
 | Text column | 1 024 characters by default; `notes` 16 384; names 256 | per column in the collection issue |
 | Child arrays | profile stores 64; schedule items 288 per kind; `predBGs` 288 | |
 | Filter leaves per request | 32 | Trio uses about 9 |
@@ -390,6 +391,23 @@ touches.
 - Profile `startDate` and `created_at` are output normalised (Nightscout keeps them as sent, v1-profile-022).
 - Two string `_id`s that differ only in hex case are one id.
 - Sanitiser output, wherever the compatibility cases show `ammonia` and sanitize-html differ.
+- Output never keeps an event handler, a `javascript:`/`data:` URL, or a script/style/iframe/svg/math
+  element; it may keep an allow-listed tag or an empty `href` that Nightscout drops.
+- **KD-80** Sanitiser serialisation spelling: the same tags, attributes and text survive, with ammonia's spelling
+  (`<img src="x">` not `<img src="x" />`, `<br>` not `<br />`, `<wbr>` not `<wbr></wbr>`, `&nbsp;` kept rather
+  than U+00A0, empty `href=""` kept). A string within a text-column or `extra` cap before sanitising can exceed
+  it after (nested lists expand about 2.25×) and answer 400 where Nightscout stores.
+- **KD-81** HTML5 tree construction versus Nightscout's htmlparser2 tokenizer: orphan table parts unwrapped,
+  `tbody` inserted, `<!b` / `<?b` treated as bogus comments, math/svg/template content dropped. Text can be lost
+  here.
+- **KD-82** When any `srcset` candidate is disallowed, t1scout drops the whole `srcset`. sanitize-html filters per
+  candidate and keeps the allowed ones.
+- **KD-83** Markup budget is 65 536 UTF-16 units per request body, charged once, answered 400. Nightscout charges
+  65 536 per document, answers 500, and on treatments/profile POST/PUT charges twice (route pass, then storage
+  pass on the sanitised output, each with a fresh budget). A body of two documents with 40 KiB markup each is
+  accepted by Nightscout and rejected by t1scout at the second document. A treatments `notes` string whose first
+  sanitised form exceeds 64 KiB is rejected by Nightscout's second pass and can pass t1scout's single charge,
+  then meet the `notes` 16 384 column cap.
 - Dotted filters only for modelled nested fields; JavaScript-only regex syntax answers 400.
 - Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500; the `extra` caps, which
   Nightscout doesn't have, answer 400 too.
@@ -601,6 +619,16 @@ touches.
   Well-formed HTTP dates, numeric `±HHMM`, `UT`/`GMT`/`Z`/`z`, and the obsolete North-American zones produce the
   same instant and offset as Nightscout. Leading and trailing JavaScript whitespace is stripped with the existing
   helper before the parse.
+- **KD-78** Food fields kept as typed columns reject values Nightscout stores (wrong type, unparsable number
+  including `"NaN"`, fractional `position`). Nightscout food is schemaless. **API writes** (v1 and v3) answer
+  **400**. **Import:** an uncastable numeric field (`portion`, `carbs`, `fat`, `protein`, `energy`, `gi`),
+  `position`, or hidden flag (`hidden`, `hideafteruse`) is imported **as absent** and **reported per field**
+  (collection, `_id`, field, reason, never the value); the document is still imported. Castable strings (`"15"`,
+  `"false"`, `"3"`, `"99999"`) are stored as the typed value; original spelling is not kept. On import a
+  fractional or trailing-junk `position` (`"3.5"`, `"3abc"`) is dropped, while Nightscout’s quickpick reads it
+  with `parseInt` as 3, so such a quickpick moves to the end of the list. Import without `created_at` takes
+  `occurred_at` from `date`; a document with neither is skipped and reported (`occurred_at` NOT NULL). Boolean
+  spelling lost on round-trip is part of this KD.
 
 ## Alternatives considered
 

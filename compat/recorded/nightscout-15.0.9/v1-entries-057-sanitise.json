@@ -1,0 +1,41 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": [
+    {
+      "type": "sgv",
+      "sgv": 120,
+      "device": "synthetic-cgm",
+      "date": 1768464000000,
+      "t_amp": "a & b",
+      "t_lt": "5 < 7",
+      "t_heart": "<3",
+      "t_lone": "<",
+      "t_ab": "a",
+      "t_entity": "&amp;",
+      "t_quoted": "\"120\"",
+      "t_bold": "<b>x</b>",
+      "t_unclosed": "<b>x</b>",
+      "t_img": "<img src=\"x\" />",
+      "t_script": "safe",
+      "t_js_href": "<a>open</a>",
+      "t_foo": "text",
+      "t_textarea": "",
+      "t_comment": "",
+      "t_td": "<td>x</td>",
+      "t_misnest": "<b><i>x</i></b>",
+      "t_nbsp_script": "<b>a b</b>",
+      "t_title": "<p>x</p>",
+      "t_amp_bold": "A&B <b>bold</b>",
+      "t_nested_disallowed": "text",
+      "t_comment_in_b": "<b>x</b>",
+      "utcOffset": 0,
+      "sysTime": "2026-01-15T08:00:00.000Z",
+      "srvModified": "<server-time>",
+      "_id": "<id:1>",
+      "srvCreated": "<server-time>"
+    }
+  ]
+}

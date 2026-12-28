@@ -132,6 +132,16 @@ async fn manifest_and_every_icon_it_lists_are_embedded() {
 }
 
 #[tokio::test]
+async fn vite_build_manifest_is_embedded_but_not_served() {
+    assert!(
+        Dist::get(".vite/manifest.json").is_some(),
+        ".vite/manifest.json is not embedded"
+    );
+    let response = get("/.vite/manifest.json").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn service_worker_is_embedded_and_served_with_js_content_type() {
     assert!(Dist::get("sw.js").is_some(), "sw.js is not embedded");
     let response = get("/sw.js").await;

@@ -15,5 +15,8 @@ export const baseConfig = defineConfig({
     sourcemap: false,
     // No data: URLs: the Content Security Policy allows images and fonts from 'self' only.
     assetsInlineLimit: 0,
+    // bundle-size.js reads dist/.vite/manifest.json to classify initial and lazy chunks. The file is
+    // neither served by the binary nor precached by the service worker.
+    manifest: true,
   },
 });

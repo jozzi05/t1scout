@@ -20,9 +20,11 @@ use super::translate::{
 use super::*;
 use crate::cast::CastError;
 use crate::ids::NsIdSource;
+use crate::pipeline::caps::CapError;
 use crate::pipeline::error::{FieldPath, MAX_ERROR_TEXT, PipelineError, Reason, cap_text};
 use crate::pipeline::extra::{EXTRA_LIMITS, ExtraError};
 use crate::pipeline::field::V1WriteCtx;
+use crate::pipeline::sanitise::MarkupBudget;
 
 const T: i64 = 1_768_464_000_000;
 const AAAA: &str = "aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -76,11 +78,12 @@ fn with_basal(item: Value) -> Value {
 }
 
 fn posted(doc: Value) -> NsProfileWrite {
-    translate_posted(doc, &ctx(), None).expect("translate")
+    translate_posted(doc, &ctx(), None, &mut MarkupBudget::per_request()).expect("translate")
 }
 
 fn posted_err(doc: Value) -> ProfileTranslateError {
-    translate_posted(doc, &ctx(), None).expect_err("translate error")
+    translate_posted(doc, &ctx(), None, &mut MarkupBudget::per_request())
+        .expect_err("translate error")
 }
 
 fn field_at(err: &ProfileTranslateError) -> &str {
@@ -1587,4 +1590,47 @@ async fn d24_number_output() {
     );
     assert_eq!(rebuilt["store"]["Synthetic"]["carbs_hr"], json!("0"));
     fx.close().await;
+}
+
+#[test]
+fn profile_posted_sanitises_store_name() {
+    let mut doc = profile_p();
+    doc["defaultProfile"] = json!("<script>x</script>Night");
+    doc["note"] = json!("<foo>text</foo>");
+    let write = posted(doc);
+    assert_eq!(
+        write.default_store.as_ref().map(|t| t.as_str()),
+        Some("Night")
+    );
+    assert_eq!(write.extra.as_text(), Some(r#"{"note":"text"}"#));
+}
+
+#[test]
+fn profile_import_leaves_markup() {
+    let mut doc = profile_p();
+    import_id(&mut doc, AAAA);
+    doc["defaultProfile"] = json!("<b>x</b>");
+    let mut seen = HashSet::new();
+    let accepted = translate_import(doc, &ctx(), 0, &mut seen).expect("import");
+    assert_eq!(
+        accepted.write.default_store.as_ref().map(|t| t.as_str()),
+        Some("<b>x</b>")
+    );
+}
+
+#[test]
+fn profile_batch_markup_budget_is_per_request() {
+    let note = format!("<b>{}", "x".repeat(40 * 1024));
+    let mut first = profile_p();
+    first["note"] = json!(note);
+    let mut second = profile_p();
+    second["note"] = json!(note);
+    let err = translate_posted_batch(json!([first, second]), &ctx()).expect_err("budget");
+    match err {
+        ProfileTranslateError::Pipeline(PipelineError::Cap {
+            doc: Some(1),
+            cap: CapError::MarkupTooLong,
+        }) => {}
+        other => panic!("expected markup cap on document 1, got {other:?}"),
+    }
 }

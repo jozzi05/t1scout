@@ -66,6 +66,8 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - For a collection Nightscout stores without a schema, each typed column names the client, compat dataset row or
      spec case that reads, writes or filters it; everything else goes to `extra`, and the type rejection is a listed
      known difference.
+   - For a schemaless collection, import of a value that fails its typed cast is either “field dropped and reported”
+     or “document skipped”, as the collection KD states (food: KD-78, field dropped).
    - Building blocks ahead of their caller: `expect(dead_code)` does not cover unused re-exports.
 3. **Dependencies:** each new crate justified, maintained, at its **latest stable version** (an older one only with a
    written reason next to it), licence allowed by `deny.toml`, minimal features
@@ -110,7 +112,11 @@ handling of edge cases the product does not face. Either is a major, with the re
 - No blocking calls in async code (std file I/O, `std::thread::sleep`, CPU-heavy loops, blocking SQLite): use
   tokio equivalents or `spawn_blocking`.
 - Parsing or validating request bodies larger than a few hundred KiB is CPU-heavy: do it in `spawn_blocking`.
-- No std lock guard held across `.await`; no lock held while calling the database.
+- No std lock guard held across `.await`; no lock held while calling the database. One exception: a rare admin
+  write (a settings or flags change, not a request path) that must update an in-memory cache in commit order may
+  hold an async lock across its database call. The field's doc comment says so and names the writer.
+- A cache updated after a commit must not miss the update when the caller is cancelled: do the commit and the
+  cache update in one spawned task (or another step a dropped future can't interrupt), and test it.
 - Spawned tasks are owned and tied to shutdown; their errors are logged.
 - Timeouts on outbound requests and long operations.
 - State set on a pooled connection for one call (progress handler, hooks, pragmas) is reset in the pool's

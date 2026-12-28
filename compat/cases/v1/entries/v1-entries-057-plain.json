@@ -1,0 +1,30 @@
+{
+  "id": "v1-entries-057-plain",
+  "title": "POST keeps plain strings that are not markup",
+  "spec": "docs/api/v1/entries.md",
+  "setup": {},
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/entries",
+    "body": [
+      {
+        "type": "sgv",
+        "sgv": 120,
+        "device": "Pizza & beer",
+        "date": 1768464000000
+      },
+      {
+        "type": "sgv",
+        "sgv": 121,
+        "device": "BG < 70",
+        "date": 1768464060000
+      }
+    ]
+  },
+  "expect": {
+    "status": 200
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

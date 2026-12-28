@@ -30,7 +30,7 @@ test('same seed gives identical dataset; another seed changes ordinary sgv', () 
 test('seed 202 is pinned: collection counts and a few ordinary sgv values', () => {
   const dataset = generateDataset({ seed: DATASET_SEED });
   assert.deepEqual(Object.fromEntries(COLLECTIONS.map((c) => [c, dataset[c].length])), {
-    entries: 32, treatments: 10, devicestatus: 8, profile: 3, food: 6, activity: 4, settings: 3,
+    entries: 32, treatments: 10, devicestatus: 8, profile: 3, food: 8, activity: 4, settings: 3,
     auth_roles: 4, auth_subjects: 4,
   });
   assert.deepEqual(ordinarySgv(dataset).slice(0, 4), [73, 77, 84, 94]);
@@ -98,6 +98,8 @@ test('collection-specific stored shapes from the migration spec', () => {
   assert.ok(dataset.food.some((f) => typeof f.hidden === 'string' && typeof f.position === 'string'));
   assert.ok(dataset.food.some((f) => typeof f.hidden === 'boolean' && typeof f.position === 'number'));
   assert.deepEqual(new Set(dataset.food.map((f) => f.type)), new Set(['food', 'quickpick']));
+  assert.ok(dataset.food.some((f) => f.gi === 'NaN'));
+  assert.ok(dataset.food.some((f) => f.position === '99999'));
   assert.ok(dataset.devicestatus.some((d) => d.openaps && d.loop && d.pump && d.uploader));
 });
 

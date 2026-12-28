@@ -1,35 +1,12 @@
 // Reports initial and lazy web bundle sizes from `web/dist` (Node built-ins only).
 // Run directly via `node bundle-size.js [distDir]` (or `mise run report:bundle-size`).
 // Appends a Markdown table to `$GITHUB_STEP_SUMMARY` when set, or writes to stdout otherwise.
-import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
 const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-
-/** Parse HTML tag attributes into a lowercased key-value object. */
-function parseAttributes(tag) {
-  const attrs = {};
-  const attrPattern =
-    /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-  // Skip the opening `<tagName`.
-  const body = tag.replace(/^<\s*[a-zA-Z0-9-]+/, '').replace(/\/?>$/, '');
-  for (const match of body.matchAll(attrPattern)) {
-    const key = match[1].toLowerCase();
-    attrs[key] = match[2] ?? match[3] ?? match[4] ?? '';
-  }
-  return attrs;
-}
-
-/**
- * Normalize an `/assets/...` URL to a relative `assets/...` path, or `null` for non-asset URLs.
- * Assumes the default Vite `base` of `/`; a different base would make every asset look external.
- */
-function toAssetPath(rawUrl) {
-  const clean = rawUrl.split(/[?#]/, 1)[0];
-  return clean.startsWith('/assets/') ? clean.slice(1) : null;
-}
 
 /** Measure raw and gzip (level 9) byte sizes for a file. */
 function measureFile(rootDir, relativePath) {
@@ -39,25 +16,7 @@ function measureFile(rootDir, relativePath) {
     name: relativePath,
     raw: content.length,
     gzip: gzipSync(content, { level: 9 }).length,
-    content,
   };
-}
-
-/** Extract `.woff2` URLs referenced by a CSS file as normalized relative paths. */
-function extractWoff2Paths(cssText, cssAssetPath) {
-  const urls = new Set();
-  const urlPattern = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)"'\s]+))\s*\)/gi;
-  const cssDir = path.posix.dirname(cssAssetPath);
-  for (const match of cssText.matchAll(urlPattern)) {
-    const raw = match[1] ?? match[2] ?? match[3] ?? '';
-    const clean = raw.split(/[?#]/, 1)[0];
-    if (!clean.toLowerCase().endsWith('.woff2')) continue;
-    const normalized = clean.startsWith('/')
-      ? clean.slice(1)
-      : path.posix.normalize(path.posix.join(cssDir, clean));
-    urls.add(normalized);
-  }
-  return urls;
 }
 
 function sumSizes(items) {
@@ -91,71 +50,85 @@ function formatMarkdown({ initial, lazy, fonts, totals }) {
 }
 
 /**
+ * Walk static `imports` from `startKeys`, including the starts themselves.
+ * `seen` holds manifest keys so import cycles terminate. Missing keys are skipped.
+ */
+function walkChunks(manifest, startKeys) {
+  const seen = new Set();
+  const chunks = [];
+
+  function visit(key) {
+    if (seen.has(key)) return;
+    seen.add(key);
+    const chunk = manifest[key];
+    if (!chunk) return;
+    chunks.push(chunk);
+    for (const imported of chunk.imports ?? []) {
+      visit(imported);
+    }
+  }
+
+  for (const key of startKeys) {
+    visit(key);
+  }
+  return { seen, chunks };
+}
+
+function measuredByFile(rootDir, relativePaths) {
+  const byFile = new Map();
+  for (const relativePath of relativePaths) {
+    if (byFile.has(relativePath)) continue;
+    byFile.set(relativePath, measureFile(rootDir, relativePath));
+  }
+  return [...byFile.values()].sort(byName);
+}
+
+function readManifest(distDir) {
+  const manifestPath = path.join(distDir, '.vite', 'manifest.json');
+  if (!existsSync(manifestPath)) {
+    throw new Error(`Missing ${manifestPath}: build the web UI first (e.g. mise run build:web)`);
+  }
+  return JSON.parse(readFileSync(manifestPath, 'utf8'));
+}
+
+/**
  * Analyze a built Vite `distDir` and return deterministic bundle-size data and Markdown.
  *
- * Initial assets are `<script type="module" src="/assets/...">`, `<link rel="modulepreload" href="/assets/...">`,
- * and `<link rel="stylesheet" href="/assets/...">` in `index.html`. Remaining `assets/*.js` files are
- * reported as lazy route chunks. `.woff2` fonts referenced by initial CSS are reported separately and
- * excluded from initial JS + CSS totals.
+ * Reads `dist/.vite/manifest.json` (`build.manifest`). Initial assets are the entry chunks, every
+ * chunk reachable from them by static `imports`, and those chunks' CSS. Lazy assets are every
+ * other JS chunk in the manifest.
+ * `.woff2` files listed in the `assets` of initial chunks are reported separately and excluded from
+ * initial JS + CSS totals.
  */
 export function analyzeBundle(distDir, { fontRoot = distDir } = {}) {
-  const indexPath = path.join(distDir, 'index.html');
-  if (!existsSync(indexPath)) {
-    throw new Error(`Missing ${indexPath}: build the web UI first (e.g. mise run build:web)`);
-  }
+  const manifest = readManifest(distDir);
+  const entryKeys = Object.keys(manifest).filter((key) => manifest[key]?.isEntry);
+  const initialWalk = walkChunks(manifest, entryKeys);
 
-  const html = readFileSync(indexPath, 'utf8');
-  const initialPaths = new Set();
-
-  for (const [tag] of html.matchAll(/<script\b[^>]*>/gi)) {
-    const attrs = parseAttributes(tag);
-    if (attrs.type?.toLowerCase() === 'module' && attrs.src) {
-      const asset = toAssetPath(attrs.src);
-      if (asset) initialPaths.add(asset);
+  const initialPaths = [];
+  const fontPaths = [];
+  for (const chunk of initialWalk.chunks) {
+    if (chunk.file?.endsWith('.js')) {
+      initialPaths.push(chunk.file);
     }
-  }
-
-  for (const [tag] of html.matchAll(/<link\b[^>]*>/gi)) {
-    const attrs = parseAttributes(tag);
-    const rels = (attrs.rel ?? '').toLowerCase().split(/\s+/);
-    if ((rels.includes('modulepreload') || rels.includes('stylesheet')) && attrs.href) {
-      const asset = toAssetPath(attrs.href);
-      if (asset) initialPaths.add(asset);
+    for (const css of chunk.css ?? []) {
+      initialPaths.push(css);
     }
-  }
-
-  const fontPaths = new Set();
-  const initial = [...initialPaths]
-    .map((assetPath) => {
-      const measured = measureFile(distDir, assetPath);
-      if (assetPath.toLowerCase().endsWith('.css')) {
-        for (const fontPath of extractWoff2Paths(measured.content.toString('utf8'), assetPath)) {
-          fontPaths.add(fontPath);
-        }
+    for (const asset of chunk.assets ?? []) {
+      if (asset.toLowerCase().endsWith('.woff2')) {
+        fontPaths.push(asset);
       }
-      return { name: measured.name, raw: measured.raw, gzip: measured.gzip };
-    })
-    .sort(byName);
-
-  const lazy = [];
-  const assetsDir = path.join(distDir, 'assets');
-  if (existsSync(assetsDir)) {
-    for (const entry of readdirSync(assetsDir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith('.js')) continue;
-      const assetPath = `assets/${entry.name}`;
-      if (initialPaths.has(assetPath)) continue;
-      const measured = measureFile(distDir, assetPath);
-      lazy.push({ name: measured.name, raw: measured.raw, gzip: measured.gzip });
     }
   }
-  lazy.sort(byName);
 
-  const fonts = [...fontPaths]
-    .map((fontPath) => {
-      const measured = measureFile(fontRoot, fontPath);
-      return { name: measured.name, raw: measured.raw, gzip: measured.gzip };
-    })
-    .sort(byName);
+  const initialFiles = new Set(initialPaths);
+  const lazyPaths = Object.values(manifest)
+    .map((chunk) => chunk?.file)
+    .filter((file) => file?.endsWith('.js') && !initialFiles.has(file));
+
+  const initial = measuredByFile(distDir, initialPaths);
+  const lazy = measuredByFile(distDir, lazyPaths);
+  const fonts = measuredByFile(fontRoot, fontPaths);
 
   const totals = {
     initial: sumSizes(initial),
