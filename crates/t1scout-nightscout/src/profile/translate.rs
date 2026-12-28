@@ -1,6 +1,6 @@
 //! Nightscout profile document translation (#129): posted v1 objects and import documents into
-//! already-pinned [`super::NsProfileWrite`]. No SQL. The later route sanitises, then calls
-//! [`translate_posted_batch`]; this module assumes that step is done (ADR 0006 §3 step 2).
+//! already-pinned [`super::NsProfileWrite`]. No SQL. Posted documents are sanitised inside
+//! [`convert_document`] after caps (ADR 0006 §3 step 2). Import skips sanitising (mig-src-005).
 //!
 //! Store- and item-level unknown keys, store `units` text, non-canonical schedule `time` text and posted
 //! string spellings of modelled numbers go to the store and schedule companions. Profile-level unknown keys
@@ -35,6 +35,7 @@ use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
 use crate::pipeline::field::{
     V1WriteCtx, cast_value, field_at, field_cast, field_invalid, instant_field, js_falsy,
 };
+use crate::pipeline::sanitise::{MarkupBudget, purify_document};
 
 /// Posted-path error. `InvalidId` has its own v1 body (v1-profile-021).
 #[derive(Debug, thiserror::Error)]
@@ -201,25 +202,30 @@ pub(crate) fn translate_posted(
     doc: Value,
     ctx: &V1WriteCtx,
     doc_index: Option<usize>,
+    budget: &mut MarkupBudget,
 ) -> Result<NsProfileWrite, ProfileTranslateError> {
-    let converted = convert_document(doc, ctx, doc_index, IdMode::Posted)?;
+    let converted = convert_document(doc, ctx, doc_index, IdMode::Posted(budget))?;
     Ok(converted.write)
 }
 
 /// Posted object or array of objects. Empty array → `[]`. First error fails the batch (KD-51).
+/// One [`MarkupBudget`] covers the whole body, including the single-object branch.
 pub(crate) fn translate_posted_batch(
     value: Value,
     ctx: &V1WriteCtx,
 ) -> Result<Vec<NsProfileWrite>, ProfileTranslateError> {
+    let mut budget = MarkupBudget::per_request();
     match value {
-        Value::Object(_) => translate_posted(value, ctx, None).map(|write| vec![write]),
+        Value::Object(_) => {
+            translate_posted(value, ctx, None, &mut budget).map(|write| vec![write])
+        }
         Value::Array(docs) => {
             if docs.len() > MAX_V1_WRITE_DOCUMENTS {
                 return Err(PipelineError::TooManyDocuments { what: "profiles" }.into());
             }
             docs.into_iter()
                 .enumerate()
-                .map(|(i, doc)| translate_posted(doc, ctx, Some(i)))
+                .map(|(i, doc)| translate_posted(doc, ctx, Some(i), &mut budget))
                 .collect()
         }
         _ => Err(PipelineError::InvalidPayload { what: "profile" }.into()),
@@ -289,8 +295,8 @@ pub(crate) fn translate_import_batch(
     ImportBatch { writes, skipped }
 }
 
-enum IdMode {
-    Posted,
+enum IdMode<'a> {
+    Posted(&'a mut MarkupBudget),
     Import(NsId),
 }
 
@@ -301,10 +307,10 @@ struct Converted {
 }
 
 fn convert_document(
-    doc: Value,
+    mut doc: Value,
     ctx: &V1WriteCtx,
     doc_index: Option<usize>,
-    id_mode: IdMode,
+    mut id_mode: IdMode<'_>,
 ) -> Result<Converted, ProfileTranslateError> {
     if !doc.is_object() {
         return Err(field_invalid(doc_index, "").into());
@@ -313,12 +319,18 @@ fn convert_document(
         doc: doc_index,
         cap,
     })?;
+    if let IdMode::Posted(budget) = &mut id_mode {
+        purify_document(&mut doc, budget).map_err(|cap| PipelineError::Cap {
+            doc: doc_index,
+            cap,
+        })?;
+    }
     let posted_id = match &id_mode {
-        IdMode::Posted => Some(posted_ns_id(raw_id(&doc), doc_index)?),
+        IdMode::Posted(_) => Some(posted_ns_id(raw_id(&doc), doc_index)?),
         IdMode::Import(_) => None,
     };
     let ns_id = match id_mode {
-        IdMode::Posted => posted_id.flatten(),
+        IdMode::Posted(_) => posted_id.flatten(),
         IdMode::Import(id) => Some(id),
     };
     let mut dto: V1ProfileDto = deserialize_document(doc, doc_index)?;

@@ -740,4 +740,35 @@ mod tests {
         );
         assert!(!err.to_string().contains('['));
     }
+
+    #[test]
+    fn markup_too_long_v1_body() {
+        let err = PipelineError::Cap {
+            doc: Some(1),
+            cap: CapError::MarkupTooLong,
+        };
+        assert_eq!(
+            v1_json(&err),
+            (
+                400,
+                json!({"status":400,"message":"Bad Request","description":"document [1] has more than 65536 markup-bearing text units"})
+            )
+        );
+    }
+
+    #[test]
+    fn markup_too_long_v3_body() {
+        let err = PipelineError::Cap {
+            doc: Some(1),
+            cap: CapError::MarkupTooLong,
+        };
+        assert_eq!(
+            v3_json(&err),
+            (
+                400,
+                json!({"status":400,"message":"document has more than 65536 markup-bearing text units"})
+            )
+        );
+        assert!(!v3_json(&err).1.to_string().contains("[1]"));
+    }
 }

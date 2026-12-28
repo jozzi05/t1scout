@@ -1868,3 +1868,14 @@ async fn delete_permanent_every_form_removes_soft_deleted_identifier_less_siblin
     assert_eq!(app_count(fx.pool()).await, 0);
     fx.close().await;
 }
+
+#[tokio::test]
+async fn settings_put_leaves_markup() {
+    let fx = fx().await;
+    let mut doc = body();
+    doc["note"] = json!("<b>x</b>");
+    fx.put("aaps", doc).await.expect("put");
+    let ns = ns_by_identifier(fx.pool(), "aaps").await;
+    assert_eq!(extra_json(&ns.extra)["note"], json!("<b>x</b>"));
+    fx.close().await;
+}

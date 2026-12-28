@@ -853,8 +853,8 @@ fn v1_treatments_030_event_type_missing_ok() {
     assert_eq!(one(&format!(r#"{{"created_at":{T}}}"#)), dated());
 }
 
-/// Pass 1 walks each document: object, caps, then 030. Pass 2 converts. A later 030 therefore
-/// wins over an earlier conversion 400.
+/// Caps and sanitise run on every document, then 030 on every document, then conversion. A later 030
+/// therefore wins over an earlier conversion 400.
 #[test]
 fn v1_treatments_030_precedes_earlier_400() {
     let err = post_err(r#"[{"carbs":"abc"},{"eventType":1}]"#);
@@ -1454,4 +1454,47 @@ async fn async_put_matches_sync() {
     .await
     .expect("async");
     assert_eq!(prepared, sync);
+}
+
+#[test]
+fn treatments_post_sanitises_notes_before_empty_drop() {
+    let emptied = one(&format!(
+        r#"{{"created_at":{T},"notes":"<script>x</script>"}}"#
+    ));
+    assert_eq!(emptied.notes, None);
+    let kept = one(&format!(r#"{{"created_at":{T},"notes":"<b>x</b>"}}"#));
+    assert_eq!(kept.notes, Some(txt("<b>x</b>")));
+}
+
+#[test]
+fn treatments_put_sanitises_notes() {
+    let emptied = put(&format!(
+        r#"{{"created_at":{T},"notes":"<script>x</script>"}}"#
+    ))
+    .expect("put");
+    assert_eq!(emptied.notes, None);
+    let kept = put(&format!(r#"{{"created_at":{T},"notes":"<b>x</b>"}}"#)).expect("put");
+    assert_eq!(kept.notes, Some(txt("<b>x</b>")));
+}
+
+#[test]
+fn treatments_030_sees_purified_identifier() {
+    let got = one(&format!(
+        r#"{{"created_at":{T},"identifier":"<script>x</script>"}}"#
+    ));
+    assert_eq!(got.identifier, Sent::Value(txt("")));
+}
+
+#[test]
+fn treatments_batch_markup_overflow_beats_earlier_030() {
+    let notes = format!("<b>{}", "x".repeat(64 * 1024));
+    let body =
+        format!(r#"[{{"created_at":{T},"eventType":1}},{{"created_at":{T},"notes":"{notes}"}}]"#);
+    assert_eq!(
+        pipeline(post_err(&body)),
+        PipelineError::Cap {
+            doc: Some(1),
+            cap: CapError::MarkupTooLong
+        }
+    );
 }
