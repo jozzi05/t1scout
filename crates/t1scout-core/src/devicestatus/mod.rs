@@ -11,7 +11,9 @@ mod repo;
 
 use sqlx::SqliteConnection;
 
+use crate::change_feed::{ChangeEvent, Collection, Op};
 use crate::clock::{DriftWarner, TickError, tick};
+use crate::db::WriteTx;
 use crate::id::CoreId;
 use crate::number::FiniteF64;
 use crate::text::BoundedText;
@@ -137,12 +139,13 @@ fn write_id(write: &DeviceStatusWrite) -> CoreId {
     }
 }
 
-/// Writes `writes` in the caller's open `BEGIN IMMEDIATE` transaction; never commits. One clock tick for all rows:
+/// Writes `writes` in the caller's open [`WriteTx`]; never commits. One clock tick for all rows:
 /// row i gets stamp `first + i`. Empty → `Ok(vec![])` with no SQL. More than [`MAX_WRITE_DEVICESTATUS`] → `TooMany`
 /// before any SQL. Returns the stamps in slice order. Inserts have `modified_at = server_created_at = stamp`.
+/// Records one Create event per row after the insert succeeds.
 /// `warner` gets the drift check of the tick; pass the process-wide one.
 pub async fn write(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     now: EpochMillis,
     warner: &DriftWarner,
     writes: &[DeviceStatusWrite],
@@ -159,7 +162,7 @@ pub async fn write(
         "write ids must be unique within a write"
     );
     let stamps: Vec<EpochMillis> = tick(
-        conn,
+        tx,
         now,
         tick_count(writes.len()).ok_or(DeviceStatusError::TooMany)?,
         warner,
@@ -168,7 +171,16 @@ pub async fn write(
     .iter()
     .collect();
     // #161: one audit entry per request (collection devicestatus, operation, count) in this transaction.
-    repo::insert(conn, writes, &stamps).await?;
+    repo::insert(tx, writes, &stamps).await?;
+    for (write, stamp) in writes.iter().zip(&stamps) {
+        let DeviceStatusWrite::Insert { id, .. } = write;
+        tx.record(ChangeEvent {
+            collection: Collection::DeviceStatus,
+            op: Op::Create,
+            id: *id,
+            srv_modified: Some(*stamp),
+        });
+    }
     Ok(stamps)
 }
 
@@ -192,7 +204,7 @@ pub async fn get_many(
 /// [`MAX_WRITE_DEVICESTATUS`] → `TooMany` before the tick.
 /// `warner` gets the drift check of the tick; pass the process-wide one.
 pub async fn soft_delete(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     now: EpochMillis,
     warner: &DriftWarner,
     ids: &[CoreId],
@@ -209,7 +221,7 @@ pub async fn soft_delete(
         "soft_delete ids must be unique within a call"
     );
     let stamps: Vec<EpochMillis> = tick(
-        conn,
+        tx,
         now,
         tick_count(ids.len()).ok_or(DeviceStatusError::TooMany)?,
         warner,
@@ -218,23 +230,41 @@ pub async fn soft_delete(
     .iter()
     .collect();
     // #161: one audit entry per request (collection devicestatus, operation, count) in this transaction.
-    let affected = repo::soft_delete(conn, ids, &stamps)
+    let affected = repo::soft_delete(tx, ids, &stamps)
         .await
         .map_err(DeviceStatusError::Db)?;
     if usize::try_from(affected).ok() != Some(ids.len()) {
         return Err(DeviceStatusError::Missing);
     }
+    for (id, stamp) in ids.iter().zip(&stamps) {
+        tx.record(ChangeEvent {
+            collection: Collection::DeviceStatus,
+            op: Op::Delete,
+            id: *id,
+            srv_modified: Some(*stamp),
+        });
+    }
     Ok(stamps)
 }
 
 /// Hard delete (v1 DELETE, v3 permanent): removes the rows; child rows cascade. Returns the count; no tick.
-/// Empty → `0` with no SQL.
-pub async fn delete(conn: &mut SqliteConnection, ids: &[CoreId]) -> Result<u64, DeviceStatusError> {
+/// Records one Delete event per deleted row; `srv_modified` is the last stored `modified_at` from `RETURNING`.
+/// Empty → `0` with no SQL. Unknown ids skipped.
+pub async fn delete(tx: &mut WriteTx, ids: &[CoreId]) -> Result<u64, DeviceStatusError> {
     if ids.is_empty() {
         return Ok(0);
     }
     // #161: one audit entry per request (collection devicestatus, operation, count) in this transaction.
-    repo::delete(conn, ids).await.map_err(DeviceStatusError::Db)
+    let deleted = repo::delete(tx, ids).await.map_err(DeviceStatusError::Db)?;
+    for (id, srv_modified) in &deleted {
+        tx.record(ChangeEvent {
+            collection: Collection::DeviceStatus,
+            op: Op::Delete,
+            id: *id,
+            srv_modified: *srv_modified,
+        });
+    }
+    Ok(u64::try_from(deleted.len()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

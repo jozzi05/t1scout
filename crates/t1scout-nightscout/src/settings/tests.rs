@@ -6,10 +6,13 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 use sqlx::{Row, SqlitePool};
 use t1scout_core::app_settings::{self as core};
+use t1scout_core::change_feed::{ChangeFeed, Collection, Op};
 use t1scout_core::clock::{Clock, DriftWarner};
+use t1scout_core::db::WriteTx;
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::test_db::{self, TestDb};
 use t1scout_core::time::EpochMillis;
+use tokio::sync::broadcast::error::TryRecvError;
 
 use super::*;
 use crate::ids::NsIdSource;
@@ -24,19 +27,27 @@ struct Fx {
     db: TestDb,
     store: SettingsStore,
     clock: Clock,
+    feed: ChangeFeed,
 }
 
 async fn fx() -> Fx {
     let db = test_db::open().await;
     let clock = Clock::fixed(EpochMillis::new(T));
+    let feed = ChangeFeed::new();
     let store = SettingsStore::new(
         db.pool.clone(),
         clock.clone(),
         Arc::new(DriftWarner::new()),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        feed.clone(),
     );
-    Fx { db, store, clock }
+    Fx {
+        db,
+        store,
+        clock,
+        feed,
+    }
 }
 
 impl Fx {
@@ -167,7 +178,9 @@ async fn set_is_read_only(pool: &SqlitePool, ns_id: &str) {
 }
 
 async fn soft_delete_id(pool: &SqlitePool, id: CoreId) {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     core::soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &[id])
         .await
         .expect("soft delete");
@@ -511,9 +524,7 @@ async fn put_soft_deleted_is_gone_and_row_stays_deleted() {
         panic!("created");
     };
     let extra_before = ns_by_identifier(fx.pool(), "aaps").await.extra;
-    let mut tx = fx
-        .pool()
-        .begin_with("BEGIN IMMEDIATE")
+    let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
         .await
         .expect("begin");
     core::soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &[id])
@@ -1197,9 +1208,7 @@ async fn put_soft_deleted_and_read_only_is_gone() {
     let SettingsPutResult::Created { id, .. } = fx.put("aaps", doc).await.expect("insert") else {
         panic!("created");
     };
-    let mut tx = fx
-        .pool()
-        .begin_with("BEGIN IMMEDIATE")
+    let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
         .await
         .expect("begin");
     core::soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &[id])
@@ -1467,6 +1476,7 @@ async fn put_uses_the_stores_drift_warner() {
         Arc::clone(&warner),
         IdSource::sequence(T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        ChangeFeed::new(),
     );
     store
         .put("aaps".to_owned(), body())
@@ -1877,5 +1887,88 @@ async fn settings_put_leaves_markup() {
     fx.put("aaps", doc).await.expect("put");
     let ns = ns_by_identifier(fx.pool(), "aaps").await;
     assert_eq!(extra_json(&ns.extra)["note"], json!("<b>x</b>"));
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn settings_put_insert_emits_create() {
+    let fx = fx().await;
+    let mut rx = fx.feed.subscribe();
+    let result = fx.put("aaps", body()).await.expect("insert");
+    let SettingsPutResult::Created { id, modified_at } = result else {
+        panic!("created");
+    };
+    let batch = rx.try_recv().expect("create batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("create");
+    assert_eq!(event.collection, Collection::AppSettings);
+    assert_eq!(event.op, Op::Create);
+    assert_eq!(event.id, id);
+    assert_eq!(event.srv_modified, Some(modified_at));
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn settings_put_replace_emits_update() {
+    let fx = fx().await;
+    fx.put("aaps", body()).await.expect("insert");
+    let mut rx = fx.feed.subscribe();
+    let mut updated = body();
+    updated["schemaVersion"] = json!(2);
+    let result = fx.put("aaps", updated).await.expect("replace");
+    let SettingsPutResult::Replaced { id, modified_at } = result else {
+        panic!("replaced");
+    };
+    let batch = rx.try_recv().expect("update batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("update");
+    assert_eq!(event.collection, Collection::AppSettings);
+    assert_eq!(event.op, Op::Update);
+    assert_eq!(event.id, id);
+    assert_eq!(event.srv_modified, Some(modified_at));
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn settings_permanent_delete_emits_delete() {
+    let fx = fx().await;
+    let result = fx.put("aaps", body()).await.expect("insert");
+    let SettingsPutResult::Created { id, modified_at } = result else {
+        panic!("created");
+    };
+    let mut rx = fx.feed.subscribe();
+    assert_eq!(fx.delete_permanent("aaps").await.expect("delete"), 1);
+    let batch = rx.try_recv().expect("delete batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("delete");
+    assert_eq!(event.collection, Collection::AppSettings);
+    assert_eq!(event.op, Op::Delete);
+    assert_eq!(event.id, id);
+    assert_eq!(event.srv_modified, Some(modified_at));
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn settings_put_error_rolls_back_and_sends_nothing() {
+    let fx = fx().await;
+    let mut first = body();
+    first["_id"] = json!("shared-id");
+    fx.put("one", first).await.expect("insert");
+    let mut rx = fx.feed.subscribe();
+    let mut second = body();
+    second["_id"] = json!("shared-id");
+    let err = fx.put("two", second).await.expect_err("duplicate");
+    assert!(matches!(err, SettingsStoreError::DuplicateId), "{err:?}");
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    assert!(
+        fx.store
+            .get_put_target("two")
+            .await
+            .expect("lookup")
+            .is_none()
+    );
+    assert_eq!(ns_count(fx.pool()).await, 1);
+    assert_eq!(app_count(fx.pool()).await, 1);
+    assert_eq!(last(fx.pool()).await, T);
     fx.close().await;
 }

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use sqlx::SqlitePool;
+use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::id::IdSource;
 use t1scout_core::query::test_support::{
@@ -100,6 +101,7 @@ async fn open() -> Fx {
         Arc::new(DriftWarner::new()),
         IdSource::sequence(FIXTURE_T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
+        ChangeFeed::new(),
     );
     Fx { db, store }
 }

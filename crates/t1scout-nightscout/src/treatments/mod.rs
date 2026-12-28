@@ -20,7 +20,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use sqlx::SqlitePool;
+use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
+use t1scout_core::db::WriteTx;
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::query::{
     DEFAULT_STATEMENT_BUDGET, Filter, Page, PageQuery, Query, QueryError, Visibility, count,
@@ -73,6 +75,7 @@ pub(crate) struct TreatmentsStore {
     warner: Arc<DriftWarner>,
     ids: IdSource,
     ns_ids: NsIdSource,
+    feed: ChangeFeed,
 }
 
 impl TreatmentsStore {
@@ -82,6 +85,7 @@ impl TreatmentsStore {
         warner: Arc<DriftWarner>,
         ids: IdSource,
         ns_ids: NsIdSource,
+        feed: ChangeFeed,
     ) -> Self {
         Self {
             pool,
@@ -89,6 +93,7 @@ impl TreatmentsStore {
             warner,
             ids,
             ns_ids,
+            feed,
         }
     }
 
@@ -104,7 +109,7 @@ impl TreatmentsStore {
         if docs.len() > MAX_WRITE_TREATMENTS {
             return Err(NsTreatmentsError::Core(TreatmentsError::TooMany));
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
 
         let identifiers = distinct_rule1_identifiers(&docs);
         let ident_hits = sql::lookup_identifiers(&mut tx, &identifiers).await?;
@@ -234,7 +239,7 @@ impl TreatmentsStore {
         if id.is_empty() {
             return Ok(0);
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
         let ids = if is_uuid(id) {
             let ids = sql::v1_delete_uuid_ids(&mut tx, id).await?;
             if ids.len() > MAX_WRITE_TREATMENTS {
@@ -273,7 +278,7 @@ impl TreatmentsStore {
         if identifier.is_empty() {
             return Ok(V3Delete::NotFound);
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
         let ids = match v3_delete_prep(&mut tx, identifier).await? {
             V3Prep::Early(outcome) => {
                 tx.commit().await?;
@@ -301,7 +306,7 @@ impl TreatmentsStore {
         if identifier.is_empty() {
             return Ok(V3Delete::NotFound);
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
         let ids = match v3_delete_prep(&mut tx, identifier).await? {
             V3Prep::Early(outcome) => {
                 tx.commit().await?;
