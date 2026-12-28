@@ -109,6 +109,8 @@ impl Table for ActivityTable {
     const FROM: &'static str = "activity a";
     const ID: &'static str = "a.id";
     const DELETED_AT: &'static str = "a.deleted_at";
+    const MODIFIED_AT: &'static str = "a.modified_at";
+    const COLLECTION: crate::change_feed::Collection = crate::change_feed::Collection::Activity;
 
     fn select() -> &'static str {
         SELECT.as_str()

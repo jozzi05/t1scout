@@ -226,6 +226,30 @@ async fn favicon_with_trailing_slash_is_404_and_not_html() {
 }
 
 #[tokio::test]
+async fn hidden_build_manifest_is_404_and_not_stored() {
+    for method in [Method::GET, Method::HEAD] {
+        let response = send(method.clone(), "/.vite/manifest.json", &[]).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method}");
+        assert_eq!(
+            header(response.headers(), header::CACHE_CONTROL),
+            Some("no-store"),
+            "{method}"
+        );
+        assert_security_headers(response.headers());
+        assert!(body(response).await.is_empty(), "{method}");
+    }
+
+    let post = send(Method::POST, "/.vite/manifest.json", &[]).await;
+    assert_eq!(post.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        header(post.headers(), header::CACHE_CONTROL),
+        Some("no-store")
+    );
+    assert_security_headers(post.headers());
+    assert!(body(post).await.is_empty());
+}
+
+#[tokio::test]
 async fn reserved_prefixes_and_missing_files_are_404_and_not_stored() {
     for path in [
         "/pebble",

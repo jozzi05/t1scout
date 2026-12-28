@@ -456,7 +456,7 @@ describe('Table', () => {
       testId: 'glucose-r3',
       name: en('glucose.valueLabel', {
         value: '146',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.inRange'),
       }),
     }).expectAccessible();
@@ -464,7 +464,7 @@ describe('Table', () => {
       testId: 'glucose-r4',
       name: en('glucose.valueLabel', {
         value: '134',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.inRange'),
       }),
     }).expectAccessible();
@@ -472,7 +472,7 @@ describe('Table', () => {
       testId: 'glucose-r2',
       name: en('glucose.valueLabel', {
         value: '128',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.inRange'),
       }),
     }).expectAccessible();
@@ -480,7 +480,7 @@ describe('Table', () => {
       testId: 'glucose-r5',
       name: en('glucose.valueLabel', {
         value: '118',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.inRange'),
       }),
     }).expectAccessible();
@@ -488,7 +488,7 @@ describe('Table', () => {
       testId: 'glucose-r1',
       name: en('glucose.valueLabel', {
         value: '112',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.inRange'),
       }),
     }).expectAccessible();
@@ -614,7 +614,7 @@ describe('Table', () => {
       testId: 'glucose-r1',
       name: en('glucose.valueLabel', {
         value: '112',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.inRange'),
       }),
     }).expectAccessible();
@@ -622,7 +622,7 @@ describe('Table', () => {
       testId: 'glucose-r2',
       name: en('glucose.valueLabel', {
         value: '128',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.inRange'),
       }),
     }).expectAccessible();
@@ -630,7 +630,7 @@ describe('Table', () => {
       testId: 'glucose-r3',
       name: en('glucose.valueLabel', {
         value: '146',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.inRange'),
       }),
     }).expectAccessible();
@@ -638,7 +638,7 @@ describe('Table', () => {
       testId: 'glucose-r4',
       name: en('glucose.valueLabel', {
         value: '134',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.inRange'),
       }),
     }).expectAccessible();
@@ -646,7 +646,7 @@ describe('Table', () => {
       testId: 'glucose-r5',
       name: en('glucose.valueLabel', {
         value: '118',
-        unit: en('glucose.unit.mgdl'),
+        unit: en('common.unit.mgdl'),
         range: en('glucose.range.inRange'),
       }),
     }).expectAccessible();
@@ -679,7 +679,7 @@ describe('Table', () => {
       testId: 'glucose-r1',
       name: en('glucose.valueLabel', {
         value: '6.2',
-        unit: en('glucose.unit.mmol'),
+        unit: en('common.unit.mmol'),
         range: en('glucose.range.inRange'),
       }),
     }).expectAccessible();
@@ -687,7 +687,7 @@ describe('Table', () => {
       testId: 'glucose-r2',
       name: en('glucose.valueLabel', {
         value: '7.1',
-        unit: en('glucose.unit.mmol'),
+        unit: en('common.unit.mmol'),
         range: en('glucose.range.inRange'),
       }),
     }).expectAccessible();
@@ -695,7 +695,7 @@ describe('Table', () => {
       testId: 'glucose-r3',
       name: en('glucose.valueLabel', {
         value: '8.1',
-        unit: en('glucose.unit.mmol'),
+        unit: en('common.unit.mmol'),
         range: en('glucose.range.inRange'),
       }),
     }).expectAccessible();
@@ -703,7 +703,7 @@ describe('Table', () => {
       testId: 'glucose-r4',
       name: en('glucose.valueLabel', {
         value: '7.4',
-        unit: en('glucose.unit.mmol'),
+        unit: en('common.unit.mmol'),
         range: en('glucose.range.inRange'),
       }),
     }).expectAccessible();
@@ -711,7 +711,7 @@ describe('Table', () => {
       testId: 'glucose-r5',
       name: en('glucose.valueLabel', {
         value: '6.5',
-        unit: en('glucose.unit.mmol'),
+        unit: en('common.unit.mmol'),
         range: en('glucose.range.inRange'),
       }),
     }).expectAccessible();

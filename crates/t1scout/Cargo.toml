@@ -27,6 +27,8 @@ clap = { version = "4.6", default-features = false, features = ["std", "derive",
 # Embeds web/dist (and the test fixture) at compile time. `debug-embed` embeds in debug builds too, so no
 # request ever reads from disk; `mime-guess` gives each file's content type.
 rust-embed = { version = "8.14", features = ["debug-embed", "mime-guess", "deterministic-timestamps"] }
+# Parse `token` / `secret` query families without `Query<Struct>` (clients send arrays and duplicates).
+form_urlencoded = "1.2.3"
 # Key material in zeroizing boxes with redacted `Debug`.
 secrecy = { version = "0.10.3", default-features = false }
 serde = { version = "1", features = ["derive"] }

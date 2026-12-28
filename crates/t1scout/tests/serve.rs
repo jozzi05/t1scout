@@ -50,7 +50,8 @@ async fn start(app: Router) -> Running {
 
 async fn app() -> (TestEnv, Router) {
     let env = TestEnv::new().await;
-    let app = t1scout::router(env.state(), ClientIpSource::ConnectInfo);
+    let app =
+        t1scout::try_router(env.state(), ClientIpSource::ConnectInfo).expect("router should build");
     (env, app)
 }
 

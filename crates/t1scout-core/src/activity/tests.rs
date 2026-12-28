@@ -8,8 +8,9 @@ use super::repo::{
     replace_rows_per_chunk,
 };
 use super::*;
+use crate::change_feed::ChangeFeed;
 use crate::clock::DriftWarner;
-use crate::db;
+use crate::db::{self, WriteTx};
 use crate::entries::{self, EntryValues, EntryWrite};
 use crate::id::IdSource;
 use crate::query::sql::explain_search;
@@ -823,7 +824,9 @@ async fn activity_migration_keeps_existing_rows() {
     let ids = ids();
     let entry_id = ids.next_id();
     let treatment_id = ids.next_id();
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.expect("begin");
+    let mut tx = WriteTx::begin(&pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     entries::write(
         &mut tx,
         EpochMillis::new(T),

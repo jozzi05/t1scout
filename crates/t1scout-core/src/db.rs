@@ -1,9 +1,15 @@
 //! SQLite connection settings shared by the server and the tests, so both run with the same pragmas.
 
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
+use tracing::Instrument;
+
+use crate::change_feed::{ChangeEvent, ChangeFeed};
 
 /// Single-user scale: a handful of concurrent connections.
 const MAX_CONNECTIONS: u32 = 4;
@@ -47,6 +53,79 @@ pub fn sqlite_connect_options(path: &Path) -> SqliteConnectOptions {
         .foreign_keys(true)
         .busy_timeout(BUSY_TIMEOUT)
         .with_regexp()
+}
+
+/// Write transaction that records pending change events and sends them only after COMMIT.
+///
+/// [`Self::begin`] runs `BEGIN IMMEDIATE`. Collection writes record on this handle. [`Self::commit`]
+/// moves the SQL transaction, the pending events and the feed into `tokio::spawn` (in the current
+/// tracing span) and awaits the join handle, so dropping the commit future still commits and
+/// sends. Dropping `WriteTx` without commit, a failed commit, or [`Self::rollback`] drops the
+/// pending events and rolls back. An empty pending list sends nothing.
+///
+/// sqlx-sqlite's worker ignores a rollback after an unacknowledged COMMIT: the data stays
+/// committed. Without the spawn, a dropped commit future would lose only the send. Runtime
+/// shutdown drops spawned tasks; that is the crash case in the change-feed docs.
+pub struct WriteTx {
+    tx: Transaction<'static, Sqlite>,
+    pending: Vec<ChangeEvent>,
+    feed: ChangeFeed,
+}
+
+impl WriteTx {
+    /// Open a `BEGIN IMMEDIATE` write transaction that will publish to `feed` after commit.
+    pub async fn begin(pool: &SqlitePool, feed: ChangeFeed) -> Result<Self, sqlx::Error> {
+        let tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        Ok(Self {
+            tx,
+            pending: Vec::new(),
+            feed,
+        })
+    }
+
+    /// Append one pending event. Nightscout stores cannot call this.
+    pub(crate) fn record(&mut self, event: ChangeEvent) {
+        self.pending.push(event);
+    }
+
+    /// Commit, then send one [`Arc<[ChangeEvent]>`] if any events were recorded.
+    pub async fn commit(self) -> Result<(), sqlx::Error> {
+        let Self { tx, pending, feed } = self;
+        let handle = tokio::spawn(
+            async move {
+                tx.commit().await?;
+                if !pending.is_empty() {
+                    feed.send(Arc::from(pending));
+                }
+                Ok(())
+            }
+            .in_current_span(),
+        );
+        match handle.await {
+            Ok(result) => result,
+            // A panicked commit task or runtime shutdown becomes Io; COMMIT may or may not have happened.
+            Err(err) => Err(sqlx::Error::Io(std::io::Error::other(err))),
+        }
+    }
+
+    /// Roll back and drop pending events without sending.
+    pub async fn rollback(self) -> Result<(), sqlx::Error> {
+        self.tx.rollback().await
+    }
+}
+
+impl Deref for WriteTx {
+    type Target = SqliteConnection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.tx
+    }
+}
+
+impl DerefMut for WriteTx {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.tx
+    }
 }
 
 /// Pool size and acquire timeout.

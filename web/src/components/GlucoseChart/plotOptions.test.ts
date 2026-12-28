@@ -209,6 +209,9 @@ describe('plotOptions', () => {
     expect(readingText({ id: 'a', at: T0, mgdl: 120 }, current, 'in-range')).toBe(
       '120 mg/dL, in range',
     );
+    expect(readingText({ id: 'a', at: T0, mgdl: 118 }, model('mmol/L', 'en'), 'in-range')).toBe(
+      '6.5 mmol/L, in range',
+    );
     expect(readingText({ id: 'b', at: T0, mgdl: 39 }, current, undefined)).toBe(
       'below the sensor range',
     );
