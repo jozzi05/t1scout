@@ -1,18 +1,19 @@
-//! Nightscout treatments query tests: allow-list, store search/count/page, EXPLAIN.
+//! Nightscout treatments query tests: allow-list, store search/count/page/delete/history, EXPLAIN.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use sqlx::SqlitePool;
-use t1scout_core::change_feed::ChangeFeed;
+use t1scout_core::change_feed::{ChangeFeed, Collection, Op};
 use t1scout_core::clock::{Clock, DriftWarner};
-use t1scout_core::id::IdSource;
+use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::query::test_support::{
     assert_extension_contract, assert_field_map_names_unique, assert_select_columns_unique,
-    explain_count, explain_search, explain_search_page,
+    explain_count, explain_delete_where, explain_search, explain_search_page,
 };
 use t1scout_core::query::{
-    CmpOp, Column, Field, FieldMap, Filter, InvalidQuery, PageQuery, Query, QueryError,
-    QueryExtension, SortKey, Table, Value, ValueType, Visibility,
+    CmpOp, Column, Field, FieldMap, Filter, InvalidQuery, MAX_DELETE_ROWS, MAX_LIMIT, PageQuery,
+    Query, QueryError, QueryExtension, SortKey, Table, Value, ValueType, Visibility, history_query,
 };
 use t1scout_core::test_db::{self, TestDb};
 use t1scout_core::time::EpochMillis;
@@ -91,19 +92,21 @@ fn live_query(filter: Filter<TreatmentField>, limit: u32) -> Query<TreatmentFiel
 struct Fx {
     db: TestDb,
     store: TreatmentsStore,
+    feed: ChangeFeed,
 }
 
 async fn open() -> Fx {
     let db = test_db::open().await;
+    let feed = ChangeFeed::new();
     let store = TreatmentsStore::new(
         db.pool.clone(),
         Clock::fixed(EpochMillis::new(FIXTURE_T + 1000)),
         Arc::new(DriftWarner::new()),
         IdSource::sequence(FIXTURE_T as u64, 1),
         NsIdSource::sequence(1_768_464_000, 1),
-        ChangeFeed::new(),
+        feed.clone(),
     );
-    Fx { db, store }
+    Fx { db, store, feed }
 }
 
 async fn seeded() -> Fx {
@@ -135,6 +138,11 @@ async fn plan_count(pool: &SqlitePool, filter: &Filter<TreatmentField>) -> Strin
 async fn plan_page(pool: &SqlitePool, q: &PageQuery<TreatmentField>) -> String {
     let mut conn = pool.acquire().await.expect("acquire");
     explain_search_page::<NsTreatmentsExt>(&mut conn, q, None).await
+}
+
+async fn plan_delete(pool: &SqlitePool, filter: &Filter<TreatmentField>, max_rows: u32) -> String {
+    let mut conn = pool.acquire().await.expect("acquire");
+    explain_delete_where::<NsTreatmentsExt>(&mut conn, filter, max_rows).await
 }
 
 async fn assert_plan_before_after_analyze<C, Fut>(pool: &SqlitePool, mut check: C)
@@ -721,6 +729,521 @@ async fn explain_search_uuid_id_rewrite() {
     let q = uuid_rewrite_query();
     assert_plan_before_after_analyze(fx.pool(), || async {
         assert_uuid_rewrite_plan(&plan_search(fx.pool(), &q).await);
+    })
+    .await;
+    fx.db.close().await;
+}
+
+fn core_id_from_blob(bytes: Vec<u8>) -> CoreId {
+    CoreId::from_bytes(<[u8; 16]>::try_from(bytes).expect("16-byte id"))
+}
+
+async fn insert_deletable(pool: &SqlitePool, n: i64, occurred_at: i64) {
+    sqlx::query(
+        "INSERT INTO treatments (id, modified_at, server_created_at, deleted_at, occurred_at, event_type)
+         WITH RECURSIVE seq(x) AS (
+           SELECT 0 UNION ALL SELECT x + 1 FROM seq WHERE x + 1 < ?1
+         )
+         SELECT unhex(printf('%032x', 100000 + x)), ?2, ?2,
+                CASE WHEN x % 2 = 0 THEN ?2 ELSE NULL END,
+                ?3, 'Note'
+         FROM seq",
+    )
+    .bind(n)
+    .bind(FIXTURE_T)
+    .bind(occurred_at)
+    .execute(pool)
+    .await
+    .expect("core");
+    sqlx::query(
+        "INSERT INTO ns_treatments (treatment_id, ns_id, id_kind, app)
+         SELECT id, lower(hex(id)), 1, 'synthetic-app' FROM treatments
+         WHERE occurred_at = ?1 AND id >= unhex(printf('%032x', 100000))",
+    )
+    .bind(occurred_at)
+    .execute(pool)
+    .await
+    .expect("ns");
+}
+
+async fn client_id_at(pool: &SqlitePool, in_window: bool) -> String {
+    let sql = if in_window {
+        "SELECT n.client_id FROM ns_treatments n
+         JOIN treatments t ON t.id = n.treatment_id
+         WHERE n.client_id IS NOT NULL AND t.occurred_at >= ?
+         LIMIT 1"
+    } else {
+        "SELECT n.client_id FROM ns_treatments n
+         JOIN treatments t ON t.id = n.treatment_id
+         WHERE n.client_id IS NOT NULL AND t.occurred_at < ?
+         LIMIT 1"
+    };
+    sqlx::query_scalar(sql)
+        .bind(SERIES_END - FOUR_DAY_MS)
+        .fetch_one(pool)
+        .await
+        .expect("client_id")
+}
+
+fn t7_filter(client_id: &str) -> Filter<TreatmentField> {
+    Filter::And(vec![
+        cmp(
+            Field::Ext(NsTreatmentsColumn::ClientId),
+            CmpOp::Eq,
+            text(client_id),
+        ),
+        window_filter(),
+    ])
+}
+
+fn t10_filter() -> Filter<TreatmentField> {
+    Filter::And(vec![
+        occurred_term(CmpOp::Eq, SERIES_END),
+        cmp(
+            Field::Core(TreatmentColumn::EventType),
+            CmpOp::Eq,
+            text("Note"),
+        ),
+    ])
+}
+
+fn created_at_range_filter() -> Filter<TreatmentField> {
+    Filter::And(vec![
+        occurred_term(CmpOp::Gte, SERIES_END - FOUR_DAY_MS),
+        occurred_term(CmpOp::Lt, SERIES_END + 1),
+    ])
+}
+
+#[tokio::test]
+async fn delete_by_filter_includes_soft_deleted() {
+    let fx = open().await;
+    insert_deletable(fx.pool(), 4, FIXTURE_T).await;
+    let n = fx
+        .store
+        .delete_by_filter(&occurred_term(CmpOp::Eq, FIXTURE_T))
+        .await
+        .expect("delete");
+    assert_eq!(n, 4);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM treatments")
+        .fetch_one(fx.pool())
+        .await
+        .expect("left");
+    assert_eq!(left, 0);
+    let ns: i64 = sqlx::query_scalar("SELECT count(*) FROM ns_treatments")
+        .fetch_one(fx.pool())
+        .await
+        .expect("ns");
+    assert_eq!(ns, 0);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn delete_by_filter_trio_t7_client_id() {
+    let fx = seeded().await;
+    let older = client_id_at(fx.pool(), false).await;
+    let in_window = client_id_at(fx.pool(), true).await;
+    let n = fx
+        .store
+        .delete_by_filter(&t7_filter(&older))
+        .await
+        .expect("older");
+    assert_eq!(n, 0);
+    let still: i64 = sqlx::query_scalar("SELECT count(*) FROM ns_treatments WHERE client_id = ?")
+        .bind(&older)
+        .fetch_one(fx.pool())
+        .await
+        .expect("older stays");
+    assert_eq!(still, 1);
+    let n = fx
+        .store
+        .delete_by_filter(&t7_filter(&in_window))
+        .await
+        .expect("in window");
+    assert_eq!(n, 1);
+    let treatments: i64 = sqlx::query_scalar("SELECT count(*) FROM treatments")
+        .fetch_one(fx.pool())
+        .await
+        .expect("treatments");
+    let ns: i64 = sqlx::query_scalar("SELECT count(*) FROM ns_treatments")
+        .fetch_one(fx.pool())
+        .await
+        .expect("ns");
+    // The seeded fixture keeps one core row without a companion.
+    assert_eq!(ns + 1, treatments);
+    let gone: i64 = sqlx::query_scalar("SELECT count(*) FROM ns_treatments WHERE client_id = ?")
+        .bind(&in_window)
+        .fetch_one(fx.pool())
+        .await
+        .expect("in-window gone");
+    assert_eq!(gone, 0);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn delete_by_filter_trio_t10_created_at_event_type() {
+    let fx = open().await;
+    sqlx::query(
+        "INSERT INTO treatments (id, modified_at, server_created_at, deleted_at, occurred_at, event_type)
+         VALUES
+           (unhex('00000000000000000000000000000001'), ?1, ?1, NULL, ?2, 'Note'),
+           (unhex('00000000000000000000000000000002'), ?1, ?1, ?1, ?2, 'Note'),
+           (unhex('00000000000000000000000000000003'), ?1, ?1, NULL, ?3, 'Meal Bolus')",
+    )
+    .bind(FIXTURE_T)
+    .bind(SERIES_END)
+    .bind(SERIES_END + 1)
+    .execute(fx.pool())
+    .await
+    .expect("rows");
+    sqlx::query(
+        "INSERT INTO ns_treatments (treatment_id, ns_id, id_kind, app)
+         SELECT id, lower(hex(id)), 1, 'synthetic-app' FROM treatments",
+    )
+    .execute(fx.pool())
+    .await
+    .expect("ns");
+    let n = fx
+        .store
+        .delete_by_filter(&t10_filter())
+        .await
+        .expect("delete");
+    assert_eq!(n, 2);
+    let notes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM treatments WHERE occurred_at = ? AND event_type = 'Note'",
+    )
+    .bind(SERIES_END)
+    .fetch_one(fx.pool())
+    .await
+    .expect("notes");
+    assert_eq!(notes, 0);
+    let meal: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM treatments WHERE event_type = 'Meal Bolus'")
+            .fetch_one(fx.pool())
+            .await
+            .expect("meal");
+    assert_eq!(meal, 1);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn delete_by_filter_empty_match_returns_zero() {
+    let fx = open().await;
+    let n = fx
+        .store
+        .delete_by_filter(&occurred_term(CmpOp::Eq, FIXTURE_T))
+        .await
+        .expect("empty");
+    assert_eq!(n, 0);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn delete_by_filter_publishes_one_delete_event_per_row() {
+    let fx = open().await;
+    insert_deletable(fx.pool(), 3, FIXTURE_T).await;
+    let before: Vec<(Vec<u8>, Option<i64>)> =
+        sqlx::query_as("SELECT id, modified_at FROM treatments")
+            .fetch_all(fx.pool())
+            .await
+            .expect("rows before");
+    let mut rx = fx.feed.subscribe();
+    let n = fx
+        .store
+        .delete_by_filter(&occurred_term(CmpOp::Eq, FIXTURE_T))
+        .await
+        .expect("delete");
+    assert_eq!(n, 3);
+    let batch = rx.try_recv().expect("delete batch");
+    assert_eq!(batch.len(), 3);
+    let expected: HashSet<_> = before
+        .iter()
+        .map(|(id, stamp)| (core_id_from_blob(id.clone()), stamp.map(EpochMillis::new)))
+        .collect();
+    let got: HashSet<_> = batch
+        .iter()
+        .map(|event| {
+            assert_eq!(event.op, Op::Delete);
+            assert_eq!(event.collection, Collection::Treatments);
+            (event.id, event.srv_modified)
+        })
+        .collect();
+    assert_eq!(got, expected);
+    assert!(rx.try_recv().is_err());
+
+    insert_deletable(fx.pool(), 2, FIXTURE_T + 1).await;
+    sqlx::query(
+        "CREATE TRIGGER fail_treatment_delete BEFORE DELETE ON treatments
+         WHEN old.occurred_at = 1768464000001 BEGIN SELECT RAISE(ABORT, 't'); END",
+    )
+    .execute(fx.pool())
+    .await
+    .expect("trigger");
+    let err = fx
+        .store
+        .delete_by_filter(&occurred_term(CmpOp::Eq, FIXTURE_T + 1))
+        .await
+        .expect_err("delete fails");
+    assert!(matches!(err, NsTreatmentsError::Query(QueryError::Db(_))));
+    assert!(rx.try_recv().is_err());
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM treatments")
+        .fetch_one(fx.pool())
+        .await
+        .expect("left");
+    assert_eq!(left, 2);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn history_query_requires_modified_at() {
+    let fx = open().await;
+    sqlx::query(
+        "INSERT INTO treatments (id, modified_at, occurred_at, event_type) VALUES
+           (unhex('00000000000000000000000000000001'), NULL, ?1, 'Note'),
+           (unhex('00000000000000000000000000000002'), ?1, ?1, 'Note'),
+           (unhex('00000000000000000000000000000003'), ?2, ?1, 'Note')",
+    )
+    .bind(FIXTURE_T)
+    .bind(FIXTURE_T + 5)
+    .execute(fx.pool())
+    .await
+    .expect("rows");
+    let exclusive = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T), true, 10)
+        .await
+        .expect("history >");
+    assert_eq!(exclusive.len(), 1);
+    assert_eq!(
+        exclusive[0].core.modified_at,
+        Some(EpochMillis::new(FIXTURE_T + 5))
+    );
+    let inclusive = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T), false, 10)
+        .await
+        .expect("history >=");
+    assert_eq!(inclusive.len(), 2);
+    assert!(inclusive.iter().all(|row| row.core.modified_at.is_some()));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn history_orders_modified_at_asc_includes_deleted() {
+    let fx = seeded().await;
+    let rows = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T - 1), true, 1_000)
+        .await
+        .expect("history");
+    assert!(rows.iter().any(|row| row.core.deleted_at.is_some()));
+    for pair in rows.windows(2) {
+        let prev = pair[0].core.modified_at.expect("stamp");
+        let next = pair[1].core.modified_at.expect("stamp");
+        assert!(prev < next || (prev == next && pair[0].core.id < pair[1].core.id));
+    }
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn history_exclusive_skips_cursor() {
+    let fx = seeded().await;
+    let first = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T - 1), true, 1)
+        .await
+        .expect("first");
+    let stamp = first[0].core.modified_at.expect("stamp");
+    let next = fx.store.history(stamp, true, 10).await.expect("exclusive");
+    assert!(!next.is_empty());
+    assert!(
+        next.iter()
+            .all(|row| row.core.modified_at.expect("stamp") > stamp)
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn history_inclusive_header_form() {
+    let fx = seeded().await;
+    let first = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T - 1), true, 1)
+        .await
+        .expect("first");
+    let stamp = first[0].core.modified_at.expect("stamp");
+    let next = fx.store.history(stamp, false, 10).await.expect("inclusive");
+    assert!(next.iter().any(|row| row.core.modified_at == Some(stamp)));
+    fx.db.close().await;
+}
+
+/// Nightscout can cut a history page inside a run of equal `srvModified` stamps. The next
+/// exclusive cursor then skips the rest of that run. This behaviour is kept on purpose
+/// because Nightscout does it.
+#[tokio::test]
+async fn history_equal_stamp_page_can_cut_a_run() {
+    let fx = open().await;
+    sqlx::query(
+        "INSERT INTO treatments (id, modified_at, occurred_at, event_type) VALUES
+           (unhex('0000000000000000000000000000000a'), ?1, ?2, 'Note'),
+           (unhex('0000000000000000000000000000000b'), ?1, ?2, 'Note'),
+           (unhex('0000000000000000000000000000000c'), ?3, ?2, 'Note')",
+    )
+    .bind(FIXTURE_T + 9)
+    .bind(FIXTURE_T)
+    .bind(FIXTURE_T + 10)
+    .execute(fx.pool())
+    .await
+    .expect("rows");
+    let first = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T + 8), true, 1)
+        .await
+        .expect("first");
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        first[0].core.modified_at,
+        Some(EpochMillis::new(FIXTURE_T + 9))
+    );
+    let next = fx
+        .store
+        .history(EpochMillis::new(FIXTURE_T + 9), true, 10)
+        .await
+        .expect("exclusive");
+    assert_eq!(next.len(), 1);
+    assert_eq!(
+        next[0].core.modified_at,
+        Some(EpochMillis::new(FIXTURE_T + 10))
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn history_limit_out_of_range_is_invalid() {
+    let fx = open().await;
+    for limit in [0, MAX_LIMIT + 1] {
+        let err = fx
+            .store
+            .history(EpochMillis::new(FIXTURE_T), true, limit)
+            .await
+            .expect_err("limit");
+        assert!(matches!(
+            err,
+            NsTreatmentsError::Query(QueryError::Invalid(InvalidQuery::Limit))
+        ));
+    }
+    fx.db.close().await;
+}
+
+fn assert_delete_t7_plan(plan: &str) {
+    assert!(
+        plan.contains("SEARCH t USING COVERING INDEX treatments_occurred_at (occurred_at>?)"),
+        "{plan}"
+    );
+    assert!(
+        plan.contains("SEARCH n USING INDEX sqlite_autoindex_ns_treatments_1 (treatment_id=?"),
+        "{plan}"
+    );
+    assert_no_scan(plan);
+}
+
+fn assert_delete_t10_plan(plan: &str) {
+    assert!(
+        plan.contains(
+            "SEARCH t USING COVERING INDEX treatments_event_type_occurred_at (event_type=? AND occurred_at=?)"
+        ),
+        "{plan}"
+    );
+    assert!(
+        plan.contains("SEARCH ns_treatments USING COVERING INDEX sqlite_autoindex_ns_treatments_1 (treatment_id=?"),
+        "{plan}"
+    );
+    assert_no_scan(plan);
+}
+
+fn assert_delete_range_plan(plan: &str) {
+    assert!(
+        plan.contains(
+            "SEARCH t USING COVERING INDEX treatments_occurred_at (occurred_at>? AND occurred_at<?)"
+        ),
+        "{plan}"
+    );
+    assert!(
+        plan.contains("SEARCH ns_treatments USING COVERING INDEX sqlite_autoindex_ns_treatments_1 (treatment_id=?"),
+        "{plan}"
+    );
+    assert_no_scan(plan);
+}
+
+fn assert_history_plan(plan: &str) {
+    assert!(
+        plan.contains("SEARCH t USING INDEX treatments_modified_at (modified_at>?)"),
+        "{plan}"
+    );
+    assert!(
+        plan.contains("SEARCH n USING INDEX sqlite_autoindex_ns_treatments_1 (treatment_id=?"),
+        "{plan}"
+    );
+    assert!(plan.contains("LEFT-JOIN"), "{plan}");
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+    assert_no_scan(plan);
+}
+
+#[tokio::test]
+async fn explain_delete_trio_t7_windowed() {
+    let fx = seeded().await;
+    let id = client_id_at(fx.pool(), true).await;
+    let filter = t7_filter(&id);
+    assert_plan_before_after_analyze(fx.pool(), || async {
+        assert_delete_t7_plan(&plan_delete(fx.pool(), &filter, MAX_DELETE_ROWS).await);
+        assert_delete_t7_plan(&plan_delete(fx.pool(), &filter, 10).await);
+    })
+    .await;
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn explain_delete_trio_t10() {
+    let fx = seeded().await;
+    let filter = t10_filter();
+    assert_plan_before_after_analyze(fx.pool(), || async {
+        assert_delete_t10_plan(&plan_delete(fx.pool(), &filter, MAX_DELETE_ROWS).await);
+        assert_delete_t10_plan(&plan_delete(fx.pool(), &filter, 10).await);
+    })
+    .await;
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn explain_delete_created_at_range_uses_occurred_at() {
+    let fx = seeded().await;
+    let filter = created_at_range_filter();
+    assert_plan_before_after_analyze(fx.pool(), || async {
+        assert_delete_range_plan(&plan_delete(fx.pool(), &filter, MAX_DELETE_ROWS).await);
+        assert_delete_range_plan(&plan_delete(fx.pool(), &filter, 10).await);
+    })
+    .await;
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn explain_history_uses_modified_at() {
+    let fx = seeded().await;
+    assert_plan_before_after_analyze(fx.pool(), || async {
+        for (since, limit) in [
+            (FIXTURE_T + 1_500, 1_000),
+            (FIXTURE_T + 1_500, 500),
+            (FIXTURE_T - 1, 1_000),
+            (FIXTURE_T - 1, 500),
+        ] {
+            let q = history_query(
+                Field::Core(TreatmentColumn::ModifiedAt),
+                EpochMillis::new(since),
+                true,
+                limit,
+            )
+            .expect("history");
+            assert_history_plan(&plan_search(fx.pool(), &q).await);
+        }
     })
     .await;
     fx.db.close().await;

@@ -21,7 +21,7 @@ use crate::query::{
 };
 use crate::test_db;
 use crate::text::TextTooLong;
-use crate::time::InstantOutOfRange;
+use crate::time::{EpochMillis, InstantOutOfRange};
 
 const T: i64 = 1_768_464_000_000;
 const LIMIT: i64 = EpochMillis::HTTP_DATE_LIMIT.get();
@@ -1086,26 +1086,13 @@ fn kind_and_date_query(from: i64, to: i64, limit: u32) -> Query<EntryField> {
 }
 
 fn history_query(since: i64) -> Query<EntryField> {
-    Query {
-        filter: Filter::And(vec![
-            Filter::Exists {
-                col: Field::Core(EntryColumn::ModifiedAt),
-                exists: true,
-            },
-            Filter::Cmp {
-                col: Field::Core(EntryColumn::ModifiedAt),
-                op: CmpOp::Gt,
-                value: instant_value(since),
-            },
-        ]),
-        visibility: Visibility::All,
-        sort: vec![SortKey {
-            col: Field::Core(EntryColumn::ModifiedAt),
-            dir: Dir::Asc,
-        }],
-        limit: 1_000,
-        skip: 0,
-    }
+    crate::query::history_query(
+        Field::Core(EntryColumn::ModifiedAt),
+        EpochMillis::new(since),
+        true,
+        1_000,
+    )
+    .expect("history")
 }
 
 async fn plan_entries(pool: &SqlitePool, q: &Query<EntryField>) -> String {

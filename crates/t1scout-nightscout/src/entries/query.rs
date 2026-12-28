@@ -5,8 +5,8 @@ use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 use t1scout_core::entries::{EntryColumn, EntryKind, EntryTable};
 use t1scout_core::query::{
-    CmpOp, Column, ColumnDef, Dir, Field, FieldMap, Filter, InvalidQuery, Join, MAX_LIMIT,
-    PageQuery, Query, QueryExtension, Shape, SortKey, Value, ValueType, Visibility,
+    CmpOp, Column, ColumnDef, Dir, Field, FieldMap, Filter, InvalidQuery, Join, PageQuery, Query,
+    QueryExtension, Shape, SortKey, Value, ValueType, history_query as core_history_query,
     validate_delete,
 };
 use t1scout_core::time::EpochMillis;
@@ -212,12 +212,6 @@ pub(crate) const ENTRY_FIELDS: FieldMap<EntryField> = FieldMap::new(&[
 pub(crate) const V1_DEFAULT_SORT: SortKey<EntryField> = SortKey {
     col: Field::Core(EntryColumn::MeasuredAt),
     dir: Dir::Desc,
-};
-
-/// v3 history: `srvModified` ascending. The engine appends `id ASC`.
-pub(crate) const HISTORY_SORT: SortKey<EntryField> = SortKey {
-    col: Field::Core(EntryColumn::ModifiedAt),
-    dir: Dir::Asc,
 };
 
 fn top_terms(filter: &Filter<EntryField>) -> &[Filter<EntryField>] {
@@ -432,26 +426,12 @@ pub(crate) fn history_query(
     exclusive: bool,
     limit: u32,
 ) -> Result<Query<EntryField>, InvalidQuery> {
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(InvalidQuery::Limit);
-    }
-    Ok(Query {
-        filter: Filter::And(vec![
-            Filter::Exists {
-                col: Field::Core(EntryColumn::ModifiedAt),
-                exists: true,
-            },
-            Filter::Cmp {
-                col: Field::Core(EntryColumn::ModifiedAt),
-                op: if exclusive { CmpOp::Gt } else { CmpOp::Gte },
-                value: Value::Instant(since),
-            },
-        ]),
-        visibility: Visibility::All,
-        sort: vec![HISTORY_SORT],
+    core_history_query(
+        Field::Core(EntryColumn::ModifiedAt),
+        since,
+        exclusive,
         limit,
-        skip: 0,
-    })
+    )
 }
 
 /// Search hit: core row plus optional Nightscout companion.

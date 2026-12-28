@@ -1285,6 +1285,7 @@ async fn migration_creates_only_used_indexes() {
         [
             "sqlite_autoindex_treatments_1",
             "treatments_event_type_occurred_at",
+            "treatments_modified_at",
             "treatments_occurred_at"
         ]
     );

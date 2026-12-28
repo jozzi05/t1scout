@@ -1,9 +1,10 @@
 //! Nightscout treatments store: v1 writes with rules 1/2/P/3/4 (v1-treatments-027), reads by `_id` or identifier,
-//! v1/v3 deletes, and allow-listed search / count / page.
+//! v1/v3 deletes, and allow-listed search / count / page / delete-by-filter / history.
 //!
 //! The store runs SQL only on `ns_treatments` and reaches `treatments` through `t1scout_core::treatments`. A write
 //! is one `BEGIN IMMEDIATE` transaction holding the lookups, the clock tick, the core rows and the ns rows: all or
-//! nothing. Search, count and each page run one statement on an acquired connection.
+//! nothing. Search, count, each page and history run one statement on an acquired connection. Delete-by-filter
+//! commits chunks of at most [`t1scout_core::query::MAX_DELETE_ROWS`] matching rows.
 
 mod doc;
 mod plan;
@@ -25,11 +26,14 @@ use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::db::WriteTx;
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::query::{
-    DEFAULT_STATEMENT_BUDGET, Filter, Page, PageQuery, Query, QueryError, Visibility, count,
-    search, search_page,
+    DEFAULT_STATEMENT_BUDGET, Field, Filter, MAX_DELETE_ROWS, Page, PageQuery, Query, QueryError,
+    Visibility, count, delete_by_filter, history_query, search, search_page,
 };
 use t1scout_core::text::BoundedText;
-use t1scout_core::treatments::{self as core, MAX_WRITE_TREATMENTS, TreatmentKey, TreatmentsError};
+use t1scout_core::time::EpochMillis;
+use t1scout_core::treatments::{
+    self as core, MAX_WRITE_TREATMENTS, TreatmentColumn, TreatmentKey, TreatmentsError,
+};
 
 pub(crate) use doc::{NsTreatment, V1TreatmentDoc, WrittenTreatment};
 use plan::{distinct_fallback_keys, distinct_rule1_identifiers, distinct_rule2_ids, plan_v1};
@@ -365,6 +369,35 @@ impl TreatmentsStore {
             .await?;
         drop(conn);
         Ok(n)
+    }
+
+    /// v1-treatments-051 / v1-query-091. Calls [`delete_by_filter`] with [`MAX_DELETE_ROWS`].
+    /// Each chunk is its own [`WriteTx`]. Soft-deleted rows match. `ns_treatments` cascade.
+    /// Returns the total deleted count.
+    pub(crate) async fn delete_by_filter(
+        &self,
+        filter: &Filter<TreatmentField>,
+    ) -> Result<u64, NsTreatmentsError> {
+        delete_by_filter::<NsTreatmentsExt>(&self.pool, self.feed.clone(), filter, MAX_DELETE_ROWS)
+            .await
+            .map_err(Into::into)
+    }
+
+    /// v3-history-002…006. Includes soft-deleted. `exclusive`: path form `>`; header form `>=`.
+    pub(crate) async fn history(
+        &self,
+        since: EpochMillis,
+        exclusive: bool,
+        limit: u32,
+    ) -> Result<Vec<NsTreatmentHit>, NsTreatmentsError> {
+        let q = history_query(
+            Field::Core(TreatmentColumn::ModifiedAt),
+            since,
+            exclusive,
+            limit,
+        )
+        .map_err(QueryError::from)?;
+        self.search(&q).await
     }
 }
 
