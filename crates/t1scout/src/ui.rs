@@ -130,15 +130,7 @@ fn cache_control(resolution: Resolution<'_>) -> &'static str {
 
 /// Strong, quoted ETag from the file's SHA-256.
 fn etag(hash: &[u8; 32]) -> String {
-    let mut tag = String::with_capacity(66);
-    tag.push('"');
-    for byte in hash {
-        for nibble in [byte >> 4, byte & 0x0f] {
-            tag.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
-        }
-    }
-    tag.push('"');
-    tag
+    format!("\"{:x}\"", base16ct::HexDisplay(hash))
 }
 
 /// Whether an `If-None-Match` header value matches `etag` (weak comparison, as RFC 9110 requires for
@@ -390,13 +382,15 @@ mod tests {
 
     #[test]
     fn etag_is_quoted_lowercase_hex() {
-        let mut hash = [0u8; 32];
-        hash[0] = 0xab;
-        hash[31] = 0x0f;
-        let tag = etag(&hash);
-        assert_eq!(tag.len(), 66);
-        assert!(tag.starts_with("\"ab00"));
-        assert!(tag.ends_with("0f\""));
+        let hash: [u8; 32] = std::array::from_fn(|i| u8::try_from(i).unwrap());
+        assert_eq!(
+            etag(&hash),
+            "\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\""
+        );
+        assert_eq!(
+            etag(&[0xab; 32]),
+            "\"abababababababababababababababababababababababababababababababab\""
+        );
     }
 
     #[test]
