@@ -6,8 +6,9 @@ use sqlx::SqlitePool;
 use tempfile::TempDir;
 
 use super::repo::{
-    build_delete_query, build_get_many_query, build_replace_query, build_soft_delete_query,
-    insert_rows_per_chunk, replace_rows_per_chunk, soft_delete_rows_per_chunk,
+    FIND_OCCURRED_AT_SQL, build_delete_query, build_get_many_query, build_replace_query,
+    build_soft_delete_query, insert_rows_per_chunk, replace_rows_per_chunk,
+    soft_delete_rows_per_chunk,
 };
 use super::*;
 use crate::change_feed::{ChangeFeed, Collection, Op};
@@ -875,16 +876,16 @@ async fn occurred_at_is_required_and_stores_the_caller_instant() {
     db.close().await;
 }
 
-/// 14. Index list after migrate: only `sqlite_autoindex_food_1`.
+/// 14. Index list after migrate: PK autoindex and `food_occurred_at`.
 #[tokio::test]
-async fn migration_creates_only_pk_index() {
+async fn migration_creates_pk_and_occurred_at_indexes() {
     let db = test_db::open().await;
     let indexes: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_index_list('food') ORDER BY name")
             .fetch_all(&db.pool)
             .await
             .expect("index list");
-    assert_eq!(indexes, ["sqlite_autoindex_food_1"]);
+    assert_eq!(indexes, ["food_occurred_at", "sqlite_autoindex_food_1"]);
     db.close().await;
 }
 
@@ -1494,7 +1495,7 @@ fn assert_pk_order(plan: &str) {
 }
 
 /// 25. EXPLAIN the unfiltered `limit=1000` read on ≥ 2 000 rows, with and without `ANALYZE`:
-/// PK order; record any temp B-tree. Index list unchanged (`sqlite_autoindex_food_1` only).
+/// PK order; record any temp B-tree. Index list: PK autoindex and `food_occurred_at`.
 #[tokio::test]
 async fn explain_unfiltered_limit_1000_uses_pk_order() {
     let db = test_db::open().await;
@@ -1504,7 +1505,7 @@ async fn explain_unfiltered_limit_1000_uses_pk_order() {
             .fetch_all(&db.pool)
             .await
             .expect("index list");
-    assert_eq!(indexes, ["sqlite_autoindex_food_1"]);
+    assert_eq!(indexes, ["food_occurred_at", "sqlite_autoindex_food_1"]);
 
     let q = unfiltered_live_query();
     let plan = plan_food(&db.pool, &q).await;
@@ -1524,7 +1525,81 @@ async fn explain_unfiltered_limit_1000_uses_pk_order() {
             .fetch_all(&db.pool)
             .await
             .expect("index list after ANALYZE");
-    assert_eq!(indexes_after, ["sqlite_autoindex_food_1"]);
+    assert_eq!(
+        indexes_after,
+        ["food_occurred_at", "sqlite_autoindex_food_1"]
+    );
+    db.close().await;
+}
+
+async fn find_at(pool: &SqlitePool, at: i64) -> Vec<CoreId> {
+    let mut conn = pool.acquire().await.expect("acquire");
+    find_occurred_at(&mut conn, instant(at))
+        .await
+        .expect("find_occurred_at")
+}
+
+/// `find_occurred_at` returns matching ids in core-id order, including a soft-deleted row.
+#[tokio::test]
+async fn find_occurred_at_orders_by_id_and_includes_deleted() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let first = ids.next_id();
+    let other_at = ids.next_id();
+    let deleted = ids.next_id();
+    let later = ids.next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(first, vals(T)),
+            insert(other_at, vals(T + 1)),
+            FoodWrite::Insert {
+                id: deleted,
+                values: vals(T),
+                validity: Validity::Deleted,
+            },
+            insert(later, vals(T)),
+        ],
+    )
+    .await
+    .expect("insert");
+    assert_eq!(find_at(&db.pool, T).await, vec![first, deleted, later]);
+    assert_eq!(find_at(&db.pool, T + 1).await, vec![other_at]);
+    assert!(find_at(&db.pool, T + 2).await.is_empty());
+    db.close().await;
+}
+
+fn assert_occurred_at_plan(plan: &str) {
+    assert!(
+        plan.lines().any(|line| {
+            line.starts_with("SEARCH food USING COVERING INDEX food_occurred_at (occurred_at=?)")
+        }),
+        "{plan}"
+    );
+    assert!(
+        plan.lines().all(|line| !line.starts_with("SCAN food")),
+        "{plan}"
+    );
+}
+
+/// 31a. Core fallback EXPLAIN. ≥ 2 000 rows, production `find_occurred_at` SQL, with and without `ANALYZE`:
+/// `SEARCH food USING COVERING INDEX food_occurred_at (occurred_at=?)`; no `SCAN food`.
+#[tokio::test]
+async fn explain_find_occurred_at_uses_covering_index() {
+    let db = test_db::open().await;
+    seed_plan_table(&db.pool).await;
+    let plan = query_plan_sql(&db.pool, FIND_OCCURRED_AT_SQL).await;
+    eprintln!("EXPLAIN find_occurred_at without ANALYZE:\n{plan}");
+    assert_occurred_at_plan(&plan);
+
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+    let analyzed = query_plan_sql(&db.pool, FIND_OCCURRED_AT_SQL).await;
+    eprintln!("EXPLAIN find_occurred_at with ANALYZE:\n{analyzed}");
+    assert_occurred_at_plan(&analyzed);
     db.close().await;
 }
 

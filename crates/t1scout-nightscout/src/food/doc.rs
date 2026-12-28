@@ -1,0 +1,77 @@
+//! Stored Nightscout food rows and the already-prepared write document.
+
+use serde_json::Value;
+use t1scout_core::food::{Food, FoodValues, Validity};
+use t1scout_core::id::CoreId;
+use t1scout_core::text::BoundedText;
+use t1scout_core::time::{DocInstant, EpochMillis};
+
+use crate::doc::NsId;
+use crate::pipeline::extra::Extra;
+
+/// Read / DELETE hit: Nightscout columns plus the core row and the whole `extra` document.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StoredFood {
+    pub core: Food,
+    pub ns_id: NsId,
+    pub identifier: Option<String>,
+    pub date_at: Option<DocInstant>,
+    pub app: Option<String>,
+    pub subject: Option<String>,
+    pub modified_by: Option<String>,
+    pub is_read_only: Option<bool>,
+    pub read_only: Option<bool>,
+    pub readonly: Option<bool>,
+    pub extra: Option<Value>,
+}
+
+/// Identifying / dedup hit: Nightscout columns, selected `extra` paths, and the core row.
+/// Whole `extra` is not loaded. `extra_app` / `extra_subject` / `extra_modified_by` hold a KD-63
+/// non-string value when the column is NULL.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct IdentifyingFood {
+    pub core: Food,
+    pub food_id: CoreId,
+    pub ns_id: NsId,
+    pub identifier: Option<String>,
+    pub date_at: Option<DocInstant>,
+    pub app: Option<String>,
+    pub subject: Option<String>,
+    pub modified_by: Option<String>,
+    pub is_read_only: Option<bool>,
+    pub read_only: Option<bool>,
+    pub readonly: Option<bool>,
+    pub date: Option<Value>,
+    pub utc_offset: Option<Value>,
+    pub event_type: Option<Value>,
+    pub device: Option<Value>,
+    pub extra_app: Option<Value>,
+    pub extra_subject: Option<Value>,
+    pub extra_modified_by: Option<Value>,
+}
+
+/// Already prepared: no JSON validation or cap checks under `BEGIN IMMEDIATE`.
+/// Text fields are already [`BoundedText`] / length-capped. `extra` is [`Extra::check`] output.
+#[derive(Debug)]
+pub(crate) struct FoodDoc {
+    pub values: FoodValues,
+    pub validity: Validity,
+    pub identifier: Option<BoundedText<1024>>,
+    pub date_at: Option<DocInstant>,
+    pub app: Option<BoundedText<1024>>,
+    pub subject: Option<BoundedText<256>>,
+    pub modified_by: Option<BoundedText<256>>,
+    pub is_read_only: Option<bool>,
+    pub read_only: Option<bool>,
+    pub readonly: Option<bool>,
+    pub extra: Extra,
+}
+
+/// Per written row. `identifier` for a later 201 body is the posted / path identifier the caller already holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FoodWrittenNs {
+    pub core_id: CoreId,
+    pub ns_id: NsId,
+    pub stamp: EpochMillis,
+    pub server_created_at: Option<EpochMillis>,
+}

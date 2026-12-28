@@ -4,10 +4,10 @@
 //! reserves one block of change stamps, one stamp per written row (ADR 0006 §6), and writes its rows in batched
 //! statements of at most [`WRITE_BINDS_PER_STATEMENT`](crate::db::WRITE_BINDS_PER_STATEMENT) binds.
 //!
-//! Nightscout field names stay out of this module. Unknown keys will live in the Nightscout layer's `extra`.
+//! Nightscout field names stay out of this module. Unknown keys live in the Nightscout layer's `extra`.
 //!
 //! Reads go through [`crate::query::search`] over [`FoodTable`]. Callers pass [`FOOD_CORE_DEFAULT_SORT`] when the
-//! client gives no sort.
+//! client gives no sort. [`find_occurred_at`] is the core half of the v3 food fallback lookup.
 
 mod query;
 mod repo;
@@ -252,7 +252,18 @@ pub async fn soft_delete(
     Ok(stamps)
 }
 
-/// Hard delete (v1 DELETE, v3 permanent): removes the rows (Nightscout-side rows cascade once that table exists).
+/// Core ids whose `occurred_at` equals `at`, in core-id order. Soft-deleted rows included.
+/// Caller holds `BEGIN IMMEDIATE` when this runs inside a write.
+pub async fn find_occurred_at(
+    conn: &mut SqliteConnection,
+    at: DocInstant,
+) -> Result<Vec<CoreId>, FoodError> {
+    repo::find_occurred_at(conn, at)
+        .await
+        .map_err(FoodError::Db)
+}
+
+/// Hard delete (v1 DELETE, v3 permanent): removes the rows (`ns_food` cascades).
 /// Returns the count; no tick. Records one Delete event per deleted row; `srv_modified` is the last stored
 /// `modified_at` from `RETURNING`. Empty → `0` with no SQL. Unknown ids skipped.
 pub async fn delete(tx: &mut WriteTx, ids: &[CoreId]) -> Result<u64, FoodError> {

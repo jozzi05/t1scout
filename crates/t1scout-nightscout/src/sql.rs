@@ -4,6 +4,12 @@ use std::fmt::Write;
 
 use t1scout_core::id::CoreId;
 
+/// Whether `err` is a SQLite UNIQUE constraint failure (`ns_*`.`ns_id_match` and similar).
+pub(crate) fn is_unique_violation(err: &sqlx::Error) -> bool {
+    err.as_database_error()
+        .is_some_and(sqlx::error::DatabaseError::is_unique_violation)
+}
+
 /// JSON array of lowercase hex core ids for a `json_each` bind.
 pub(crate) fn ids_json(ids: &[CoreId]) -> String {
     let mut out = String::from("[");
