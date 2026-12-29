@@ -21,7 +21,7 @@ describe('NumberField locale plumbing', () => {
     const i18n = createI18n('pl');
     syncLangForTest(i18n);
     const plLabel = i18n.t('catalog.sample.numberFieldInsulinLabel');
-    const plUnit = i18n.t('unit.insulin');
+    const plUnit = i18n.t('common.unit.insulin');
     const expectedPl = new Intl.NumberFormat('pl', { useGrouping: false }).format(1.5);
     const expectedEn = new Intl.NumberFormat('en', { useGrouping: false }).format(1.5);
 

@@ -149,7 +149,8 @@ handling of edge cases the product does not face. Either is a major, with the re
 - A read that loads a parent and its child rows in several statements runs in one read transaction (snapshot).
 - Child tables with a composite PK are WITHOUT ROWID unless they hold large rows; the PK prefix is the FK index.
 - Bookkeeping per write request (clock reservation, audit entry) is a constant number of statements, not one per
-  document.
+  document. The audit row is written by `WriteTx` at commit from the recorded change events; core functions
+  don't insert audit rows themselves.
 - The binary embeds the workspace-root `migrations/` once with `sqlx::migrate!("../../migrations")`.
   Every crate that embeds it sets `cargo:rerun-if-changed=../../migrations` in `build.rs`.
   Migrations are additive and never edited after merge.
@@ -175,7 +176,7 @@ handling of edge cases the product does not face. Either is a major, with the re
 **HTTP (axum)**
 - Extractors parse into explicitly typed structs; router-level body limit; caps on `count` and similar.
 - Header values (HTTP dates, ETags) are range-checked before formatting; formatting never panics (an out-of-range
-  value gives no header).
+  value gives no header). HTTP dates use `http_date::last_modified`.
 - Permission check per route. Unknown Nightscout fields preserved only where Nightscout preserves them, with a cap.
 - Request spans record method, matched path and request id, never query strings (clients send `?token=` and
   `?secret=`) or headers.

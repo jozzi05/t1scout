@@ -68,15 +68,20 @@ v15.0.9.
   migrations are named `NNNN_ns_<collection>.sql`, so dropping the Nightscout layer later is one additive migration
   that drops the `ns_*` tables.
 - **Transactions.** Core services work on the caller's `WriteTx` and never commit a transaction they didn't open.
-  A Nightscout write opens one `WriteTx` (`BEGIN IMMEDIATE`), calls the core service (core row, clock tick, audit
-  entry), writes its `ns_*` rows and commits: all or nothing. After a successful commit, `WriteTx` sends one
+  A Nightscout write opens one `WriteTx` (`BEGIN IMMEDIATE`) with the caller's actor and the store clock read
+  **before** `BEGIN IMMEDIATE`, calls the core service (core row, clock tick), writes its `ns_*` rows and
+  commits: all or nothing. `WriteTx::commit` derives one audit entry from the change events already recorded
+  on that transaction, inserts it, then `COMMIT`s. After a successful commit, `WriteTx` sends one
   change-feed message for that transaction. A delete-by-filter commits chunks of at most
   `MAX_DELETE_ROWS` (5 000) matching rows; each chunk is its own `WriteTx` with one audit
-  entry whose count is that chunk's deleted rows. Partial progress is visible if a later chunk fails, as with
+  entry whose count is that chunk's deleted core rows. Partial progress is visible if a later chunk fails, as with
   MongoDB `deleteMany`.
-- **Audit granularity:** one audit entry per write request (a 5 000-entry POST is one entry with collection,
-  operation and count), never one per document. A delete-by-filter writes one audit entry per chunk with that
-  chunk's count. The change feed (#133) carries per-document events, delivered as one broadcast message per
+- **Audit granularity:** one audit entry per write request, never one per document. The entry lists the
+  affected core ids and `count` is core rows, not Nightscout documents (a v1 treatment with a preBolus
+  companion counts 2). Worst case is a v1 treatments POST of 20 000 core rows (320 KB of ids). A
+  delete-by-filter writes one audit entry per chunk with that chunk's count. The audit log's order is `id`
+  (`INTEGER PRIMARY KEY`); `at` is the store clock read before `BEGIN IMMEDIATE`, so later readers page by
+  `id` only. The change feed (#133) carries per-document events, delivered as one broadcast message per
   committed transaction (record order).
 - **The change cursor and soft delete live in the core**, because sync, the change feed, realtime and migration
   re-runs need them, and v3 history must report deletions.
@@ -125,6 +130,10 @@ Nightscout collections: no `modified_at` and no change clock; their Nightscout `
 in `ns_tokens` / `ns_roles` (1:1 on the core id), not in a core column. Parent tables `tokens` and
 `roles` are not rebuilt. Later work is additive: #146 stores secrets in child table `token_secrets`;
 `revoked_at` and `expires_at` are nullable `ADD COLUMN`s; #167 adds `user_role_assignments`.
+
+`audit_log` (#161) is a core table that is not a collection: `id INTEGER PRIMARY KEY`, no `modified_at`,
+no clock tick, and no foreign key to `tokens` or `roles`. Insert-only (`BEFORE UPDATE` / `BEFORE DELETE`
+triggers). Order is `id`.
 
 #### Nightscout tables (`ns_*`)
 
@@ -176,6 +185,12 @@ tables. Each holds what only Nightscout needs:
   `eventType`, `device`, and `app` / `subject` / `modifiedBy` when those columns are NULL); it does not load
   the whole `extra` document. The v3 fallback looks up core `occurred_at` through `food::find_occurred_at`
   (index `food_occurred_at`, a core migration that stays if the Nightscout layer is dropped).
+  v3 search with no `sort` orders `identifier`, `created_at`, `date`, then `_id` as
+  `(id_kind DESC, ns_id)` (strings before ObjectIds, then the stored `_id` text). NULLs first on
+  `identifier`, `created_at`, `date`; a food with no Nightscout row (no `_id`) sorts after the
+  others in its tie. Default `created_at` sort uses the stored instant (KD-79). No index serves
+  that order. The v3 food HTTP issue (#149/#150) must update the "Known differences (t1scout)" section of `docs/api/v3/search.md` so the
+  no-sort order exception for food is Nightscout's v3-search-031 order.
 - **`ns_treatments`** (#127) identifying lookup and v3 POST dedup use the same identifier rule as food:
   `identifier` NULL = absent and JSON `null`; `""` is stored as sent and is matched by read/`get_by_identifier`,
   not by identifying lookup or POST dedup (b)/(c). Identifying lookup reads `extra` paths (`date`, `utcOffset`,
@@ -446,6 +461,9 @@ touches.
   accepted by Nightscout and rejected by t1scout at the second document. A treatments `notes` string whose first
   sanitised form exceeds 64 KiB is rejected by Nightscout's second pass and can pass t1scout's single charge,
   then meet the `notes` 16 384 column cap.
+- **KD-84** Last-Modified is omitted when the instant has a negative year or lies after 9999-12-30T22:00:00.999Z
+  (the end of jiff's range); Nightscout sends a `toUTCString()` that is not a valid HTTP date there. Extends KD-8;
+  covered by the unit tests in `crates/t1scout-nightscout/src/http_date.rs`.
 - Dotted filters only for modelled nested fields; JavaScript-only regex syntax answers 400.
 - Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500; the `extra` caps, which
   Nightscout doesn't have, answer 400 too.
@@ -717,7 +735,8 @@ touches.
   `""` identifier as sent and v3 POST dedup does not match it. The v3 default
   sort (v3-search-031) also orders `created_at` by that instant: MongoDB sorts the stored string. v3 writes
   (v3-common-060, `…SSSZ`) and v1 `toISOString()` agree either way; imported rows with offsets or other
-  spellings can sort differently. A v3 food or treatments field whose JSON type does not match the column
+  spellings can sort differently. The v3 food default `_id` order is `(id_kind DESC, ns_id)`: strings before
+  ObjectIds, then the stored `_id` text. A v3 food or treatments field whose JSON type does not match the column
   (`app`, `subject` or `modifiedBy` not a string; `isReadOnly`, `readOnly` or `readonly` not a boolean) is
   kept in `extra` under its key and the column is NULL, same rule as KD-63. JSON `null` is stored as absent.
 

@@ -45,7 +45,7 @@ fn slow_regex() -> Filter<ExtField> {
 #[tokio::test]
 async fn d1_delete_all_returns_sorted_ids_including_soft_deleted() {
     let fx = open_fixture().await;
-    let mut tx = WriteTx::begin(&fx.db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&fx.db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let ids =
@@ -76,7 +76,7 @@ async fn d1_delete_all_returns_sorted_ids_including_soft_deleted() {
 #[tokio::test]
 async fn d2_invalid_filter_deletes_nothing_and_runs_no_sql() {
     let db = open_empty().await;
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let err = delete_where::<FixtureExt>(
@@ -105,7 +105,7 @@ async fn d2_invalid_filter_deletes_nothing_and_runs_no_sql() {
     db.close().await;
 
     let fx = open_fixture().await;
-    let mut tx = WriteTx::begin(&fx.db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&fx.db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let flood = Filter::Or((0..129).map(|_| Filter::And(vec![])).collect());
@@ -134,7 +134,7 @@ async fn d2_invalid_filter_deletes_nothing_and_runs_no_sql() {
 #[tokio::test]
 async fn d3_ext_filter_deletes_only_matching_core_rows() {
     let fx = open_fixture().await;
-    let mut tx = WriteTx::begin(&fx.db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&fx.db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let ids = delete_where::<FixtureExt>(
@@ -183,7 +183,7 @@ async fn d4_timeout_rolls_back_whole_transaction() {
         n
     };
 
-    let mut tx = WriteTx::begin(&fx.db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&fx.db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let marker = CoreId::from_bytes([0xff; 16]);
@@ -208,7 +208,7 @@ async fn d4_timeout_rolls_back_whole_transaction() {
     assert!(matches!(err, QueryError::Timeout), "{err:?}");
     tx.rollback().await.expect("rollback");
 
-    let mut tx = WriteTx::begin(&fx.db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&fx.db.pool, ChangeFeed::new())
         .await
         .expect("begin after interrupt");
     assert_eq!(
@@ -231,7 +231,7 @@ async fn d5_chunks_of_three_and_invalid_max_rows() {
     let mut all = Vec::new();
     let mut lengths = Vec::new();
     loop {
-        let mut tx = WriteTx::begin(&fx.db.pool, ChangeFeed::new())
+        let mut tx = WriteTx::begin_for_tests(&fx.db.pool, ChangeFeed::new())
             .await
             .expect("begin");
         let ids =
@@ -252,7 +252,7 @@ async fn d5_chunks_of_three_and_invalid_max_rows() {
     assert_eq!(all, expected);
 
     let fx = open_fixture().await;
-    let mut tx = WriteTx::begin(&fx.db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&fx.db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     for max_rows in [0, MAX_DELETE_ROWS + 1] {
@@ -340,7 +340,7 @@ async fn t2_delete_where_zero_budget_times_out_and_handler_is_removed() {
         n
     };
 
-    let mut tx = WriteTx::begin(&fx.db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&fx.db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let err = delete_where::<FixtureExt>(&mut tx, &slow_regex(), MAX_DELETE_ROWS, Duration::ZERO)

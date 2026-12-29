@@ -82,7 +82,9 @@ impl Fx {
         docs: Vec<V1DevicestatusDoc>,
     ) -> Result<Vec<WrittenDevicestatus>, NsDevicestatusError> {
         self.clock.set(EpochMillis::new(T + 1000));
-        self.store.write_v1(docs).await
+        self.store
+            .write_v1(t1scout_core::audit::test_audit_context(), docs)
+            .await
     }
 
     async fn ok(&self, docs: Vec<V1DevicestatusDoc>) -> Vec<WrittenDevicestatus> {
@@ -226,7 +228,7 @@ async fn resent_id_of_soft_deleted_row_is_skipped() {
         ))
         .await;
     fx.store
-        .soft_delete(&[written[0].row])
+        .soft_delete(t1scout_core::audit::test_audit_context(), &[written[0].row])
         .await
         .expect("soft delete");
     let again = fx
@@ -952,6 +954,7 @@ async fn original_jsonb_round_trip_including_kd11_numbers() {
 #[tokio::test]
 async fn ns_insert_failure_rolls_back_core_and_tick() {
     let fx = fx().await;
+    let mut rx = fx.feed.subscribe();
     let ids = NsIdSource::sequence(1_768_464_000, 1);
     let _first = ids.next_object_id();
     let second = ids.next_object_id().to_hex();
@@ -976,6 +979,7 @@ async fn ns_insert_failure_rolls_back_core_and_tick() {
         .await
         .expect_err("collision");
     assert!(matches!(err, NsDevicestatusError::Db(_)), "{err:?}");
+    assert!(rx.try_recv().is_err());
     assert_eq!(
         fx.scalar("SELECT count(*) FROM devicestatus").await,
         1,
@@ -1028,7 +1032,7 @@ async fn get_by_ns_id_finds_either_hex_case_and_includes_deleted() {
         .post(&format!(r#"{{"_id":"{ID_A}","created_at":{T}}}"#))
         .await;
     fx.store
-        .soft_delete(&[written[0].row])
+        .soft_delete(t1scout_core::audit::test_audit_context(), &[written[0].row])
         .await
         .expect("soft delete");
     let lower = fx
@@ -1055,7 +1059,11 @@ async fn delete_v1_by_id_cascades_ns_and_children() {
         r#"{{"_id":"{ID_A}","created_at":{T},"uploader":{{"battery":80}},"pump":{{}},"loop":{{}},"openaps":{{}}}}"#
     ))
     .await;
-    let n = fx.store.delete_v1_by_id(ID_A).await.expect("delete");
+    let n = fx
+        .store
+        .delete_v1_by_id(t1scout_core::audit::test_audit_context(), ID_A)
+        .await
+        .expect("delete");
     assert_eq!(n, 1);
     assert_eq!(fx.rows().await, 0);
     assert_eq!(
@@ -1379,7 +1387,10 @@ async fn write_v1_benchmark_on_100k_rows() {
             .collect();
         let body = format!("[{}]", docs.join(","));
         let prepared = prepare_v1_devicestatus_post_sync(body.as_bytes(), ctx()).expect("seed");
-        store.write_v1(prepared).await.expect("seed write");
+        store
+            .write_v1(t1scout_core::audit::test_audit_context(), prepared)
+            .await
+            .expect("seed write");
         seeded += n;
     }
     println!(
@@ -1394,7 +1405,10 @@ async fn write_v1_benchmark_on_100k_rows() {
         aaps_body_bytes(5_000, 48)
     );
     let write_start = Instant::now();
-    store.write_v1(prepared).await.expect("write 5000");
+    store
+        .write_v1(t1scout_core::audit::test_audit_context(), prepared)
+        .await
+        .expect("write 5000");
     let wal_after = wal_bytes(&path);
     println!(
         "write_v1 5000 x 48-point: {} ms, WAL {} -> {} (delta {}), statements ≈ BEGIN + 0 lookup + 1 tick + core chunks + ns chunks + COMMIT",
@@ -1411,7 +1425,10 @@ async fn write_v1_benchmark_on_100k_rows() {
         aaps_body_bytes(1_500, 288)
     );
     let write_start = Instant::now();
-    store.write_v1(prepared).await.expect("write 1500");
+    store
+        .write_v1(t1scout_core::audit::test_audit_context(), prepared)
+        .await
+        .expect("write 1500");
     let wal_after = wal_bytes(&path);
     println!(
         "write_v1 1500 x 288-point: {} ms, WAL {} -> {} (delta {})",
@@ -1457,7 +1474,13 @@ async fn v1_devicestatus_delete_by_id_emits_delete() {
         .await
         .expect("get")
         .expect("stored");
-    assert_eq!(fx.store.delete_v1_by_id(ID_A).await.expect("delete"), 1);
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), ID_A)
+            .await
+            .expect("delete"),
+        1
+    );
     let batch = rx.try_recv().expect("delete batch");
     assert_eq!(batch.len(), 1);
     let event = batch.first().expect("delete");
@@ -1469,35 +1492,28 @@ async fn v1_devicestatus_delete_by_id_emits_delete() {
 }
 
 #[tokio::test]
-async fn rolled_back_v1_devicestatus_write_emits_nothing() {
+async fn v1_devicestatus_resent_id_emits_no_create() {
     let fx = fx().await;
     let mut rx = fx.feed.subscribe();
-    let ids = NsIdSource::sequence(1_768_464_000, 1);
-    let _first = ids.next_object_id();
-    let second = ids.next_object_id().to_hex();
-    sqlx::query("INSERT INTO devicestatus (id, recorded_at) VALUES (?1, ?2)")
-        .bind([9u8; 16].to_vec())
-        .bind(T)
-        .execute(fx.pool())
-        .await
-        .expect("core");
-    sqlx::query(
-        "INSERT INTO ns_devicestatus (devicestatus_id, ns_id, id_kind, original) VALUES (?1, ?2, 0, jsonb('{}'))",
-    )
-    .bind([9u8; 16].to_vec())
-    .bind(&second)
-    .execute(fx.pool())
-    .await
-    .expect("ns");
-    let err = fx
-        .write(prepare(&format!(
-            r#"[{{"created_at":{T},"device":"a","uploader":{{"battery":80}}}},{{"created_at":{T},"device":"b"}}]"#
-        )))
-        .await
-        .expect_err("collision");
-    assert!(matches!(err, NsDevicestatusError::Db(_)), "{err:?}");
+    fx.post(&format!(r#"[{{"_id":"{ID_A}","created_at":{T}}}]"#))
+        .await;
+    let _created = rx.try_recv().expect("create");
+    let written = fx
+        .post(&format!(
+            r#"[{{"_id":"{ID_A}","created_at":{T}}},{{"_id":"{ID_B}","created_at":{T}}}]"#
+        ))
+        .await;
+    let batch = rx.try_recv().expect("create batch");
     assert!(rx.try_recv().is_err());
-    assert_eq!(fx.rows().await, 1);
-    assert_eq!(fx.last().await, 0);
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("create");
+    let row_b = written.get(1).expect("written b");
+    assert_eq!(event.collection, Collection::DeviceStatus);
+    assert_eq!(event.op, Op::Create);
+    assert_eq!(event.id, row_b.row);
+    assert_eq!(event.srv_modified, row_b.modified_at);
+    fx.post(&format!(r#"[{{"_id":"{ID_A}","created_at":{T}}}]"#))
+        .await;
+    assert!(rx.try_recv().is_err());
     fx.db.close().await;
 }

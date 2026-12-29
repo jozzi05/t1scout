@@ -39,7 +39,7 @@ describe('NumberField', () => {
 
   test('insulin: renders insulin number field accessibly', async () => {
     const label = en('catalog.sample.numberFieldInsulinLabel');
-    const unit = en('unit.insulin');
+    const unit = en('common.unit.insulin');
     const { container, locator } = await renderWithProviders(
       <NumberField
         label={label}
@@ -59,7 +59,7 @@ describe('NumberField', () => {
 
   test('carbs: renders carbs number field accessibly', async () => {
     const label = en('catalog.sample.numberFieldCarbsLabel');
-    const unit = en('unit.carbs');
+    const unit = en('common.unit.carbs');
     const { container, locator } = await renderWithProviders(
       <NumberField label={label} unit={unit} minValue={0} step={1} defaultValue={45} />,
     );
@@ -177,7 +177,7 @@ describe('NumberField', () => {
   test('ArrowUp/ArrowDown change by step, Home/End jump to min/max, wheel does not change value', async () => {
     const onChange = vi.fn();
     const label = en('catalog.sample.numberFieldInsulinLabel');
-    const unit = en('unit.insulin');
+    const unit = en('common.unit.insulin');
     const { locator } = await renderWithProviders(
       <NumberField
         label={label}
@@ -272,7 +272,7 @@ describe('NumberField', () => {
 
     const carbsOnChange = vi.fn();
     const carbsLabel = en('catalog.sample.numberFieldCarbsLabel');
-    const carbsUnit = en('unit.carbs');
+    const carbsUnit = en('common.unit.carbs');
     await screen.rerender(
       <NumberField
         key="carbs"
@@ -301,7 +301,7 @@ describe('NumberField', () => {
 
   test('shows server-side error from Form validationErrors', async () => {
     const label = en('catalog.sample.numberFieldInsulinLabel');
-    const unit = en('unit.insulin');
+    const unit = en('common.unit.insulin');
     const serverError = en('catalog.sample.textFieldError');
     const { container, locator } = await renderWithProviders(
       <Form validationErrors={{ dose: serverError }}>

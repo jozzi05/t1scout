@@ -267,7 +267,6 @@ pub async fn write(
     .await?
     .iter()
     .collect();
-    // #161: one audit entry per request (collection profile, operation, count) in this transaction.
     repo::insert(tx, writes, &stamps)
         .await
         .map_err(insert_error)?;

@@ -98,7 +98,7 @@ fn insert(id: CoreId, values: EntryValues) -> EntryWrite {
 }
 
 async fn begin_write(pool: &SqlitePool) -> WriteTx {
-    WriteTx::begin(pool, ChangeFeed::new())
+    WriteTx::begin_for_tests(pool, ChangeFeed::new())
         .await
         .expect("begin")
 }
@@ -1454,7 +1454,9 @@ async fn committed_event_carries_stored_srv_modified() {
     let feed = ChangeFeed::new();
     let mut rx = feed.subscribe();
     let id = ids().next_id();
-    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+        .await
+        .expect("begin");
     write(
         &mut tx,
         EpochMillis::new(T),
@@ -1481,7 +1483,9 @@ async fn dropped_writetx_after_recorded_write_sends_nothing() {
     let feed = ChangeFeed::new();
     let mut rx = feed.subscribe();
     let id = ids().next_id();
-    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+        .await
+        .expect("begin");
     write(
         &mut tx,
         EpochMillis::new(T),
@@ -1501,7 +1505,9 @@ async fn missing_patch_rolls_back_and_sends_nothing() {
     let db = test_db::open().await;
     let feed = ChangeFeed::new();
     let mut rx = feed.subscribe();
-    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+        .await
+        .expect("begin");
     let err = write(
         &mut tx,
         EpochMillis::new(T),
@@ -1533,7 +1539,9 @@ async fn bulk_write_over_one_chunk_is_one_batch_of_n_events() {
         .iter()
         .map(|id| insert(*id, values(100.0)))
         .collect();
-    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+        .await
+        .expect("begin");
     let stamps = write(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &writes)
         .await
         .expect("write");

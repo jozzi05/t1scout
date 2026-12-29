@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 
 import { languages, resources } from '.';
 import { baseKeys, leaves, pluralProblems } from './plurals';
+import { textContainsUnitSymbol } from './unitSymbol';
 
 describe('translation checks', () => {
   test('leaves flattens nested keys', () => {
@@ -77,15 +78,19 @@ describe('translations', () => {
     }
   });
 
-  test.each(languages)('%s shows each glucose unit symbol under one key only', (lng) => {
+  test.each(languages)('%s: each unit symbol appears under one key only', (lng) => {
     const texts = leaves(resources[lng].translation).map(
-      ([key, value]) => [key, String(value).toLocaleLowerCase('en')] as const,
+      ([key, value]) => [key, String(value)] as const,
     );
-    const keysShowing = (unitKey: string) => {
+    const keysShowing = (unitKey: string, ignoreCase: boolean) => {
       const unit = texts.find(([key]) => key === unitKey)?.[1].trim() ?? unitKey;
-      return texts.filter(([, value]) => value.includes(unit)).map(([key]) => key);
+      return texts
+        .filter(([, value]) => textContainsUnitSymbol(value, unit, ignoreCase))
+        .map(([key]) => key);
     };
-    expect(keysShowing('common.unit.mgdl')).toEqual(['common.unit.mgdl']);
-    expect(keysShowing('common.unit.mmol')).toEqual(['common.unit.mmol']);
+    expect(keysShowing('common.unit.mgdl', true)).toEqual(['common.unit.mgdl']);
+    expect(keysShowing('common.unit.mmol', true)).toEqual(['common.unit.mmol']);
+    expect(keysShowing('common.unit.insulin', false)).toEqual(['common.unit.insulin']);
+    expect(keysShowing('common.unit.carbs', false)).toEqual(['common.unit.carbs']);
   });
 });

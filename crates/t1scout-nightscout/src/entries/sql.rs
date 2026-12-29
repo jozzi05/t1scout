@@ -20,6 +20,7 @@ use t1scout_core::time::{DocInstant, EpochMillis};
 use super::NsEntriesError;
 use super::doc::{NsEntryRow, V1EntryDoc};
 use super::plan::{NsPatch, NsWrite, RowExtra, StoredRow};
+use crate::sql::ns_name;
 
 #[derive(Debug, Clone, Copy)]
 enum Bind<'a> {
@@ -356,13 +357,6 @@ pub(super) async fn patch_rows(
             .rows_affected();
     }
     require_all_updated(affected, patches.len())
-}
-
-fn ns_name(prefix: &str, col: &str) -> String {
-    let mut name = String::with_capacity(prefix.len().saturating_add(col.len()));
-    name.push_str(prefix);
-    name.push_str(col);
-    name
 }
 
 /// Decodes an `ns_entries` row. `prefix` is `""` on the get path and `"ext_"` on query aliases.

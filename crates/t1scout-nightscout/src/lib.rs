@@ -25,6 +25,7 @@ pub(crate) mod entries;
     expect(dead_code, reason = "first used by the v3 food routes (#149)")
 )]
 pub(crate) mod food;
+mod http_date;
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "first used by the v3/legacy write paths (#126)")
@@ -72,3 +73,6 @@ pub(crate) mod v1_query;
 pub mod legacy;
 pub mod v1;
 pub mod v3;
+
+#[cfg(test)]
+mod audit_tests;

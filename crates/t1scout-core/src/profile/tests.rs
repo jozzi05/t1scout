@@ -130,7 +130,7 @@ async fn write_at(
     now: i64,
     writes: &[ProfileInsert],
 ) -> Result<Vec<EpochMillis>, ProfileError> {
-    let mut tx = WriteTx::begin(pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(pool, ChangeFeed::new())
         .await
         .expect("begin");
     let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
@@ -277,7 +277,7 @@ async fn a4_cross_call_duplicate() {
     assert_eq!(last(&db.pool).await, T);
     let before = get_ids(&db.pool, &[a]).await;
 
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let result = write(
@@ -610,7 +610,7 @@ async fn profile_write_shares_the_callers_warner() {
 
     let warner = DriftWarner::new();
     let now = EpochMillis::new(T);
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let stamps = write(&mut tx, now, &warner, &[insert(ids.next_id(), vals())])
@@ -1114,7 +1114,7 @@ async fn b10_snapshot_api() {
     assert_eq!(pooled_current.expect("current").values, values);
     drop(conn);
 
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let in_tx = get_many(&mut tx, &[a]).await.expect("savepoint get_many");

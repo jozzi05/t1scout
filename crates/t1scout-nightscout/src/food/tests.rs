@@ -124,7 +124,7 @@ async fn insert_committed(
     ns_id: NsId,
     doc: &FoodDoc,
 ) -> FoodWrittenNs {
-    let mut tx = WriteTx::begin(pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(pool, ChangeFeed::new())
         .await
         .expect("begin");
     let written = insert(
@@ -311,7 +311,7 @@ async fn ns_id_store_and_lookup_folds_24_hex() {
     assert_eq!(kind, 1);
 
     let collide = ids.next_id();
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let err = insert(
@@ -433,7 +433,7 @@ async fn find_one_tie_break_prefers_larger_identifier() {
     assert_eq!(first.core.id, b);
     drop(conn);
 
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     core::delete(&mut tx, &[b]).await.expect("delete b");
@@ -447,7 +447,7 @@ async fn find_one_tie_break_prefers_larger_identifier() {
     assert_eq!(second.core.id, a);
     drop(conn);
 
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     core::delete(&mut tx, &[c]).await.expect("delete c");
@@ -640,7 +640,7 @@ async fn fallback_matches_instant_parsed_from_non_ms_spelling() {
         &doc(parsed.as_millisecond()),
     )
     .await;
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let hit = find_dedup_target(&mut tx, "posted-spelling", Some(instant(T)))
@@ -853,7 +853,7 @@ async fn replace_restores_soft_deleted_row() {
     stored.identifier = Some(text1024("restore-me"));
     stored.validity = Validity::Deleted;
     insert_committed(&db.pool, id, string_id("restore-id"), &stored).await;
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let hit = find_dedup_target(&mut tx, "restore-me", None)
@@ -900,6 +900,24 @@ fn migration_version(path: &Path) -> u64 {
         .expect("migration file starts with a version")
 }
 
+fn migration_stem_rest(path: &Path) -> Option<&str> {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.split_once('_'))
+        .map(|(_, rest)| rest)
+}
+
+fn is_core_food_table_migration(path: &Path) -> bool {
+    migration_stem_rest(path) == Some("food")
+}
+
+fn is_ns_food_slice_migration(path: &Path) -> bool {
+    matches!(
+        migration_stem_rest(path),
+        Some("food_occurred_at" | "ns_food")
+    )
+}
+
 async fn apply_sql_file(pool: &SqlitePool, path: &Path) {
     let sql = fs::read_to_string(path).expect("read migration");
     sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
@@ -924,8 +942,13 @@ async fn ns_food_migration_keeps_food_rows_and_cascades() {
         .await
         .expect("open");
     let files = migration_files();
+    let food_migration = files
+        .iter()
+        .find(|path| is_core_food_table_migration(path))
+        .expect("food migration");
+    let food_version = migration_version(food_migration);
     for file in &files {
-        if migration_version(file) <= 23 {
+        if migration_version(file) <= food_version {
             apply_sql_file(&pool, file).await;
         }
     }
@@ -937,8 +960,7 @@ async fn ns_food_migration_keeps_food_rows_and_cascades() {
         .await
         .expect("seed food");
     for file in &files {
-        let version = migration_version(file);
-        if version == 24 || version == 25 {
+        if is_ns_food_slice_migration(file) {
             apply_sql_file(&pool, file).await;
         }
     }
@@ -998,7 +1020,7 @@ async fn colliding_ns_id_rolls_back_core_row_and_clock() {
     insert_committed(&db.pool, first, string_id("shared-id"), &doc(T)).await;
     let clock = last(&db.pool).await;
     let second = ids.next_id();
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let err = insert(
@@ -1035,7 +1057,7 @@ async fn second_post_composition_replaces_same_identifier() {
         core::get_many(&mut conn, &[id]).await.expect("get")[0].server_created_at
     };
 
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let hit = find_dedup_target(&mut tx, "post-ident", None)
@@ -1056,7 +1078,7 @@ async fn second_post_composition_replaces_same_identifier() {
     .expect("replace");
     tx.commit().await.expect("commit");
 
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let hit = find_dedup_target(&mut tx, "post-ident", None)
@@ -1093,7 +1115,7 @@ async fn put_upsert_composition_inserts_or_replaces() {
     let mut identified = doc(T);
     identified.identifier = Some(text1024("I"));
     insert_committed(&db.pool, stored, string_id("path-x"), &identified).await;
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     assert!(
@@ -1121,7 +1143,7 @@ async fn put_upsert_composition_inserts_or_replaces() {
     let db2 = open().await;
     let only = ids.next_id();
     insert_committed(&db2.pool, only, string_id("path-x"), &doc(T)).await;
-    let mut tx = WriteTx::begin(&db2.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db2.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let hit = find_identifying(&mut tx, "path-x")

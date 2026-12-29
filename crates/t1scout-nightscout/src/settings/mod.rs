@@ -16,9 +16,10 @@ use sqlx::SqlitePool;
 use t1scout_core::app_settings::{
     self as core, AppKey, AppSettingsError, AppSettingsValues, AppSettingsWrite, Validity,
 };
+use t1scout_core::audit::AuditContext;
 use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
-use t1scout_core::db::WriteTx;
+use t1scout_core::db::{CommitError, WriteTx};
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::EpochMillis;
@@ -172,6 +173,12 @@ impl From<sqlx::Error> for SettingsStoreError {
     }
 }
 
+impl From<CommitError> for SettingsStoreError {
+    fn from(err: CommitError) -> Self {
+        Self::Db(err.into_sqlx_error())
+    }
+}
+
 impl SettingsStoreError {
     fn log(&self) {
         match self {
@@ -227,6 +234,7 @@ impl SettingsStore {
     /// any body `identifier`. Caps and `Extra::check` run in `spawn_blocking` before `BEGIN IMMEDIATE`.
     pub(crate) async fn put(
         &self,
+        ctx: AuditContext,
         identifier: String,
         doc: Value,
     ) -> Result<SettingsPutResult, SettingsStoreError> {
@@ -246,7 +254,7 @@ impl SettingsStore {
                 return Err(err);
             }
         };
-        match self.put_prepared(put).await {
+        match self.put_prepared(ctx, put).await {
             Ok(result) => Ok(result),
             Err(err) => {
                 err.log();
@@ -305,6 +313,7 @@ impl SettingsStore {
     )]
     pub(crate) async fn delete_permanent(
         &self,
+        ctx: AuditContext,
         identifier: String,
     ) -> Result<u64, SettingsStoreError> {
         if identifier.is_empty() {
@@ -312,7 +321,7 @@ impl SettingsStore {
             err.log();
             return Err(err);
         }
-        match self.delete_permanent_prepared(identifier).await {
+        match self.delete_permanent_prepared(ctx, identifier).await {
             Ok(count) => Ok(count),
             Err(err) => {
                 err.log();
@@ -323,9 +332,11 @@ impl SettingsStore {
 
     async fn delete_permanent_prepared(
         &self,
+        ctx: AuditContext,
         identifier: String,
     ) -> Result<u64, SettingsStoreError> {
-        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
+        let at = self.clock.now();
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone(), ctx, at).await?;
         let result = self.delete_permanent_in_tx(&mut tx, &identifier).await;
         match result {
             Ok(count) => {
@@ -363,16 +374,17 @@ impl SettingsStore {
         if deleted != expected {
             return Err(SettingsStoreError::Core(AppSettingsError::Missing));
         }
-        // #161: one audit entry per request (collection app_settings, operation permanent delete, count) in this transaction.
         Ok(deleted)
     }
 
     async fn put_prepared(
         &self,
+        ctx: AuditContext,
         put: SettingsPut,
     ) -> Result<SettingsPutResult, SettingsStoreError> {
-        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
-        let result = self.put_in_tx(&mut tx, put).await;
+        let at = self.clock.now();
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone(), ctx, at).await?;
+        let result = self.put_in_tx(&mut tx, at, put).await;
         match result {
             Ok(written) => {
                 tx.commit().await?;
@@ -390,19 +402,21 @@ impl SettingsStore {
     async fn put_in_tx(
         &self,
         tx: &mut WriteTx,
+        at: EpochMillis,
         put: SettingsPut,
     ) -> Result<SettingsPutResult, SettingsStoreError> {
         let key = ns_id_lookup_key(&put.identifier);
         let found = sql::put_lookup(tx, &put.identifier, key.as_ref()).await?;
         match found {
-            None => self.insert(tx, put).await,
-            Some(ns) => self.replace_found(tx, put, ns).await,
+            None => self.insert(tx, at, put).await,
+            Some(ns) => self.replace_found(tx, at, put, ns).await,
         }
     }
 
     async fn insert(
         &self,
         tx: &mut WriteTx,
+        at: EpochMillis,
         put: SettingsPut,
     ) -> Result<SettingsPutResult, SettingsStoreError> {
         let id = self.ids.next_id();
@@ -417,7 +431,7 @@ impl SettingsStore {
             values: AppSettingsValues { app_key },
             validity: Validity::Valid,
         }];
-        let written = core::write(tx, self.clock.now(), &self.warner, &writes).await?;
+        let written = core::write(tx, at, &self.warner, &writes).await?;
         let stamp = written
             .first()
             .map(|w| w.stamp)
@@ -429,7 +443,6 @@ impl SettingsStore {
             }
             return Err(err.into());
         }
-        // #161: one audit entry per request (collection app_settings, operation PUT insert, count) in this transaction.
         Ok(SettingsPutResult::Created {
             id,
             modified_at: stamp,
@@ -439,6 +452,7 @@ impl SettingsStore {
     async fn replace_found(
         &self,
         tx: &mut WriteTx,
+        at: EpochMillis,
         put: SettingsPut,
         ns: NsAppSettings,
     ) -> Result<SettingsPutResult, SettingsStoreError> {
@@ -461,7 +475,7 @@ impl SettingsStore {
             },
             validity: Validity::Valid,
         }];
-        let written = core::write(tx, self.clock.now(), &self.warner, &writes).await?;
+        let written = core::write(tx, at, &self.warner, &writes).await?;
         let stamp = written
             .first()
             .map(|w| w.stamp)
@@ -471,7 +485,6 @@ impl SettingsStore {
         if affected != 1 {
             return Err(SettingsStoreError::Core(AppSettingsError::Missing));
         }
-        // #161: one audit entry per request (collection app_settings, operation PUT replace, count) in this transaction.
         Ok(SettingsPutResult::Replaced {
             id: core_row.id,
             modified_at: stamp,

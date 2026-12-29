@@ -5,9 +5,10 @@
 pub struct EpochMillis(i64);
 
 impl EpochMillis {
-    /// 10000-01-01T00:00:00Z, the first instant an HTTP date (`Last-Modified`) cannot express. Change stamps stay
-    /// below it (the CHECK of migration 0002). It is well inside the range of JavaScript's `Date` and
-    /// `Number.MAX_SAFE_INTEGER`, which clients parse `srvModified` with.
+    /// 10000-01-01T00:00:00Z. Change stamps stay below it (the CHECK of migration 0002). `Last-Modified`
+    /// formatting works up to [`DocInstant::MAX`] (jiff's range); a change stamp in the last ~26 h of year
+    /// 9999 gets no `Last-Modified` (accepted, no machinery). It is well inside the range of JavaScript's
+    /// `Date` and `Number.MAX_SAFE_INTEGER`, which clients parse `srvModified` with.
     pub const HTTP_DATE_LIMIT: Self = Self(253_402_300_800_000);
 
     pub const fn new(ms: i64) -> Self {

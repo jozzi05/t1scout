@@ -150,7 +150,10 @@ impl Fx {
 
     async fn write(&self, writes: Vec<NsProfileWrite>) -> Vec<NsProfileWritten> {
         self.clock.set(EpochMillis::new(T));
-        self.store.write(writes).await.expect("write")
+        self.store
+            .write(t1scout_core::audit::test_audit_context(), writes)
+            .await
+            .expect("write")
     }
 
     async fn close(self) {
@@ -710,7 +713,11 @@ async fn t7_same_batch_duplicate_id_is_store_error() {
     b["_id"] = json!(AAAA);
     let writes = translate_posted_batch(json!([a, b]), &ctx()).expect("translate");
     let fx = fx().await;
-    let err = fx.store.write(writes).await.expect_err("duplicate");
+    let err = fx
+        .store
+        .write(t1scout_core::audit::test_audit_context(), writes)
+        .await
+        .expect_err("duplicate");
     assert!(matches!(err, NsProfileError::DuplicateId), "{err:?}");
     assert_eq!(count(fx.pool(), "profile").await, 0);
     assert_eq!(last(fx.pool()).await, 0);

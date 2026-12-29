@@ -477,7 +477,11 @@ async fn v3_doc_005_kd79_matches_v1_row_with_other_spelling() {
     )
     .expect("v1 parse");
     assert_eq!(docs[0].created_at, at(T));
-    let written = fx.store.write_v1(docs).await.expect("write_v1");
+    let written = fx
+        .store
+        .write_v1(t1scout_core::audit::test_audit_context(), docs)
+        .await
+        .expect("write_v1");
     assert_eq!(written.len(), 1);
     let mut conn = fx.pool().acquire().await.expect("acquire");
     let hit = find_dedup_target(&mut conn, "posted-spelling", Some((at(T), MEAL)))
