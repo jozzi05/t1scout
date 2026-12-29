@@ -20,8 +20,21 @@ use t1scout_core::treatments::{KeyHit, TreatmentValues, TreatmentWrite, Validity
 
 use super::NsTreatmentsError;
 use super::doc::{Dedup, Rule, V1TreatmentDoc};
+use super::sql::IdentifyingRow;
 use crate::doc::{NsId, Sent};
 use crate::ids::{NsIdSource, ns_id_lookup_key};
+
+/// First row in `{_id:-1}` order among identifier-less candidates. Empty → `None`.
+/// `{identifier:-1, _id:-1}` is `id_kind ASC`, then `ns_id DESC`.
+pub(super) fn winner(rows: Vec<IdentifyingRow>) -> Option<IdentifyingRow> {
+    rows.into_iter().max_by(|a, b| {
+        a.ns_id
+            .id_kind()
+            .cmp(&b.ns_id.id_kind())
+            .reverse()
+            .then_with(|| a.ns_id.as_str().cmp(b.ns_id.as_str()))
+    })
+}
 
 /// One identifier-lookup hit. `UNION ALL` may return the same `(ident, treatment_id)` twice.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1061,4 +1074,60 @@ fn finish(rows: Vec<RowPlan>, slots: Vec<Slot>) -> Result<WritePlan, NsTreatment
         }
     }
     Ok(plan)
+}
+
+#[cfg(test)]
+mod winner_tests {
+    use t1scout_core::id::CoreId;
+
+    use super::*;
+
+    fn row(n: u8, ns_id: NsId) -> IdentifyingRow {
+        IdentifyingRow {
+            treatment_id: CoreId::from_bytes({
+                let mut bytes = [0_u8; 16];
+                bytes[15] = n;
+                bytes
+            }),
+            ns_id,
+            identifier: None,
+            date_at: None,
+            app: None,
+            subject: None,
+            modified_by: None,
+            is_read_only: None,
+            read_only: None,
+            readonly: None,
+            date: None,
+            utc_offset: None,
+            event_type: None,
+            device: None,
+            extra_app: None,
+            extra_subject: None,
+            extra_modified_by: None,
+        }
+    }
+
+    fn object(hex: &str) -> NsId {
+        NsId::stored(hex.to_owned(), 0).expect("object id")
+    }
+
+    fn string(id: &str) -> NsId {
+        NsId::stored(id.to_owned(), 1).expect("string id")
+    }
+
+    #[test]
+    fn winner_prefers_object_id_then_larger_ns_id_empty_is_none() {
+        assert!(winner(Vec::new()).is_none());
+
+        let object_id = row(1, object("ffffffffffffffffffffffff"));
+        let string_id = row(2, string("000000000000000000000000"));
+        let picked = winner(vec![string_id, object_id.clone()]).expect("object first");
+        assert_eq!(picked.treatment_id, object_id.treatment_id);
+
+        let smaller = row(3, object("65a4f0000000000000000001"));
+        let larger = row(4, object("65a4f0000000000000000002"));
+        let picked = winner(vec![smaller, larger.clone()]).expect("larger ns_id");
+        assert_eq!(picked.treatment_id, larger.treatment_id);
+    }
 }

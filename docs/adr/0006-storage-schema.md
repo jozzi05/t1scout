@@ -191,6 +191,12 @@ tables. Each holds what only Nightscout needs:
   others in its tie. Default `created_at` sort uses the stored instant (KD-79). No index serves
   that order. The v3 food HTTP issue (#149/#150) must update the "Known differences (t1scout)" section of `docs/api/v3/search.md` so the
   no-sort order exception for food is Nightscout's v3-search-031 order.
+- **`ns_treatments`** (#127) identifying lookup and v3 POST dedup use the same identifier rule as food:
+  `identifier` NULL = absent and JSON `null`; `""` is stored as sent and is matched by read/`get_by_identifier`,
+  not by identifying lookup or POST dedup (b)/(c). Identifying lookup reads `extra` paths (`date`, `utcOffset`,
+  `eventType`, `device`, and `app` / `subject` / `modifiedBy` when those columns are NULL); it does not load
+  the whole `extra` document. The v3 fallback looks up core `occurred_at` + `event_type` through
+  `treatments::find_keys` (index `treatments_event_type_occurred_at`).
 - **Nightscout-only fields clients filter or deduplicate on** are typed, indexed columns: client ids (`uuid`, `id`,
   `syncIdentifier`, `NSCLIENT_ID`), pump ids, `profilePlugin`, `isAnnouncement`, the treatment `date`, the entry
   `dateString` instant and `sysTime`, the entry `type` as sent whenever one was sent (the dedup key, also for
@@ -718,17 +724,21 @@ touches.
   with `parseInt` as 3, so such a quickpick moves to the end of the list. Import without `created_at` takes
   `occurred_at` from `date`; a document with neither is skipped and reported (`occurred_at` NOT NULL). Boolean
   spelling lost on round-trip is part of this KD.
-- **KD-79** v3 food fallback dedup (v3-doc-004 (c), v3-doc-005) compares `created_at` as an instant, not as the
-  stored spelling. Nightscout’s fallback is a literal `$eq` on the stored text. Rows written by v1 POST carry
-  `toISOString()` (ms, `Z`) and match either way. An imported row with another spelling of the same instant
-  matches in t1scout and does not match in Nightscout, so a re-post replaces that food instead of adding one.
-  Same choice as KD-18. See U-doc-2. The v3 default sort (v3-search-031) also orders `created_at` by that
-  instant: MongoDB sorts the stored string. v3 writes (v3-common-060, `…SSSZ`) and v1 `toISOString()` agree
-  either way; imported rows with offsets or other spellings can sort differently. The v3 default `_id`
-  order is `(id_kind DESC, ns_id)`: strings before ObjectIds, then the stored `_id` text. A v3 food field
-  whose JSON type does not match the column (`app`, `subject` or `modifiedBy` not a string; `isReadOnly`,
-  `readOnly` or `readonly` not a boolean) is kept in `extra` under its key and the column is NULL, same
-  rule as KD-63. JSON `null` is stored as absent.
+- **KD-79** v3 food and treatments fallback dedup (v3-doc-004 (c), v3-doc-005) compares `created_at` as an
+  instant, not as the stored spelling. Nightscout’s fallback is a literal `$eq` on the stored text. Rows
+  written by v1 POST carry `toISOString()` (ms, `Z`) and match either way. An imported row with another
+  spelling of the same instant matches in t1scout and does not match in Nightscout, so a re-post replaces
+  that food or treatment instead of adding one. Same choice as KD-18 and KD-26. See U-doc-2. For treatments,
+  `eventType` is compared as exact, case-sensitive text. KD-26’s v1 amount and client-id terms do not apply
+  to v3 fallback (c). v1 stores `created_at` per v1-treatments-023. A non-string or empty `eventType` means
+  no fallback (a documented deviation: upstream would `$eq` a numeric `eventType`). `ns_treatments` stores a
+  `""` identifier as sent and v3 POST dedup does not match it. The v3 default
+  sort (v3-search-031) also orders `created_at` by that instant: MongoDB sorts the stored string. v3 writes
+  (v3-common-060, `…SSSZ`) and v1 `toISOString()` agree either way; imported rows with offsets or other
+  spellings can sort differently. The v3 food default `_id` order is `(id_kind DESC, ns_id)`: strings before
+  ObjectIds, then the stored `_id` text. A v3 food or treatments field whose JSON type does not match the column
+  (`app`, `subject` or `modifiedBy` not a string; `isReadOnly`, `readOnly` or `readonly` not a boolean) is
+  kept in `extra` under its key and the column is NULL, same rule as KD-63. JSON `null` is stored as absent.
 
 ## Alternatives considered
 

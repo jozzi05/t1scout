@@ -1,5 +1,6 @@
 //! Nightscout treatments store: v1 writes with rules 1/2/P/3/4 (v1-treatments-027), reads by `_id` or identifier,
-//! v1/v3 deletes, and allow-listed search / count / page / delete-by-filter / history.
+//! v1/v3 deletes, allow-listed search / count / page / delete-by-filter / history, and the v3 POST dedup
+//! lookup that finds the stored treatment a create replaces.
 //!
 //! The store runs SQL only on `ns_treatments` and reaches `treatments` through `t1scout_core::treatments`. A write
 //! is one `BEGIN IMMEDIATE` transaction holding the lookups, the clock tick, the core rows and the ns rows: all or
@@ -20,7 +21,7 @@ mod v1_norm;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use t1scout_core::audit::AuditContext;
 use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
@@ -31,12 +32,12 @@ use t1scout_core::query::{
     Visibility, count, delete_by_filter, history_query, search, search_page,
 };
 use t1scout_core::text::BoundedText;
-use t1scout_core::time::EpochMillis;
+use t1scout_core::time::{DocInstant, EpochMillis};
 use t1scout_core::treatments::{
-    self as core, MAX_WRITE_TREATMENTS, TreatmentColumn, TreatmentKey, TreatmentsError,
+    self as core, MAX_WRITE_TREATMENTS, Treatment, TreatmentColumn, TreatmentKey, TreatmentsError,
 };
 
-pub(crate) use doc::{NsTreatment, V1TreatmentDoc, WrittenTreatment};
+pub(crate) use doc::{IdentifyingTreatment, NsTreatment, V1TreatmentDoc, WrittenTreatment};
 use plan::{distinct_fallback_keys, distinct_rule1_identifiers, distinct_rule2_ids, plan_v1};
 pub(crate) use query::{NsTreatmentHit, NsTreatmentsExt, TreatmentField};
 
@@ -425,6 +426,71 @@ impl TreatmentsStore {
     }
 }
 
+async fn core_row(conn: &mut SqliteConnection, id: CoreId) -> Result<Treatment, NsTreatmentsError> {
+    let mut rows = core::get_many(conn, &[id]).await?;
+    rows.pop().ok_or(NsTreatmentsError::Internal)
+}
+
+/// v3-doc-004 (a)(b)(c). Identifying lookup for (a)+(b). `fallback` is `Some((instant, event_type))`
+/// only when both env flags are on and `eventType` is a non-empty string (upstream truthiness,
+/// `utils.js:194-203`). The instant is the normalised `date` per v3-common-060. Non-string or empty
+/// `eventType` → `None`. A re-post without `eventType` never falls back.
+///
+/// If (a) hit, that identifying winner is the dedup target. If (a) missed, (b) and (c) are compared
+/// (`id_kind ASC`, `ns_id DESC`); (c) is not skipped when (b) hit. Fallback compares `created_at` as
+/// an instant (KD-79) and `eventType` as exact, case-sensitive text. "No identifier field" is
+/// `identifier IS NULL` only: a stored `""` is never a (b) or (c) target. Empty identifier →
+/// `Ok(None)` with no SQL. The function never writes.
+///
+/// Caller holds `BEGIN IMMEDIATE` / [`WriteTx`].
+/// Cost: at most 4 SELECTs per request (2 when (a) hits), constant: 1 identifying SELECT; if (a)
+/// miss and fallback on: +1 `find_keys` + 1 ns-by-PK; then 1 `get_many` if a winner. The whole
+/// `extra` is never read under the lock.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v3 create route (#149)")
+)]
+pub(crate) async fn find_dedup_target(
+    conn: &mut SqliteConnection,
+    posted_identifier: &str,
+    fallback: Option<(DocInstant, &str)>,
+) -> Result<Option<IdentifyingTreatment>, NsTreatmentsError> {
+    if posted_identifier.is_empty() {
+        return Ok(None);
+    }
+    let key = ns_id_lookup_key(posted_identifier);
+    let identifying = sql::identifying_lookup(conn, posted_identifier, key.as_ref()).await?;
+    match identifying {
+        Some(hit) if hit.identifier.as_deref() == Some(posted_identifier) => {
+            let core = core_row(conn, hit.treatment_id).await?;
+            Ok(Some(IdentifyingTreatment { core, ns: hit }))
+        }
+        identifying => {
+            let mut candidates = Vec::new();
+            if let Some(hit) = identifying {
+                candidates.push(hit);
+            }
+            if let Some((occurred_at, event_type)) = fallback {
+                let hits = core::find_keys(
+                    conn,
+                    &[TreatmentKey {
+                        occurred_at,
+                        event_type: Some(event_type),
+                    }],
+                )
+                .await?;
+                let ids: Vec<CoreId> = hits.into_iter().map(|hit| hit.id).collect();
+                candidates.extend(sql::fallback_ns(conn, &ids).await?);
+            }
+            let Some(hit) = plan::winner(candidates) else {
+                return Ok(None);
+            };
+            let core = core_row(conn, hit.treatment_id).await?;
+            Ok(Some(IdentifyingTreatment { core, ns: hit }))
+        }
+    }
+}
+
 /// Shared count check for the three write paths. A mismatch is `Core(Missing)` so the caller rolls back.
 fn expect_all(n: u64, len: usize) -> Result<u64, NsTreatmentsError> {
     let expected = u64::try_from(len).map_err(|_| NsTreatmentsError::Internal)?;
@@ -467,6 +533,8 @@ async fn v3_delete_prep(
     Ok(V3Prep::Ids(ids))
 }
 
+#[cfg(test)]
+mod dedup_tests;
 #[cfg(test)]
 mod query_seed;
 #[cfg(test)]
