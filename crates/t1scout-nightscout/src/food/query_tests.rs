@@ -103,7 +103,7 @@ async fn insert_committed(
     ns_id: NsId,
     doc: &FoodDoc,
 ) -> FoodWrittenNs {
-    let mut tx = WriteTx::begin(pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(pool, ChangeFeed::new())
         .await
         .expect("begin");
     let written = insert(
