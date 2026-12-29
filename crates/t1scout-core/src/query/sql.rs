@@ -909,6 +909,9 @@ pub(super) async fn delete_where_rows<X: QueryExtension>(
             srv_modified: *srv_modified,
         });
     }
+    if !deleted.is_empty() {
+        tx.set_audit_action(crate::audit::AuditAction::DeleteByFilter);
+    }
     let mut ids: Vec<CoreId> = deleted.into_iter().map(|(id, _)| id).collect();
     ids.sort();
     Ok(ids)

@@ -234,7 +234,6 @@ pub(crate) async fn insert(
         }
         return Err(err.into());
     }
-    // #161: one audit entry per request (collection food, operation insert, count) in this transaction.
     Ok(FoodWrittenNs {
         core_id,
         ns_id,
@@ -271,7 +270,6 @@ pub(crate) async fn replace(
     if affected != 1 {
         return Err(NsFoodError::MissingNsRow);
     }
-    // #161: one audit entry per request (collection food, operation replace, count) in this transaction.
     Ok(FoodWrittenNs {
         core_id: target.food_id,
         ns_id: target.ns_id.clone(),

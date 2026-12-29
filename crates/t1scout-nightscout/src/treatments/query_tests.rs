@@ -820,7 +820,10 @@ async fn delete_by_filter_includes_soft_deleted() {
     insert_deletable(fx.pool(), 4, FIXTURE_T).await;
     let n = fx
         .store
-        .delete_by_filter(&occurred_term(CmpOp::Eq, FIXTURE_T))
+        .delete_by_filter(
+            t1scout_core::audit::test_audit_context(),
+            &occurred_term(CmpOp::Eq, FIXTURE_T),
+        )
         .await
         .expect("delete");
     assert_eq!(n, 4);
@@ -844,7 +847,10 @@ async fn delete_by_filter_trio_t7_client_id() {
     let in_window = client_id_at(fx.pool(), true).await;
     let n = fx
         .store
-        .delete_by_filter(&t7_filter(&older))
+        .delete_by_filter(
+            t1scout_core::audit::test_audit_context(),
+            &t7_filter(&older),
+        )
         .await
         .expect("older");
     assert_eq!(n, 0);
@@ -856,7 +862,10 @@ async fn delete_by_filter_trio_t7_client_id() {
     assert_eq!(still, 1);
     let n = fx
         .store
-        .delete_by_filter(&t7_filter(&in_window))
+        .delete_by_filter(
+            t1scout_core::audit::test_audit_context(),
+            &t7_filter(&in_window),
+        )
         .await
         .expect("in window");
     assert_eq!(n, 1);
@@ -904,7 +913,7 @@ async fn delete_by_filter_trio_t10_created_at_event_type() {
     .expect("ns");
     let n = fx
         .store
-        .delete_by_filter(&t10_filter())
+        .delete_by_filter(t1scout_core::audit::test_audit_context(), &t10_filter())
         .await
         .expect("delete");
     assert_eq!(n, 2);
@@ -930,7 +939,10 @@ async fn delete_by_filter_empty_match_returns_zero() {
     let fx = open().await;
     let n = fx
         .store
-        .delete_by_filter(&occurred_term(CmpOp::Eq, FIXTURE_T))
+        .delete_by_filter(
+            t1scout_core::audit::test_audit_context(),
+            &occurred_term(CmpOp::Eq, FIXTURE_T),
+        )
         .await
         .expect("empty");
     assert_eq!(n, 0);
@@ -949,7 +961,10 @@ async fn delete_by_filter_publishes_one_delete_event_per_row() {
     let mut rx = fx.feed.subscribe();
     let n = fx
         .store
-        .delete_by_filter(&occurred_term(CmpOp::Eq, FIXTURE_T))
+        .delete_by_filter(
+            t1scout_core::audit::test_audit_context(),
+            &occurred_term(CmpOp::Eq, FIXTURE_T),
+        )
         .await
         .expect("delete");
     assert_eq!(n, 3);
@@ -980,7 +995,10 @@ async fn delete_by_filter_publishes_one_delete_event_per_row() {
     .expect("trigger");
     let err = fx
         .store
-        .delete_by_filter(&occurred_term(CmpOp::Eq, FIXTURE_T + 1))
+        .delete_by_filter(
+            t1scout_core::audit::test_audit_context(),
+            &occurred_term(CmpOp::Eq, FIXTURE_T + 1),
+        )
         .await
         .expect_err("delete fails");
     assert!(matches!(err, NsTreatmentsError::Query(QueryError::Db(_))));

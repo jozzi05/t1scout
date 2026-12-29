@@ -237,7 +237,10 @@ fn unknown_field_is_rejected() {
 #[tokio::test]
 async fn history_query_requires_modified_at() {
     let fx = open().await;
-    fx.store.write_v1(vec![]).await.expect("empty write");
+    fx.store
+        .write_v1(t1scout_core::audit::test_audit_context(), vec![])
+        .await
+        .expect("empty write");
     sqlx::query(
         "INSERT INTO entries (id, modified_at, measured_at, kind, sgv_mgdl) VALUES
            (unhex('00000000000000000000000000000001'), NULL, ?1, 'sgv', 100.0),
@@ -508,14 +511,20 @@ async fn kind_matches_type_text_invariant() {
         .expect("extra"),
         ..empty_doc()
     };
-    fx.store.write_v1(vec![typed]).await.expect("typed");
+    fx.store
+        .write_v1(t1scout_core::audit::test_audit_context(), vec![typed])
+        .await
+        .expect("typed");
     let untyped = empty_doc();
-    fx.store.write_v1(vec![untyped]).await.expect("untyped");
+    fx.store
+        .write_v1(t1scout_core::audit::test_audit_context(), vec![untyped])
+        .await
+        .expect("untyped");
     let mut null_merge = empty_doc();
     null_merge.type_text = super::doc::Sent::Null;
     null_merge.sys_time = t1scout_core::time::DocInstant::new(FIXTURE_T).expect("sys");
     fx.store
-        .write_v1(vec![null_merge])
+        .write_v1(t1scout_core::audit::test_audit_context(), vec![null_merge])
         .await
         .expect("null type");
 
@@ -985,7 +994,10 @@ async fn delete_by_filter_includes_soft_deleted() {
     insert_deletable(fx.pool(), 4, FIXTURE_T).await;
     let n = fx
         .store
-        .delete_by_filter(&date_term(CmpOp::Eq, FIXTURE_T))
+        .delete_by_filter(
+            t1scout_core::audit::test_audit_context(),
+            &date_term(CmpOp::Eq, FIXTURE_T),
+        )
         .await
         .expect("delete");
     assert_eq!(n, 4);
@@ -1006,18 +1018,21 @@ async fn delete_by_filter_trio_or_id_or_date_string() {
         .expect("before");
     let n = fx
         .store
-        .delete_by_filter(&Filter::Or(vec![
-            Filter::Cmp {
-                col: Field::Ext(NsEntriesColumn::ClientId),
-                op: CmpOp::Eq,
-                value: text("trio-client"),
-            },
-            Filter::Cmp {
-                col: Field::Ext(NsEntriesColumn::DateStringAt),
-                op: CmpOp::Gte,
-                value: instant(SERIES_END - DAY_MS),
-            },
-        ]))
+        .delete_by_filter(
+            t1scout_core::audit::test_audit_context(),
+            &Filter::Or(vec![
+                Filter::Cmp {
+                    col: Field::Ext(NsEntriesColumn::ClientId),
+                    op: CmpOp::Eq,
+                    value: text("trio-client"),
+                },
+                Filter::Cmp {
+                    col: Field::Ext(NsEntriesColumn::DateStringAt),
+                    op: CmpOp::Gte,
+                    value: instant(SERIES_END - DAY_MS),
+                },
+            ]),
+        )
         .await
         .expect("delete");
     assert!(n > 0);
@@ -1041,7 +1056,10 @@ async fn delete_by_filter_chunks_and_cascades() {
     let mut store = fx.store.clone();
     store.delete_chunk_rows = 2;
     let n = store
-        .delete_by_filter(&date_term(CmpOp::Eq, FIXTURE_T))
+        .delete_by_filter(
+            t1scout_core::audit::test_audit_context(),
+            &date_term(CmpOp::Eq, FIXTURE_T),
+        )
         .await
         .expect("chunked");
     assert_eq!(n, 5);
@@ -1054,7 +1072,10 @@ async fn delete_by_filter_chunks_and_cascades() {
     insert_deletable(fx.pool(), 5_001, FIXTURE_T + 1).await;
     let n = fx
         .store
-        .delete_by_filter(&date_term(CmpOp::Eq, FIXTURE_T + 1))
+        .delete_by_filter(
+            t1scout_core::audit::test_audit_context(),
+            &date_term(CmpOp::Eq, FIXTURE_T + 1),
+        )
         .await
         .expect("5001");
     assert_eq!(n, 5_001);
@@ -1088,7 +1109,10 @@ async fn delete_by_filter_partial_progress() {
     let mut store = fx.store.clone();
     store.delete_chunk_rows = 2;
     let err = store
-        .delete_by_filter(&date_term(CmpOp::Gte, FIXTURE_T))
+        .delete_by_filter(
+            t1scout_core::audit::test_audit_context(),
+            &date_term(CmpOp::Gte, FIXTURE_T),
+        )
         .await
         .expect_err("chunk 2 fails");
     assert!(matches!(err, NsEntriesError::Query(QueryError::Db(_))));
@@ -1126,7 +1150,10 @@ async fn delete_by_filter_one_batch_per_committed_chunk() {
     let mut store = fx.store.clone();
     store.delete_chunk_rows = 2;
     let err = store
-        .delete_by_filter(&date_term(CmpOp::Gte, FIXTURE_T))
+        .delete_by_filter(
+            t1scout_core::audit::test_audit_context(),
+            &date_term(CmpOp::Gte, FIXTURE_T),
+        )
         .await
         .expect_err("chunk 2 fails");
     assert!(matches!(err, NsEntriesError::Query(QueryError::Db(_))));
@@ -1179,11 +1206,14 @@ async fn delete_by_filter_invalid_filter_takes_no_write_lock() {
         .expect("lock");
     let err = fx
         .store
-        .delete_by_filter(&Filter::Cmp {
-            col: Field::Ext(NsEntriesColumn::TypeText),
-            op: CmpOp::Eq,
-            value: Value::Int(1),
-        })
+        .delete_by_filter(
+            t1scout_core::audit::test_audit_context(),
+            &Filter::Cmp {
+                col: Field::Ext(NsEntriesColumn::TypeText),
+                op: CmpOp::Eq,
+                value: Value::Int(1),
+            },
+        )
         .await
         .expect_err("invalid");
     assert!(matches!(
@@ -1192,7 +1222,10 @@ async fn delete_by_filter_invalid_filter_takes_no_write_lock() {
     ));
     let err = fx
         .store
-        .delete_by_filter(&filter_with_binds(MAX_BINDS))
+        .delete_by_filter(
+            t1scout_core::audit::test_audit_context(),
+            &filter_with_binds(MAX_BINDS),
+        )
         .await
         .expect_err("512 binds");
     assert!(matches!(
@@ -1212,7 +1245,10 @@ async fn delete_by_filter_empty_match_returns_zero() {
     let fx = open().await;
     let n = fx
         .store
-        .delete_by_filter(&date_term(CmpOp::Eq, FIXTURE_T))
+        .delete_by_filter(
+            t1scout_core::audit::test_audit_context(),
+            &date_term(CmpOp::Eq, FIXTURE_T),
+        )
         .await
         .expect("empty");
     assert_eq!(n, 0);

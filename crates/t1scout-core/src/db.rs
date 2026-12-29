@@ -9,7 +9,9 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tracing::Instrument;
 
+use crate::audit::{self, AuditAction, AuditContext, AuditError};
 use crate::change_feed::{ChangeEvent, ChangeFeed};
+use crate::time::EpochMillis;
 
 /// Single-user scale: a handful of concurrent connections.
 const MAX_CONNECTIONS: u32 = 4;
@@ -55,13 +57,38 @@ pub fn sqlite_connect_options(path: &Path) -> SqliteConnectOptions {
         .with_regexp()
 }
 
+/// Failure of [`WriteTx::commit`]. Both variants are internal errors (500), never a client error.
+#[derive(Debug, thiserror::Error)]
+pub enum CommitError {
+    #[error("write commit failed")]
+    Db(#[source] sqlx::Error),
+    #[error(transparent)]
+    Audit(#[from] AuditError),
+}
+
+impl CommitError {
+    /// Map onto a store's existing database 500. [`AuditError::Invalid`] is not a client error.
+    /// Audit failures become [`sqlx::Error::Protocol`] so store logs do not call them I/O errors;
+    /// the commit task already logged the cause.
+    pub fn into_sqlx_error(self) -> sqlx::Error {
+        match self {
+            Self::Db(err) => err,
+            Self::Audit(err) => sqlx::Error::Protocol(format!("audit commit failed: {err}")),
+        }
+    }
+}
+
 /// Write transaction that records pending change events and sends them only after COMMIT.
 ///
 /// [`Self::begin`] runs `BEGIN IMMEDIATE`. Collection writes record on this handle. [`Self::commit`]
 /// moves the SQL transaction, the pending events and the feed into `tokio::spawn` (in the current
 /// tracing span) and awaits the join handle, so dropping the commit future still commits and
 /// sends. Dropping `WriteTx` without commit, a failed commit, or [`Self::rollback`] drops the
-/// pending events and rolls back. An empty pending list sends nothing.
+/// pending events and rolls back. An empty pending list writes no audit row and sends nothing.
+///
+/// The audit INSERT runs in that spawned task **before** `COMMIT`. A failed INSERT rolls the
+/// transaction back (SQLite only cancels the failed statement) and returns [`CommitError`];
+/// [`AuditError::Invalid`] is a 500.
 ///
 /// sqlx-sqlite's worker ignores a rollback after an unacknowledged COMMIT: the data stays
 /// committed. Without the spawn, a dropped commit future would lose only the send. Runtime
@@ -70,17 +97,41 @@ pub struct WriteTx {
     tx: Transaction<'static, Sqlite>,
     pending: Vec<ChangeEvent>,
     feed: ChangeFeed,
+    ctx: AuditContext,
+    at: EpochMillis,
+    audit_action: Option<AuditAction>,
 }
 
 impl WriteTx {
     /// Open a `BEGIN IMMEDIATE` write transaction that will publish to `feed` after commit.
-    pub async fn begin(pool: &SqlitePool, feed: ChangeFeed) -> Result<Self, sqlx::Error> {
+    /// `at` is the store clock read **before** this call; audit log order is `id`, not `at`.
+    pub async fn begin(
+        pool: &SqlitePool,
+        feed: ChangeFeed,
+        ctx: AuditContext,
+        at: EpochMillis,
+    ) -> Result<Self, sqlx::Error> {
         let tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         Ok(Self {
             tx,
             pending: Vec::new(),
             feed,
+            ctx,
+            at,
+            audit_action: None,
         })
+    }
+
+    /// Test helper: [`audit::test_audit_context`] and [`audit::TEST_AUDIT_AT`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn begin_for_tests(pool: &SqlitePool, feed: ChangeFeed) -> Result<Self, sqlx::Error> {
+        Self::begin(
+            pool,
+            feed,
+            audit::test_audit_context(),
+            audit::TEST_AUDIT_AT,
+        )
+        .await
     }
 
     /// Append one pending event. Nightscout stores cannot call this.
@@ -88,12 +139,47 @@ impl WriteTx {
         self.pending.push(event);
     }
 
-    /// Commit, then send one [`Arc<[ChangeEvent]>`] if any events were recorded.
-    pub async fn commit(self) -> Result<(), sqlx::Error> {
-        let Self { tx, pending, feed } = self;
+    /// Hard delete: record the event and set action [`AuditAction::Delete`].
+    pub(crate) fn record_hard_delete(&mut self, event: ChangeEvent) {
+        debug_assert_eq!(event.op, crate::change_feed::Op::Delete);
+        self.record(event);
+        self.audit_action = Some(AuditAction::Delete);
+    }
+
+    /// Hard delete and delete-by-filter: the change events only say [`crate::change_feed::Op::Delete`].
+    pub(crate) fn set_audit_action(&mut self, action: AuditAction) {
+        self.audit_action = Some(action);
+    }
+
+    /// Derive one audit row from pending events, INSERT it, commit, then send.
+    ///
+    /// [`AuditError::Invalid`] (mixed collections, mixed create/delete, a CHECK the Rust side
+    /// rejects) rolls back and is returned as [`CommitError::Audit`]. Stores map that to their
+    /// existing 500 variant, never a 400.
+    pub async fn commit(self) -> Result<(), CommitError> {
+        let Self {
+            mut tx,
+            pending,
+            feed,
+            ctx,
+            at,
+            audit_action,
+        } = self;
         let handle = tokio::spawn(
             async move {
-                tx.commit().await?;
+                let audit_result = match audit::entry_from_events(&pending, audit_action) {
+                    Ok(None) => Ok(()),
+                    Ok(Some(entry)) => audit::insert(&mut tx, ctx, at, entry).await,
+                    Err(err) => Err(err),
+                };
+                if let Err(err) = audit_result {
+                    tracing::error!(error = %err, "audit write failed");
+                    if let Err(rollback_err) = tx.rollback().await {
+                        tracing::error!(error = %rollback_err, "audit rollback failed");
+                    }
+                    return Err(CommitError::Audit(err));
+                }
+                tx.commit().await.map_err(CommitError::Db)?;
                 if !pending.is_empty() {
                     feed.send(Arc::from(pending));
                 }
@@ -104,7 +190,7 @@ impl WriteTx {
         match handle.await {
             Ok(result) => result,
             // A panicked commit task or runtime shutdown becomes Io; COMMIT may or may not have happened.
-            Err(err) => Err(sqlx::Error::Io(std::io::Error::other(err))),
+            Err(err) => Err(CommitError::Db(sqlx::Error::Io(std::io::Error::other(err)))),
         }
     }
 

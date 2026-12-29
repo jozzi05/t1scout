@@ -19,9 +19,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use sqlx::SqlitePool;
+use t1scout_core::audit::AuditContext;
 use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
-use t1scout_core::db::WriteTx;
+use t1scout_core::db::{CommitError, WriteTx};
 use t1scout_core::entries::{self as core, EntriesError, MAX_WRITE_ENTRIES};
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::query::{
@@ -85,6 +86,12 @@ impl From<sqlx::Error> for NsEntriesError {
     }
 }
 
+impl From<CommitError> for NsEntriesError {
+    fn from(err: CommitError) -> Self {
+        Self::Db(err.into_sqlx_error())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct EntriesStore {
     pool: SqlitePool,
@@ -128,12 +135,14 @@ impl EntriesStore {
     )]
     pub(crate) async fn write_v1(
         &self,
+        ctx: AuditContext,
         docs: Vec<V1EntryDoc>,
     ) -> Result<Vec<WrittenEntry>, NsEntriesError> {
         if docs.is_empty() {
             return Ok(Vec::new());
         }
-        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
+        let at = self.clock.now();
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone(), ctx, at).await?;
 
         let mut seen = HashSet::new();
         let keys: Vec<(i64, &str)> = docs
@@ -184,7 +193,7 @@ impl EntriesStore {
             sql::update_extra(&mut tx, &merged?).await?;
         }
 
-        let stamps = core::write(&mut tx, self.clock.now(), &self.warner, &plan.core).await?;
+        let stamps = core::write(&mut tx, at, &self.warner, &plan.core).await?;
         sql::insert_rows(&mut tx, &plan.ns, &docs).await?;
         sql::patch_rows(&mut tx, &plan.ns).await?;
 
@@ -258,6 +267,7 @@ impl EntriesStore {
     /// matches → `TooMany` before the tick.
     pub(crate) async fn delete_v3(
         &self,
+        ctx: AuditContext,
         identifier: &str,
         permanent: bool,
         modified_by: Option<&BoundedText<256>>,
@@ -265,7 +275,8 @@ impl EntriesStore {
         if identifier.is_empty() {
             return Ok(V3Delete::NotFound);
         }
-        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
+        let at = self.clock.now();
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone(), ctx, at).await?;
         let rows = sql::delete_lookup(&mut tx, identifier, &ns_id_lookup_key(identifier)).await?;
         if rows.len() > MAX_WRITE_ENTRIES {
             return Err(NsEntriesError::Core(EntriesError::TooMany));
@@ -291,7 +302,7 @@ impl EntriesStore {
         let n = if permanent {
             core::delete(&mut tx, &ids).await?
         } else {
-            let stamps = core::soft_delete(&mut tx, self.clock.now(), &self.warner, &ids).await?;
+            let stamps = core::soft_delete(&mut tx, at, &self.warner, &ids).await?;
             if let Some(name) = modified_by {
                 sql::update_modified_by(&mut tx, name.as_str(), &ids).await?;
             }
@@ -303,11 +314,16 @@ impl EntriesStore {
 
     /// v1-entries-070. One `BEGIN IMMEDIATE`. Matches `ns_id_match` only (no identifier, no read-only check).
     /// Empty id → `Ok(0)` with no SQL. Unknown → `Ok(0)`. Includes already soft-deleted. Cascades.
-    pub(crate) async fn delete_v1_by_id(&self, id: &str) -> Result<u64, NsEntriesError> {
+    pub(crate) async fn delete_v1_by_id(
+        &self,
+        ctx: AuditContext,
+        id: &str,
+    ) -> Result<u64, NsEntriesError> {
         if id.is_empty() {
             return Ok(0);
         }
-        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
+        let at = self.clock.now();
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone(), ctx, at).await?;
         let Some(entry_id) = sql::lookup_ns_id(&mut tx, &ns_id_lookup_key(id)).await? else {
             tx.commit().await?;
             return Ok(0);
@@ -365,12 +381,16 @@ impl EntriesStore {
     /// Partial progress if a later chunk fails. Returns the total deleted count.
     pub(crate) async fn delete_by_filter(
         &self,
+        ctx: AuditContext,
         filter: &Filter<EntryField>,
     ) -> Result<u64, NsEntriesError> {
         let filter = hinted_delete_filter(filter, self.delete_chunk_rows);
+        let at = self.clock.now();
         delete_by_filter::<NsEntriesExt>(
             &self.pool,
             self.feed.clone(),
+            ctx,
+            at,
             &filter,
             self.delete_chunk_rows,
         )

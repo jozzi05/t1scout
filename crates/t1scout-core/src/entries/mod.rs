@@ -324,7 +324,6 @@ pub async fn write(
     .await?
     .iter()
     .collect();
-    // #161: one audit entry per request (collection, operation, count) in this transaction.
     repo::insert(tx, writes, &stamps)
         .await
         .map_err(EntriesError::Db)?;
@@ -389,7 +388,6 @@ pub async fn soft_delete(
     .await?
     .iter()
     .collect();
-    // #161: one audit entry per request (collection, operation, count) in this transaction.
     let affected = repo::soft_delete(tx, ids, &stamps)
         .await
         .map_err(EntriesError::Db)?;
@@ -418,10 +416,9 @@ pub async fn delete(tx: &mut WriteTx, ids: &[CoreId]) -> Result<u64, EntriesErro
     if ids.len() > MAX_WRITE_ENTRIES {
         return Err(EntriesError::TooMany);
     }
-    // #161: one audit entry per request (collection, operation, count) in this transaction.
     let deleted = repo::delete(tx, ids).await.map_err(EntriesError::Db)?;
     for (id, srv_modified) in &deleted {
-        tx.record(ChangeEvent {
+        tx.record_hard_delete(ChangeEvent {
             collection: Collection::Entries,
             op: Op::Delete,
             id: *id,

@@ -133,7 +133,7 @@ async fn write_at(
     now: i64,
     writes: &[DeviceStatusWrite],
 ) -> Result<Vec<EpochMillis>, DeviceStatusError> {
-    let mut tx = WriteTx::begin(pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(pool, ChangeFeed::new())
         .await
         .expect("begin");
     let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
@@ -527,7 +527,7 @@ async fn empty_writes_run_no_sql_and_no_tick() {
         write_at(&db.pool, T, &[]).await.expect("empty write"),
         Vec::<EpochMillis>::new()
     );
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     assert_eq!(
@@ -537,7 +537,7 @@ async fn empty_writes_run_no_sql_and_no_tick() {
         Vec::<EpochMillis>::new()
     );
     tx.commit().await.expect("commit");
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     assert_eq!(delete(&mut tx, &[]).await.expect("empty delete"), 0);
@@ -583,7 +583,7 @@ async fn cap_is_checked_before_the_clock() {
         .map(|_| ids.next_id())
         .collect();
     let clock = last(&db.pool).await;
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let soft = soft_delete(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &over_ids).await;
@@ -618,7 +618,7 @@ async fn exhausted_clock_writes_nothing() {
 async fn rolled_back_write_leaves_no_rows_and_no_tick() {
     let db = test_db::open().await;
     let values = present(T, true, false, true, false);
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     write(
@@ -832,7 +832,7 @@ async fn delete_cascades_children_and_counts() {
     .expect("insert");
     let clock = last(&db.pool).await;
     let unknown = ids.next_id();
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     assert_eq!(delete(&mut tx, &[a, unknown]).await.expect("delete"), 1);
@@ -860,7 +860,7 @@ async fn soft_delete_keeps_first_deletion() {
     .await
     .expect("insert");
     let now = T - 3_600_000;
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let first = soft_delete(&mut tx, EpochMillis::new(now), &DriftWarner::new(), &[id])
@@ -874,7 +874,7 @@ async fn soft_delete_keeps_first_deletion() {
     assert_eq!(after_first[0].modified_at, Some(EpochMillis::new(T + 1)));
     assert_eq!(after_first[0].server_created_at, Some(EpochMillis::new(T)));
     assert!(T + 1 > now);
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let second = soft_delete(
@@ -904,7 +904,7 @@ async fn soft_delete_unknown_id_is_missing() {
         .expect("insert");
     let unknown = ids.next_id();
     let clock = last(&db.pool).await;
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let missing = soft_delete(
@@ -1457,7 +1457,7 @@ async fn duplicate_ids_panic_in_debug_soft_delete() {
     write_at(&db.pool, T, &[insert(id, vals(T))])
         .await
         .expect("insert");
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let _ = soft_delete(
@@ -1486,7 +1486,7 @@ async fn devicestatus_write_shares_the_callers_warner() {
 
     let warner = DriftWarner::new();
     let now = EpochMillis::new(T);
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let stamps = write(&mut tx, now, &warner, &[insert(ids.next_id(), vals(T))])
@@ -1510,7 +1510,7 @@ async fn devicestatus_soft_delete_shares_the_callers_warner() {
 
     let warner = DriftWarner::new();
     let now = EpochMillis::new(T);
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let stamps = soft_delete(&mut tx, now, &warner, &[id])
@@ -1529,7 +1529,9 @@ async fn devicestatus_write_emits_create() {
     let feed = ChangeFeed::new();
     let mut rx = feed.subscribe();
     let id = ids().next_id();
-    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+        .await
+        .expect("begin");
     let stamps = write(
         &mut tx,
         EpochMillis::new(T),
@@ -1558,7 +1560,9 @@ async fn devicestatus_soft_delete_emits_delete() {
         .expect("insert");
     let feed = ChangeFeed::new();
     let mut rx = feed.subscribe();
-    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+        .await
+        .expect("begin");
     let stamps = soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &[id])
         .await
         .expect("soft_delete");
@@ -1590,7 +1594,9 @@ async fn devicestatus_hard_delete_returning_carries_last_stored_stamp() {
         .execute(&db.pool)
         .await
         .expect("null stamp");
-    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+        .await
+        .expect("begin");
     assert_eq!(delete(&mut tx, &[a, b]).await.expect("delete"), 2);
     tx.commit().await.expect("commit");
     let batch = rx.try_recv().expect("batch");

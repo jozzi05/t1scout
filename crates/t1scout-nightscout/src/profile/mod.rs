@@ -20,9 +20,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use sqlx::{Connection, SqliteConnection, SqlitePool};
+use t1scout_core::audit::AuditContext;
 use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
-use t1scout_core::db::WriteTx;
+use t1scout_core::db::{CommitError, WriteTx};
 use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::number::FiniteF64;
@@ -336,6 +337,12 @@ impl From<sqlx::Error> for NsProfileError {
     }
 }
 
+impl From<CommitError> for NsProfileError {
+    fn from(err: CommitError) -> Self {
+        Self::Db(err.into_sqlx_error())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScheduleKind {
     Basal,
@@ -420,6 +427,7 @@ impl NsProfileStore {
     /// The tick reports clock drift to the store's shared warner.
     pub(crate) async fn write(
         &self,
+        ctx: AuditContext,
         writes: Vec<NsProfileWrite>,
     ) -> Result<Vec<NsProfileWritten>, NsProfileError> {
         if writes.is_empty() {
@@ -432,7 +440,8 @@ impl NsProfileStore {
             return Err(NsProfileError::DuplicateId);
         }
 
-        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
+        let at = self.clock.now();
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone(), ctx, at).await?;
         let keys = lookup_keys(&writes);
         if sql::id_taken(&mut tx, &keys).await? {
             return Err(NsProfileError::DuplicateId);
@@ -495,7 +504,7 @@ impl NsProfileStore {
             });
         }
 
-        let stamps = core::write(&mut tx, self.clock.now(), &self.warner, &inserts).await?;
+        let stamps = core::write(&mut tx, at, &self.warner, &inserts).await?;
         let ns_rows: Vec<sql::NsInsert<'_>> = assigned
             .iter()
             .map(|row| sql::NsInsert {

@@ -11,7 +11,6 @@ use super::*;
 use crate::change_feed::{ChangeFeed, Collection, Op};
 use crate::clock::DriftWarner;
 use crate::db::{self, WriteTx};
-use crate::entries::{self, EntryValues, EntryWrite};
 use crate::id::IdSource;
 use crate::query::sql::explain_search;
 use crate::query::test_support::{
@@ -24,7 +23,6 @@ use crate::query::{
 use crate::row::ids_json;
 use crate::test_db;
 use crate::time::EpochMillis;
-use crate::treatments::{self, TreatmentValues, TreatmentWrite};
 
 const T: i64 = 1_768_464_000_000;
 
@@ -84,7 +82,7 @@ async fn write_at(
     now: i64,
     writes: &[ActivityWrite],
 ) -> Result<Vec<ActivityWritten>, ActivityError> {
-    let mut tx = WriteTx::begin(pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(pool, ChangeFeed::new())
         .await
         .expect("begin");
     let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
@@ -376,7 +374,7 @@ async fn batch_stamps_and_mixed_written_follow_slice_order() {
 #[tokio::test]
 async fn empty_write_and_cap_skip_the_clock() {
     let db = test_db::open().await;
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     assert_eq!(
@@ -424,7 +422,7 @@ async fn replace_unknown_id_is_missing() {
 async fn duplicate_insert_is_db_error_and_rolls_back() {
     let db = test_db::open().await;
     let id = ids().next_id();
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     write(
@@ -735,7 +733,7 @@ async fn delete_removes_and_counts() {
     .expect("insert");
     let clock = last(&db.pool).await;
     let unknown = ids.next_id();
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     assert_eq!(delete(&mut tx, &[a, unknown]).await.expect("delete"), 1);
@@ -832,76 +830,27 @@ async fn activity_migration_keeps_existing_rows() {
     let ids = ids();
     let entry_id = ids.next_id();
     let treatment_id = ids.next_id();
-    let mut tx = WriteTx::begin(&pool, ChangeFeed::new())
+    sqlx::query("INSERT INTO entries (id, measured_at) VALUES (?1, ?2)")
+        .bind(entry_id.as_bytes().as_slice())
+        .bind(T)
+        .execute(&pool)
         .await
-        .expect("begin");
-    entries::write(
-        &mut tx,
-        EpochMillis::new(T),
-        &DriftWarner::new(),
-        &[EntryWrite::Insert {
-            id: entry_id,
-            values: EntryValues {
-                measured_at: instant(T),
-                utc_offset: None,
-                kind: Some(entries::EntryKind::Sgv),
-                sgv_mgdl: finite(100.0),
-                mbg_mgdl: None,
-                direction: None,
-                trend: None,
-                trend_rate: None,
-                delta: None,
-                noise: None,
-                raw_filtered: None,
-                raw_unfiltered: None,
-                rssi: None,
-                device: None,
-                cal_slope: None,
-                cal_intercept: None,
-                cal_scale: None,
-                is_calibration: None,
-            },
-            validity: entries::Validity::Valid,
-        }],
-    )
-    .await
-    .expect("insert entry");
-    treatments::write(
-        &mut tx,
-        EpochMillis::new(T),
-        &DriftWarner::new(),
-        &[TreatmentWrite::Insert {
-            id: treatment_id,
-            values: TreatmentValues {
-                occurred_at: instant(T),
-                utc_offset: None,
-                event_type: None,
-                insulin: None,
-                carbs: None,
-                fat: None,
-                protein: None,
-                duration_min: None,
-                rate: None,
-                percent: None,
-                absolute: None,
-                relative: None,
-                notes: None,
-                author: None,
-                glucose: None,
-                glucose_source: None,
-                targets: None,
-                profile_name: None,
-            },
-            validity: treatments::Validity::Valid,
-        }],
-    )
-    .await
-    .expect("insert treatment");
-    tx.commit().await.expect("commit");
+        .expect("insert entry");
+    sqlx::query("INSERT INTO treatments (id, occurred_at) VALUES (?1, ?2)")
+        .bind(treatment_id.as_bytes().as_slice())
+        .bind(T)
+        .execute(&pool)
+        .await
+        .expect("insert treatment");
 
     apply_sql(
         &pool,
         include_str!("../../../../migrations/0011_activity.sql"),
+    )
+    .await;
+    apply_sql(
+        &pool,
+        include_str!("../../../../migrations/0030_audit_log.sql"),
     )
     .await;
 
@@ -1001,7 +950,7 @@ async fn activity_write_shares_the_callers_warner() {
 
     let warner = DriftWarner::new();
     let now = EpochMillis::new(T);
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let written = write(&mut tx, now, &warner, &[insert(ids.next_id(), vals(T))])
@@ -1421,7 +1370,9 @@ async fn activity_insert_emits_create() {
     let feed = ChangeFeed::new();
     let mut rx = feed.subscribe();
     let id = ids().next_id();
-    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+        .await
+        .expect("begin");
     let written = write(
         &mut tx,
         EpochMillis::new(T),
@@ -1450,7 +1401,9 @@ async fn activity_replace_emits_update() {
         .expect("insert");
     let feed = ChangeFeed::new();
     let mut rx = feed.subscribe();
-    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+        .await
+        .expect("begin");
     let written = write(
         &mut tx,
         EpochMillis::new(T + 1),
@@ -1491,7 +1444,9 @@ async fn activity_hard_delete_returning_carries_last_stored_stamp() {
         .execute(&db.pool)
         .await
         .expect("null stamp");
-    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+        .await
+        .expect("begin");
     assert_eq!(delete(&mut tx, &[a, b]).await.expect("delete"), 2);
     tx.commit().await.expect("commit");
     let batch = rx.try_recv().expect("batch");

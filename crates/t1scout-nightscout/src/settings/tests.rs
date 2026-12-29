@@ -60,7 +60,13 @@ impl Fx {
         identifier: &str,
         doc: Value,
     ) -> Result<SettingsPutResult, SettingsStoreError> {
-        self.store.put(identifier.to_owned(), doc).await
+        self.store
+            .put(
+                t1scout_core::audit::test_audit_context(),
+                identifier.to_owned(),
+                doc,
+            )
+            .await
     }
 
     async fn find_one(
@@ -71,7 +77,12 @@ impl Fx {
     }
 
     async fn delete_permanent(&self, identifier: &str) -> Result<u64, SettingsStoreError> {
-        self.store.delete_permanent(identifier.to_owned()).await
+        self.store
+            .delete_permanent(
+                t1scout_core::audit::test_audit_context(),
+                identifier.to_owned(),
+            )
+            .await
     }
 
     async fn close(self) {
@@ -178,7 +189,7 @@ async fn set_is_read_only(pool: &SqlitePool, ns_id: &str) {
 }
 
 async fn soft_delete_id(pool: &SqlitePool, id: CoreId) {
-    let mut tx = WriteTx::begin(pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(pool, ChangeFeed::new())
         .await
         .expect("begin");
     core::soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &[id])
@@ -524,7 +535,7 @@ async fn put_soft_deleted_is_gone_and_row_stays_deleted() {
         panic!("created");
     };
     let extra_before = ns_by_identifier(fx.pool(), "aaps").await.extra;
-    let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(fx.pool(), ChangeFeed::new())
         .await
         .expect("begin");
     core::soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &[id])
@@ -1208,7 +1219,7 @@ async fn put_soft_deleted_and_read_only_is_gone() {
     let SettingsPutResult::Created { id, .. } = fx.put("aaps", doc).await.expect("insert") else {
         panic!("created");
     };
-    let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(fx.pool(), ChangeFeed::new())
         .await
         .expect("begin");
     core::soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &[id])
@@ -1479,12 +1490,22 @@ async fn put_uses_the_stores_drift_warner() {
         ChangeFeed::new(),
     );
     store
-        .put("aaps".to_owned(), body())
+        .put(
+            t1scout_core::audit::test_audit_context(),
+            "aaps".to_owned(),
+            body(),
+        )
         .await
         .expect("advance clock");
     clock.set(EpochMillis::new(T));
-    let SettingsPutResult::Created { modified_at, .. } =
-        store.put("loop".to_owned(), body()).await.expect("write")
+    let SettingsPutResult::Created { modified_at, .. } = store
+        .put(
+            t1scout_core::audit::test_audit_context(),
+            "loop".to_owned(),
+            body(),
+        )
+        .await
+        .expect("write")
     else {
         panic!("created");
     };
