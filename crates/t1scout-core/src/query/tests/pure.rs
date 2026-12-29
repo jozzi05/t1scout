@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use super::columns::{FIXTURE_FIELD_NAMES, FIXTURE_FIELDS, FixtureColumn, FixtureExtColumn};
 use crate::number::FiniteF64;
 use crate::query::{
-    CmpOp, Column, Dir, Field, Filter, InvalidQuery, MAX_BINDS, MAX_FILTER_DEPTH,
+    CmpOp, Column, Dir, Field, Filter, InvalidQuery, MAX_BINDS, MAX_DELETE_ROWS, MAX_FILTER_DEPTH,
     MAX_FILTER_LEAVES, MAX_FILTER_NODES, MAX_LIMIT, MAX_LIST_ITEMS, MAX_PATTERN_CHARS,
     MAX_REGEX_LEAVES, MAX_SORT_KEYS, Pattern, Query, RegexBudget, SortKey, Value, Visibility,
 };
@@ -676,4 +676,18 @@ fn error_texts_are_static_and_omit_hostile_input() {
     let limit = q.validate().expect_err("limit").to_string();
     assert_eq!(limit, format!("limit must be between 1 and {MAX_LIMIT}"));
     assert!(!limit.contains(MARKER));
+}
+
+#[test]
+fn last_chunk_stops_short_chunk_without_pause() {
+    assert!(super::super::last_chunk(0, MAX_DELETE_ROWS));
+    assert!(super::super::last_chunk(1, MAX_DELETE_ROWS));
+    assert!(super::super::last_chunk(
+        u64::from(MAX_DELETE_ROWS) - 1,
+        MAX_DELETE_ROWS
+    ));
+    assert!(!super::super::last_chunk(
+        u64::from(MAX_DELETE_ROWS),
+        MAX_DELETE_ROWS
+    ));
 }

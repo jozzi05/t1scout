@@ -7,6 +7,7 @@
 //! A child row exists iff the matching `Option<…Values>` is `Some` on write. On read, presence is the `has_*` flag
 //! from the child `LEFT JOIN`; an empty subtree (`Some` with every typed leaf NULL, `enacted` false) stays present.
 
+mod query;
 mod repo;
 
 use sqlx::SqliteConnection;
@@ -23,6 +24,7 @@ use crate::write::all_unique;
 use crate::write::{first_seen, tick_count};
 
 pub use crate::row::Validity;
+pub use query::delete_older_than;
 
 /// Documents per write request (ADR 0006 §7, v1-query-101). Checked here too, so a caller bug can't move the change
 /// clock far ahead. The pipeline answers a larger body with 400 before it gets here.
@@ -106,6 +108,9 @@ pub enum DeviceStatusError {
     ClockExhausted,
     #[error("device-status storage failed")]
     Db(#[source] sqlx::Error),
+    /// Invalid → later 400; Timeout / Db / Cursor → later 500.
+    #[error(transparent)]
+    Query(#[from] crate::query::QueryError),
 }
 
 impl From<TickError> for DeviceStatusError {
@@ -264,5 +269,7 @@ pub async fn delete(tx: &mut WriteTx, ids: &[CoreId]) -> Result<u64, DeviceStatu
     Ok(u64::try_from(deleted.len()).unwrap_or(u64::MAX))
 }
 
+#[cfg(test)]
+mod query_tests;
 #[cfg(test)]
 mod tests;

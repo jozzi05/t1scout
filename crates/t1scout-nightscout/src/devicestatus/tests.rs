@@ -1183,7 +1183,7 @@ async fn assert_explain(fx: &Fx) {
     assert_lookup_plan(&get);
 }
 
-fn migration_version(path: &Path) -> u32 {
+fn migration_version(path: &Path) -> u64 {
     path.file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.split('_').next())
