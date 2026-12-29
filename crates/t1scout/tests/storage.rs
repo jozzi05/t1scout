@@ -11,6 +11,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use sqlx::Connection;
+use sqlx::SqlSafeStr;
+use sqlx::migrate::{Migration, MigrationType, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -20,6 +22,13 @@ use t1scout::config::DATABASE_FILE_NAME;
 use t1scout::store::{Store, StoreError};
 use t1scout_core::time::EpochMillis;
 
+/// Frozen numbered set (0001-0030, 0029 unused). Never add to this list; new migrations use a UTC timestamp.
+const NUMBERED_MIGRATIONS: &[i64] = &[
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+    27, 28, 30,
+];
+const TEST_MARKER_VERSION: i64 = 20_261_229_120_000;
+
 async fn raw_connection(path: &Path) -> SqliteConnection {
     let options = SqliteConnectOptions::new().filename(path);
     SqliteConnection::connect_with(&options)
@@ -27,7 +36,7 @@ async fn raw_connection(path: &Path) -> SqliteConnection {
         .expect("direct sqlite connection should open")
 }
 
-fn disk_migration_versions() -> Vec<i64> {
+fn disk_migration_versions() -> Vec<(i64, String)> {
     let migrations_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
     let mut versions = Vec::new();
     for entry in fs::read_dir(&migrations_dir).expect("migrations dir should be readable") {
@@ -36,6 +45,11 @@ fn disk_migration_versions() -> Vec<i64> {
         if path.extension().and_then(|ext| ext.to_str()) != Some("sql") {
             continue;
         }
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .expect("migration filename should be valid UTF-8")
+            .to_owned();
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -46,10 +60,71 @@ fn disk_migration_versions() -> Vec<i64> {
         let version: i64 = prefix
             .parse()
             .expect("migration version prefix should be an integer");
-        versions.push(version);
+        versions.push((version, file_name));
     }
     versions.sort_unstable();
     versions
+}
+
+fn check_migration_name(file_name: &str, numbered: &[i64]) -> Result<(), String> {
+    let stem = file_name
+        .strip_suffix(".sql")
+        .ok_or_else(|| format!("{file_name}: migration file name must end with .sql"))?;
+    let (prefix, _) = stem
+        .split_once('_')
+        .ok_or_else(|| format!("{file_name}: migration file name must be <version>_<name>.sql"))?;
+
+    if prefix.len() == 4 && prefix.bytes().all(|byte| byte.is_ascii_digit()) {
+        let version: i64 = prefix
+            .parse()
+            .expect("four ASCII digits should parse as i64");
+        if numbered.contains(&version) {
+            return Ok(());
+        }
+        return Err(format!(
+            "{file_name}: numbered migration {version} is not in the frozen numbered set"
+        ));
+    }
+
+    if prefix.len() != 14 || !prefix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(format!(
+            "{file_name}: new migrations must use a 14-digit UTC timestamp prefix"
+        ));
+    }
+
+    jiff::civil::DateTime::strptime("%Y%m%d%H%M%S", prefix).map_err(|err| {
+        format!("{file_name}: timestamp prefix is not a valid UTC datetime: {err}")
+    })?;
+    Ok(())
+}
+
+async fn production_connection(path: &Path) -> SqliteConnection {
+    SqliteConnection::connect_with(&t1scout_core::db::sqlite_connect_options(path))
+        .await
+        .expect("production sqlite connection should open")
+}
+
+async fn applied_migration_versions(path: &Path) -> Vec<i64> {
+    let mut conn = raw_connection(path).await;
+    let versions: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&mut conn)
+            .await
+            .expect("_sqlx_migrations should be queryable");
+    conn.close().await.expect("connection should close");
+    versions
+}
+
+async fn applied_migration_rows(path: &Path) -> Vec<(i64, Vec<u8>, String)> {
+    let mut conn = raw_connection(path).await;
+    let rows: Vec<(i64, Vec<u8>, String)> = sqlx::query_as(
+        "SELECT version, checksum, CAST(installed_on AS TEXT) FROM _sqlx_migrations ORDER BY version",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .expect("should read _sqlx_migrations");
+    conn.close().await.expect("connection should close");
+    rows
 }
 
 #[tokio::test]
@@ -64,7 +139,10 @@ async fn fresh_start_creates_db_applies_all_migrations_and_sets_wal() {
     let store = Store::open(&path).await.expect("fresh store should open");
     assert!(path.is_file(), "database file should exist");
 
-    let expected_versions = disk_migration_versions();
+    let expected_versions: Vec<i64> = disk_migration_versions()
+        .into_iter()
+        .map(|(version, _)| version)
+        .collect();
     assert!(
         !expected_versions.is_empty(),
         "expected at least one migration file on disk"
@@ -405,4 +483,149 @@ async fn store_reports_change_clock_health_for_a_given_now() {
         EpochMillis::HTTP_DATE_LIMIT.get() - (NOW + 90_000)
     );
     store.close().await;
+}
+
+#[test]
+fn check_migration_name_rejects_0029_x() {
+    assert!(check_migration_name("0029_x.sql", NUMBERED_MIGRATIONS).is_err());
+}
+
+#[test]
+fn check_migration_name_rejects_0031_x() {
+    assert!(check_migration_name("0031_x.sql", NUMBERED_MIGRATIONS).is_err());
+}
+
+#[test]
+fn check_migration_name_rejects_signed_timestamp() {
+    assert!(check_migration_name("+20261229120000_x.sql", NUMBERED_MIGRATIONS).is_err());
+}
+
+#[test]
+fn check_migration_name_rejects_13_digit_timestamp() {
+    assert!(check_migration_name("2026122912000_x.sql", NUMBERED_MIGRATIONS).is_err());
+}
+
+#[test]
+fn check_migration_name_rejects_invalid_utc_timestamp() {
+    assert!(check_migration_name("20261399000000_x.sql", NUMBERED_MIGRATIONS).is_err());
+}
+
+#[test]
+fn check_migration_name_accepts_0030_audit_log() {
+    check_migration_name("0030_audit_log.sql", NUMBERED_MIGRATIONS)
+        .expect("0030_audit_log.sql should be accepted");
+}
+
+#[test]
+fn check_migration_name_accepts_utc_timestamp() {
+    check_migration_name("20261229120000_x.sql", NUMBERED_MIGRATIONS)
+        .expect("20261229120000_x.sql should be accepted");
+}
+
+#[test]
+fn migration_files_after_the_numbered_set_use_utc_timestamps() {
+    let files = disk_migration_versions();
+    assert!(
+        !files.is_empty(),
+        "expected at least one migration file on disk"
+    );
+
+    for (_, file_name) in &files {
+        let result = check_migration_name(file_name, NUMBERED_MIGRATIONS);
+        assert!(
+            result.is_ok(),
+            "{file_name} should follow the migration naming rule: {result:?}"
+        );
+    }
+
+    let mut numbered_on_disk: Vec<i64> = files
+        .iter()
+        .filter(|(_, file_name)| {
+            file_name
+                .split_once('_')
+                .is_some_and(|(prefix, _)| prefix.len() == 4)
+        })
+        .map(|(version, _)| *version)
+        .collect();
+    numbered_on_disk.sort_unstable();
+    assert_eq!(numbered_on_disk, NUMBERED_MIGRATIONS);
+}
+
+#[tokio::test]
+async fn timestamped_migration_applies_after_numbered_set_and_restart_applies_nothing() {
+    let dir = TempDir::new().expect("temp dir should be created");
+    let path = dir.path().join(DATABASE_FILE_NAME);
+
+    let full = sqlx::migrate!("../../migrations");
+    let numbered = Migrator::with_migrations(
+        full.iter()
+            .filter(|migration| NUMBERED_MIGRATIONS.contains(&migration.version))
+            .cloned()
+            .collect(),
+    );
+
+    let mut conn = production_connection(&path).await;
+    numbered
+        .run(&mut conn)
+        .await
+        .expect("numbered migrations should apply");
+    conn.close().await.expect("connection should close");
+
+    assert_eq!(
+        applied_migration_versions(&path).await,
+        NUMBERED_MIGRATIONS,
+        "run A should apply exactly the numbered set"
+    );
+
+    let mut migrations: Vec<Migration> = full.iter().cloned().collect();
+    migrations.push(Migration::new(
+        TEST_MARKER_VERSION,
+        "test_marker".into(),
+        MigrationType::Simple,
+        "CREATE TABLE test_marker(x INTEGER) STRICT;".into_sql_str(),
+        false,
+    ));
+    let with_marker = Migrator::with_migrations(migrations);
+
+    let mut conn = production_connection(&path).await;
+    with_marker
+        .run(&mut conn)
+        .await
+        .expect("timestamped migrations should apply");
+    conn.close().await.expect("connection should close");
+
+    let mut expected_after_b: Vec<i64> = NUMBERED_MIGRATIONS.to_vec();
+    expected_after_b.extend(
+        full.iter()
+            .filter(|migration| !NUMBERED_MIGRATIONS.contains(&migration.version))
+            .map(|migration| migration.version),
+    );
+    expected_after_b.push(TEST_MARKER_VERSION);
+    expected_after_b.sort_unstable();
+    assert_eq!(
+        applied_migration_versions(&path).await,
+        expected_after_b,
+        "run B should add the timestamped migrations and the test marker"
+    );
+
+    let mut conn = raw_connection(&path).await;
+    let marker: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_marker'",
+    )
+    .fetch_optional(&mut conn)
+    .await
+    .expect("sqlite_master should be queryable");
+    conn.close().await.expect("connection should close");
+    assert_eq!(marker.as_deref(), Some("test_marker"));
+
+    let rows_before_restart = applied_migration_rows(&path).await;
+
+    let mut conn = production_connection(&path).await;
+    with_marker
+        .run(&mut conn)
+        .await
+        .expect("restart should apply nothing");
+    conn.close().await.expect("connection should close");
+
+    assert_eq!(applied_migration_rows(&path).await, rows_before_restart);
 }
