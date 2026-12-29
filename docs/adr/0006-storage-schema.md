@@ -65,7 +65,7 @@ v15.0.9.
   router ([openapi.md](../process/openapi.md)); legacy routes are plain routes.
 - **One migration set.** One `migrations/` directory at the workspace root, embedded once by the binary (two
   migrators on one database fail on each other's versions). Test helpers embed the same directory. Nightscout
-  migrations are named `NNNN_ns_<collection>.sql`, so dropping the Nightscout layer later is one additive migration
+  migrations are named `<version>_ns_<collection>.sql`, so dropping the Nightscout layer later is one additive migration
   that drops the `ns_*` tables.
 - **Transactions.** Core services work on the caller's `WriteTx` and never commit a transaction they didn't open.
   A Nightscout write opens one `WriteTx` (`BEGIN IMMEDIATE`) with the caller's actor and the store clock read
@@ -773,5 +773,10 @@ touches.
 ## Amendment (2026-12-22): Nightscout-layer state that is not a collection
 
 Nightscout-layer state that isn't a collection (e.g. legacy flags) also uses `ns_<name>` and
-`NNNN_ns_<name>.sql`, and is dropped with the layer. This refines §2, where `ns_*` tables are
+`<version>_ns_<name>.sql`, and is dropped with the layer. This refines §2, where `ns_*` tables are
 described as 1:1 with a core table.
+
+## Amendment (2026-12-29): timestamped migration versions
+
+Migration files keep the `<version>_<name>.sql` form. Versions 0001–0030 (0029 unused) are four-digit
+numbers; later migrations use a UTC timestamp `YYYYMMDDHHMMSS`.
