@@ -7,7 +7,7 @@ use sqlx::{Row, SqlitePool};
 use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::glucose::GlucoseUnit;
-use t1scout_core::id::{CoreId, IdSource};
+use t1scout_core::id::{CoreId, IdSource, ids_json};
 use t1scout_core::test_db::{self, TestDb};
 use t1scout_core::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 
@@ -16,7 +16,6 @@ use super::v1::prepare_v1_treatments_post_sync;
 use super::*;
 use crate::ids::NsIdSource;
 use crate::pipeline::field::V1WriteCtx;
-use crate::sql::ids_json;
 
 const T: i64 = 1_768_464_000_000;
 const HEX: &str = "65a4f00000000000000000aa";

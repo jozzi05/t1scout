@@ -734,10 +734,6 @@ async fn explain_search_uuid_id_rewrite() {
     fx.db.close().await;
 }
 
-fn core_id_from_blob(bytes: Vec<u8>) -> CoreId {
-    CoreId::from_bytes(<[u8; 16]>::try_from(bytes).expect("16-byte id"))
-}
-
 async fn insert_deletable(pool: &SqlitePool, n: i64, occurred_at: i64) {
     sqlx::query(
         "INSERT INTO treatments (id, modified_at, server_created_at, deleted_at, occurred_at, event_type)
@@ -953,7 +949,7 @@ async fn delete_by_filter_empty_match_returns_zero() {
 async fn delete_by_filter_publishes_one_delete_event_per_row() {
     let fx = open().await;
     insert_deletable(fx.pool(), 3, FIXTURE_T).await;
-    let before: Vec<(Vec<u8>, Option<i64>)> =
+    let before: Vec<(CoreId, Option<i64>)> =
         sqlx::query_as("SELECT id, modified_at FROM treatments")
             .fetch_all(fx.pool())
             .await
@@ -972,7 +968,7 @@ async fn delete_by_filter_publishes_one_delete_event_per_row() {
     assert_eq!(batch.len(), 3);
     let expected: HashSet<_> = before
         .iter()
-        .map(|(id, stamp)| (core_id_from_blob(id.clone()), stamp.map(EpochMillis::new)))
+        .map(|(id, stamp)| (*id, stamp.map(EpochMillis::new)))
         .collect();
     let got: HashSet<_> = batch
         .iter()

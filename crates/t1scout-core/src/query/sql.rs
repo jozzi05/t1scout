@@ -754,11 +754,7 @@ fn decode_key_cell(row: &SqliteRow, index: usize, def: ColumnDef) -> Result<KeyV
 }
 
 fn decode_id_cell(row: &SqliteRow, index: usize) -> Result<CoreId, sqlx::Error> {
-    let bytes: Vec<u8> = row.try_get(index)?;
-    let array: [u8; 16] = bytes
-        .try_into()
-        .map_err(|_| decode_error("core id is not 16 bytes"))?;
-    Ok(CoreId::from_bytes(array))
+    row.try_get::<CoreId, _>(index)
 }
 
 fn decode_modified_cell(row: &SqliteRow, index: usize) -> Result<Option<EpochMillis>, sqlx::Error> {

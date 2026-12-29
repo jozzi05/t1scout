@@ -150,10 +150,6 @@ fn ids_of(rows: &[NsEntryHit]) -> Vec<CoreId> {
     rows.iter().map(|row| row.core.id).collect()
 }
 
-fn core_id_from_blob(bytes: Vec<u8>) -> CoreId {
-    CoreId::from_bytes(<[u8; 16]>::try_from(bytes).expect("16-byte id"))
-}
-
 fn has_kind_term(filter: &Filter<EntryField>) -> bool {
     match filter {
         Filter::Cmp {
@@ -1142,7 +1138,7 @@ async fn delete_by_filter_one_batch_per_committed_chunk() {
     .execute(fx.pool())
     .await
     .expect("trigger");
-    let before: Vec<Vec<u8>> = sqlx::query_scalar("SELECT id FROM entries")
+    let before: Vec<CoreId> = sqlx::query_scalar("SELECT id FROM entries")
         .fetch_all(fx.pool())
         .await
         .expect("ids before");
@@ -1165,15 +1161,14 @@ async fn delete_by_filter_one_batch_per_committed_chunk() {
         assert_eq!(event.srv_modified, Some(EpochMillis::new(FIXTURE_T)));
     }
     assert!(rx.try_recv().is_err());
-    let remaining: Vec<Vec<u8>> = sqlx::query_scalar("SELECT id FROM entries")
+    let remaining: Vec<CoreId> = sqlx::query_scalar("SELECT id FROM entries")
         .fetch_all(fx.pool())
         .await
         .expect("ids left");
     assert_eq!(remaining.len(), 1);
-    let remaining_id = core_id_from_blob(remaining.into_iter().next().expect("left id"));
+    let remaining_id = remaining.into_iter().next().expect("left id");
     let deleted: HashSet<_> = before
         .into_iter()
-        .map(core_id_from_blob)
         .filter(|id| *id != remaining_id)
         .collect();
     let event_ids: HashSet<_> = first.iter().map(|event| event.id).collect();

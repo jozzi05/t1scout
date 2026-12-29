@@ -1,12 +1,14 @@
 //! Core row ids.
 
+use std::fmt::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use uuid::{Builder, Uuid};
 
 /// Core row id: UUID v7, stored as a 16-byte BLOB. A newtype so it never mixes with v3 identifiers (UUID v5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, sqlx::Type)]
+#[sqlx(transparent)]
 pub struct CoreId(Uuid);
 
 impl CoreId {
@@ -22,6 +24,21 @@ impl CoreId {
     pub const fn as_bytes(&self) -> &[u8; 16] {
         self.0.as_bytes()
     }
+}
+
+/// JSON array of lowercase hex ids for a `json_each` bind (`get_many`, delete-by-id, child inserts).
+pub fn ids_json(ids: &[CoreId]) -> String {
+    let mut out = String::from("[");
+    for (i, id) in ids.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        let _ = write!(out, "{}", id.as_uuid().simple());
+        out.push('"');
+    }
+    out.push(']');
+    out
 }
 
 /// Where new core ids come from.
@@ -123,5 +140,60 @@ mod tests {
         assert_eq!(ids.len(), 8000);
         assert!(ids.iter().all(|id| id.as_uuid().get_version_num() == 7));
         assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 8000);
+    }
+
+    #[tokio::test]
+    async fn core_id_round_trips_as_blob_and_rejects_wrong_length() {
+        use sqlx::Connection;
+        use sqlx::Row;
+
+        let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .expect("memory sqlite");
+        sqlx::query("CREATE TABLE ids (id BLOB NOT NULL)")
+            .execute(&mut conn)
+            .await
+            .expect("create");
+        let id = IdSource::sequence(T, 1).next_id();
+        sqlx::query("INSERT INTO ids (id) VALUES (?1)")
+            .bind(id)
+            .execute(&mut conn)
+            .await
+            .expect("insert");
+        let row = sqlx::query("SELECT id FROM ids")
+            .fetch_one(&mut conn)
+            .await
+            .expect("select");
+        let got: CoreId = row.try_get("id").expect("decode CoreId");
+        assert_eq!(got, id);
+        let stored: Vec<u8> = row.try_get("id").expect("stored blob");
+        assert_eq!(stored.as_slice(), id.as_bytes());
+
+        sqlx::query("DELETE FROM ids")
+            .execute(&mut conn)
+            .await
+            .expect("clear");
+        sqlx::query("INSERT INTO ids (id) VALUES (?1)")
+            .bind([0u8; 15].as_slice())
+            .execute(&mut conn)
+            .await
+            .expect("insert short blob");
+        let short = sqlx::query("SELECT id FROM ids")
+            .fetch_one(&mut conn)
+            .await
+            .expect("select short");
+        assert!(short.try_get::<CoreId, _>("id").is_err());
+    }
+
+    #[test]
+    fn ids_json_is_lowercase_hex_array() {
+        let ids = IdSource::sequence(T, 1);
+        let first = ids.next_id();
+        let second = ids.next_id();
+        assert_eq!(
+            ids_json(&[first, second]),
+            r#"["019bc0ab240070008000000000000001","019bc0ab240070008000000000000002"]"#
+        );
+        assert_eq!(ids_json(&[]), "[]");
     }
 }

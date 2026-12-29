@@ -14,7 +14,7 @@ use super::{
 };
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::id::CoreId;
-use crate::row::{BadColumn, Bind, core_id, decode, finite, ids_json, instant, int, push, real};
+use crate::row::{BadColumn, Bind, decode, finite, ids_json, instant, int, push, real};
 use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 
@@ -283,7 +283,10 @@ pub(super) async fn delete(
     let rows = query.build().fetch_all(conn).await?;
     let mut deleted = Vec::with_capacity(rows.len());
     for row in &rows {
-        deleted.push((core_id(row, "id")?, instant(row, "modified_at")?));
+        deleted.push((
+            row.try_get::<CoreId, _>("id")?,
+            instant(row, "modified_at")?,
+        ));
     }
     Ok(deleted)
 }
@@ -344,7 +347,7 @@ pub(super) fn entry_from_row(row: &SqliteRow) -> Result<Entry, sqlx::Error> {
         is_calibration: row.try_get::<Option<bool>, _>("is_calibration")?,
     };
     Ok(Entry {
-        id: core_id(row, "id")?,
+        id: row.try_get::<CoreId, _>("id")?,
         modified_at: instant(row, "modified_at")?,
         server_created_at: instant(row, "server_created_at")?,
         deleted_at: instant(row, "deleted_at")?,

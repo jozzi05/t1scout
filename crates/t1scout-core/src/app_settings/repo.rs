@@ -11,7 +11,7 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 
 use super::{AppKey, AppSettings, AppSettingsValues, AppSettingsWrite, Validity};
 use crate::id::CoreId;
-use crate::row::{core_id, decode, ids_json, instant};
+use crate::row::{decode, ids_json, instant};
 use crate::time::EpochMillis;
 
 const INSERT_SQL: &str =
@@ -135,7 +135,10 @@ pub(super) async fn replace(
         .await?;
     let mut returned = Vec::with_capacity(fetched.len());
     for row in fetched {
-        returned.push((core_id(&row, "id")?, instant(&row, "server_created_at")?));
+        returned.push((
+            row.try_get::<CoreId, _>("id")?,
+            instant(&row, "server_created_at")?,
+        ));
     }
     Ok(returned)
 }
@@ -176,7 +179,10 @@ pub(super) async fn delete(
     let rows = query.build().fetch_all(conn).await?;
     let mut deleted = Vec::with_capacity(rows.len());
     for row in &rows {
-        deleted.push((core_id(row, "id")?, instant(row, "modified_at")?));
+        deleted.push((
+            row.try_get::<CoreId, _>("id")?,
+            instant(row, "modified_at")?,
+        ));
     }
     Ok(deleted)
 }
@@ -184,7 +190,7 @@ pub(super) async fn delete(
 fn app_settings_from_row(row: &SqliteRow) -> Result<AppSettings, sqlx::Error> {
     let app_key = AppKey::new(row.try_get::<String, _>("app_key")?).map_err(decode)?;
     Ok(AppSettings {
-        id: core_id(row, "id")?,
+        id: row.try_get::<CoreId, _>("id")?,
         modified_at: instant(row, "modified_at")?,
         server_created_at: instant(row, "server_created_at")?,
         deleted_at: instant(row, "deleted_at")?,

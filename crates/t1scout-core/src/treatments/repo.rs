@@ -15,7 +15,7 @@ use super::{KeyHit, Treatment, TreatmentKey, TreatmentValues, TreatmentWrite, Va
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::glucose::{Glucose, GlucoseTargets, GlucoseUnit};
 use crate::id::CoreId;
-use crate::row::{BadColumn, Bind, core_id, decode, finite, ids_json, instant, push, real};
+use crate::row::{BadColumn, Bind, decode, finite, ids_json, instant, push, real};
 use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 
@@ -323,7 +323,10 @@ pub(super) async fn replace(
                 .fetch_all(&mut *conn)
                 .await?;
         for row in fetched {
-            returned.push((core_id(&row, "id")?, instant(&row, "server_created_at")?));
+            returned.push((
+                row.try_get::<CoreId, _>("id")?,
+                instant(&row, "server_created_at")?,
+            ));
         }
     }
     Ok(returned)
@@ -365,7 +368,7 @@ pub(super) async fn find_keys(
             let key = usize::try_from(key_i).map_err(|_| decode(BadColumn("key")))?;
             hits.push(KeyHit {
                 key,
-                id: core_id(&row, "id")?,
+                id: row.try_get::<CoreId, _>("id")?,
                 carbs: finite(&row, "carbs")?,
                 insulin: finite(&row, "insulin")?,
             });
@@ -404,7 +407,10 @@ pub(super) async fn delete(
     let rows = query.build().fetch_all(conn).await?;
     let mut deleted = Vec::with_capacity(rows.len());
     for row in &rows {
-        deleted.push((core_id(row, "id")?, instant(row, "modified_at")?));
+        deleted.push((
+            row.try_get::<CoreId, _>("id")?,
+            instant(row, "modified_at")?,
+        ));
     }
     Ok(deleted)
 }
@@ -480,7 +486,7 @@ pub(super) fn treatment_from_row(row: &SqliteRow) -> Result<Treatment, sqlx::Err
         profile_name: bounded(row, "profile_name")?,
     };
     Ok(Treatment {
-        id: core_id(row, "id")?,
+        id: row.try_get::<CoreId, _>("id")?,
         modified_at: instant(row, "modified_at")?,
         server_created_at: instant(row, "server_created_at")?,
         deleted_at: instant(row, "deleted_at")?,

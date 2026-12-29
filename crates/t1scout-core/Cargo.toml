@@ -21,7 +21,7 @@ regex = "1.13.2"
 # meaning than MongoDB PCRE. Already in the graph as `regex`'s parser; `std` is enough for the AST.
 regex-syntax = { version = "0.8.12", default-features = false, features = ["std"] }
 # `regexp` registers SQLite's REGEXP function on every connection (ADR 0006 §4).
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "regexp"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "regexp", "uuid", "derive"] }
 tempfile = { version = "3.27", optional = true }
 thiserror = "2"
 # Change feed: `sync` for `broadcast`, `rt` for `tokio::spawn` of commit+send.
@@ -36,6 +36,6 @@ uuid = { version = "1.29.3", default-features = false, features = ["std", "v7"] 
 
 [dev-dependencies]
 # Tests embed the workspace migrations with `sqlx::migrate!`.
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "regexp", "migrate", "macros"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "regexp", "migrate", "macros", "uuid"] }
 tempfile = "3.27"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

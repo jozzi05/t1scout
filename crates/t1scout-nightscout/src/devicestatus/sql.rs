@@ -8,7 +8,6 @@ use super::NsDevicestatusError;
 use super::doc::{NsDevicestatusRow, V1DevicestatusDoc};
 use crate::doc::NsId;
 use crate::ids::ns_id_lookup_key;
-use crate::sql::core_id;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use t1scout_core::db::{WRITE_BINDS_PER_STATEMENT, build_batch_query};
@@ -38,10 +37,6 @@ pub(super) struct IdHit {
     pub(super) ns_id: String,
 }
 
-fn flag(row: &SqliteRow, col: &str) -> Result<Option<bool>, sqlx::Error> {
-    Ok(row.try_get::<Option<i64>, _>(col)?.map(|v| v != 0))
-}
-
 /// JSON array of lookup keys for a `json_each` bind.
 pub(super) fn keys_json(keys: &[String]) -> String {
     serde_json::json!(keys).to_string()
@@ -68,7 +63,7 @@ pub(super) async fn lookup_ids(
     rows.iter()
         .map(|row| {
             Ok(IdHit {
-                devicestatus_id: core_id(row, "devicestatus_id")?,
+                devicestatus_id: row.try_get::<CoreId, _>("devicestatus_id")?,
                 ns_id: row.try_get("ns_id")?,
             })
         })
@@ -125,13 +120,13 @@ fn ns_row(row: &SqliteRow) -> Result<(CoreId, NsDevicestatusRow), sqlx::Error> {
         subject: row.try_get("subject")?,
         modified_by: row.try_get("modified_by")?,
         app: row.try_get("app")?,
-        is_read_only: flag(row, "is_read_only")?,
-        read_only: flag(row, "read_only")?,
-        readonly: flag(row, "readonly")?,
+        is_read_only: row.try_get::<Option<bool>, _>("is_read_only")?,
+        read_only: row.try_get::<Option<bool>, _>("read_only")?,
+        readonly: row.try_get::<Option<bool>, _>("readonly")?,
         uploader_battery: row.try_get("uploader_battery")?,
         original: row.try_get("original")?,
     };
-    Ok((core_id(row, "devicestatus_id")?, ns))
+    Ok((row.try_get::<CoreId, _>("devicestatus_id")?, ns))
 }
 
 /// 24-hex either case. Soft-deleted rows included.
@@ -162,5 +157,5 @@ pub(super) async fn lookup_one(
     else {
         return Ok(None);
     };
-    Ok(Some(core_id(&row, "devicestatus_id")?))
+    Ok(Some(row.try_get::<CoreId, _>("devicestatus_id")?))
 }

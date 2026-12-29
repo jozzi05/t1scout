@@ -9,11 +9,10 @@ use std::sync::LazyLock;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use t1scout_core::db::{WRITE_BINDS_PER_STATEMENT, build_batch_query};
-use t1scout_core::id::CoreId;
+use t1scout_core::id::{CoreId, ids_json};
 
 use super::{NsItemLoaded, NsProfileError, NsProfileRow, NsStoreCompanionRow, ScheduleKind};
 use crate::doc::NsId;
-use crate::sql::{core_id, ids_json};
 
 /// profile_id, ns_id, id_kind, identifier, subject, modified_by, app, three flags, units_text, extra.
 pub(super) const NS_BINDS_PER_ROW: usize = 12;
@@ -50,10 +49,6 @@ pub(super) fn keys_json(keys: &[String]) -> String {
     serde_json::to_string(keys).expect("Vec<String> serialises")
 }
 
-fn flag(row: &SqliteRow, col: &str) -> Result<Option<bool>, sqlx::Error> {
-    Ok(row.try_get::<Option<i64>, _>(col)?.map(|v| v != 0))
-}
-
 fn ns_from_row(row: &SqliteRow) -> Result<NsProfileRow, NsProfileError> {
     let id_kind: i64 = row.try_get("id_kind")?;
     let ns_id_text: String = row.try_get("ns_id")?;
@@ -62,22 +57,18 @@ fn ns_from_row(row: &SqliteRow) -> Result<NsProfileRow, NsProfileError> {
         source: "stored _id failed NsId".into(),
     })?;
     Ok(NsProfileRow {
-        profile_id: core_id(row, "profile_id")?,
+        profile_id: row.try_get::<CoreId, _>("profile_id")?,
         ns_id,
         identifier: row.try_get("identifier")?,
         subject: row.try_get("subject")?,
         modified_by: row.try_get("modified_by")?,
         app: row.try_get("app")?,
-        is_read_only: flag(row, "is_read_only")?,
-        read_only: flag(row, "read_only")?,
-        readonly: flag(row, "readonly")?,
+        is_read_only: row.try_get::<Option<bool>, _>("is_read_only")?,
+        read_only: row.try_get::<Option<bool>, _>("read_only")?,
+        readonly: row.try_get::<Option<bool>, _>("readonly")?,
         units_text: row.try_get("units_text")?,
         extra: row.try_get("extra")?,
     })
-}
-
-fn flag_bind(value: Option<bool>) -> Option<i64> {
-    value.map(i64::from)
 }
 
 /// Builds the `_id` existence lookup. Production and EXPLAIN tests share this function.
@@ -129,9 +120,9 @@ pub(super) fn build_insert_query<'a>(chunk: &'a [NsInsert<'a>]) -> QueryBuilder<
         row.push_bind(insert.subject.map(str::to_owned));
         row.push_bind(insert.modified_by.map(str::to_owned));
         row.push_bind(insert.app.map(str::to_owned));
-        row.push_bind(flag_bind(insert.is_read_only));
-        row.push_bind(flag_bind(insert.read_only));
-        row.push_bind(flag_bind(insert.readonly));
+        row.push_bind(insert.is_read_only);
+        row.push_bind(insert.read_only);
+        row.push_bind(insert.readonly);
         row.push_bind(insert.units_text.map(str::to_owned));
         row.push("jsonb(");
         row.push_bind_unseparated(insert.extra.map(str::to_owned));
@@ -322,7 +313,7 @@ pub(super) async fn insert_schedule_rows(
 
 fn store_companion_from_row(row: &SqliteRow) -> Result<NsStoreCompanionRow, NsProfileError> {
     Ok(NsStoreCompanionRow {
-        profile_id: core_id(row, "profile_id")?,
+        profile_id: row.try_get::<CoreId, _>("profile_id")?,
         position: row.try_get("position")?,
         units_text: row.try_get("units_text")?,
         dia_text: row.try_get("dia_text")?,
@@ -341,7 +332,7 @@ fn schedule_companion_from_row(
         source: "unknown schedule kind".into(),
     })?;
     Ok(super::NsScheduleCompanionRow {
-        profile_id: core_id(row, "profile_id")?,
+        profile_id: row.try_get::<CoreId, _>("profile_id")?,
         store_position: row.try_get("store_position")?,
         kind,
         position: row.try_get("position")?,
@@ -391,15 +382,5 @@ pub(super) async fn tie_rank(
     let Some(row) = row else {
         return Ok(None);
     };
-    let bytes: Option<Vec<u8>> = row.try_get("profile_id")?;
-    match bytes {
-        None => Ok(None),
-        Some(bytes) => {
-            let id = <[u8; 16]>::try_from(bytes).map_err(|_| sqlx::Error::ColumnDecode {
-                index: "profile_id".to_owned(),
-                source: "not a 16-byte id".into(),
-            })?;
-            Ok(Some(CoreId::from_bytes(id)))
-        }
-    }
+    Ok(row.try_get::<Option<CoreId>, _>("profile_id")?)
 }
