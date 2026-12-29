@@ -8,7 +8,7 @@ use bson::oid::ObjectId;
 use serde_json::json;
 use sqlx::{Row, SqlitePool};
 use t1scout_core::activity::{self as core, ActivityError, MAX_WRITE_ACTIVITY};
-use t1scout_core::audit::{Actor, AuditContext, test_audit_context};
+use t1scout_core::audit::test_audit_context;
 use t1scout_core::change_feed::{ChangeFeed, Collection, Op};
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::id::{CoreId, IdSource};
@@ -527,6 +527,50 @@ async fn v1_activity_create_publishes_one_create_event() {
     assert_eq!(event.op, Op::Create);
     assert_eq!(event.id, stored.core.id);
     assert_eq!(event.srv_modified, stored.core.modified_at);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn v1_activity_replace_publishes_one_update_event() {
+    let fx = fx().await;
+    let id = oid("65a4f00000000000000000a1");
+    let written = fx
+        .ok(
+            T + 1000,
+            vec![V1ActivityDoc {
+                id: Some(id),
+                ..hr_doc(T)
+            }],
+        )
+        .await;
+    let created = get_by_ns_id(&fx.store, &written[0].ns_id)
+        .await
+        .expect("stored");
+    let mut rx = fx.feed.subscribe();
+    let replaced = fx
+        .ok(
+            T + 2000,
+            vec![V1ActivityDoc {
+                id: Some(id),
+                bpm: Some(num(71.0)),
+                ..hr_doc(T)
+            }],
+        )
+        .await;
+    let stored = get_by_ns_id(&fx.store, &replaced[0].ns_id)
+        .await
+        .expect("replaced");
+    assert_eq!(stored.core.values.bpm, Some(num(71.0)));
+    assert_eq!(fx.rows().await, 1);
+    assert_eq!(written[0].ns_id, replaced[0].ns_id);
+    let batch = rx.try_recv().expect("update batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("update");
+    assert_eq!(event.collection, Collection::Activity);
+    assert_eq!(event.op, Op::Update);
+    assert_eq!(event.id, created.core.id);
+    assert_eq!(event.srv_modified, stored.core.modified_at);
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
     fx.db.close().await;
 }
 
@@ -1069,81 +1113,4 @@ async fn write_v1_10000_inserts_and_replaces_timing() {
     eprintln!("after ANALYZE 10 000 replaces: {analyzed_ms:.1} ms");
 
     fx.db.close().await;
-}
-
-async fn audit_rows(pool: &SqlitePool) -> Vec<(String, String, i64, String, Option<String>, i64)> {
-    sqlx::query(
-        "SELECT action, subject, count, actor_kind, client_ip, at FROM audit_log ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await
-    .expect("audit rows")
-    .into_iter()
-    .map(|r| {
-        (
-            r.get("action"),
-            r.get("subject"),
-            r.get("count"),
-            r.get("actor_kind"),
-            r.get("client_ip"),
-            r.get("at"),
-        )
-    })
-    .collect()
-}
-
-#[tokio::test]
-async fn v1_activity_write_and_delete_each_record_one_audit_entry_with_the_caller() {
-    let fx = fx().await;
-    let ctx = AuditContext {
-        actor: Actor::ApiSecret,
-        client_ip: Some(std::net::IpAddr::from([192, 0, 2, 7])),
-    };
-    fx.clock.set(EpochMillis::new(T + 1000));
-    let written = fx
-        .store
-        .write_v1(ctx, vec![hr_doc(T), hr_doc(T + 60_000)])
-        .await
-        .expect("write");
-    fx.clock.set(EpochMillis::new(T + 2000));
-    let deleted = fx
-        .store
-        .delete_v1_by_id(ctx, &written[0].ns_id)
-        .await
-        .expect("delete");
-    assert_eq!(deleted, 1);
-    let ip = Some("192.0.2.7".to_owned());
-    assert_eq!(
-        audit_rows(fx.pool()).await,
-        vec![
-            (
-                "write".into(),
-                "activity".into(),
-                2,
-                "api_secret".into(),
-                ip.clone(),
-                T + 1000
-            ),
-            (
-                "delete".into(),
-                "activity".into(),
-                1,
-                "api_secret".into(),
-                ip,
-                T + 2000
-            ),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn v1_activity_delete_of_unknown_id_records_no_audit_entry() {
-    let fx = fx().await;
-    let n = fx
-        .store
-        .delete_v1_by_id(test_audit_context(), "65a4f00000000000000000ff")
-        .await
-        .expect("unknown");
-    assert_eq!(n, 0);
-    assert!(audit_rows(fx.pool()).await.is_empty());
 }

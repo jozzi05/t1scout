@@ -10,11 +10,13 @@ use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::entries::EntryColumn;
 use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::{CoreId, IdSource};
+use t1scout_core::number::FiniteF64;
 use t1scout_core::query::{CmpOp, Field, Filter, Value};
 use t1scout_core::test_db::{self, TestDb};
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 
+use crate::activity::{ActivityStore, V1ActivityDoc};
 use crate::devicestatus::{DevicestatusStore, prepare_v1_devicestatus_post_sync};
 use crate::doc::{Sent, V3Delete};
 use crate::entries::{EntriesStore, EntryField, V1EntryDoc};
@@ -172,6 +174,57 @@ fn treatments_store(db: &TestDb) -> TreatmentsStore {
     )
 }
 
+fn activity_store(db: &TestDb) -> (ActivityStore, Clock) {
+    let clock = Clock::fixed(EpochMillis::new(T + 1000));
+    let store = ActivityStore::new(
+        db.pool.clone(),
+        clock.clone(),
+        Arc::new(DriftWarner::new()),
+        IdSource::sequence(T as u64, 1),
+        NsIdSource::sequence(1_768_464_000, 1),
+        ChangeFeed::new(),
+    );
+    (store, clock)
+}
+
+fn hr_doc(created: i64) -> V1ActivityDoc {
+    V1ActivityDoc {
+        id: None,
+        created_at: instant(created),
+        kind: Some(txt("hr-bpm")),
+        bpm: Some(FiniteF64::try_from(70.0).expect("bpm")),
+        steps: None,
+        accuracy: Some(FiniteF64::try_from(1.0).expect("accuracy")),
+        heartrate: None,
+        author: None,
+        is_valid: None,
+        extra: extra_empty(),
+    }
+}
+
+async fn audit_rows(
+    pool: &sqlx::SqlitePool,
+) -> Vec<(String, String, i64, String, Option<String>, i64)> {
+    sqlx::query(
+        "SELECT action, subject, count, actor_kind, client_ip, at FROM audit_log ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("audit rows")
+    .into_iter()
+    .map(|r| {
+        (
+            r.get("action"),
+            r.get("subject"),
+            r.get("count"),
+            r.get("actor_kind"),
+            r.get("client_ip"),
+            r.get("at"),
+        )
+    })
+    .collect()
+}
+
 #[tokio::test]
 async fn entries_store_write_inserts_one_audit_row() {
     let db = test_db::open().await;
@@ -286,6 +339,14 @@ async fn store_early_return_paths_write_no_audit_row() {
             .await
             .expect("read only"),
         V3Delete::ReadOnly
+    );
+    let (activity, _) = activity_store(&db);
+    assert_eq!(
+        activity
+            .delete_v1_by_id(test_audit_context(), "65a4f00000000000000000ff")
+            .await
+            .expect("unknown"),
+        0
     );
     assert_eq!(audit_count(&db.pool).await, before);
     db.close().await;
@@ -539,5 +600,49 @@ async fn app_settings_store_write_inserts_one_audit_row() {
         .expect("put");
     assert_eq!(audit_count(&db.pool).await, 1);
     assert_eq!(last_audit(&db.pool).await.1, "app_settings");
+    db.close().await;
+}
+
+#[tokio::test]
+async fn activity_store_write_inserts_one_audit_row() {
+    let db = test_db::open().await;
+    let (store, clock) = activity_store(&db);
+    let ctx = AuditContext {
+        actor: Actor::ApiSecret,
+        client_ip: Some(IpAddr::from([192, 0, 2, 7])),
+    };
+    clock.set(EpochMillis::new(T + 1000));
+    let written = store
+        .write_v1(ctx, vec![hr_doc(T), hr_doc(T + 60_000)])
+        .await
+        .expect("write");
+    clock.set(EpochMillis::new(T + 2000));
+    let deleted = store
+        .delete_v1_by_id(ctx, &written[0].ns_id)
+        .await
+        .expect("delete");
+    assert_eq!(deleted, 1);
+    let ip = Some("192.0.2.7".to_owned());
+    assert_eq!(
+        audit_rows(&db.pool).await,
+        vec![
+            (
+                "write".into(),
+                "activity".into(),
+                2,
+                "api_secret".into(),
+                ip.clone(),
+                T + 1000
+            ),
+            (
+                "delete".into(),
+                "activity".into(),
+                1,
+                "api_secret".into(),
+                ip,
+                T + 2000
+            ),
+        ]
+    );
     db.close().await;
 }

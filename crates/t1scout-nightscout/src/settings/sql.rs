@@ -13,6 +13,7 @@ use t1scout_core::id::CoreId;
 use super::{FoundSettings, NsAppSettings, SettingsStoreError, flags_read_only};
 use crate::doc::NsId;
 use crate::pipeline::extra::Extra;
+use crate::sql::core_id;
 
 /// PUT / PATCH / POST dedup lookup (`identifyingFilter`). Bound `?1` = path identifier,
 /// `?2` = `ns_id_lookup_key(?1)`. Soft-deleted rows are returned (`deleted_at` lives on the core row).
@@ -56,16 +57,6 @@ const INSERT_SQL: &str = "INSERT INTO ns_app_settings \
 const REPLACE_SQL: &str = "UPDATE ns_app_settings SET identifier = ?2, subject = ?3, modified_by = ?4, app = ?5, \
      is_read_only = ?6, read_only = ?7, readonly = ?8, extra = jsonb(?9) \
      WHERE app_settings_id = ?1";
-
-fn core_id(row: &SqliteRow, col: &str) -> Result<CoreId, sqlx::Error> {
-    let bytes: Vec<u8> = row.try_get(col)?;
-    <[u8; 16]>::try_from(bytes)
-        .map(CoreId::from_bytes)
-        .map_err(|_| sqlx::Error::ColumnDecode {
-            index: col.to_owned(),
-            source: "not a 16-byte id".into(),
-        })
-}
 
 fn flag(row: &SqliteRow, col: &str) -> Result<Option<bool>, sqlx::Error> {
     Ok(row.try_get::<Option<i64>, _>(col)?.map(|v| v != 0))

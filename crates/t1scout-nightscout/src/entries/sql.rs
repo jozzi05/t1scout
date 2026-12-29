@@ -20,7 +20,7 @@ use t1scout_core::time::{DocInstant, EpochMillis};
 use super::NsEntriesError;
 use super::doc::{NsEntryRow, V1EntryDoc};
 use super::plan::{NsPatch, NsWrite, RowExtra, StoredRow};
-use crate::sql::ns_name;
+use crate::sql::{core_id, ns_name};
 
 #[derive(Debug, Clone, Copy)]
 enum Bind<'a> {
@@ -164,16 +164,6 @@ pub(super) const DELETE_LOOKUP_SQL: &str = "SELECT entry_id, identifier, id_kind
 /// v1 DELETE by `_id`. `?1` lookup key.
 pub(super) const V1_DELETE_LOOKUP_SQL: &str =
     "SELECT entry_id FROM ns_entries WHERE ns_id_match = ?1";
-
-fn core_id(row: &SqliteRow, col: &str) -> Result<CoreId, sqlx::Error> {
-    let bytes: Vec<u8> = row.try_get(col)?;
-    <[u8; 16]>::try_from(bytes)
-        .map(CoreId::from_bytes)
-        .map_err(|_| sqlx::Error::ColumnDecode {
-            index: col.to_owned(),
-            source: "not a 16-byte id".into(),
-        })
-}
 
 fn stored_row(row: &SqliteRow) -> Result<StoredRow, sqlx::Error> {
     let extra_len: i64 = row.try_get("extra_len")?;

@@ -8,6 +8,7 @@ use super::NsDevicestatusError;
 use super::doc::{NsDevicestatusRow, V1DevicestatusDoc};
 use crate::doc::NsId;
 use crate::ids::ns_id_lookup_key;
+use crate::sql::core_id;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use t1scout_core::db::{WRITE_BINDS_PER_STATEMENT, build_batch_query};
@@ -35,16 +36,6 @@ pub(super) const GET_SQL: &str = "SELECT n.devicestatus_id, n.ns_id, n.id_kind, 
 pub(super) struct IdHit {
     pub(super) devicestatus_id: CoreId,
     pub(super) ns_id: String,
-}
-
-fn core_id(row: &SqliteRow, col: &str) -> Result<CoreId, sqlx::Error> {
-    let bytes: Vec<u8> = row.try_get(col)?;
-    <[u8; 16]>::try_from(bytes)
-        .map(CoreId::from_bytes)
-        .map_err(|_| sqlx::Error::ColumnDecode {
-            index: col.to_owned(),
-            source: "not a 16-byte id".into(),
-        })
 }
 
 fn flag(row: &SqliteRow, col: &str) -> Result<Option<bool>, sqlx::Error> {

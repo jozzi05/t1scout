@@ -13,7 +13,7 @@ use t1scout_core::id::CoreId;
 
 use super::{NsItemLoaded, NsProfileError, NsProfileRow, NsStoreCompanionRow, ScheduleKind};
 use crate::doc::NsId;
-use crate::sql::ids_json;
+use crate::sql::{core_id, ids_json};
 
 /// profile_id, ns_id, id_kind, identifier, subject, modified_by, app, three flags, units_text, extra.
 pub(super) const NS_BINDS_PER_ROW: usize = 12;
@@ -48,16 +48,6 @@ const TIE_RANK_TAIL: &str = ") AS k LEFT JOIN ns_profile AS n ON n.profile_id = 
 #[expect(clippy::expect_used, reason = "Vec<String> serialises")]
 pub(super) fn keys_json(keys: &[String]) -> String {
     serde_json::to_string(keys).expect("Vec<String> serialises")
-}
-
-fn core_id(row: &SqliteRow, col: &str) -> Result<CoreId, sqlx::Error> {
-    let bytes: Vec<u8> = row.try_get(col)?;
-    <[u8; 16]>::try_from(bytes)
-        .map(CoreId::from_bytes)
-        .map_err(|_| sqlx::Error::ColumnDecode {
-            index: col.to_owned(),
-            source: "not a 16-byte id".into(),
-        })
 }
 
 fn flag(row: &SqliteRow, col: &str) -> Result<Option<bool>, sqlx::Error> {
