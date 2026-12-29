@@ -307,9 +307,7 @@ fn identifying_from_row(row: &SqliteRow) -> Result<IdentifyingRow, NsTreatmentsE
         treatment_id: row.try_get::<CoreId, _>("treatment_id")?,
         ns_id: ns_id_of(row)?,
         identifier: row.try_get("identifier")?,
-        date_at: row
-            .try_get::<Option<i64>, _>("date_at")?
-            .map(EpochMillis::new),
+        date_at: row.try_get("date_at")?,
         app: row.try_get("app")?,
         subject: row.try_get("subject")?,
         modified_by: row.try_get("modified_by")?,
@@ -619,9 +617,7 @@ pub(super) fn ns_treatment_row(
     prefix: &str,
 ) -> Result<NsTreatmentRow, sqlx::Error> {
     let instant = |col: &str| -> Result<Option<EpochMillis>, sqlx::Error> {
-        Ok(row
-            .try_get::<Option<i64>, _>([prefix, col].concat().as_str())?
-            .map(EpochMillis::new))
+        row.try_get([prefix, col].concat().as_str())
     };
     Ok(NsTreatmentRow {
         ns_id: row.try_get([prefix, "ns_id"].concat().as_str())?,

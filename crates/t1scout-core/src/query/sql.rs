@@ -758,7 +758,7 @@ fn decode_id_cell(row: &SqliteRow, index: usize) -> Result<CoreId, sqlx::Error> 
 }
 
 fn decode_modified_cell(row: &SqliteRow, index: usize) -> Result<Option<EpochMillis>, sqlx::Error> {
-    Ok(row.try_get::<Option<i64>, _>(index)?.map(EpochMillis::new))
+    row.try_get::<Option<EpochMillis>, _>(index)
 }
 
 fn decode_cursor<C: Column>(row: &SqliteRow, sort: &[SortKey<C>]) -> Result<Cursor, sqlx::Error> {

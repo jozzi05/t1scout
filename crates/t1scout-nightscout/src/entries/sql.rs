@@ -354,9 +354,7 @@ pub(super) async fn patch_rows(
 /// Decodes an `ns_entries` row. `prefix` is `""` on the get path and `"ext_"` on query aliases.
 pub(super) fn ns_entry_row(row: &SqliteRow, prefix: &str) -> Result<NsEntryRow, sqlx::Error> {
     let instant = |col: &str| -> Result<Option<EpochMillis>, sqlx::Error> {
-        Ok(row
-            .try_get::<Option<i64>, _>(ns_name(prefix, col).as_str())?
-            .map(EpochMillis::new))
+        row.try_get(ns_name(prefix, col).as_str())
     };
     let id_kind: i64 = row.try_get(ns_name(prefix, "id_kind").as_str())?;
     Ok(NsEntryRow {

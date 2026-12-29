@@ -11,7 +11,6 @@ use super::{
     TokenName,
 };
 use crate::id::CoreId;
-use crate::row::instant;
 use crate::text::BoundedText;
 use crate::time::EpochMillis;
 
@@ -213,7 +212,9 @@ pub(super) async fn get_role(
         origin: origin_from_row(&row, "origin")?,
         created_by_token_id: optional_id(&row, "created_by_token_id")?,
         notes: notes_from_row(&row)?,
-        created_at: instant(&row, "created_at").map_err(AccessModelError::Db)?,
+        created_at: row
+            .try_get::<Option<EpochMillis>, _>("created_at")
+            .map_err(AccessModelError::Db)?,
         permissions,
     }))
 }
@@ -275,7 +276,9 @@ pub(super) async fn get_token(
             .map_err(AccessModelError::Db)?,
         name: token_name_from_row(&row)?,
         notes: notes_from_row(&row)?,
-        created_at: instant(&row, "created_at").map_err(AccessModelError::Db)?,
+        created_at: row
+            .try_get::<Option<EpochMillis>, _>("created_at")
+            .map_err(AccessModelError::Db)?,
     }))
 }
 
