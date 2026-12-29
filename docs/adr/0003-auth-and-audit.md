@@ -20,6 +20,8 @@ but it shouldn't be the default for people.
 - **Reads require authentication by default.** Public read access is opt-in.
 - **Audit log:** append-only record of every write, sign-in, token and settings change, and import.
   Logging of reads is opt-in (followers poll every minute, which would flood the log).
+  A v1 permission denial is a 401 (`docs/api/auth.md` auth-v1-005) and is therefore stored as an
+  anonymous failed authentication, the same as a bad credential.
 - Constant-time secret comparison, rate limiting on auth endpoints.
 
 ## Consequences

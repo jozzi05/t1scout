@@ -157,7 +157,6 @@ pub async fn write(
     .await?
     .iter()
     .collect();
-    // #161: one audit entry per request (collection food, operation, count) in this transaction.
     repo::insert(tx, writes, &stamps)
         .await
         .map_err(FoodError::Db)?;
@@ -234,7 +233,6 @@ pub async fn soft_delete(
     .await?
     .iter()
     .collect();
-    // #161: one audit entry per request (collection food, operation, count) in this transaction.
     let affected = repo::soft_delete(tx, ids, &stamps)
         .await
         .map_err(FoodError::Db)?;
@@ -270,10 +268,9 @@ pub async fn delete(tx: &mut WriteTx, ids: &[CoreId]) -> Result<u64, FoodError> 
     if ids.is_empty() {
         return Ok(0);
     }
-    // #161: one audit entry per request (collection food, operation, count) in this transaction.
     let deleted = repo::delete(tx, ids).await.map_err(FoodError::Db)?;
     for (id, srv_modified) in &deleted {
-        tx.record(ChangeEvent {
+        tx.record_hard_delete(ChangeEvent {
             collection: Collection::Food,
             op: Op::Delete,
             id: *id,

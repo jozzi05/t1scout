@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod app_settings;
+pub mod audit;
 pub mod auth;
 pub mod change_feed;
 pub mod clock;

@@ -148,7 +148,6 @@ pub async fn write(
     .await?
     .iter()
     .collect();
-    // #161: one audit entry per request (collection activity, operation, count) in this transaction.
     repo::insert(tx, writes, &stamps)
         .await
         .map_err(ActivityError::Db)?;
@@ -210,10 +209,9 @@ pub async fn delete(tx: &mut WriteTx, ids: &[CoreId]) -> Result<u64, ActivityErr
     if ids.is_empty() {
         return Ok(0);
     }
-    // #161: one audit entry per request (collection activity, operation, count) in this transaction.
     let deleted = repo::delete(tx, ids).await.map_err(ActivityError::Db)?;
     for (id, srv_modified) in &deleted {
-        tx.record(ChangeEvent {
+        tx.record_hard_delete(ChangeEvent {
             collection: Collection::Activity,
             op: Op::Delete,
             id: *id,

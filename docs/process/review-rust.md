@@ -149,7 +149,8 @@ handling of edge cases the product does not face. Either is a major, with the re
 - A read that loads a parent and its child rows in several statements runs in one read transaction (snapshot).
 - Child tables with a composite PK are WITHOUT ROWID unless they hold large rows; the PK prefix is the FK index.
 - Bookkeeping per write request (clock reservation, audit entry) is a constant number of statements, not one per
-  document.
+  document. The audit row is written by `WriteTx` at commit from the recorded change events; core functions
+  don't insert audit rows themselves.
 - The binary embeds the workspace-root `migrations/` once with `sqlx::migrate!("../../migrations")`.
   Every crate that embeds it sets `cargo:rerun-if-changed=../../migrations` in `build.rs`.
   Migrations are additive and never edited after merge.

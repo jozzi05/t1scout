@@ -166,7 +166,9 @@ impl Fx {
         docs: Vec<V1TreatmentDoc>,
     ) -> Result<Vec<WrittenTreatment>, NsTreatmentsError> {
         self.clock.set(EpochMillis::new(now));
-        self.store.write_v1(docs).await
+        self.store
+            .write_v1(t1scout_core::audit::test_audit_context(), docs)
+            .await
     }
 
     async fn ok(&self, now: i64, docs: Vec<V1TreatmentDoc>) -> Vec<WrittenTreatment> {
@@ -1736,16 +1738,22 @@ async fn concurrent_writes_of_one_identifier_make_one_row() {
     let a = fx.store.clone();
     let b = fx.store.clone();
     let (ra, rb) = tokio::join!(
-        a.write_v1(vec![V1TreatmentDoc {
-            identifier: Sent::Value(txt(U)),
-            notes: Some(txt("a")),
-            ..doc(T)
-        }]),
-        b.write_v1(vec![V1TreatmentDoc {
-            identifier: Sent::Value(txt(U)),
-            notes: Some(txt("b")),
-            ..doc(T)
-        }]),
+        a.write_v1(
+            t1scout_core::audit::test_audit_context(),
+            vec![V1TreatmentDoc {
+                identifier: Sent::Value(txt(U)),
+                notes: Some(txt("a")),
+                ..doc(T)
+            }]
+        ),
+        b.write_v1(
+            t1scout_core::audit::test_audit_context(),
+            vec![V1TreatmentDoc {
+                identifier: Sent::Value(txt(U)),
+                notes: Some(txt("b")),
+                ..doc(T)
+            }]
+        ),
     );
     let ra = ra.expect("a");
     let rb = rb.expect("b");
@@ -1978,7 +1986,7 @@ async fn deleting_core_row_cascades() {
     let fx = fx().await;
     let written = fx.ok(T + 1000, vec![doc(T)]).await;
     {
-        let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
+        let mut tx = WriteTx::begin_for_tests(fx.pool(), ChangeFeed::new())
             .await
             .expect("begin");
         core::delete(&mut tx, &[written[0].row])
@@ -2236,12 +2244,18 @@ async fn p2_write_v1_timings() {
                 }
             })
             .collect();
-        store.write_v1(docs).await.expect("seed");
+        store
+            .write_v1(t1scout_core::audit::test_audit_context(), docs)
+            .await
+            .expect("seed");
         seeded += n;
     }
     async fn time_batch(store: &TreatmentsStore, docs: Vec<V1TreatmentDoc>) -> u128 {
         let start = std::time::Instant::now();
-        store.write_v1(docs).await.expect("batch");
+        store
+            .write_v1(t1scout_core::audit::test_audit_context(), docs)
+            .await
+            .expect("batch");
         start.elapsed().as_millis()
     }
     let ident = |prefix: &str, n: usize| {
@@ -2341,9 +2355,18 @@ async fn write_v1_uses_the_stores_drift_warner() {
         NsIdSource::sequence(1_768_464_000, 1),
         ChangeFeed::new(),
     );
-    store.write_v1(vec![doc(T)]).await.expect("advance clock");
+    store
+        .write_v1(t1scout_core::audit::test_audit_context(), vec![doc(T)])
+        .await
+        .expect("advance clock");
     clock.set(EpochMillis::new(T));
-    let written = store.write_v1(vec![doc(T + 60_000)]).await.expect("write");
+    let written = store
+        .write_v1(
+            t1scout_core::audit::test_audit_context(),
+            vec![doc(T + 60_000)],
+        )
+        .await
+        .expect("write");
     let last = written.last().expect("written").modified_at;
     let now = EpochMillis::new(T);
     assert!(DriftWarner::new().maybe_warn(last, now));
@@ -4164,12 +4187,18 @@ async fn p3_write_v1_fallback_timings() {
                 }
             })
             .collect();
-        store.write_v1(docs).await.expect("seed");
+        store
+            .write_v1(t1scout_core::audit::test_audit_context(), docs)
+            .await
+            .expect("seed");
         seeded += n;
     }
     async fn time_batch(store: &TreatmentsStore, docs: Vec<V1TreatmentDoc>) -> u128 {
         let start = std::time::Instant::now();
-        store.write_v1(docs).await.expect("batch");
+        store
+            .write_v1(t1scout_core::audit::test_audit_context(), docs)
+            .await
+            .expect("batch");
         start.elapsed().as_millis()
     }
     let rule3 = |prefix: &str, n: usize, insulin: f64, at0: i64| {
@@ -4234,7 +4263,10 @@ async fn p3_write_v1_fallback_timings() {
     let stored_same: Vec<_> = (0..20_000)
         .map(|i| with_sync(typed(T + 20_080, "Note"), &format!("same-{i}")))
         .collect();
-    store.write_v1(stored_same).await.expect("same key seed");
+    store
+        .write_v1(t1scout_core::audit::test_audit_context(), stored_same)
+        .await
+        .expect("same key seed");
     println!(
         "before ANALYZE adversarial 5000 retry vs 20000 stored {} ms",
         time_batch(
@@ -4246,7 +4278,10 @@ async fn p3_write_v1_fallback_timings() {
         .await
     );
     store
-        .write_v1(shared_sync_rule3(20_000, T + 20_090, "stored"))
+        .write_v1(
+            t1scout_core::audit::test_audit_context(),
+            shared_sync_rule3(20_000, T + 20_090, "stored"),
+        )
         .await
         .expect("shared sync seed");
     println!(
@@ -4290,7 +4325,7 @@ async fn p3_write_v1_fallback_timings() {
         .map(|i| with_sync(typed(after + 20_080, "Note"), &format!("sameb-{i}")))
         .collect();
     store
-        .write_v1(stored_same_after)
+        .write_v1(t1scout_core::audit::test_audit_context(), stored_same_after)
         .await
         .expect("same key seed after");
     println!(
@@ -4304,7 +4339,10 @@ async fn p3_write_v1_fallback_timings() {
         .await
     );
     store
-        .write_v1(shared_sync_rule3(20_000, after + 20_090, "storedb"))
+        .write_v1(
+            t1scout_core::audit::test_audit_context(),
+            shared_sync_rule3(20_000, after + 20_090, "storedb"),
+        )
         .await
         .expect("shared sync seed after");
     println!(
@@ -4351,7 +4389,11 @@ impl Fx {
     async fn soft(&self, identifier: &str, modified_by: Option<&BoundedText<256>>) -> V3Delete {
         self.clock.set(EpochMillis::new(T + 2000));
         self.store
-            .soft_delete(identifier, modified_by)
+            .soft_delete(
+                t1scout_core::audit::test_audit_context(),
+                identifier,
+                modified_by,
+            )
             .await
             .expect("soft_delete")
     }
@@ -4513,16 +4555,28 @@ async fn v1_treatments_050_delete_v1_by_id_forms() {
     fx.raw(tid(3), "custom-id", 1, None, T).await;
     assert_eq!(
         fx.store
-            .delete_v1_by_id("65A4F0000000000000000001")
+            .delete_v1_by_id(
+                t1scout_core::audit::test_audit_context(),
+                "65A4F0000000000000000001"
+            )
             .await
             .expect("hex"),
         1
     );
     assert!(fx.by_ns(O).await.is_empty());
-    assert_eq!(fx.store.delete_v1_by_id(U).await.expect("uuid"), 1);
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), U)
+            .await
+            .expect("uuid"),
+        1
+    );
     assert!(fx.by_ns(U).await.is_empty());
     assert_eq!(
-        fx.store.delete_v1_by_id("custom-id").await.expect("exact"),
+        fx.store
+            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), "custom-id")
+            .await
+            .expect("exact"),
         1
     );
     assert!(fx.by_ns("custom-id").await.is_empty());
@@ -4533,7 +4587,13 @@ async fn v1_treatments_050_delete_v1_by_id_forms() {
 async fn v1_treatments_050_delete_skips_four_day_window() {
     let fx = fx().await;
     fx.raw(tid(1), O, 0, None, T - FIVE_DAYS_MS).await;
-    assert_eq!(fx.store.delete_v1_by_id(O).await.expect("old"), 1);
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), O)
+            .await
+            .expect("old"),
+        1
+    );
     assert!(fx.by_ns(O).await.is_empty());
     fx.db.close().await;
 }
@@ -4546,12 +4606,21 @@ async fn v1_treatments_052_unknown_id_deleted_count_zero() {
     let before_clock = fx.last().await;
     assert_eq!(
         fx.store
-            .delete_v1_by_id("65a4f00000000000000000ff")
+            .delete_v1_by_id(
+                t1scout_core::audit::test_audit_context(),
+                "65a4f00000000000000000ff"
+            )
             .await
             .expect("unknown"),
         0
     );
-    assert_eq!(fx.store.delete_v1_by_id("").await.expect("empty"), 0);
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), "")
+            .await
+            .expect("empty"),
+        0
+    );
     assert_eq!(fx.rows().await, before_rows);
     assert_eq!(fx.last().await, before_clock);
     fx.db.close().await;
@@ -4562,7 +4631,13 @@ async fn v1_treatments_052_uuid_deletes_every_match() {
     let fx = fx().await;
     fx.raw(tid(1), "other-uuid-row", 1, Some(U), T).await;
     fx.raw(tid(2), U, 1, None, T).await;
-    assert_eq!(fx.store.delete_v1_by_id(U).await.expect("uuid"), 2);
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), U)
+            .await
+            .expect("uuid"),
+        2
+    );
     assert_eq!(fx.rows().await, 0);
     fx.db.close().await;
 }
@@ -4572,7 +4647,13 @@ async fn v1_query_091_v1_delete_removes_soft_deleted() {
     let fx = fx().await;
     fx.raw(tid(1), O, 0, None, T).await;
     fx.soft_mark(tid(1), T + 1500).await;
-    assert_eq!(fx.store.delete_v1_by_id(O).await.expect("deleted"), 1);
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), O)
+            .await
+            .expect("deleted"),
+        1
+    );
     assert!(fx.by_ns(O).await.is_empty());
     fx.db.close().await;
 }
@@ -4581,7 +4662,13 @@ async fn v1_query_091_v1_delete_removes_soft_deleted() {
 async fn v1_query_070_hex_path_does_not_delete_identifier_row() {
     let fx = fx().await;
     fx.raw(tid(1), "other-id", 1, Some(O), T).await;
-    assert_eq!(fx.store.delete_v1_by_id(O).await.expect("hex"), 0);
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), O)
+            .await
+            .expect("hex"),
+        0
+    );
     assert_eq!(fx.one("other-id").await.ns.identifier.as_deref(), Some(O));
     fx.db.close().await;
 }
@@ -4591,7 +4678,10 @@ async fn v1_treatments_050_non_uuid_path_does_not_delete_identifier_row() {
     let fx = fx().await;
     fx.raw(tid(1), "other-id", 1, Some("custom-id"), T).await;
     assert_eq!(
-        fx.store.delete_v1_by_id("custom-id").await.expect("path"),
+        fx.store
+            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), "custom-id")
+            .await
+            .expect("path"),
         0
     );
     assert_eq!(
@@ -4606,7 +4696,13 @@ async fn v1_query_071_uppercase_uuid_does_not_delete_lowercase_identifier() {
     let fx = fx().await;
     let lower = U.to_ascii_lowercase();
     fx.raw(tid(1), "lower-uuid-row", 1, Some(&lower), T).await;
-    assert_eq!(fx.store.delete_v1_by_id(U).await.expect("upper"), 0);
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), U)
+            .await
+            .expect("upper"),
+        0
+    );
     assert_eq!(
         fx.one("lower-uuid-row").await.ns.identifier.as_deref(),
         Some(lower.as_str())
@@ -4626,7 +4722,13 @@ async fn v1_treatments_052_v1_delete_leaves_clock_and_other_modified_at() {
         .await
         .expect("stamp");
     let before = fx.last().await;
-    assert_eq!(fx.store.delete_v1_by_id(O).await.expect("hit"), 1);
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), O)
+            .await
+            .expect("hit"),
+        1
+    );
     assert_eq!(fx.last().await, before);
     assert_eq!(
         fx.one("keep-id").await.core.modified_at,
@@ -4643,18 +4745,24 @@ async fn v3_doc_060_unknown_identifier_not_found() {
     let before_clock = fx.last().await;
     assert_eq!(fx.soft("no-such", None).await, V3Delete::NotFound);
     assert_eq!(
-        fx.store.soft_delete("", None).await.expect("empty"),
+        fx.store
+            .soft_delete(t1scout_core::audit::test_audit_context(), "", None)
+            .await
+            .expect("empty"),
         V3Delete::NotFound
     );
     assert_eq!(
         fx.store
-            .delete_permanently("no-such")
+            .delete_permanently(t1scout_core::audit::test_audit_context(), "no-such")
             .await
             .expect("perm unknown"),
         V3Delete::NotFound
     );
     assert_eq!(
-        fx.store.delete_permanently("").await.expect("perm empty"),
+        fx.store
+            .delete_permanently(t1scout_core::audit::test_audit_context(), "")
+            .await
+            .expect("perm empty"),
         V3Delete::NotFound
     );
     assert_eq!(fx.rows().await, before_rows);
@@ -4669,7 +4777,10 @@ async fn v3_doc_060_soft_deleted_is_found() {
     fx.raw(tid(1), "soft-id", 1, Some("soft-id"), T).await;
     fx.soft_mark(tid(1), T + 1500).await;
     assert_eq!(
-        fx.store.delete_permanently("soft-id").await.expect("found"),
+        fx.store
+            .delete_permanently(t1scout_core::audit::test_audit_context(), "soft-id")
+            .await
+            .expect("found"),
         V3Delete::Deleted(1)
     );
     assert!(fx.ident("soft-id").await.is_none());
@@ -4740,12 +4851,18 @@ async fn v3_doc_061_already_deleted_moves_modified_at() {
     fx.raw(tid(1), FORM_X, 0, Some(FORM_X), T).await;
     fx.clock.set(EpochMillis::new(T + 1000));
     assert_eq!(
-        fx.store.soft_delete(FORM_X, None).await.expect("first"),
+        fx.store
+            .soft_delete(t1scout_core::audit::test_audit_context(), FORM_X, None)
+            .await
+            .expect("first"),
         V3Delete::Deleted(1)
     );
     fx.clock.set(EpochMillis::new(T + 2000));
     assert_eq!(
-        fx.store.soft_delete(FORM_X, None).await.expect("again"),
+        fx.store
+            .soft_delete(t1scout_core::audit::test_audit_context(), FORM_X, None)
+            .await
+            .expect("again"),
         V3Delete::Deleted(1)
     );
     let row = fx.one(FORM_X).await;
@@ -4776,7 +4893,7 @@ async fn v3_doc_062_permanent_every_form() {
     let before = fx.last().await;
     assert_eq!(
         fx.store
-            .delete_permanently(FORM_X)
+            .delete_permanently(t1scout_core::audit::test_audit_context(), FORM_X)
             .await
             .expect("permanent"),
         V3Delete::Deleted(2)
@@ -4786,7 +4903,10 @@ async fn v3_doc_062_permanent_every_form() {
     assert_eq!(fx.by_ns(FORM_Y).await.len(), 1);
     assert_eq!(fx.last().await, before);
     assert_eq!(
-        fx.store.delete_permanently(FORM_X).await.expect("second"),
+        fx.store
+            .delete_permanently(t1scout_core::audit::test_audit_context(), FORM_X)
+            .await
+            .expect("second"),
         V3Delete::NotFound
     );
     fx.db.close().await;
@@ -4803,7 +4923,7 @@ async fn v3_doc_062_permanent_includes_soft_deleted() {
         .expect("soft");
     assert_eq!(
         fx.store
-            .delete_permanently(FORM_X)
+            .delete_permanently(t1scout_core::audit::test_audit_context(), FORM_X)
             .await
             .expect("permanent"),
         V3Delete::Deleted(1)
@@ -4853,7 +4973,7 @@ async fn v3_doc_070_permanent_read_only_rejected() {
     let before = fx.last().await;
     assert_eq!(
         fx.store
-            .delete_permanently(FORM_X)
+            .delete_permanently(t1scout_core::audit::test_audit_context(), FORM_X)
             .await
             .expect("read only"),
         V3Delete::ReadOnly
@@ -4869,7 +4989,10 @@ async fn kd_61_lowercase_hex_deletes_uppercase_string_id() {
     fx.raw(tid(1), "65A4F00000000000000000EE", 1, None, T).await;
     assert_eq!(
         fx.store
-            .delete_permanently("65a4f00000000000000000ee")
+            .delete_permanently(
+                t1scout_core::audit::test_audit_context(),
+                "65a4f00000000000000000ee"
+            )
             .await
             .expect("kd-61"),
         V3Delete::Deleted(1)
@@ -4937,12 +5060,24 @@ async fn v3_soft_delete_uses_the_stores_drift_warner() {
         NsIdSource::sequence(1_768_464_000, 1),
         ChangeFeed::new(),
     );
-    store.write_v1(vec![doc(T)]).await.expect("advance clock");
+    store
+        .write_v1(t1scout_core::audit::test_audit_context(), vec![doc(T)])
+        .await
+        .expect("advance clock");
     clock.set(EpochMillis::new(T));
-    let written = store.write_v1(vec![doc(T + 60_000)]).await.expect("write");
+    let written = store
+        .write_v1(
+            t1scout_core::audit::test_audit_context(),
+            vec![doc(T + 60_000)],
+        )
+        .await
+        .expect("write");
     let ns_id = written.last().expect("written").ns_id.clone();
     assert_eq!(
-        store.soft_delete(&ns_id, None).await.expect("delete"),
+        store
+            .soft_delete(t1scout_core::audit::test_audit_context(), &ns_id, None)
+            .await
+            .expect("delete"),
         V3Delete::Deleted(1)
     );
     let stored = store
@@ -4990,7 +5125,10 @@ async fn delete_leaves_other_rows_untouched() {
     let core_before = fx.scalar("SELECT count(*) FROM treatments").await;
     let ns_before = fx.scalar("SELECT count(*) FROM ns_treatments").await;
     assert_eq!(
-        fx.store.delete_permanently("gone").await.expect("delete"),
+        fx.store
+            .delete_permanently(t1scout_core::audit::test_audit_context(), "gone")
+            .await
+            .expect("delete"),
         V3Delete::Deleted(1)
     );
     assert_eq!(fx.one("keep-id").await, keep_before);
@@ -5061,7 +5199,11 @@ async fn delete_cap_too_many_rolls_back() {
     .await
     .expect("ns rows");
     let before = fx.last().await;
-    let err = fx.store.delete_v1_by_id(U).await.expect_err("v1 cap");
+    let err = fx
+        .store
+        .delete_v1_by_id(t1scout_core::audit::test_audit_context(), U)
+        .await
+        .expect_err("v1 cap");
     assert!(
         matches!(err, NsTreatmentsError::Core(core::TreatmentsError::TooMany)),
         "{err:?}"
@@ -5070,7 +5212,7 @@ async fn delete_cap_too_many_rolls_back() {
     assert_eq!(fx.last().await, before);
     let err = fx
         .store
-        .delete_permanently(U)
+        .delete_permanently(t1scout_core::audit::test_audit_context(), U)
         .await
         .expect_err("permanent cap");
     assert!(
@@ -5079,7 +5221,11 @@ async fn delete_cap_too_many_rolls_back() {
     );
     assert_eq!(fx.rows().await, n);
     assert_eq!(fx.last().await, before);
-    let err = fx.store.soft_delete(U, None).await.expect_err("soft cap");
+    let err = fx
+        .store
+        .soft_delete(t1scout_core::audit::test_audit_context(), U, None)
+        .await
+        .expect_err("soft cap");
     assert!(
         matches!(err, NsTreatmentsError::Core(core::TreatmentsError::TooMany)),
         "{err:?}"
@@ -5099,7 +5245,10 @@ async fn get_after_soft_delete_still_returns_row() {
     let by_id = fx.one("soft-id").await;
     assert!(by_id.core.deleted_at.is_some());
     assert_eq!(
-        fx.store.delete_permanently("soft-id").await.expect("perm"),
+        fx.store
+            .delete_permanently(t1scout_core::audit::test_audit_context(), "soft-id")
+            .await
+            .expect("perm"),
         V3Delete::Deleted(1)
     );
     assert!(fx.ident("soft-id").await.is_none());
@@ -5118,7 +5267,7 @@ async fn modified_by_update_count_mismatch_fails() {
         .await
         .expect("stamp");
     let before_clock = fx.last().await;
-    let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(fx.pool(), ChangeFeed::new())
         .await
         .expect("begin");
     core::soft_delete(
@@ -5300,7 +5449,13 @@ async fn v1_treatments_delete_by_id() {
     let _created = rx.try_recv().expect("create");
     let row = written.first().expect("written");
     let stored = fx.one(O).await;
-    assert_eq!(fx.store.delete_v1_by_id(O).await.expect("delete"), 1);
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), O)
+            .await
+            .expect("delete"),
+        1
+    );
     let batch = rx.try_recv().expect("delete batch");
     assert_eq!(batch.len(), 1);
     let event = batch.first().expect("delete");
@@ -5359,7 +5514,7 @@ async fn v3_treatments_permanent_delete_one_event_per_row() {
     let mut rx = fx.feed.subscribe();
     assert_eq!(
         fx.store
-            .delete_permanently(FORM_X)
+            .delete_permanently(t1scout_core::audit::test_audit_context(), FORM_X)
             .await
             .expect("permanent"),
         V3Delete::Deleted(2)

@@ -68,15 +68,20 @@ v15.0.9.
   migrations are named `NNNN_ns_<collection>.sql`, so dropping the Nightscout layer later is one additive migration
   that drops the `ns_*` tables.
 - **Transactions.** Core services work on the caller's `WriteTx` and never commit a transaction they didn't open.
-  A Nightscout write opens one `WriteTx` (`BEGIN IMMEDIATE`), calls the core service (core row, clock tick, audit
-  entry), writes its `ns_*` rows and commits: all or nothing. After a successful commit, `WriteTx` sends one
+  A Nightscout write opens one `WriteTx` (`BEGIN IMMEDIATE`) with the caller's actor and the store clock read
+  **before** `BEGIN IMMEDIATE`, calls the core service (core row, clock tick), writes its `ns_*` rows and
+  commits: all or nothing. `WriteTx::commit` derives one audit entry from the change events already recorded
+  on that transaction, inserts it, then `COMMIT`s. After a successful commit, `WriteTx` sends one
   change-feed message for that transaction. A delete-by-filter commits chunks of at most
   `MAX_DELETE_ROWS` (5 000) matching rows; each chunk is its own `WriteTx` with one audit
-  entry whose count is that chunk's deleted rows. Partial progress is visible if a later chunk fails, as with
+  entry whose count is that chunk's deleted core rows. Partial progress is visible if a later chunk fails, as with
   MongoDB `deleteMany`.
-- **Audit granularity:** one audit entry per write request (a 5 000-entry POST is one entry with collection,
-  operation and count), never one per document. A delete-by-filter writes one audit entry per chunk with that
-  chunk's count. The change feed (#133) carries per-document events, delivered as one broadcast message per
+- **Audit granularity:** one audit entry per write request, never one per document. The entry lists the
+  affected core ids and `count` is core rows, not Nightscout documents (a v1 treatment with a preBolus
+  companion counts 2). Worst case is a v1 treatments POST of 20 000 core rows (320 KB of ids). A
+  delete-by-filter writes one audit entry per chunk with that chunk's count. The audit log's order is `id`
+  (`INTEGER PRIMARY KEY`); `at` is the store clock read before `BEGIN IMMEDIATE`, so later readers page by
+  `id` only. The change feed (#133) carries per-document events, delivered as one broadcast message per
   committed transaction (record order).
 - **The change cursor and soft delete live in the core**, because sync, the change feed, realtime and migration
   re-runs need them, and v3 history must report deletions.
@@ -125,6 +130,10 @@ Nightscout collections: no `modified_at` and no change clock; their Nightscout `
 in `ns_tokens` / `ns_roles` (1:1 on the core id), not in a core column. Parent tables `tokens` and
 `roles` are not rebuilt. Later work is additive: #146 stores secrets in child table `token_secrets`;
 `revoked_at` and `expires_at` are nullable `ADD COLUMN`s; #167 adds `user_role_assignments`.
+
+`audit_log` (#161) is a core table that is not a collection: `id INTEGER PRIMARY KEY`, no `modified_at`,
+no clock tick, and no foreign key to `tokens` or `roles`. Insert-only (`BEFORE UPDATE` / `BEFORE DELETE`
+triggers). Order is `id`.
 
 #### Nightscout tables (`ns_*`)
 

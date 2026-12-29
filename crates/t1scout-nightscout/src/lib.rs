@@ -73,3 +73,6 @@ pub(crate) mod v1_query;
 pub mod legacy;
 pub mod v1;
 pub mod v3;
+
+#[cfg(test)]
+mod audit_tests;

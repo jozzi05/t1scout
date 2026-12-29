@@ -152,7 +152,9 @@ impl Fx {
         writes: Vec<NsProfileWrite>,
     ) -> Result<Vec<NsProfileWritten>, NsProfileError> {
         self.clock.set(EpochMillis::new(now));
-        self.store.write(writes).await
+        self.store
+            .write(t1scout_core::audit::test_audit_context(), writes)
+            .await
     }
 
     async fn ok(&self, now: i64, writes: Vec<NsProfileWrite>) -> Vec<NsProfileWritten> {
@@ -848,7 +850,7 @@ async fn c19_missing_ns_row() {
     let fx = fx().await;
     fx.ok(T, vec![write_with(Some(oid(AAAA)), Some(T))]).await;
     let orphan = CoreId::from_bytes([9u8; 16]);
-    let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(fx.pool(), ChangeFeed::new())
         .await
         .expect("begin");
     core::write(
@@ -915,12 +917,18 @@ async fn write_uses_the_stores_drift_warner() {
         ChangeFeed::new(),
     );
     store
-        .write(vec![write_with(None, Some(T))])
+        .write(
+            t1scout_core::audit::test_audit_context(),
+            vec![write_with(None, Some(T))],
+        )
         .await
         .expect("advance clock");
     clock.set(EpochMillis::new(T));
     let written = store
-        .write(vec![write_with(None, Some(T))])
+        .write(
+            t1scout_core::audit::test_audit_context(),
+            vec![write_with(None, Some(T))],
+        )
         .await
         .expect("write");
     let modified_at = written.last().expect("written").modified_at;

@@ -127,7 +127,9 @@ mod tests {
         let db = test_db::open().await;
         let feed = ChangeFeed::new();
         let mut rx = feed.subscribe();
-        let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+        let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+            .await
+            .expect("begin");
         tx.record(event(1));
         assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
         tx.commit().await.expect("commit");
@@ -141,7 +143,9 @@ mod tests {
         let db = test_db::open().await;
         let feed = ChangeFeed::new();
         let mut rx = feed.subscribe();
-        let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+        let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+            .await
+            .expect("begin");
         tx.record(event(2));
         sqlx::query("INSERT INTO entries (id, measured_at) VALUES (?1, 0)")
             .bind([2_u8; 16].as_slice())
@@ -168,7 +172,9 @@ mod tests {
         let db = test_db::open().await;
         let feed = ChangeFeed::new();
         let mut rx = feed.subscribe();
-        let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+        let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+            .await
+            .expect("begin");
         tx.record(event(3));
         sqlx::query("INSERT INTO entries (id, measured_at) VALUES (?1, 0)")
             .bind([3_u8; 16].as_slice())
@@ -194,7 +200,7 @@ mod tests {
             .await
             .expect("count");
         assert_eq!(stored, 0);
-        let next = WriteTx::begin(&db.pool, ChangeFeed::new())
+        let next = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
             .await
             .expect("begin after failed commit");
         next.rollback().await.expect("rollback");
@@ -205,7 +211,9 @@ mod tests {
     async fn write_succeeds_with_no_subscribers() {
         let db = test_db::open().await;
         let feed = ChangeFeed::new();
-        let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+        let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+            .await
+            .expect("begin");
         tx.record(event(4));
         tx.commit().await.expect("commit with no receivers");
         db.close().await;

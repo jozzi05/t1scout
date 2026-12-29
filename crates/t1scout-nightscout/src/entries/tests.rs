@@ -171,7 +171,9 @@ impl Fx {
         docs: Vec<V1EntryDoc>,
     ) -> Result<Vec<WrittenEntry>, NsEntriesError> {
         self.clock.set(EpochMillis::new(now));
-        self.store.write_v1(docs).await
+        self.store
+            .write_v1(t1scout_core::audit::test_audit_context(), docs)
+            .await
     }
 
     async fn ok(&self, now: i64, docs: Vec<V1EntryDoc>) -> Vec<WrittenEntry> {
@@ -1594,8 +1596,14 @@ async fn write_v1_5000_fresh_then_retry() {
 async fn concurrent_writes_of_one_key_make_one_row() {
     let fx = fx().await;
     let (a, b) = tokio::join!(
-        fx.store.write_v1(vec![sgv(T, 110.0)]),
-        fx.store.write_v1(vec![sgv(T, 120.0)])
+        fx.store.write_v1(
+            t1scout_core::audit::test_audit_context(),
+            vec![sgv(T, 110.0)]
+        ),
+        fx.store.write_v1(
+            t1scout_core::audit::test_audit_context(),
+            vec![sgv(T, 120.0)]
+        )
     );
     let (a, b) = (a.expect("a"), b.expect("b"));
     assert_eq!(fx.rows().await, 1);
@@ -1630,7 +1638,7 @@ async fn ns_full_and_partial_chunks_write_and_only_full_ones_stay_cached() {
         .map(|i| sgv(T + i64::try_from(i).expect("small") * 60_000, 100.0))
         .collect();
     let p = plan(&docs, vec![]).expect("plan");
-    let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(fx.pool(), ChangeFeed::new())
         .await
         .expect("begin");
     t1scout_core::entries::write(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &p.core)
@@ -1686,7 +1694,7 @@ async fn extra_full_and_partial_chunks_write_and_only_full_ones_stay_cached() {
         .map(|i| sgv(T + i64::try_from(i).expect("small") * 60_000, 100.0))
         .collect();
     let p = plan(&docs, vec![]).expect("plan");
-    let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(fx.pool(), ChangeFeed::new())
         .await
         .expect("begin");
     t1scout_core::entries::write(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &p.core)
@@ -2301,7 +2309,7 @@ async fn ns_id_text_matches_the_checks() {
     let nul = NsId::text("\u{0}abc".to_owned()).expect("non-empty");
     let fx = fx().await;
     let id = CoreId::from_bytes([7; 16]);
-    let mut tx = WriteTx::begin(fx.pool(), ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(fx.pool(), ChangeFeed::new())
         .await
         .expect("begin");
     let values = plan(&[doc(T)], vec![]).expect("plan").core.remove(0);
@@ -2400,12 +2408,18 @@ async fn write_v1_uses_the_stores_drift_warner() {
     );
     clock.set(EpochMillis::new(T + 600_000));
     store
-        .write_v1(vec![sgv(T, 100.0)])
+        .write_v1(
+            t1scout_core::audit::test_audit_context(),
+            vec![sgv(T, 100.0)],
+        )
         .await
         .expect("advance clock");
     clock.set(EpochMillis::new(T));
     let written = store
-        .write_v1(vec![sgv(T + 60_000, 101.0)])
+        .write_v1(
+            t1scout_core::audit::test_audit_context(),
+            vec![sgv(T + 60_000, 101.0)],
+        )
         .await
         .expect("write");
     let last = written.last().expect("written").modified_at;
@@ -2446,7 +2460,12 @@ impl Fx {
     async fn soft_v3(&self, identifier: &str, modified_by: Option<&BoundedText<256>>) -> V3Delete {
         self.clock.set(EpochMillis::new(T + 2000));
         self.store
-            .delete_v3(identifier, false, modified_by)
+            .delete_v3(
+                t1scout_core::audit::test_audit_context(),
+                identifier,
+                false,
+                modified_by,
+            )
             .await
             .expect("delete_v3")
     }
@@ -2564,7 +2583,12 @@ async fn get_by_identifier_returns_soft_deleted() {
     let got = fx.ident("soft-id").await.expect("deleted still returned");
     assert_eq!(got.core.deleted_at, Some(EpochMillis::new(T + 1500)));
     fx.store
-        .delete_v3("soft-id", true, None)
+        .delete_v3(
+            t1scout_core::audit::test_audit_context(),
+            "soft-id",
+            true,
+            None,
+        )
         .await
         .expect("permanent");
     assert!(fx.ident("soft-id").await.is_none());
@@ -2672,7 +2696,12 @@ async fn v3_soft_delete_already_deleted_moves_modified_at() {
     fx.clock.set(EpochMillis::new(T + 1000));
     assert_eq!(
         fx.store
-            .delete_v3(FORM_X, false, None)
+            .delete_v3(
+                t1scout_core::audit::test_audit_context(),
+                FORM_X,
+                false,
+                None
+            )
             .await
             .expect("first"),
         V3Delete::Deleted(1)
@@ -2680,7 +2709,12 @@ async fn v3_soft_delete_already_deleted_moves_modified_at() {
     fx.clock.set(EpochMillis::new(T + 2000));
     assert_eq!(
         fx.store
-            .delete_v3(FORM_X, false, None)
+            .delete_v3(
+                t1scout_core::audit::test_audit_context(),
+                FORM_X,
+                false,
+                None
+            )
             .await
             .expect("again"),
         V3Delete::Deleted(1)
@@ -2713,7 +2747,12 @@ async fn v3_delete_permanent_every_form() {
     let before = fx.last().await;
     assert_eq!(
         fx.store
-            .delete_v3(FORM_X, true, None)
+            .delete_v3(
+                t1scout_core::audit::test_audit_context(),
+                FORM_X,
+                true,
+                None
+            )
             .await
             .expect("permanent"),
         V3Delete::Deleted(2)
@@ -2724,7 +2763,12 @@ async fn v3_delete_permanent_every_form() {
     assert_eq!(fx.last().await, before);
     assert_eq!(
         fx.store
-            .delete_v3(FORM_X, true, None)
+            .delete_v3(
+                t1scout_core::audit::test_audit_context(),
+                FORM_X,
+                true,
+                None
+            )
             .await
             .expect("second"),
         V3Delete::NotFound
@@ -2743,7 +2787,12 @@ async fn v3_delete_permanent_includes_soft_deleted() {
         .expect("soft");
     assert_eq!(
         fx.store
-            .delete_v3(FORM_X, true, None)
+            .delete_v3(
+                t1scout_core::audit::test_audit_context(),
+                FORM_X,
+                true,
+                None
+            )
             .await
             .expect("permanent"),
         V3Delete::Deleted(1)
@@ -2757,7 +2806,10 @@ async fn v3_delete_empty_identifier() {
     let fx = fx().await;
     fx.put(eid(1), "empty-ident", 1, Some("")).await;
     assert_eq!(
-        fx.store.delete_v3("", false, None).await.expect("empty"),
+        fx.store
+            .delete_v3(t1scout_core::audit::test_audit_context(), "", false, None)
+            .await
+            .expect("empty"),
         V3Delete::NotFound
     );
     assert!(
@@ -2798,7 +2850,12 @@ async fn v3_delete_cap() {
     let before = fx.last().await;
     let err = fx
         .store
-        .delete_v3("cap-shared", false, None)
+        .delete_v3(
+            t1scout_core::audit::test_audit_context(),
+            "cap-shared",
+            false,
+            None,
+        )
         .await
         .expect_err("cap");
     assert!(
@@ -2829,7 +2886,13 @@ async fn v1_delete_by_id_either_case_cascades() {
         .await
         .expect("soft delete");
     let before = fx.last().await;
-    assert_eq!(fx.store.delete_v1_by_id(X_UPPER).await.expect("upper"), 1);
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), X_UPPER)
+            .await
+            .expect("upper"),
+        1
+    );
     assert!(fx.store.get_by_ns_id(X).await.expect("gone").is_none());
     assert!(
         fx.store
@@ -2840,21 +2903,30 @@ async fn v1_delete_by_id_either_case_cascades() {
     );
     assert_eq!(
         fx.store
-            .delete_v1_by_id("65a4f00000000000000000ff")
+            .delete_v1_by_id(
+                t1scout_core::audit::test_audit_context(),
+                "65a4f00000000000000000ff"
+            )
             .await
             .expect("unknown"),
         0
     );
     assert_eq!(
         fx.store
-            .delete_v1_by_id("65a4f0000000000000000003")
+            .delete_v1_by_id(
+                t1scout_core::audit::test_audit_context(),
+                "65a4f0000000000000000003"
+            )
             .await
             .expect("read-only deleted"),
         1
     );
     assert_eq!(
         fx.store
-            .delete_v1_by_id("65a4f0000000000000000004")
+            .delete_v1_by_id(
+                t1scout_core::audit::test_audit_context(),
+                "65a4f0000000000000000004"
+            )
             .await
             .expect("already soft-deleted"),
         1
@@ -2866,7 +2938,13 @@ async fn v1_delete_by_id_either_case_cascades() {
             .expect("soft-deleted gone")
             .is_none()
     );
-    assert_eq!(fx.store.delete_v1_by_id("").await.expect("empty"), 0);
+    assert_eq!(
+        fx.store
+            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), "")
+            .await
+            .expect("empty"),
+        0
+    );
     assert_eq!(fx.last().await, before);
     fx.db.close().await;
 }
@@ -2995,13 +3073,24 @@ async fn v3_soft_delete_uses_the_stores_drift_warner() {
     );
     clock.set(EpochMillis::new(T + 600_000));
     let written = store
-        .write_v1(vec![sgv(T, 100.0)])
+        .write_v1(
+            t1scout_core::audit::test_audit_context(),
+            vec![sgv(T, 100.0)],
+        )
         .await
         .expect("advance clock");
     let ns_id = written.last().expect("written").ns_id.clone();
     clock.set(EpochMillis::new(T));
     assert_eq!(
-        store.delete_v3(&ns_id, false, None).await.expect("delete"),
+        store
+            .delete_v3(
+                t1scout_core::audit::test_audit_context(),
+                &ns_id,
+                false,
+                None
+            )
+            .await
+            .expect("delete"),
         V3Delete::Deleted(1)
     );
     let stored = store
@@ -3020,12 +3109,20 @@ async fn v3_soft_delete_uses_the_stores_drift_warner() {
 async fn empty_write_404_and_read_only_delete_send_nothing() {
     let fx = fx().await;
     let mut rx = fx.feed.subscribe();
-    fx.store.write_v1(Vec::new()).await.expect("empty write");
+    fx.store
+        .write_v1(t1scout_core::audit::test_audit_context(), Vec::new())
+        .await
+        .expect("empty write");
     assert!(rx.try_recv().is_err());
 
     assert_eq!(
         fx.store
-            .delete_v3("missing-identifier", false, None)
+            .delete_v3(
+                t1scout_core::audit::test_audit_context(),
+                "missing-identifier",
+                false,
+                None
+            )
             .await
             .expect("unknown"),
         V3Delete::NotFound
@@ -3039,7 +3136,12 @@ async fn empty_write_404_and_read_only_delete_send_nothing() {
         .expect("flag");
     assert_eq!(
         fx.store
-            .delete_v3(FORM_X, false, None)
+            .delete_v3(
+                t1scout_core::audit::test_audit_context(),
+                FORM_X,
+                false,
+                None
+            )
             .await
             .expect("read only"),
         V3Delete::ReadOnly
@@ -3091,7 +3193,10 @@ async fn v1_entries_delete_by_id() {
         .expect("get")
         .expect("stored");
     assert_eq!(
-        fx.store.delete_v1_by_id(&row.ns_id).await.expect("delete"),
+        fx.store
+            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), &row.ns_id)
+            .await
+            .expect("delete"),
         1
     );
     let batch = rx.try_recv().expect("delete batch");
@@ -3111,7 +3216,15 @@ async fn v3_entries_soft_delete_every_form_one_event_per_row() {
     let mut rx = fx.feed.subscribe();
     fx.clock.set(EpochMillis::new(T + 2000));
     assert_eq!(
-        fx.store.delete_v3(FORM_X, false, None).await.expect("soft"),
+        fx.store
+            .delete_v3(
+                t1scout_core::audit::test_audit_context(),
+                FORM_X,
+                false,
+                None
+            )
+            .await
+            .expect("soft"),
         V3Delete::Deleted(2)
     );
     let batch = rx.try_recv().expect("batch");
@@ -3155,7 +3268,12 @@ async fn v3_entries_permanent_delete_one_event_per_row() {
     let mut rx = fx.feed.subscribe();
     assert_eq!(
         fx.store
-            .delete_v3(FORM_X, true, None)
+            .delete_v3(
+                t1scout_core::audit::test_audit_context(),
+                FORM_X,
+                true,
+                None
+            )
             .await
             .expect("permanent"),
         V3Delete::Deleted(2)

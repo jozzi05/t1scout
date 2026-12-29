@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use sqlx::{SqliteConnection, SqlitePool};
 
+use crate::audit::AuditContext;
 use crate::change_feed::ChangeFeed;
-use crate::db::WriteTx;
+use crate::db::{CommitError, WriteTx};
 use crate::time::EpochMillis;
 
 mod column;
@@ -109,6 +110,12 @@ pub enum QueryError {
     Cursor,
 }
 
+impl From<CommitError> for QueryError {
+    fn from(err: CommitError) -> Self {
+        Self::Db(err.into_sqlx_error())
+    }
+}
+
 /// Runs `q` as one `SELECT` and returns matching rows, core plus extension.
 pub async fn search<X: QueryExtension>(
     conn: &mut SqliteConnection,
@@ -187,10 +194,10 @@ pub async fn search_page<X: QueryExtension>(
 /// transaction may roll back the whole transaction and leave the connection in autocommit while
 /// sqlx still holds a `Transaction`. The same may happen for any [`QueryError::Db`] that SQLite
 /// treats as a fatal statement error in that transaction. On any error the caller drops the
-/// `WriteTx` (`rollback()` is `Ok`). A failure audit, if any, is written in a **new**
-/// `BEGIN IMMEDIATE` transaction. A statement run on the same connection after the interrupt,
-/// still through the stale `WriteTx`, would autocommit; dropping the transaction is
-/// required.
+/// `WriteTx` (`rollback()` is `Ok`). This issue writes no failure audit: the failed chunk
+/// rolls back and leaves no audit row. A statement run on the same connection after the
+/// interrupt, still through the stale `WriteTx`, would autocommit; dropping the transaction
+/// is required.
 pub async fn delete_where<X: QueryExtension>(
     tx: &mut WriteTx,
     filter: &Filter<FieldOf<X>>,
@@ -218,21 +225,23 @@ pub fn validate_delete<C: Column>(
 }
 
 /// Chunked delete-by-filter. Validates first (no write lock on failure). Each chunk is one
-/// [`WriteTx`]: [`delete_where`] (one Delete event per removed row), the `#161` audit
-/// placeholder, `COMMIT` (events send after commit). Stops when a chunk returns fewer than
+/// [`WriteTx`]: [`delete_where`] (one Delete event per removed row), `COMMIT` (the audit
+/// row is written at commit). Stops when a chunk returns fewer than
 /// `chunk_rows`. On failure logs the variant and `deleted_so_far` (count only) and returns
 /// the error. A failed chunk rolls back and publishes nothing. Partial progress matches
 /// MongoDB `deleteMany`.
 pub async fn delete_by_filter<X: QueryExtension>(
     pool: &SqlitePool,
     feed: ChangeFeed,
+    ctx: AuditContext,
+    at: EpochMillis,
     filter: &Filter<FieldOf<X>>,
     chunk_rows: u32,
 ) -> Result<u64, QueryError> {
     validate_delete(filter, chunk_rows)?;
     let mut deleted_so_far = 0_u64;
     loop {
-        match delete_one_chunk::<X>(pool, feed.clone(), filter, chunk_rows).await {
+        match delete_one_chunk::<X>(pool, feed.clone(), ctx, at, filter, chunk_rows).await {
             Ok(n) => {
                 deleted_so_far = deleted_so_far.saturating_add(n);
                 if n < u64::from(chunk_rows) {
@@ -255,10 +264,14 @@ pub async fn delete_by_filter<X: QueryExtension>(
 async fn delete_one_chunk<X: QueryExtension>(
     pool: &SqlitePool,
     feed: ChangeFeed,
+    ctx: AuditContext,
+    at: EpochMillis,
     filter: &Filter<FieldOf<X>>,
     chunk_rows: u32,
 ) -> Result<u64, QueryError> {
-    let mut tx = WriteTx::begin(pool, feed).await.map_err(QueryError::Db)?;
+    let mut tx = WriteTx::begin(pool, feed, ctx, at)
+        .await
+        .map_err(QueryError::Db)?;
     let ids = match delete_where::<X>(&mut tx, filter, chunk_rows, DEFAULT_STATEMENT_BUDGET).await {
         Ok(ids) => ids,
         Err(err) => {
@@ -266,9 +279,8 @@ async fn delete_one_chunk<X: QueryExtension>(
             return Err(err);
         }
     };
-    // #161: one audit entry (collection X::Base::TABLE, delete-by-filter, count = ids.len())
     let n = u64::try_from(ids.len()).unwrap_or(u64::MAX);
-    tx.commit().await.map_err(QueryError::Db)?;
+    tx.commit().await.map_err(QueryError::from)?;
     Ok(n)
 }
 

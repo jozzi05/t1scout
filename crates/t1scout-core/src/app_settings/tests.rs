@@ -49,7 +49,7 @@ async fn write_at(
     now: i64,
     writes: &[AppSettingsWrite],
 ) -> Result<Vec<AppSettingsWritten>, AppSettingsError> {
-    let mut tx = WriteTx::begin(pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(pool, ChangeFeed::new())
         .await
         .expect("begin");
     let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
@@ -482,7 +482,7 @@ async fn soft_delete_sets_deleted_at_and_get_still_returns_row() {
         .await
         .expect("insert");
     let now = T - 3_600_000;
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let stamps = soft_delete(&mut tx, EpochMillis::new(now), &DriftWarner::new(), &[id])
@@ -506,7 +506,7 @@ async fn soft_delete_twice_keeps_first_deleted_at() {
     write_at(&db.pool, T, &[insert(id, vals("aaps"))])
         .await
         .expect("insert");
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     soft_delete(
@@ -518,7 +518,7 @@ async fn soft_delete_twice_keeps_first_deleted_at() {
     .await
     .expect("first");
     tx.commit().await.expect("commit");
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let stamps = soft_delete(
@@ -541,7 +541,7 @@ async fn soft_delete_twice_keeps_first_deleted_at() {
 async fn soft_delete_unknown_is_missing_and_rollback_changes_nothing() {
     let db = test_db::open().await;
     let unknown = ids().next_id();
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let missing = soft_delete(
@@ -583,7 +583,7 @@ async fn hard_delete_removes_one_row_and_counts() {
     .expect("insert");
     let clock = last(&db.pool).await;
     let unknown = source.next_id();
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     assert_eq!(delete(&mut tx, &[a]).await.expect("delete one"), 1);
@@ -620,7 +620,7 @@ async fn exhausted_clock_rejects_write_and_soft_delete() {
     assert_eq!(count(&db.pool).await, 1);
     assert_eq!(read(&db.pool, id).await.expect("unchanged"), before);
 
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let delete_err = soft_delete(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &[id]).await;
@@ -670,7 +670,7 @@ async fn soft_delete_over_max_is_too_many() {
     let over: Vec<CoreId> = (0..=MAX_WRITE_APP_SETTINGS)
         .map(|_| source.next_id())
         .collect();
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let result = soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &over).await;
@@ -708,7 +708,7 @@ async fn duplicate_ids_panic_in_debug_soft_delete() {
     write_at(&db.pool, T, &[insert(id, vals("aaps"))])
         .await
         .expect("insert");
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let _ = soft_delete(
@@ -855,7 +855,7 @@ async fn app_settings_write_shares_the_callers_warner() {
 
     let warner = DriftWarner::new();
     let now = EpochMillis::new(T);
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let written = write(
@@ -885,7 +885,7 @@ async fn app_settings_soft_delete_shares_the_callers_warner() {
 
     let warner = DriftWarner::new();
     let now = EpochMillis::new(T);
-    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new())
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
     let stamps = soft_delete(&mut tx, now, &warner, &[id])
@@ -907,7 +907,9 @@ async fn app_settings_soft_delete_emits_delete() {
         .expect("insert");
     let feed = ChangeFeed::new();
     let mut rx = feed.subscribe();
-    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+        .await
+        .expect("begin");
     let stamps = soft_delete(&mut tx, EpochMillis::new(T + 1), &DriftWarner::new(), &[id])
         .await
         .expect("soft_delete");
@@ -943,7 +945,9 @@ async fn app_settings_hard_delete_returning_carries_last_stored_stamp() {
         .execute(&db.pool)
         .await
         .expect("null stamp");
-    let mut tx = WriteTx::begin(&db.pool, feed.clone()).await.expect("begin");
+    let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+        .await
+        .expect("begin");
     assert_eq!(delete(&mut tx, &[a, b]).await.expect("delete"), 2);
     tx.commit().await.expect("commit");
     let batch = rx.try_recv().expect("batch");
