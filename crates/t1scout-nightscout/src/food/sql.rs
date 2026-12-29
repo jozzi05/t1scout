@@ -19,7 +19,7 @@ use t1scout_core::time::DocInstant;
 use super::NsFoodError;
 use super::doc::NsFoodRow;
 use crate::doc::NsId;
-use crate::sql::{ids_json, ns_name};
+use crate::sql::{core_id, ids_json, ns_name};
 
 const INSERT_BINDS_PER_ROW: usize = 12;
 const REPLACE_BINDS_PER_ROW: usize = 10;
@@ -106,16 +106,6 @@ pub(crate) struct NsWrite<'a> {
 
 fn flag_bind(value: Option<bool>) -> Option<i64> {
     value.map(i64::from)
-}
-
-fn core_id(row: &SqliteRow, col: &str) -> Result<CoreId, sqlx::Error> {
-    let bytes: Vec<u8> = row.try_get(col)?;
-    <[u8; 16]>::try_from(bytes)
-        .map(CoreId::from_bytes)
-        .map_err(|_| sqlx::Error::ColumnDecode {
-            index: col.to_owned(),
-            source: "not a 16-byte id".into(),
-        })
 }
 
 fn flag(row: &SqliteRow, prefix: &str, col: &str) -> Result<Option<bool>, sqlx::Error> {

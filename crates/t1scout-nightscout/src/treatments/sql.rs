@@ -23,7 +23,7 @@ use super::doc::{NsTreatmentRow, V1TreatmentDoc};
 use super::plan::{IdentHit, KeyNs, NsColumns, NsWrite, ObjectHit, RowExtra};
 use crate::doc::NsId;
 use crate::ids::ns_id_lookup_key;
-use crate::sql::ids_json;
+use crate::sql::{core_id, ids_json};
 
 /// treatment_id, ns_id, id_kind, 20 columns, extra.
 pub(super) const NS_BINDS_PER_ROW: usize = 24;
@@ -251,16 +251,6 @@ fn push(row: &mut Separated<'_, Sqlite, &'static str>, bind: Bind<'_>) {
         Bind::Real(v) => row.push_bind(v),
         Bind::Text(v) => row.push_bind(v.map(str::to_owned)),
     };
-}
-
-fn core_id(row: &SqliteRow, col: &str) -> Result<CoreId, sqlx::Error> {
-    let bytes: Vec<u8> = row.try_get(col)?;
-    <[u8; 16]>::try_from(bytes)
-        .map(CoreId::from_bytes)
-        .map_err(|_| sqlx::Error::ColumnDecode {
-            index: col.to_owned(),
-            source: "not a 16-byte id".into(),
-        })
 }
 
 fn flag(row: &SqliteRow, col: &str) -> Result<Option<bool>, sqlx::Error> {
