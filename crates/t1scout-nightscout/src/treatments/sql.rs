@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use serde_json::Value;
 use sqlx::query_builder::Separated;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
@@ -107,6 +108,44 @@ pub(super) const GET_BY_IDENTIFIER_SQL: &str = "SELECT treatment_id, ns_id, id_k
      WHERE identifier = ?1 OR ns_id_match = ?2 \
      ORDER BY identifier DESC, id_kind ASC, ns_id DESC \
      LIMIT 1";
+
+/// Shared identifying SELECT list. Both lookup statements use this so the two readers cannot drift.
+macro_rules! identifying_columns {
+    () => {
+        "treatment_id, ns_id, id_kind, identifier, date_at, app, subject, modified_by, \
+         is_read_only, read_only, readonly, \
+         extra -> '$.date' AS date, extra -> '$.utcOffset' AS utc_offset, \
+         extra -> '$.eventType' AS event_type, extra -> '$.device' AS device, \
+         extra -> '$.app' AS extra_app, extra -> '$.subject' AS extra_subject, \
+         extra -> '$.modifiedBy' AS extra_modified_by"
+    };
+}
+
+/// PUT / PATCH / POST dedup lookup (`identifyingFilter`). Bound `?1` = path identifier,
+/// `?2` = `ns_id_lookup_key(?1)`. Soft-deleted rows are returned. Unary `+` keeps the `IS NULL` arm
+/// from being rewritten; the partial identifier index prevents a misplan when ANALYZE stats show few
+/// NULL identifiers. Identifying lookup reads extra JSON paths; it does not load the whole extra document.
+/// A stored `identifier` of `""` is not NULL, so it is not a (b) match.
+pub(super) const IDENTIFYING_LOOKUP_SQL: &str = concat!(
+    "SELECT ",
+    identifying_columns!(),
+    " FROM ns_treatments \
+     WHERE identifier = ?1 \
+        OR (+identifier IS NULL AND ns_id_match = ?2) \
+     ORDER BY identifier DESC, id_kind ASC, ns_id DESC \
+     LIMIT 1"
+);
+
+/// Fallback (c) ns rows: core ids from `treatments::find_keys`, identifier NULL. Bound `?1` =
+/// [`ids_json`]. Same identifying columns as [`IDENTIFYING_LOOKUP_SQL`]. A stored `""` identifier
+/// is not a (c) target.
+pub(super) const FALLBACK_NS_SQL: &str = concat!(
+    "SELECT ",
+    identifying_columns!(),
+    " FROM ns_treatments \
+     WHERE treatment_id IN (SELECT unhex(value) FROM json_each(?1)) \
+       AND +identifier IS NULL"
+);
 
 /// Winner candidates and every-form flag. `?1` identifier, `?2` lookup key, `?3` fetch cap.
 /// `coalesce(..., 0)` keeps `every_form` 0/1 even if a WHERE change admitted a NULL expression.
@@ -222,6 +261,113 @@ fn core_id(row: &SqliteRow, col: &str) -> Result<CoreId, sqlx::Error> {
             index: col.to_owned(),
             source: "not a 16-byte id".into(),
         })
+}
+
+fn flag(row: &SqliteRow, col: &str) -> Result<Option<bool>, sqlx::Error> {
+    Ok(row.try_get::<Option<i64>, _>(col)?.map(|v| v != 0))
+}
+
+fn ns_id_of(row: &SqliteRow) -> Result<NsId, sqlx::Error> {
+    let id_kind: i64 = row.try_get("id_kind")?;
+    let ns_id_text: String = row.try_get("ns_id")?;
+    NsId::stored(ns_id_text, id_kind).map_err(|_| sqlx::Error::ColumnDecode {
+        index: "ns_id".to_owned(),
+        source: "stored _id failed NsId".into(),
+    })
+}
+
+/// Parse one `extra -> '$.…'` text. SQL NULL is a missing field. Any other parse failure is a bug: stored
+/// `extra` is `Extra::check` output.
+fn json_path(row: &SqliteRow, col: &str) -> Result<Option<Value>, NsTreatmentsError> {
+    let text: Option<String> = row.try_get(col)?;
+    match text {
+        None => Ok(None),
+        Some(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|_| NsTreatmentsError::Internal),
+    }
+}
+
+/// Like [`json_path`], but JSON `null` is read back as absent (KD-63 / KD-79).
+fn json_path_or_absent(row: &SqliteRow, col: &str) -> Result<Option<Value>, NsTreatmentsError> {
+    Ok(json_path(row, col)?.filter(|value| !value.is_null()))
+}
+
+/// Identifying lookup row: Nightscout columns and selected `extra` paths. The core row is loaded
+/// after the winner is chosen. `date` / `utc_offset` / `event_type` are the `extra` copies (only set
+/// when the sent value did not fit the typed column).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct IdentifyingRow {
+    pub(crate) treatment_id: CoreId,
+    pub(crate) ns_id: NsId,
+    pub(crate) identifier: Option<String>,
+    pub(crate) date_at: Option<EpochMillis>,
+    pub(crate) app: Option<String>,
+    pub(crate) subject: Option<String>,
+    pub(crate) modified_by: Option<String>,
+    pub(crate) is_read_only: Option<bool>,
+    pub(crate) read_only: Option<bool>,
+    pub(crate) readonly: Option<bool>,
+    pub(crate) date: Option<Value>,
+    pub(crate) utc_offset: Option<Value>,
+    pub(crate) event_type: Option<Value>,
+    pub(crate) device: Option<Value>,
+    pub(crate) extra_app: Option<Value>,
+    pub(crate) extra_subject: Option<Value>,
+    pub(crate) extra_modified_by: Option<Value>,
+}
+
+fn identifying_from_row(row: &SqliteRow) -> Result<IdentifyingRow, NsTreatmentsError> {
+    Ok(IdentifyingRow {
+        treatment_id: core_id(row, "treatment_id")?,
+        ns_id: ns_id_of(row)?,
+        identifier: row.try_get("identifier")?,
+        date_at: row
+            .try_get::<Option<i64>, _>("date_at")?
+            .map(EpochMillis::new),
+        app: row.try_get("app")?,
+        subject: row.try_get("subject")?,
+        modified_by: row.try_get("modified_by")?,
+        is_read_only: flag(row, "is_read_only")?,
+        read_only: flag(row, "read_only")?,
+        readonly: flag(row, "readonly")?,
+        date: json_path(row, "date")?,
+        utc_offset: json_path(row, "utc_offset")?,
+        event_type: json_path(row, "event_type")?,
+        device: json_path(row, "device")?,
+        extra_app: json_path_or_absent(row, "extra_app")?,
+        extra_subject: json_path_or_absent(row, "extra_subject")?,
+        extra_modified_by: json_path_or_absent(row, "extra_modified_by")?,
+    })
+}
+
+/// Identifying lookup. Production and EXPLAIN tests share [`IDENTIFYING_LOOKUP_SQL`].
+pub(super) async fn identifying_lookup(
+    conn: &mut SqliteConnection,
+    identifier: &str,
+    ns_id_match: &str,
+) -> Result<Option<IdentifyingRow>, NsTreatmentsError> {
+    let row = sqlx::query(IDENTIFYING_LOOKUP_SQL)
+        .bind(identifier)
+        .bind(ns_id_match)
+        .fetch_optional(conn)
+        .await?;
+    row.map(|row| identifying_from_row(&row)).transpose()
+}
+
+/// Fallback ns-by-PK. Empty `ids` runs no statement. Production and EXPLAIN tests share [`FALLBACK_NS_SQL`].
+pub(super) async fn fallback_ns(
+    conn: &mut SqliteConnection,
+    ids: &[CoreId],
+) -> Result<Vec<IdentifyingRow>, NsTreatmentsError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(FALLBACK_NS_SQL)
+        .bind(ids_json(ids))
+        .fetch_all(conn)
+        .await?;
+    rows.iter().map(identifying_from_row).collect()
 }
 
 /// Builds one identifier-lookup chunk. Production and EXPLAIN tests share this function.

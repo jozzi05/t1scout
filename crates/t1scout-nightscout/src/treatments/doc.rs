@@ -141,6 +141,27 @@ pub(crate) struct NsTreatment {
     pub(crate) ns: NsTreatmentRow,
 }
 
+/// Identifying / dedup hit: the core row and the Nightscout identifying columns.
+/// Whole `extra` is not loaded. A stored `identifier` of `""` is present, so the row is never a
+/// v3-doc-004 (b) or (c) target (`identifier IS NULL` only).
+///
+/// v3-doc-072 immutable fields come from:
+/// - `date` → `ns.date_at`
+/// - `utcOffset` → `core.values.utc_offset` (`utc_offset_min`)
+/// - `eventType` → `core.values.event_type`
+/// - `created_at` → `core.values.occurred_at`
+/// - `device` → `ns.device` (`extra -> '$.device'`)
+/// - `app` / `subject` / `modifiedBy` → the matching `ns` column, or `ns.extra_app` /
+///   `ns.extra_subject` / `ns.extra_modified_by` when the column is NULL (KD-63)
+///
+/// `ns.date` / `ns.utc_offset` / `ns.event_type` are the `extra` copies (only set when the sent
+/// value did not fit the typed column). They are not the primary values of those fields.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct IdentifyingTreatment {
+    pub(crate) core: Treatment,
+    pub(crate) ns: super::sql::IdentifyingRow,
+}
+
 /// Query-engine extension row. `None` when the core treatment has no `ns_treatments` companion.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NsJoinRow(pub(crate) Option<NsTreatmentRow>);
