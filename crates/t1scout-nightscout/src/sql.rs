@@ -2,6 +2,8 @@
 
 use std::fmt::Write;
 
+use sqlx::Row;
+use sqlx::sqlite::SqliteRow;
 use t1scout_core::id::CoreId;
 
 /// Whether `err` is a SQLite UNIQUE constraint failure (`ns_*`.`ns_id_match` and similar).
@@ -33,4 +35,15 @@ pub(crate) fn ids_json(ids: &[CoreId]) -> String {
     }
     out.push(']');
     out
+}
+
+/// Decode a 16-byte BLOB column as a [`CoreId`].
+pub(crate) fn core_id(row: &SqliteRow, col: &str) -> Result<CoreId, sqlx::Error> {
+    let bytes: Vec<u8> = row.try_get(col)?;
+    <[u8; 16]>::try_from(bytes)
+        .map(CoreId::from_bytes)
+        .map_err(|_| sqlx::Error::ColumnDecode {
+            index: col.to_owned(),
+            source: "not a 16-byte id".into(),
+        })
 }

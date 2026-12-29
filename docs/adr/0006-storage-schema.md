@@ -177,6 +177,8 @@ tables. Each holds what only Nightscout needs:
   `extra -> '$.date'`, `'$.utcOffset'`, `'$.eventType'`, `'$.device'`, `'$.app'`, `'$.subject'` and
   `'$.modifiedBy'` for the immutable check; it does not load the whole `extra` document. When the `app` /
   `subject` / `modifiedBy` column is NULL, the matching `extra` path is the stored value (KD-63).
+- **`ns_activity`** (#132) is 1:1 with `activity` (`ON DELETE CASCADE`). It holds `ns_id` / `id_kind` /
+  `ns_id_match` and `extra`. Index: unique `ns_id_match` only. `identifier` round-trips in `extra`.
 - **`ns_food`** (#130) is 1:1 with `food` (`ON DELETE CASCADE`). It holds `ns_id` / `id_kind` / `ns_id_match`,
   `identifier` (NULL = absent and JSON `null`; `""` is stored as sent: matched by read/`find_one`, not by
   identifying lookup or POST dedup (b)), `date` (`date_at`), `app`, `subject`, `modifiedBy`, the read-only
@@ -714,6 +716,9 @@ touches.
   `preBolus`, `isAnnouncement`, `readOnly` and `readonly` compare typed; upstream's coercion table
   (v1-treatments-006) leaves them strings, so `find[relative]=5` matches nothing upstream and matches
   a stored `5` here.
+- **KD-77** GET of activity `created_at` is canonical UTC ISO of the stored Instant. Nightscout GET returns
+  `created_at` as sent (`+02:00` stays `+02:00`). `created_at_text` is omitted because no client relies on the
+  spelling.
 - **KD-78** Food fields kept as typed columns reject values Nightscout stores (wrong type, unparsable number
   including `"NaN"`, fractional `position`). Nightscout food is schemaless. **API writes** (v1 and v3) answer
   **400**. **Import:** an uncastable numeric field (`portion`, `carbs`, `fat`, `protein`, `energy`, `gi`),
