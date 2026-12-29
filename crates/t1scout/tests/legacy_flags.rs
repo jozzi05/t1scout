@@ -11,8 +11,10 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
 use t1scout::AppState;
 use t1scout::config::DATABASE_FILE_NAME;
-use t1scout::legacy::{Actor, Flag, Group, InvalidActor, Switch};
+use t1scout::legacy::{Flag, Group, Switch};
 use t1scout::store::Store;
+use t1scout_core::audit::{Actor, AuditContext, test_audit_context};
+use t1scout_core::id::CoreId;
 use t1scout_core::time::EpochMillis;
 
 use crate::common::TestEnv;
@@ -42,8 +44,8 @@ async fn row_count(path: &Path) -> i64 {
     count
 }
 
-fn actor() -> Actor {
-    Actor::new("tester").expect("actor should be valid")
+fn actor() -> AuditContext {
+    test_audit_context()
 }
 
 #[tokio::test]
@@ -66,7 +68,7 @@ async fn set_writes_one_row_and_survives_restart() {
     let change = env
         .state()
         .legacy_flags()
-        .set(Switch::Flag(Flag::V1EntriesRead), true, &actor(), AT)
+        .set(Switch::Flag(Flag::V1EntriesRead), true, actor(), AT)
         .await
         .expect("set should succeed");
     assert!(!change.old);
@@ -83,7 +85,7 @@ async fn set_writes_one_row_and_survives_restart() {
     assert_eq!(row.0, "v1.entries.read");
     assert_eq!(row.1, 1);
     assert_eq!(row.2, AT.get());
-    assert_eq!(row.3, "tester");
+    assert_eq!(row.3, "system");
 
     env.store.close().await;
     let store = Store::open(&path).await.expect("store should reopen");
@@ -104,15 +106,15 @@ async fn group_toggle_does_not_touch_endpoint_rows() {
     let flags = env.state();
     let flags = flags.legacy_flags();
     flags
-        .set(Switch::Flag(Flag::V1EntriesRead), true, &actor(), AT)
+        .set(Switch::Flag(Flag::V1EntriesRead), true, actor(), AT)
         .await
         .expect("flag set should succeed");
     flags
-        .set(Switch::Group(Group::V1), true, &actor(), AT)
+        .set(Switch::Group(Group::V1), true, actor(), AT)
         .await
         .expect("group on should succeed");
     flags
-        .set(Switch::Group(Group::V1), false, &actor(), AT)
+        .set(Switch::Group(Group::V1), false, actor(), AT)
         .await
         .expect("group off should succeed");
 
@@ -135,19 +137,19 @@ async fn restore_after_group_toggle_survives_restart() {
     let flags = env.state();
     let flags = flags.legacy_flags();
     flags
-        .set(Switch::Flag(Flag::V1EntriesRead), true, &actor(), AT)
+        .set(Switch::Flag(Flag::V1EntriesRead), true, actor(), AT)
         .await
         .expect("flag set should succeed");
     flags
-        .set(Switch::Group(Group::V1), true, &actor(), AT)
+        .set(Switch::Group(Group::V1), true, actor(), AT)
         .await
         .expect("group on should succeed");
     flags
-        .set(Switch::Group(Group::V1), false, &actor(), AT)
+        .set(Switch::Group(Group::V1), false, actor(), AT)
         .await
         .expect("group off should succeed");
     flags
-        .set(Switch::Group(Group::V1), true, &actor(), AT)
+        .set(Switch::Group(Group::V1), true, actor(), AT)
         .await
         .expect("group restore should succeed");
     assert!(flags.is_served(Flag::V1EntriesRead));
@@ -168,7 +170,7 @@ async fn setting_the_current_value_writes_nothing() {
     let change = env
         .state()
         .legacy_flags()
-        .set(Switch::Flag(Flag::V1EntriesRead), false, &actor(), AT)
+        .set(Switch::Flag(Flag::V1EntriesRead), false, actor(), AT)
         .await
         .expect("no-op set should succeed");
     assert_eq!(change.old, change.new);
@@ -176,13 +178,120 @@ async fn setting_the_current_value_writes_nothing() {
 }
 
 #[tokio::test]
-async fn invalid_actor_writes_nothing() {
+async fn legacy_flag_change_inserts_one_audit_row() {
     let env = TestEnv::new().await;
-    assert_eq!(Actor::new(""), Err(InvalidActor));
-    assert_eq!(Actor::new("a".repeat(257)), Err(InvalidActor));
-    assert_eq!(Actor::new("\0"), Err(InvalidActor));
-    assert_eq!(Actor::new("a\nb"), Err(InvalidActor));
-    assert_eq!(row_count(&db_path(&env)).await, 0);
+    env.state()
+        .legacy_flags()
+        .set(Switch::Flag(Flag::V1EntriesRead), true, actor(), AT)
+        .await
+        .expect("set should succeed");
+    let path = db_path(&env);
+    let mut conn = raw_connection(&path).await;
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log")
+        .fetch_one(&mut conn)
+        .await
+        .expect("audit count");
+    assert_eq!(count, 1);
+    let row: (String, Option<String>, i64, Option<String>) =
+        sqlx::query_as("SELECT action, subject, count, target FROM audit_log")
+            .fetch_one(&mut conn)
+            .await
+            .expect("audit row");
+    conn.close().await.expect("connection should close");
+    assert_eq!(row.0, "legacy_flag");
+    assert_eq!(row.1.as_deref(), Some("legacy_flags"));
+    assert_eq!(row.2, 1);
+    assert_eq!(row.3.as_deref(), Some("v1.entries.read"));
+}
+
+#[tokio::test]
+async fn legacy_flag_noop_inserts_no_audit_row() {
+    let env = TestEnv::new().await;
+    env.state()
+        .legacy_flags()
+        .set(Switch::Flag(Flag::V1EntriesRead), false, actor(), AT)
+        .await
+        .expect("no-op set should succeed");
+    let path = db_path(&env);
+    let mut conn = raw_connection(&path).await;
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log")
+        .fetch_one(&mut conn)
+        .await
+        .expect("audit count");
+    conn.close().await.expect("connection should close");
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn legacy_flag_changed_by_is_actor_kind_or_token_hex() {
+    let env = TestEnv::new().await;
+    env.state()
+        .legacy_flags()
+        .set(Switch::Flag(Flag::V1EntriesRead), true, actor(), AT)
+        .await
+        .expect("system set");
+    let token_id = CoreId::from_bytes([0x11; 16]);
+    env.state()
+        .legacy_flags()
+        .set(
+            Switch::Group(Group::V1),
+            true,
+            AuditContext {
+                actor: Actor::Token(token_id),
+                client_ip: None,
+            },
+            AT,
+        )
+        .await
+        .expect("token set");
+    let path = db_path(&env);
+    let mut conn = raw_connection(&path).await;
+    let flag_by: String =
+        sqlx::query_scalar("SELECT changed_by FROM ns_legacy_flags WHERE id = 'v1.entries.read'")
+            .fetch_one(&mut conn)
+            .await
+            .expect("flag changed_by");
+    let group_by: String =
+        sqlx::query_scalar("SELECT changed_by FROM ns_legacy_flags WHERE id = 'v1'")
+            .fetch_one(&mut conn)
+            .await
+            .expect("group changed_by");
+    conn.close().await.expect("connection should close");
+    assert_eq!(flag_by, "system");
+    assert_eq!(group_by, format!("token:{}", token_id.as_uuid().simple()));
+}
+
+#[tokio::test]
+async fn legacy_flag_token_actor_audit_row_has_actor_ip_and_at() {
+    let env = TestEnv::new().await;
+    let token_id = CoreId::from_bytes([0x22; 16]);
+    let ip = "192.0.2.10".parse().expect("ip");
+    env.state()
+        .legacy_flags()
+        .set(
+            Switch::Flag(Flag::V1EntriesRead),
+            true,
+            AuditContext {
+                actor: Actor::Token(token_id),
+                client_ip: Some(ip),
+            },
+            AT,
+        )
+        .await
+        .expect("token set");
+    let path = db_path(&env);
+    let mut conn = raw_connection(&path).await;
+    let row: (i64, String, Vec<u8>, String, Option<Vec<u8>>) =
+        sqlx::query_as("SELECT at, actor_kind, actor_id, client_ip, document_ids FROM audit_log")
+            .fetch_one(&mut conn)
+            .await
+            .expect("audit row");
+    conn.close().await.expect("connection should close");
+    assert_eq!(row.0, AT.get());
+    assert_eq!(row.1, "token");
+    assert_eq!(row.2, token_id.as_bytes());
+    assert_eq!(row.3, "192.0.2.10");
+    assert!(row.4.is_none());
 }
 
 #[tokio::test]
@@ -203,7 +312,7 @@ async fn noop_set_resyncs_cache_with_database() {
     conn.close().await.expect("connection should close");
 
     let change = flags
-        .set(Switch::Flag(Flag::V1EntriesRead), true, &actor(), AT)
+        .set(Switch::Flag(Flag::V1EntriesRead), true, actor(), AT)
         .await
         .expect("no-op set should succeed");
     assert!(change.old);
@@ -227,7 +336,7 @@ async fn set_leaves_unknown_rows_untouched() {
 
     env.state()
         .legacy_flags()
-        .set(Switch::Flag(Flag::V1EntriesRead), true, &actor(), AT)
+        .set(Switch::Flag(Flag::V1EntriesRead), true, actor(), AT)
         .await
         .expect("set should succeed");
 
@@ -253,11 +362,11 @@ async fn concurrent_sets_leave_cache_equal_to_database() {
     let actor_a = actor();
     let actor_b = actor();
     let left = tokio::spawn(async move {
-        a.set(Switch::Flag(Flag::V1EntriesRead), true, &actor_a, AT)
+        a.set(Switch::Flag(Flag::V1EntriesRead), true, actor_a, AT)
             .await
     });
     let right = tokio::spawn(async move {
-        b.set(Switch::Flag(Flag::V1EntriesRead), false, &actor_b, AT)
+        b.set(Switch::Flag(Flag::V1EntriesRead), false, actor_b, AT)
             .await
     });
     left.await

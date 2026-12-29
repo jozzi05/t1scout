@@ -1,7 +1,5 @@
 //! Shared row encoding and decoding for core collection tables.
 
-use std::fmt::Write;
-
 use sqlx::Row;
 use sqlx::Sqlite;
 use sqlx::query_builder::Separated;
@@ -77,9 +75,7 @@ pub(crate) fn ids_json(ids: &[CoreId]) -> String {
             out.push(',');
         }
         out.push('"');
-        for b in id.as_bytes() {
-            let _ = write!(out, "{b:02x}");
-        }
+        out.push_str(&id.as_uuid().simple().to_string());
         out.push('"');
     }
     out.push(']');

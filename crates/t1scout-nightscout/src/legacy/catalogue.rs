@@ -366,6 +366,18 @@ mod tests {
     }
 
     #[test]
+    fn every_switch_id_is_1_to_256_characters() {
+        for switch in Switch::all() {
+            let n = switch.id().chars().count();
+            assert!(
+                (1..=256).contains(&n),
+                "{} id length {n} is outside 1..=256",
+                switch.id()
+            );
+        }
+    }
+
+    #[test]
     fn switch_id_round_trips() {
         for switch in Switch::all() {
             assert_eq!(Switch::from_id(switch.id()), Some(switch));

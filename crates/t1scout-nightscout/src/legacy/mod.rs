@@ -16,5 +16,5 @@ mod routes;
 pub use catalogue::{
     Data, Flag, FlagInfo, Group, LegacyRoute, Replacement, Switch, TOKEN_EXCHANGE_DEFAULT, route,
 };
-pub use flags::{Actor, Change, InvalidActor, LegacyFlags, LegacyFlagsError};
+pub use flags::{Change, LegacyFlags, LegacyFlagsError};
 pub use routes::{LegacyRouteError, LegacyRoutes};
