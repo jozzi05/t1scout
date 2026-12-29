@@ -19,6 +19,8 @@ use t1scout_nightscout::nightscout_string;
 use crate::AppState;
 
 pub use reject::AuthRejection;
+#[cfg(test)]
+pub(crate) use resolve::StubTable;
 pub(crate) use resolve::{CredentialResolver, resolve};
 
 /// Who the request is, after credential resolution.

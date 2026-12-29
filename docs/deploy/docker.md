@@ -152,7 +152,7 @@ invalid, t1scout names the variable (never the value) and exits before opening t
 | `T1SCOUT_PEPPER` | none, required | Pepper: 64 hex characters. See [Keys](#keys). |
 | `T1SCOUT_ENCRYPTION_KEY` | none, required | Encryption key: 64 hex characters. See [Keys](#keys). |
 | `T1SCOUT_JWT_KEY` | none, required | JWT signing key: 64 hex characters. See [Keys](#keys). |
-| `RUST_LOG` | `info` | `tracing_subscriber` filter (e.g. `info`, `t1scout=debug`). |
+| `RUST_LOG` | `info` | `tracing_subscriber` filter (e.g. `info`, `t1scout=debug`). `socketioxide`, `engineioxide` and `tungstenite` stay at `info` for global or crate-level directives, because they log credentials; a directive naming one of their modules (e.g. `tungstenite::protocol=trace`) turns that logging back on. |
 
 Run `t1scout --help` (in a container: `docker run --rm <image> --help`, the binary is the entrypoint) to list every setting with its environment variable name and corresponding CLI flag. Precedence is CLI flag > environment variable > default, except for the three keys, which are read from the environment only (a key given on the command line is refused).
 

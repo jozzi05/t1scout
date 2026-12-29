@@ -3,6 +3,7 @@ pub mod client_ip;
 pub mod config;
 pub mod keys;
 pub mod openapi;
+pub(crate) mod realtime;
 mod serve;
 pub mod store;
 pub mod trace;
@@ -247,12 +248,34 @@ pub fn try_router_with(
     client_ip_source: ClientIpSource,
     register: impl FnOnce(LegacyRoutes<AppState>) -> Result<LegacyRoutes<AppState>, LegacyRouteError>,
 ) -> Result<Router, LegacyRouteError> {
+    build_router(
+        state,
+        ui,
+        client_ip_source,
+        register,
+        realtime::register_namespaces,
+    )
+}
+
+/// Production and in-crate tests share this builder. `namespaces` registers Socket.IO namespaces
+/// on the engine before the clones are routed.
+pub(crate) fn build_router(
+    state: AppState,
+    ui: Router,
+    client_ip_source: ClientIpSource,
+    register: impl FnOnce(LegacyRoutes<AppState>) -> Result<LegacyRoutes<AppState>, LegacyRouteError>,
+    namespaces: impl FnOnce(&socketioxide::SocketIo, &AppState),
+) -> Result<Router, LegacyRouteError> {
     let unmatched = unrouted(ui.clone());
     let legacy =
         register(LegacyRoutes::new(state.legacy_flags().clone(), unmatched))?.into_router();
-    let inner = with_api_catch_alls(openapi::native_routes().split_for_parts().0.merge(legacy))
-        .with_state(state)
-        .fallback_service(ui);
+    let inner = realtime::attach(
+        with_api_catch_alls(openapi::native_routes().split_for_parts().0.merge(legacy)),
+        &state,
+        namespaces,
+    )
+    .with_state(state)
+    .fallback_service(ui);
     Ok(with_v1_suffix(with_outer_layers(inner, client_ip_source)))
 }
 

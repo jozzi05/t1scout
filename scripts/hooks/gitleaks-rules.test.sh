@@ -44,4 +44,7 @@ expect "Rust field set to a literal is a leak" leak "    api_secret: \"$value\".
 expect "env assignment in a Rust string is a leak" leak "    let env = \"API_SECRET=$value\";" sample.rs
 expect "env assignment in a .env-style file is still a leak" leak "API_SECRET=$value" sample.env
 
+expect "RFC 6455 sample WebSocket key is not a leak" clean "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" sample.rs
+expect "other WebSocket key is a leak" leak "Sec-WebSocket-Key: ${value}Zx3Q==" sample.rs
+
 exit "$fail"
