@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # `test_db` (a migrated temporary database) for the tests of other crates (dev-dependency only, never the binary).
-test-support = ["dep:tempfile", "dep:tracing-subscriber", "sqlx/migrate", "sqlx/macros"]
+test-support = ["dep:tempfile", "dep:tracing-subscriber", "sqlx/migrate", "sqlx/macros", "tracing-subscriber/env-filter"]
 
 [dependencies]
 # User regexes are compiled in Rust before any SQL runs (ADR 0006 §4). Same version sqlx-sqlite's

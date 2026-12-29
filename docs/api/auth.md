@@ -212,6 +212,10 @@ All three namespaces share one server (`ws:94-111`). Realtime payloads are a sep
 | auth-ws-021 | `subscribe` with `accessToken` → resolved as a raw access token (not throttled); else with `secret`/`jwtToken` → `resolve` (throttled); with no credential → default roles without delay. `AUTHENTICATION_PROMPT_ON_LOAD=true` refuses credential-less subscribes. | `alarmSocket:148-272,64-69`, `lib/settings.js:74` |
 | auth-ws-022 | Success ack: `{"success":true,"message":"Subscribed for alarms"}` (+ `read`, `ack` for the web path). `ack` events are honoured only with `notifications:*:ack`. | `alarmSocket:164-181,232-263` |
 
+t1scout CONNECT clones the Engine.IO handshake request and runs the same v1 credential sources as HTTP (`api-secret`, `?secret=`, `?token=`, `Authorization: Bearer`). The CONNECT `auth` payload is ignored. A CONNECT with no credential is allowed: the stored caller is anonymous, or the public-read role when public read is on. A presented credential that does not resolve fails the CONNECT with `connect_error` and message `Unauthorized`. A storage failure fails the CONNECT with `connect_error` and message `Internal Server Error`. Nightscout ignores handshake credentials; a presented handshake credential that does not resolve is **KD-87**.
+
+The stored CONNECT caller is used only where Nightscout uses default roles at connect (`/alarm` admission, auth-ws-020). `/storage` `subscribe` resolves its own `accessToken` (auth-ws-010) and never inherits or widens from the connect caller. Every event handler checks its permission. AAPS still authenticates in `subscribe`.
+
 ## Failed-authentication throttling and notices
 
 | ID | Behaviour | Source |
