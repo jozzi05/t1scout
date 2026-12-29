@@ -222,11 +222,16 @@ mod tests {
             .fetch_one(&mut *conn)
             .await
             .expect("PRAGMA journal_mode should succeed");
+        let journal_size_limit: i64 = sqlx::query_scalar("PRAGMA journal_size_limit")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("PRAGMA journal_size_limit should succeed");
 
         assert_eq!(foreign_keys, 1);
         assert_eq!(synchronous, 1, "expected synchronous = NORMAL (1)");
         assert_eq!(busy_timeout, 5000);
         assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(journal_size_limit, 67108864);
 
         drop(conn);
         store.close().await;
