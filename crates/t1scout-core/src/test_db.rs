@@ -79,6 +79,7 @@ mod capture {
     use std::io::{self, Write};
     use std::sync::{Arc, LazyLock, Mutex};
 
+    use tracing_subscriber::EnvFilter;
     use tracing_subscriber::fmt::MakeWriter;
 
     /// In-memory log sink for tests.
@@ -131,11 +132,16 @@ mod capture {
 
     /// Plain-text DEBUG logs written on this thread while the returned guard is alive.
     pub fn capture_logs() -> (Capture, tracing::subscriber::DefaultGuard) {
+        capture_logs_with(EnvFilter::new("debug"))
+    }
+
+    /// Plain-text logs written on this thread while the returned guard is alive, filtered by `filter`.
+    pub fn capture_logs_with(filter: EnvFilter) -> (Capture, tracing::subscriber::DefaultGuard) {
         LazyLock::force(&KEEP_REBUILDER);
         let capture = Capture::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(capture.clone())
-            .with_max_level(tracing::Level::DEBUG)
+            .with_env_filter(filter)
             .with_ansi(false)
             .finish();
         (capture, tracing::subscriber::set_default(subscriber))
@@ -143,4 +149,4 @@ mod capture {
 }
 
 #[cfg(feature = "test-support")]
-pub use capture::{Capture, capture_logs};
+pub use capture::{Capture, capture_logs, capture_logs_with};

@@ -53,6 +53,12 @@ pub const MAX_LIMIT: u32 = 1_000;
 /// writer (`busy_timeout` 5 s). The collection service loops until a chunk returns fewer than
 /// `max_rows`.
 pub const MAX_DELETE_ROWS: u32 = 5_000;
+/// Pause after a full [`delete_by_filter`] chunk, before the next `BEGIN IMMEDIATE`.
+///
+/// Longer than SQLite's 100 ms max busy-handler sleep, so a waiting uploader gets the write lock
+/// between chunks. Slows the v1 entries/treatments DELETE routes by 150 ms per full chunk
+/// (~3 s per 100 000 rows); acceptable (no request timeout layer, rare admin operation).
+pub(crate) const CHUNK_PAUSE: Duration = Duration::from_millis(150);
 /// Default per-statement deadline (ADR 0006 §7). SQLite invokes the progress handler between VM
 /// opcodes, so a single long opcode (e.g. `SorterSort` of a large temp B-tree) can overshoot the
 /// budget by that opcode's time; acceptable at single-user scale.
@@ -224,12 +230,19 @@ pub fn validate_delete<C: Column>(
     Ok(binds)
 }
 
+/// Whether a delete-by-filter chunk is the last one: fewer rows than `chunk_rows` means stop
+/// with no pause; a full chunk means pause and continue.
+fn last_chunk(n: u64, chunk_rows: u32) -> bool {
+    n < u64::from(chunk_rows)
+}
+
 /// Chunked delete-by-filter. Validates first (no write lock on failure). Each chunk is one
 /// [`WriteTx`]: [`delete_where`] (one Delete event per removed row), `COMMIT` (the audit
-/// row is written at commit). Stops when a chunk returns fewer than
-/// `chunk_rows`. On failure logs the variant and `deleted_so_far` (count only) and returns
-/// the error. A failed chunk rolls back and publishes nothing. Partial progress matches
-/// MongoDB `deleteMany`.
+/// row is written at commit). After a full chunk, sleeps [`CHUNK_PAUSE`] so another writer
+/// can take the lock; stops when a chunk returns fewer than `chunk_rows`, with no pause
+/// after that final short chunk. On failure logs the variant and `deleted_so_far` (count
+/// only) and returns the error. A failed chunk rolls back and publishes nothing. Partial
+/// progress matches MongoDB `deleteMany`.
 pub async fn delete_by_filter<X: QueryExtension>(
     pool: &SqlitePool,
     feed: ChangeFeed,
@@ -244,9 +257,10 @@ pub async fn delete_by_filter<X: QueryExtension>(
         match delete_one_chunk::<X>(pool, feed.clone(), ctx, at, filter, chunk_rows).await {
             Ok(n) => {
                 deleted_so_far = deleted_so_far.saturating_add(n);
-                if n < u64::from(chunk_rows) {
+                if last_chunk(n, chunk_rows) {
                     return Ok(deleted_so_far);
                 }
+                tokio::time::sleep(CHUNK_PAUSE).await;
             }
             Err(err) => {
                 tracing::error!(

@@ -33,10 +33,6 @@ fn text<const MAX: usize>(c: &Change<Option<BoundedText<MAX>>>) -> Change<Bind<'
         .map(|v| Bind::Text(v.as_ref().map(BoundedText::as_str)))
 }
 
-fn flag(c: Change<Option<bool>>) -> Change<Bind<'static>> {
-    c.map(|v| Bind::Int(v.map(i64::from)))
-}
-
 fn instant(c: Change<Option<DocInstant>>) -> Change<Bind<'static>> {
     c.map(|v| Bind::Int(v.map(|i| i.get().get())))
 }
@@ -49,9 +45,15 @@ fn ns_columns(p: &NsPatch) -> [(&'static str, Change<Bind<'_>>); 12] {
         ("subject", text(&p.subject)),
         ("modified_by", text(&p.modified_by)),
         ("app", text(&p.app)),
-        ("is_read_only", flag(p.is_read_only)),
-        ("read_only", flag(p.read_only)),
-        ("readonly", flag(p.readonly)),
+        (
+            "is_read_only",
+            p.is_read_only.map(|v| Bind::Int(v.map(i64::from))),
+        ),
+        (
+            "read_only",
+            p.read_only.map(|v| Bind::Int(v.map(i64::from))),
+        ),
+        ("readonly", p.readonly.map(|v| Bind::Int(v.map(i64::from)))),
         ("client_id", text(&p.client_id)),
         ("type_text", text(&p.type_text)),
         ("sys_time_at", instant(p.sys_time_at)),
@@ -165,20 +167,10 @@ pub(super) const DELETE_LOOKUP_SQL: &str = "SELECT entry_id, identifier, id_kind
 pub(super) const V1_DELETE_LOOKUP_SQL: &str =
     "SELECT entry_id FROM ns_entries WHERE ns_id_match = ?1";
 
-fn core_id(row: &SqliteRow, col: &str) -> Result<CoreId, sqlx::Error> {
-    let bytes: Vec<u8> = row.try_get(col)?;
-    <[u8; 16]>::try_from(bytes)
-        .map(CoreId::from_bytes)
-        .map_err(|_| sqlx::Error::ColumnDecode {
-            index: col.to_owned(),
-            source: "not a 16-byte id".into(),
-        })
-}
-
 fn stored_row(row: &SqliteRow) -> Result<StoredRow, sqlx::Error> {
     let extra_len: i64 = row.try_get("extra_len")?;
     Ok(StoredRow {
-        entry_id: core_id(row, "entry_id")?,
+        entry_id: row.try_get::<CoreId, _>("entry_id")?,
         ns_id: row.try_get("ns_id")?,
         sys_time_at: row.try_get("sys_time_at")?,
         type_text: row.try_get("type_text")?,
@@ -228,7 +220,7 @@ pub(super) async fn fetch_extra(
         .fetch_all(conn)
         .await?;
     rows.iter()
-        .map(|row| Ok((core_id(row, "entry_id")?, row.try_get("extra")?)))
+        .map(|row| Ok((row.try_get::<CoreId, _>("entry_id")?, row.try_get("extra")?)))
         .collect()
 }
 
@@ -394,7 +386,10 @@ pub(super) async fn get(
     let Some(row) = sqlx::query(GET_SQL).bind(key).fetch_optional(conn).await? else {
         return Ok(None);
     };
-    Ok(Some((core_id(&row, "entry_id")?, ns_entry_row(&row, "")?)))
+    Ok(Some((
+        row.try_get::<CoreId, _>("entry_id")?,
+        ns_entry_row(&row, "")?,
+    )))
 }
 
 /// v3-common-051 winner: identifier OR `ns_id_match`, Mongo identifier DESC order.
@@ -411,7 +406,10 @@ pub(super) async fn get_by_identifier(
     else {
         return Ok(None);
     };
-    Ok(Some((core_id(&row, "entry_id")?, ns_entry_row(&row, "")?)))
+    Ok(Some((
+        row.try_get::<CoreId, _>("entry_id")?,
+        ns_entry_row(&row, "")?,
+    )))
 }
 
 /// One delete-lookup candidate. Winner is the first row (051 order).
@@ -434,7 +432,7 @@ impl DeleteCandidate {
 fn delete_candidate(row: &SqliteRow) -> Result<DeleteCandidate, sqlx::Error> {
     let every_form: i64 = row.try_get("every_form")?;
     Ok(DeleteCandidate {
-        entry_id: core_id(row, "entry_id")?,
+        entry_id: row.try_get::<CoreId, _>("entry_id")?,
         is_read_only: row.try_get("is_read_only")?,
         read_only: row.try_get("read_only")?,
         readonly: row.try_get("readonly")?,
@@ -468,7 +466,7 @@ pub(super) async fn lookup_ns_id(
     else {
         return Ok(None);
     };
-    Ok(Some(core_id(&row, "entry_id")?))
+    Ok(Some(row.try_get::<CoreId, _>("entry_id")?))
 }
 
 /// Builds the `modified_by` UPDATE. Production and EXPLAIN tests share this.

@@ -14,7 +14,6 @@ use super::NsActivityError;
 use super::doc::V1ActivityDoc;
 use super::plan::{IdHit, NsWrite};
 use crate::doc::NsId;
-use crate::sql::core_id;
 
 /// `activity_id`, `ns_id`, `id_kind`, `extra`.
 pub(super) const NS_BINDS_PER_ROW: usize = 4;
@@ -101,7 +100,7 @@ pub(super) async fn lookup_ids(
     rows.iter()
         .map(|row| {
             Ok(IdHit {
-                activity_id: core_id(row, "activity_id")?,
+                activity_id: row.try_get::<CoreId, _>("activity_id")?,
                 match_key: row.try_get("ns_id_match")?,
             })
         })
@@ -182,7 +181,7 @@ pub(super) async fn lookup_activity_id(
     else {
         return Ok(None);
     };
-    Ok(Some(core_id(&row, "activity_id")?))
+    Ok(Some(row.try_get::<CoreId, _>("activity_id")?))
 }
 
 /// One row whose `ns_id_match` is `key`. Soft-deleted core rows are not filtered here. Test helper only.
@@ -199,7 +198,7 @@ pub(super) async fn lookup_match(
         return Ok(None);
     };
     Ok(Some(MatchRow {
-        activity_id: core_id(&row, "activity_id")?,
+        activity_id: row.try_get::<CoreId, _>("activity_id")?,
         ns_id: row.try_get("ns_id")?,
         id_kind: row.try_get("id_kind")?,
         extra: row.try_get("extra")?,

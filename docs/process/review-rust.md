@@ -50,10 +50,10 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - Every SQL `CHECK` is also enforced in Rust before the write (types or the service); a `CHECK` violation is a bug
      (500), never the 400 path.
    - Index only what a query in this PR uses; later PRs add their indexes in their own migration.
-   - When several storage PRs are in flight, each PR takes the next free migration number on staging when it is
-     published, renames the file on rebase (and again if another migration merges first), and never reserves a number
-     ahead. sqlx applies pending versions in numeric order; a reserved high number would apply later-merged lower
-     numbers after it on some databases and before it on others.
+   - New migrations are named `YYYYMMDDHHMMSS_<name>.sql` with the UTC creation time from
+     `date -u +%Y%m%d%H%M%S` (`sqlx migrate add --timestamp` is an alternative). They are never renamed on rebase.
+     Numbered files 0001–0030 (0029 unused) stay as they are. A migration must not depend on another unmerged
+     migration: two PRs merged in different order can apply in different orders on different databases.
    - One-column presence and child tables (`parent_id` primary key, no other columns) are `STRICT, WITHOUT ROWID`, so the primary key is the only b-tree.
    - Values that become HTTP headers (dates, ETags) are range-checked before formatting; header formatting never
      panics.

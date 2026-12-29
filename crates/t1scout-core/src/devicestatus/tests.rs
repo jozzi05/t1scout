@@ -173,16 +173,10 @@ async fn child_count(pool: &SqlitePool, table: &str) -> i64 {
 
 async fn child_ids(pool: &SqlitePool, table: &str) -> Vec<CoreId> {
     let sql = format!("SELECT parent_id FROM {table} ORDER BY parent_id");
-    let rows: Vec<Vec<u8>> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .fetch_all(pool)
         .await
-        .expect("child ids");
-    rows.into_iter()
-        .map(|bytes| {
-            let id = <[u8; 16]>::try_from(bytes).expect("16-byte id");
-            CoreId::from_bytes(id)
-        })
-        .collect()
+        .expect("child ids")
 }
 
 async fn get_ids(pool: &SqlitePool, ids: &[CoreId]) -> Vec<DeviceStatus> {
@@ -244,7 +238,7 @@ async fn open_unmigrated() -> UnmigratedDb {
     UnmigratedDb { pool, dir }
 }
 
-fn migration_version(path: &Path) -> u32 {
+fn migration_version(path: &Path) -> u64 {
     path.file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.split('_').next())
@@ -1283,14 +1277,20 @@ async fn explain_query_plans_use_primary_keys() {
 }
 
 #[tokio::test]
-async fn migration_creates_no_secondary_indexes() {
+async fn migration_creates_recorded_at_index() {
     let db = test_db::open().await;
     let parent: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_index_list('devicestatus') ORDER BY name")
             .fetch_all(&db.pool)
             .await
             .expect("parent indexes");
-    assert_eq!(parent, ["sqlite_autoindex_devicestatus_1"]);
+    assert_eq!(
+        parent,
+        [
+            "devicestatus_recorded_at",
+            "sqlite_autoindex_devicestatus_1"
+        ]
+    );
     for table in CHILD_TABLES {
         let indexes: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT name FROM pragma_index_list('{table}') ORDER BY name"
@@ -1410,11 +1410,11 @@ async fn migration_columns_apply_on_populated_db() {
 
     apply_sql_file(&db.pool, current).await;
 
-    let surviving: Vec<u8> = sqlx::query_scalar("SELECT parent_id FROM devicestatus_loop")
+    let surviving: CoreId = sqlx::query_scalar("SELECT parent_id FROM devicestatus_loop")
         .fetch_one(&db.pool)
         .await
         .expect("loop row survives");
-    assert_eq!(surviving, parent);
+    assert_eq!(surviving.as_bytes().as_slice(), parent.as_slice());
     for table in CHILD_TABLES {
         let row: (i64, i64) =
             sqlx::query_as("SELECT strict, wr FROM pragma_table_list WHERE name = ?1")
@@ -1425,8 +1425,7 @@ async fn migration_columns_apply_on_populated_db() {
         assert_eq!(row, (1, 1), "{table} STRICT WITHOUT ROWID");
     }
 
-    let id = CoreId::from_bytes(<[u8; 16]>::try_from(parent).expect("16-byte id"));
-    let got = get_ids(&db.pool, &[id]).await;
+    let got = get_ids(&db.pool, &[surviving]).await;
     assert_eq!(got.len(), 1);
     assert_eq!(
         got[0]

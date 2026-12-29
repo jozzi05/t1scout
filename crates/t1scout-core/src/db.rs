@@ -20,6 +20,14 @@ const MAX_CONNECTIONS: u32 = 4;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// After a checkpoint resets the WAL, SQLite truncates the WAL file to this size. Without the limit
+/// the WAL stays at its peak after large imports and the chunked device-status delete (#428).
+/// 64 MiB is well above the normal steady-state WAL (SQLite's default autocheckpoint at 1000 pages,
+/// about 4 MiB) and small for a self-hosted disk. The limit only truncates; it never blocks writes.
+/// Truncation happens only when the WAL is reset after a complete checkpoint, so a long-running
+/// reader can let the WAL grow past this size: it is not a hard cap.
+const JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+
 /// Binds per server-built batch write statement (entries now, later collections too). ADR 0006 §7's 512 caps
 /// client-driven queries; batch writes built by the server use this instead. Measured in the #126 design review
 /// (5 000 entries, 105 000 stored): 512 binds → 81 ms in 375 statements, about 8 000 → 41 ms in 24 statements. It stays
@@ -46,8 +54,9 @@ pub fn build_batch_query<'q>(
 }
 
 /// The connection settings every t1scout database uses, production and tests alike: create if missing, WAL,
-/// `synchronous = NORMAL`, `foreign_keys = ON`, a 5 s busy timeout, and REGEXP. Patterns are compiled and
-/// rejected in Rust before any SQL runs (ADR 0006 §4), so sqlx's "invalid regex" log line never sees user input.
+/// `synchronous = NORMAL`, `foreign_keys = ON`, a 5 s busy timeout, `journal_size_limit` of 64 MiB, and REGEXP.
+/// Patterns are compiled and rejected in Rust before any SQL runs (ADR 0006 §4), so sqlx's "invalid regex" log
+/// line never sees user input.
 pub fn sqlite_connect_options(path: &Path) -> SqliteConnectOptions {
     SqliteConnectOptions::new()
         .filename(path)
@@ -56,6 +65,7 @@ pub fn sqlite_connect_options(path: &Path) -> SqliteConnectOptions {
         .synchronous(SqliteSynchronous::Normal)
         .foreign_keys(true)
         .busy_timeout(BUSY_TIMEOUT)
+        .pragma("journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES.to_string())
         .with_regexp()
 }
 
@@ -330,5 +340,40 @@ mod tests {
 
         drop(conn);
         db.close().await;
+    }
+
+    #[tokio::test]
+    async fn two_pooled_connections_report_journal_size_limit() {
+        let dir = tempfile::TempDir::new().expect("temp dir should be created");
+        let path = dir.path().join("journal-size-limit.sqlite");
+        let pool = sqlite_pool_options()
+            .connect_with(sqlite_connect_options(&path))
+            .await
+            .expect("pool should open");
+
+        let mut first = pool
+            .acquire()
+            .await
+            .expect("should acquire the first connection");
+        let mut second = pool
+            .acquire()
+            .await
+            .expect("should acquire the second connection");
+
+        let first_limit: i64 = sqlx::query_scalar("PRAGMA journal_size_limit")
+            .fetch_one(&mut *first)
+            .await
+            .expect("PRAGMA journal_size_limit should succeed on the first connection");
+        let second_limit: i64 = sqlx::query_scalar("PRAGMA journal_size_limit")
+            .fetch_one(&mut *second)
+            .await
+            .expect("PRAGMA journal_size_limit should succeed on the second connection");
+
+        assert_eq!(first_limit, JOURNAL_SIZE_LIMIT_BYTES);
+        assert_eq!(second_limit, JOURNAL_SIZE_LIMIT_BYTES);
+
+        drop(first);
+        drop(second);
+        pool.close().await;
     }
 }

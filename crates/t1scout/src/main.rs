@@ -2,8 +2,6 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
-use tracing_subscriber::EnvFilter;
-use tracing_subscriber::filter::LevelFilter;
 
 use t1scout::AppState;
 use t1scout::config::Config;
@@ -144,9 +142,9 @@ fn report(err: &dyn std::error::Error) -> String {
 }
 
 fn init_tracing() {
-    // Invalid directives are skipped with a note on stderr; an empty or unset value means info.
-    let filter = EnvFilter::builder()
-        .with_default_directive(LevelFilter::INFO.into())
-        .from_env_lossy();
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    // Invalid directives are skipped; an empty or unset value means info.
+    let directive = std::env::var("RUST_LOG").unwrap_or_default();
+    tracing_subscriber::fmt()
+        .with_env_filter(t1scout::trace::log_filter(&directive))
+        .init();
 }

@@ -253,7 +253,6 @@ async fn hidden_build_manifest_is_404_and_not_stored() {
 async fn reserved_prefixes_and_missing_files_are_404_and_not_stored() {
     for path in [
         "/pebble",
-        "/socket.io/x",
         "/healthz/x",
         "/missing.js",
         "/assets/missing-abc123.js",
@@ -282,6 +281,23 @@ async fn reserved_prefixes_and_missing_files_are_404_and_not_stored() {
         assert_security_headers(response.headers());
         assert!(body(response).await.is_empty(), "{path}");
     }
+}
+
+#[tokio::test]
+async fn socketio_unknown_path_is_not_index_html() {
+    let response = get("/socket.io/x").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let content_type = header(response.headers(), header::CONTENT_TYPE);
+    assert!(
+        !content_type.is_some_and(|value| value.contains("html")),
+        "{content_type:?}"
+    );
+    let body = body(response).await;
+    assert!(
+        !String::from_utf8_lossy(&body).contains("index.html"),
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
 }
 
 #[tokio::test]

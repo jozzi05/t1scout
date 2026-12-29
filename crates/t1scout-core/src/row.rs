@@ -5,9 +5,10 @@ use sqlx::Sqlite;
 use sqlx::query_builder::Separated;
 use sqlx::sqlite::SqliteRow;
 
-use crate::id::CoreId;
 use crate::number::FiniteF64;
 use crate::time::EpochMillis;
+
+pub(crate) use crate::id::ids_json;
 
 /// Whether a written row is visible (`deleted_at` NULL) or soft-deleted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,25 +60,4 @@ pub(crate) fn finite(row: &SqliteRow, col: &'static str) -> Result<Option<Finite
     row.try_get::<Option<f64>, _>(col)?
         .map(|f| FiniteF64::try_from(f).map_err(decode))
         .transpose()
-}
-
-pub(crate) fn core_id(row: &SqliteRow, col: &'static str) -> Result<CoreId, sqlx::Error> {
-    let id: Vec<u8> = row.try_get(col)?;
-    let id = <[u8; 16]>::try_from(id).map_err(|_| decode(BadColumn(col)))?;
-    Ok(CoreId::from_bytes(id))
-}
-
-/// JSON array of lowercase hex ids for a `json_each` bind (`get_many`, delete-by-id, child inserts).
-pub(crate) fn ids_json(ids: &[CoreId]) -> String {
-    let mut out = String::from("[");
-    for (i, id) in ids.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push('"');
-        out.push_str(&id.as_uuid().simple().to_string());
-        out.push('"');
-    }
-    out.push(']');
-    out
 }

@@ -102,9 +102,8 @@ pub struct FixtureRow {
 
 impl<'r> FromRow<'r, SqliteRow> for FixtureRow {
     fn from_row(row: &'r SqliteRow) -> Result<Self, sqlx::Error> {
-        let id_bytes: [u8; 16] = row.try_get("id")?;
         Ok(Self {
-            id: CoreId::from_bytes(id_bytes),
+            id: row.try_get("id")?,
             measured_at: row.try_get("measured_at")?,
             kind: row.try_get("kind")?,
             glucose: row.try_get("glucose")?,

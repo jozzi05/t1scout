@@ -2005,15 +2005,10 @@ async fn patch_full_and_partial_chunks_on_analyzed_table() {
         .await
         .expect("ANALYZE");
 
-    let stored: Vec<Vec<u8>> =
-        sqlx::query_scalar("SELECT entry_id FROM ns_entries ORDER BY entry_id")
-            .fetch_all(fx.pool())
-            .await
-            .expect("ids");
-    let ids: Vec<CoreId> = stored
-        .into_iter()
-        .map(|bytes| CoreId::from_bytes(<[u8; 16]>::try_from(bytes).expect("16-byte id")))
-        .collect();
+    let ids: Vec<CoreId> = sqlx::query_scalar("SELECT entry_id FROM ns_entries ORDER BY entry_id")
+        .fetch_all(fx.pool())
+        .await
+        .expect("ids");
     let full = sql::patch_rows_per_chunk();
     let partial = 10;
     let first = 1;
@@ -2069,15 +2064,10 @@ async fn extra_partial_chunk_on_analyzed_table() {
         .await
         .expect("ANALYZE");
 
-    let stored: Vec<Vec<u8>> =
-        sqlx::query_scalar("SELECT entry_id FROM ns_entries ORDER BY entry_id")
-            .fetch_all(fx.pool())
-            .await
-            .expect("ids");
-    let ids: Vec<CoreId> = stored
-        .into_iter()
-        .map(|bytes| CoreId::from_bytes(<[u8; 16]>::try_from(bytes).expect("16-byte id")))
-        .collect();
+    let ids: Vec<CoreId> = sqlx::query_scalar("SELECT entry_id FROM ns_entries ORDER BY entry_id")
+        .fetch_all(fx.pool())
+        .await
+        .expect("ids");
     let partial = 1_000;
     let first = 1;
     let last = first + partial - 1;
@@ -2123,12 +2113,11 @@ async fn extra_partial_chunk_on_analyzed_table() {
 async fn ns_patch_and_extra_of_missing_row_fail() {
     let fx = fx().await;
     populate_ns_entries(fx.pool(), 3).await;
-    let stored: Vec<u8> =
+    let present: CoreId =
         sqlx::query_scalar("SELECT entry_id FROM ns_entries ORDER BY entry_id LIMIT 1")
             .fetch_one(fx.pool())
             .await
             .expect("id");
-    let present = CoreId::from_bytes(<[u8; 16]>::try_from(stored).expect("16-byte id"));
     let missing = dummy_id(99);
     let patch = NsPatch {
         app: Change::Set(Some(txt("patched-app"))),

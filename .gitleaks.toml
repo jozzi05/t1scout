@@ -48,8 +48,14 @@ regex = '''mongodb(?:\+srv)?://[^:\s/]+:([^@\s]+)@'''
 secretGroup = 1
 keywords = ["mongodb"]
 
-[allowlist]
+[[allowlists]]
 description = "Obvious placeholders used in docs and tests"
 regexes = [
   '''(?i)(example|placeholder|changeme|dummy|redacted|x{8,}|<[a-z_-]+>)''',
 ]
+
+# The sample WebSocket key from RFC 6455 section 1.3 (base64 of "the sample nonce"),
+# used by the socket.io upgrade tests. It is a public example, not a secret.
+[[allowlists]]
+description = "RFC 6455 sample Sec-WebSocket-Key"
+regexes = ['''^dGhlIHNhbXBsZSBub25jZQ==$''']

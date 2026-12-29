@@ -13,13 +13,13 @@ use serde_json::Value;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use t1scout_core::db::{WRITE_BINDS_PER_STATEMENT, build_batch_query};
-use t1scout_core::id::CoreId;
+use t1scout_core::id::{CoreId, ids_json};
 use t1scout_core::time::DocInstant;
 
 use super::NsFoodError;
 use super::doc::NsFoodRow;
 use crate::doc::NsId;
-use crate::sql::{ids_json, ns_name};
+use crate::sql::ns_name;
 
 const INSERT_BINDS_PER_ROW: usize = 12;
 const REPLACE_BINDS_PER_ROW: usize = 10;
@@ -104,26 +104,6 @@ pub(crate) struct NsWrite<'a> {
     pub extra: Option<&'a str>,
 }
 
-fn flag_bind(value: Option<bool>) -> Option<i64> {
-    value.map(i64::from)
-}
-
-fn core_id(row: &SqliteRow, col: &str) -> Result<CoreId, sqlx::Error> {
-    let bytes: Vec<u8> = row.try_get(col)?;
-    <[u8; 16]>::try_from(bytes)
-        .map(CoreId::from_bytes)
-        .map_err(|_| sqlx::Error::ColumnDecode {
-            index: col.to_owned(),
-            source: "not a 16-byte id".into(),
-        })
-}
-
-fn flag(row: &SqliteRow, prefix: &str, col: &str) -> Result<Option<bool>, sqlx::Error> {
-    Ok(row
-        .try_get::<Option<i64>, _>(ns_name(prefix, col).as_str())?
-        .map(|v| v != 0))
-}
-
 fn ns_id_of(row: &SqliteRow, prefix: &str) -> Result<NsId, sqlx::Error> {
     let id_kind: i64 = row.try_get(ns_name(prefix, "id_kind").as_str())?;
     let ns_id_text: String = row.try_get(ns_name(prefix, "ns_id").as_str())?;
@@ -186,16 +166,16 @@ pub(super) struct IdentifyingRow {
 
 fn identifying_from_row(row: &SqliteRow) -> Result<IdentifyingRow, NsFoodError> {
     Ok(IdentifyingRow {
-        food_id: core_id(row, "food_id")?,
+        food_id: row.try_get::<CoreId, _>("food_id")?,
         ns_id: ns_id_of(row, "")?,
         identifier: row.try_get("identifier")?,
         date_at: date_at_of(row, "")?,
         app: row.try_get("app")?,
         subject: row.try_get("subject")?,
         modified_by: row.try_get("modified_by")?,
-        is_read_only: flag(row, "", "is_read_only")?,
-        read_only: flag(row, "", "read_only")?,
-        readonly: flag(row, "", "readonly")?,
+        is_read_only: row.try_get::<Option<bool>, _>("is_read_only")?,
+        read_only: row.try_get::<Option<bool>, _>("read_only")?,
+        readonly: row.try_get::<Option<bool>, _>("readonly")?,
         date: json_path(row, "date")?,
         utc_offset: json_path(row, "utc_offset")?,
         event_type: json_path(row, "event_type")?,
@@ -213,7 +193,7 @@ pub(super) struct FindOneRow {
 
 fn find_one_from_row(row: &SqliteRow) -> Result<FindOneRow, NsFoodError> {
     Ok(FindOneRow {
-        food_id: core_id(row, "food_id")?,
+        food_id: row.try_get::<CoreId, _>("food_id")?,
         ns: ns_food_row(row, "")?,
     })
 }
@@ -273,9 +253,9 @@ pub(super) fn build_insert_query<'a>(chunk: &'a [NsWrite<'a>]) -> QueryBuilder<S
         row.push_bind(write.app.map(str::to_owned));
         row.push_bind(write.subject.map(str::to_owned));
         row.push_bind(write.modified_by.map(str::to_owned));
-        row.push_bind(flag_bind(write.is_read_only));
-        row.push_bind(flag_bind(write.read_only));
-        row.push_bind(flag_bind(write.readonly));
+        row.push_bind(write.is_read_only);
+        row.push_bind(write.read_only);
+        row.push_bind(write.readonly);
         row.push("jsonb(");
         row.push_bind_unseparated(write.extra.map(str::to_owned));
         row.push_unseparated(")");
@@ -294,9 +274,9 @@ pub(crate) fn build_replace_query<'a>(chunk: &'a [NsWrite<'a>]) -> QueryBuilder<
         row.push_bind(write.app.map(str::to_owned));
         row.push_bind(write.subject.map(str::to_owned));
         row.push_bind(write.modified_by.map(str::to_owned));
-        row.push_bind(flag_bind(write.is_read_only));
-        row.push_bind(flag_bind(write.read_only));
-        row.push_bind(flag_bind(write.readonly));
+        row.push_bind(write.is_read_only);
+        row.push_bind(write.read_only);
+        row.push_bind(write.readonly);
         row.push_bind(write.extra.map(str::to_owned));
     });
     query.push(REPLACE_SET);
@@ -338,9 +318,9 @@ pub(super) fn ns_food_row(row: &SqliteRow, prefix: &str) -> Result<NsFoodRow, sq
         app: row.try_get(ns_name(prefix, "app").as_str())?,
         subject: row.try_get(ns_name(prefix, "subject").as_str())?,
         modified_by: row.try_get(ns_name(prefix, "modified_by").as_str())?,
-        is_read_only: flag(row, prefix, "is_read_only")?,
-        read_only: flag(row, prefix, "read_only")?,
-        readonly: flag(row, prefix, "readonly")?,
+        is_read_only: row.try_get::<Option<bool>, _>(ns_name(prefix, "is_read_only").as_str())?,
+        read_only: row.try_get::<Option<bool>, _>(ns_name(prefix, "read_only").as_str())?,
+        readonly: row.try_get::<Option<bool>, _>(ns_name(prefix, "readonly").as_str())?,
         extra,
     })
 }

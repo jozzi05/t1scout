@@ -58,6 +58,17 @@ matters only to the Nightscout web page and unsurveyed followers; t1scout's own 
 | rt-proto-005 | AAPS builds the socket URL as the configured base URL (lower-cased, trailing `/` removed) + `/storage` or `/alarm`, i.e. a namespace, not a path; so it reaches `/socket.io/` at the host root. | AAPS: `SocketNsConnection.kt:144,163`; survey `aaps.md` "Configuration and base URL" |
 | rt-proto-006 | The web page's own socket.io client script is served at `/socket.io/socket.io.js` (library feature). | `views/index.html:757` |
 
+t1scout serves Engine.IO v4 and Socket.IO v5 at `/socket.io/` on the same port as the HTTP API. Namespaces `/storage` and `/alarm` are not attached yet. The legacy `/` namespace is not attached. Engine.IO v3 is refused at handshake (KD-85). Per-message deflate and HTTP compression of polling responses are not offered (KD-86). `/socket.io/socket.io.js` is not served (KD-88). Ping interval, ping timeout and max payload are set to 25 s, 20 s and 1 000 000 bytes; U-rt-5 still has to be confirmed against the pinned Nightscout container.
+
+## Known differences (t1scout)
+
+Nightscout behaviour stays in the tables above. t1scout differs as follows.
+
+- **KD-85** Engine.IO v3 clients are refused at handshake. Nightscout sets `allowEIO3: true` (rt-proto-002).
+- **KD-86** Polling responses are not HTTP-compressed and WebSocket messages are not per-message deflated. Nightscout compresses polling bodies above 512 bytes and offers per-message deflate (rt-proto-003). Clients fall back to no compression.
+- **KD-87** A handshake credential that does not resolve fails namespace CONNECT with `connect_error` `Unauthorized`. Nightscout ignores handshake credentials. See [auth.md](auth.md#socketio).
+- **KD-88** `/socket.io/socket.io.js` is not served (rt-proto-006).
+
 ## Legacy namespace `/`
 
 Used by the Nightscout web page; not used by any surveyed client. Auth details: auth-ws-001…005.
