@@ -12,9 +12,10 @@ use std::sync::Arc;
 
 use sqlx::SqlitePool;
 use t1scout_core::activity::{self as core, ActivityError, MAX_WRITE_ACTIVITY};
+use t1scout_core::audit::AuditContext;
 use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
-use t1scout_core::db::WriteTx;
+use t1scout_core::db::{CommitError, WriteTx};
 use t1scout_core::id::IdSource;
 
 pub(crate) use doc::{V1ActivityDoc, WrittenActivity};
@@ -41,6 +42,12 @@ pub(crate) enum NsActivityError {
 impl From<sqlx::Error> for NsActivityError {
     fn from(err: sqlx::Error) -> Self {
         Self::Db(err)
+    }
+}
+
+impl From<CommitError> for NsActivityError {
+    fn from(err: CommitError) -> Self {
+        Self::Db(err.into_sqlx_error())
     }
 }
 
@@ -91,9 +98,10 @@ impl ActivityStore {
     /// `docs.len() > MAX_WRITE_ACTIVITY` → `Core(TooMany)` before BEGIN. PUT is this method with one document.
     pub(crate) async fn write_v1(
         &self,
+        ctx: AuditContext,
         docs: Vec<V1ActivityDoc>,
     ) -> Result<Vec<WrittenActivity>, NsActivityError> {
-        match self.write_v1_inner(docs).await {
+        match self.write_v1_inner(ctx, docs).await {
             Ok(written) => Ok(written),
             Err(err) => {
                 err.log("activity write failed");
@@ -104,6 +112,7 @@ impl ActivityStore {
 
     async fn write_v1_inner(
         &self,
+        ctx: AuditContext,
         docs: Vec<V1ActivityDoc>,
     ) -> Result<Vec<WrittenActivity>, NsActivityError> {
         if docs.is_empty() {
@@ -112,13 +121,14 @@ impl ActivityStore {
         if docs.len() > MAX_WRITE_ACTIVITY {
             return Err(NsActivityError::Core(ActivityError::TooMany));
         }
-        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
+        let at = self.clock.now();
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone(), ctx, at).await?;
 
         let keys = distinct_posted_ids(&docs);
         let hits = sql::lookup_ids(&mut tx, &keys).await?;
         let plan = plan_v1(&docs, hits, &self.ids, &self.ns_ids);
 
-        core::write(&mut tx, self.clock.now(), &self.warner, &plan.core).await?;
+        core::write(&mut tx, at, &self.warner, &plan.core).await?;
         sql::insert_rows(&mut tx, &plan.core, &plan.ns, &docs).await?;
         sql::replace_rows(&mut tx, &plan.core, &plan.ns, &docs).await?;
 
@@ -136,8 +146,12 @@ impl ActivityStore {
 
     /// v1-activity-050/051. Permanent delete by `_id`. Empty id → `Ok(0)` with no SQL. Unknown → `Ok(0)`.
     /// Lookup uses `ns_id_lookup_key`. Includes already `isValid: false`. No clock tick.
-    pub(crate) async fn delete_v1_by_id(&self, id: &str) -> Result<u64, NsActivityError> {
-        match self.delete_v1_by_id_inner(id).await {
+    pub(crate) async fn delete_v1_by_id(
+        &self,
+        ctx: AuditContext,
+        id: &str,
+    ) -> Result<u64, NsActivityError> {
+        match self.delete_v1_by_id_inner(ctx, id).await {
             Ok(n) => Ok(n),
             Err(err) => {
                 err.log("activity delete failed");
@@ -146,11 +160,16 @@ impl ActivityStore {
         }
     }
 
-    async fn delete_v1_by_id_inner(&self, id: &str) -> Result<u64, NsActivityError> {
+    async fn delete_v1_by_id_inner(
+        &self,
+        ctx: AuditContext,
+        id: &str,
+    ) -> Result<u64, NsActivityError> {
         if id.is_empty() {
             return Ok(0);
         }
-        let mut tx = WriteTx::begin(&self.pool, self.feed.clone()).await?;
+        let at = self.clock.now();
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone(), ctx, at).await?;
         let Some(activity_id) = sql::lookup_activity_id(&mut tx, &ns_id_lookup_key(id)).await?
         else {
             tx.commit().await?;
