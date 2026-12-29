@@ -10,7 +10,7 @@ use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::DriftWarner;
 use t1scout_core::db::WriteTx;
 use t1scout_core::food::{self as core, FoodValues, Validity};
-use t1scout_core::id::{CoreId, IdSource};
+use t1scout_core::id::{CoreId, IdSource, ids_json};
 use t1scout_core::test_db::{self, TestDb};
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis};
@@ -20,7 +20,6 @@ use super::*;
 use crate::doc::NsId;
 use crate::ids::parse_object_id;
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
-use crate::sql::ids_json;
 
 const T: i64 = 1_768_464_000_000;
 const HEX: &str = "65a4f00000000000000000aa";

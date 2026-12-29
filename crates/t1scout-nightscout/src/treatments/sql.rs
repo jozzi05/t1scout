@@ -13,7 +13,7 @@ use sqlx::query_builder::Separated;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use t1scout_core::db::{WRITE_BINDS_PER_STATEMENT, build_batch_query};
-use t1scout_core::id::CoreId;
+use t1scout_core::id::{CoreId, ids_json};
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::EpochMillis;
 use t1scout_core::treatments::MAX_WRITE_TREATMENTS;
@@ -23,7 +23,6 @@ use super::doc::{NsTreatmentRow, V1TreatmentDoc};
 use super::plan::{IdentHit, KeyNs, NsColumns, NsWrite, ObjectHit, RowExtra};
 use crate::doc::NsId;
 use crate::ids::ns_id_lookup_key;
-use crate::sql::{core_id, ids_json};
 
 /// treatment_id, ns_id, id_kind, 20 columns, extra.
 pub(super) const NS_BINDS_PER_ROW: usize = 24;
@@ -253,10 +252,6 @@ fn push(row: &mut Separated<'_, Sqlite, &'static str>, bind: Bind<'_>) {
     };
 }
 
-fn flag(row: &SqliteRow, col: &str) -> Result<Option<bool>, sqlx::Error> {
-    Ok(row.try_get::<Option<i64>, _>(col)?.map(|v| v != 0))
-}
-
 fn ns_id_of(row: &SqliteRow) -> Result<NsId, sqlx::Error> {
     let id_kind: i64 = row.try_get("id_kind")?;
     let ns_id_text: String = row.try_get("ns_id")?;
@@ -309,7 +304,7 @@ pub(crate) struct IdentifyingRow {
 
 fn identifying_from_row(row: &SqliteRow) -> Result<IdentifyingRow, NsTreatmentsError> {
     Ok(IdentifyingRow {
-        treatment_id: core_id(row, "treatment_id")?,
+        treatment_id: row.try_get::<CoreId, _>("treatment_id")?,
         ns_id: ns_id_of(row)?,
         identifier: row.try_get("identifier")?,
         date_at: row
@@ -318,9 +313,9 @@ fn identifying_from_row(row: &SqliteRow) -> Result<IdentifyingRow, NsTreatmentsE
         app: row.try_get("app")?,
         subject: row.try_get("subject")?,
         modified_by: row.try_get("modified_by")?,
-        is_read_only: flag(row, "is_read_only")?,
-        read_only: flag(row, "read_only")?,
-        readonly: flag(row, "readonly")?,
+        is_read_only: row.try_get::<Option<bool>, _>("is_read_only")?,
+        read_only: row.try_get::<Option<bool>, _>("read_only")?,
+        readonly: row.try_get::<Option<bool>, _>("readonly")?,
         date: json_path(row, "date")?,
         utc_offset: json_path(row, "utc_offset")?,
         event_type: json_path(row, "event_type")?,
@@ -484,7 +479,7 @@ pub(super) async fn lookup_identifiers(
                 .ok_or_else(|| sqlx::Error::Protocol("identifier lookup index overflow".into()))?;
             hits.push(IdentHit {
                 ident_index,
-                treatment_id: core_id(&row, "treatment_id")?,
+                treatment_id: row.try_get::<CoreId, _>("treatment_id")?,
                 ns_id: row.try_get("ns_id")?,
                 id_kind: row.try_get("id_kind")?,
                 identifier: row.try_get("identifier")?,
@@ -507,7 +502,7 @@ pub(super) async fn fetch_keys(
     rows.iter()
         .map(|row| {
             Ok(KeyNs {
-                treatment_id: core_id(row, "treatment_id")?,
+                treatment_id: row.try_get::<CoreId, _>("treatment_id")?,
                 ns_id: row.try_get("ns_id")?,
                 id_kind: row.try_get("id_kind")?,
                 identifier: row.try_get("identifier")?,
@@ -534,7 +529,7 @@ pub(super) async fn lookup_object_ids(
     rows.iter()
         .map(|row| {
             Ok(ObjectHit {
-                treatment_id: core_id(row, "treatment_id")?,
+                treatment_id: row.try_get::<CoreId, _>("treatment_id")?,
                 ns_id: row.try_get("ns_id")?,
                 id_kind: row.try_get("id_kind")?,
                 identifier: row.try_get("identifier")?,
@@ -673,7 +668,12 @@ pub(super) async fn get(
     };
     let rows = sqlx::query(sql).bind(key).fetch_all(conn).await?;
     rows.iter()
-        .map(|row| Ok((core_id(row, "treatment_id")?, ns_treatment_row(row, "")?)))
+        .map(|row| {
+            Ok((
+                row.try_get::<CoreId, _>("treatment_id")?,
+                ns_treatment_row(row, "")?,
+            ))
+        })
         .collect()
 }
 
@@ -692,7 +692,7 @@ pub(super) async fn get_by_identifier(
         return Ok(None);
     };
     Ok(Some((
-        core_id(&row, "treatment_id")?,
+        row.try_get::<CoreId, _>("treatment_id")?,
         ns_treatment_row(&row, "")?,
     )))
 }
@@ -717,7 +717,7 @@ impl DeleteCandidate {
 fn delete_candidate(row: &SqliteRow) -> Result<DeleteCandidate, sqlx::Error> {
     let every_form: i64 = row.try_get("every_form")?;
     Ok(DeleteCandidate {
-        treatment_id: core_id(row, "treatment_id")?,
+        treatment_id: row.try_get::<CoreId, _>("treatment_id")?,
         is_read_only: row.try_get("is_read_only")?,
         read_only: row.try_get("read_only")?,
         readonly: row.try_get("readonly")?,
@@ -760,7 +760,7 @@ pub(super) async fn v1_delete_match(
     else {
         return Ok(None);
     };
-    Ok(Some(core_id(&row, "treatment_id")?))
+    Ok(Some(row.try_get::<CoreId, _>("treatment_id")?))
 }
 
 /// Core ids of every row whose `identifier` or `ns_id_match` equals the UUID path.
@@ -774,7 +774,7 @@ pub(super) async fn v1_delete_uuid_ids(
         .fetch_all(conn)
         .await?;
     rows.iter()
-        .map(|row| core_id(row, "treatment_id"))
+        .map(|row| row.try_get::<CoreId, _>("treatment_id"))
         .collect()
 }
 

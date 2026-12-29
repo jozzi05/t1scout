@@ -16,7 +16,7 @@ use super::{
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::id::CoreId;
 use crate::number::FiniteF64;
-use crate::row::{BadColumn, core_id, decode, finite, ids_json, instant};
+use crate::row::{BadColumn, decode, finite, ids_json, instant};
 use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 
@@ -356,7 +356,10 @@ pub(super) async fn delete(
     let rows = query.build().fetch_all(conn).await?;
     let mut deleted = Vec::with_capacity(rows.len());
     for row in &rows {
-        deleted.push((core_id(row, "id")?, instant(row, "modified_at")?));
+        deleted.push((
+            row.try_get::<CoreId, _>("id")?,
+            instant(row, "modified_at")?,
+        ));
     }
     Ok(deleted)
 }
@@ -368,14 +371,6 @@ fn bounded<const MAX: usize>(
     row.try_get::<Option<String>, _>(col)?
         .map(|s| BoundedText::new(s).map_err(decode))
         .transpose()
-}
-
-fn flag(row: &SqliteRow, col: &'static str) -> Result<bool, sqlx::Error> {
-    match row.try_get::<i64, _>(col)? {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => Err(decode(BadColumn(col))),
-    }
 }
 
 fn doc_instant(row: &SqliteRow, col: &'static str) -> Result<Option<DocInstant>, sqlx::Error> {
@@ -394,14 +389,14 @@ fn device_status_from_row(row: &SqliteRow) -> Result<DeviceStatus, sqlx::Error> 
                 .ok_or_else(|| decode(BadColumn("utc_offset_min")))
         })
         .transpose()?;
-    let uploader = if flag(row, "has_uploader")? {
+    let uploader = if row.try_get::<bool, _>("has_uploader")? {
         Some(UploaderValues {
             battery: row.try_get("uploader_battery")?,
         })
     } else {
         None
     };
-    let pump = if flag(row, "has_pump")? {
+    let pump = if row.try_get::<bool, _>("has_pump")? {
         Some(PumpValues {
             reservoir: finite(row, "reservoir")?,
             battery_percent: row.try_get("battery_percent")?,
@@ -410,18 +405,18 @@ fn device_status_from_row(row: &SqliteRow) -> Result<DeviceStatus, sqlx::Error> 
     } else {
         None
     };
-    let loop_status = if flag(row, "has_loop")? {
+    let loop_status = if row.try_get::<bool, _>("has_loop")? {
         Some(LoopValues {
             iob: finite(row, "loop_iob")?,
             cob: finite(row, "cob")?,
-            enacted: flag(row, "enacted")?,
+            enacted: row.try_get::<bool, _>("enacted")?,
             enacted_at: doc_instant(row, "enacted_at")?,
             failure_reason: bounded(row, "failure_reason")?,
         })
     } else {
         None
     };
-    let openaps = if flag(row, "has_openaps")? {
+    let openaps = if row.try_get::<bool, _>("has_openaps")? {
         Some(OpenapsValues {
             iob: finite(row, "openaps_iob")?,
         })
@@ -438,7 +433,7 @@ fn device_status_from_row(row: &SqliteRow) -> Result<DeviceStatus, sqlx::Error> 
         openaps,
     };
     Ok(DeviceStatus {
-        id: core_id(row, "id")?,
+        id: row.try_get::<CoreId, _>("id")?,
         modified_at: instant(row, "modified_at")?,
         server_created_at: instant(row, "server_created_at")?,
         deleted_at: instant(row, "deleted_at")?,

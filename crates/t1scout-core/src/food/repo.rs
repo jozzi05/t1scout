@@ -14,7 +14,7 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use super::{Food, FoodValues, FoodWrite, Validity};
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::id::CoreId;
-use crate::row::{BadColumn, Bind, core_id, decode, finite, ids_json, instant, push, real};
+use crate::row::{BadColumn, Bind, decode, finite, ids_json, instant, push, real};
 use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 
@@ -36,10 +36,6 @@ const _: () = {
     assert!(REPLACE_ROWS_PER_CHUNK * REPLACE_BINDS_PER_ROW <= WRITE_BINDS_PER_STATEMENT);
     assert!(SOFT_DELETE_ROWS_PER_CHUNK * SOFT_DELETE_BINDS_PER_ROW <= WRITE_BINDS_PER_STATEMENT);
 };
-
-fn flag_bind(v: Option<bool>) -> Bind<'static> {
-    Bind::Int(v.map(i64::from))
-}
 
 /// The value columns in table order. Bind `5 + i` of an insert row and `4 + i` of a replace row.
 fn value_columns(v: &FoodValues) -> [(&'static str, Bind<'_>); VALUE_COLUMN_COUNT] {
@@ -66,8 +62,8 @@ fn value_columns(v: &FoodValues) -> [(&'static str, Bind<'_>); VALUE_COLUMN_COUN
         ("protein", real(v.protein)),
         ("energy", real(v.energy)),
         ("gi", real(v.gi)),
-        ("hidden", flag_bind(v.hidden)),
-        ("hide_after_use", flag_bind(v.hide_after_use)),
+        ("hidden", Bind::Int(v.hidden.map(i64::from))),
+        ("hide_after_use", Bind::Int(v.hide_after_use.map(i64::from))),
         ("position", Bind::Int(v.position)),
     ]
 }
@@ -282,7 +278,10 @@ pub(super) async fn replace(
                 .fetch_all(&mut *conn)
                 .await?;
         for row in fetched {
-            returned.push((core_id(&row, "id")?, instant(&row, "server_created_at")?));
+            returned.push((
+                row.try_get::<CoreId, _>("id")?,
+                instant(&row, "server_created_at")?,
+            ));
         }
     }
     Ok(returned)
@@ -327,7 +326,9 @@ pub(super) async fn find_occurred_at(
         .bind(at.get().get())
         .fetch_all(conn)
         .await?;
-    rows.iter().map(|row| core_id(row, "id")).collect()
+    rows.iter()
+        .map(|row| row.try_get::<CoreId, _>("id"))
+        .collect()
 }
 
 pub(super) async fn delete(
@@ -338,7 +339,10 @@ pub(super) async fn delete(
     let rows = query.build().fetch_all(conn).await?;
     let mut deleted = Vec::with_capacity(rows.len());
     for row in &rows {
-        deleted.push((core_id(row, "id")?, instant(row, "modified_at")?));
+        deleted.push((
+            row.try_get::<CoreId, _>("id")?,
+            instant(row, "modified_at")?,
+        ));
     }
     Ok(deleted)
 }
@@ -381,7 +385,7 @@ pub(super) fn food_from_row(row: &SqliteRow) -> Result<Food, sqlx::Error> {
         position: row.try_get("position")?,
     };
     Ok(Food {
-        id: core_id(row, "id")?,
+        id: row.try_get::<CoreId, _>("id")?,
         modified_at: instant(row, "modified_at")?,
         server_created_at: instant(row, "server_created_at")?,
         deleted_at: instant(row, "deleted_at")?,

@@ -19,7 +19,7 @@ use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::glucose::{Glucose, GlucoseUnit};
 use crate::id::CoreId;
 use crate::number::FiniteF64;
-use crate::row::{BadColumn, Bind, core_id, decode, finite, ids_json, instant, push, real};
+use crate::row::{BadColumn, Bind, decode, finite, ids_json, instant, push, real};
 use crate::text::BoundedText;
 use crate::time::{DocInstant, EpochMillis};
 
@@ -263,7 +263,9 @@ pub(super) async fn newest_ids(conn: &mut SqliteConnection) -> Result<Vec<CoreId
     let rows = sqlx::query(sqlx::AssertSqlSafe(newest_ids_sql()))
         .fetch_all(conn)
         .await?;
-    rows.iter().map(|row| core_id(row, "id")).collect()
+    rows.iter()
+        .map(|row| row.try_get::<CoreId, _>("id"))
+        .collect()
 }
 
 /// Inserts the writes, `stamps[i]` belonging to `writes[i]`.
@@ -569,7 +571,7 @@ fn profile_from_row(row: &SqliteRow) -> Result<Profile, sqlx::Error> {
         stores: Vec::new(),
     };
     Ok(Profile {
-        id: core_id(row, "id")?,
+        id: row.try_get::<CoreId, _>("id")?,
         modified_at: instant(row, "modified_at")?,
         server_created_at: instant(row, "server_created_at")?,
         deleted_at: instant(row, "deleted_at")?,
@@ -580,7 +582,7 @@ fn profile_from_row(row: &SqliteRow) -> Result<Profile, sqlx::Error> {
 fn store_from_row(row: &SqliteRow) -> Result<StoreRow, sqlx::Error> {
     let units_text: String = row.try_get("units")?;
     Ok(StoreRow {
-        profile_id: core_id(row, "profile_id")?,
+        profile_id: row.try_get::<CoreId, _>("profile_id")?,
         position: row.try_get("position")?,
         store: ProfileStore {
             name: required_bounded(row, "name")?,
@@ -598,7 +600,7 @@ fn schedule_from_row(row: &SqliteRow) -> Result<ScheduleRow, sqlx::Error> {
     let seconds = SecondOfDay::try_from(row.try_get::<i64, _>("seconds")?).map_err(decode)?;
     let value = finite(row, "value")?.ok_or_else(|| decode(BadColumn("value")))?;
     Ok(ScheduleRow {
-        profile_id: core_id(row, "profile_id")?,
+        profile_id: row.try_get::<CoreId, _>("profile_id")?,
         store_position: row.try_get("store_position")?,
         kind: row.try_get("kind")?,
         seconds,

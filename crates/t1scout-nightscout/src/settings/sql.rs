@@ -13,7 +13,6 @@ use t1scout_core::id::CoreId;
 use super::{FoundSettings, NsAppSettings, SettingsStoreError, flags_read_only};
 use crate::doc::NsId;
 use crate::pipeline::extra::Extra;
-use crate::sql::core_id;
 
 /// PUT / PATCH / POST dedup lookup (`identifyingFilter`). Bound `?1` = path identifier,
 /// `?2` = `ns_id_lookup_key(?1)`. Soft-deleted rows are returned (`deleted_at` lives on the core row).
@@ -58,10 +57,6 @@ const REPLACE_SQL: &str = "UPDATE ns_app_settings SET identifier = ?2, subject =
      is_read_only = ?6, read_only = ?7, readonly = ?8, extra = jsonb(?9) \
      WHERE app_settings_id = ?1";
 
-fn flag(row: &SqliteRow, col: &str) -> Result<Option<bool>, sqlx::Error> {
-    Ok(row.try_get::<Option<i64>, _>(col)?.map(|v| v != 0))
-}
-
 /// Parse one `extra -> '$.…'` text. SQL NULL is a missing field. Any other parse failure is a bug: stored
 /// `extra` is `Extra::check` output.
 fn json_path(row: &SqliteRow, col: &str) -> Result<Option<Value>, SettingsStoreError> {
@@ -96,15 +91,15 @@ fn ns_from_row(row: &SqliteRow) -> Result<NsAppSettings, SettingsStoreError> {
         })?
     };
     Ok(NsAppSettings {
-        app_settings_id: core_id(row, "app_settings_id")?,
+        app_settings_id: row.try_get::<CoreId, _>("app_settings_id")?,
         ns_id,
         identifier: row.try_get("identifier")?,
         app: row.try_get("app")?,
         subject: row.try_get("subject")?,
         modified_by: row.try_get("modified_by")?,
-        is_read_only: flag(row, "is_read_only")?,
-        read_only: flag(row, "read_only")?,
-        readonly: flag(row, "readonly")?,
+        is_read_only: row.try_get::<Option<bool>, _>("is_read_only")?,
+        read_only: row.try_get::<Option<bool>, _>("read_only")?,
+        readonly: row.try_get::<Option<bool>, _>("readonly")?,
         date: json_path(row, "date")?,
         utc_offset: json_path(row, "utc_offset")?,
         event_type: json_path(row, "event_type")?,
@@ -115,17 +110,13 @@ fn ns_from_row(row: &SqliteRow) -> Result<NsAppSettings, SettingsStoreError> {
     })
 }
 
-fn flag_bind(value: Option<bool>) -> Option<i64> {
-    value.map(i64::from)
-}
-
 fn found_from_row(row: &SqliteRow) -> Result<FoundSettings, sqlx::Error> {
     Ok(FoundSettings {
-        app_settings_id: core_id(row, "app_settings_id")?,
+        app_settings_id: row.try_get::<CoreId, _>("app_settings_id")?,
         read_only: flags_read_only(
-            flag(row, "is_read_only")?,
-            flag(row, "read_only")?,
-            flag(row, "readonly")?,
+            row.try_get::<Option<bool>, _>("is_read_only")?,
+            row.try_get::<Option<bool>, _>("read_only")?,
+            row.try_get::<Option<bool>, _>("readonly")?,
         ),
     })
 }
@@ -159,7 +150,7 @@ pub(super) async fn every_form(
         .await?;
     let mut ids = Vec::with_capacity(rows.len());
     for row in rows {
-        ids.push(core_id(&row, "app_settings_id")?);
+        ids.push(row.try_get::<CoreId, _>("app_settings_id")?);
     }
     Ok(ids)
 }
@@ -203,9 +194,9 @@ pub(super) async fn insert(
         .bind(row.subject)
         .bind(row.modified_by)
         .bind(row.app)
-        .bind(flag_bind(row.is_read_only))
-        .bind(flag_bind(row.read_only))
-        .bind(flag_bind(row.readonly))
+        .bind(row.is_read_only)
+        .bind(row.read_only)
+        .bind(row.readonly)
         .bind(row.extra.as_text())
         .execute(conn)
         .await?;
@@ -222,9 +213,9 @@ pub(super) async fn replace(
         .bind(row.subject)
         .bind(row.modified_by)
         .bind(row.app)
-        .bind(flag_bind(row.is_read_only))
-        .bind(flag_bind(row.read_only))
-        .bind(flag_bind(row.readonly))
+        .bind(row.is_read_only)
+        .bind(row.read_only)
+        .bind(row.readonly)
         .bind(row.extra.as_text())
         .execute(conn)
         .await?

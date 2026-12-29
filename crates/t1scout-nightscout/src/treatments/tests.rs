@@ -4114,10 +4114,7 @@ async fn explain_fetch_keys_uses_primary_key() {
     let ids: Vec<CoreId> = sqlx::query_scalar("SELECT id FROM treatments LIMIT 1000")
         .fetch_all(fx.pool())
         .await
-        .expect("ids")
-        .into_iter()
-        .map(|bytes: Vec<u8>| CoreId::from_bytes(<[u8; 16]>::try_from(bytes).expect("16 bytes")))
-        .collect();
+        .expect("ids");
     async fn plan_fetch(fx: &Fx, ids: &[CoreId]) -> String {
         query_plan_sql(fx.pool(), &plan_sql(&build_fetch_keys_query(ids))).await
     }

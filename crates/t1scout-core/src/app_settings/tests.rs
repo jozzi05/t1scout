@@ -735,17 +735,10 @@ async fn seed_rows(pool: &SqlitePool, n: i64) -> Vec<CoreId> {
     .execute(pool)
     .await
     .expect("populate app_settings");
-    let blobs: Vec<Vec<u8>> = sqlx::query_scalar("SELECT id FROM app_settings ORDER BY id")
+    sqlx::query_scalar("SELECT id FROM app_settings ORDER BY id")
         .fetch_all(pool)
         .await
-        .expect("ids");
-    blobs
-        .into_iter()
-        .map(|blob| {
-            let bytes = <[u8; 16]>::try_from(blob).expect("16-byte id");
-            CoreId::from_bytes(bytes)
-        })
-        .collect()
+        .expect("ids")
 }
 
 async fn assert_plans(pool: &SqlitePool, rows: &[CoreId]) {

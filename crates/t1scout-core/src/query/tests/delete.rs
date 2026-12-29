@@ -150,17 +150,10 @@ async fn d3_ext_filter_deletes_only_matching_core_rows() {
     .await
     .expect("delete");
     assert_eq!(ids, vec![fx.id(1)]);
-    let remaining: Vec<Vec<u8>> = sqlx::query_scalar("SELECT id FROM fixture_items ORDER BY id")
+    let remaining: Vec<CoreId> = sqlx::query_scalar("SELECT id FROM fixture_items ORDER BY id")
         .fetch_all(&mut *tx)
         .await
         .expect("remaining");
-    let remaining: Vec<CoreId> = remaining
-        .into_iter()
-        .map(|bytes| {
-            let array: [u8; 16] = bytes.try_into().expect("16 bytes");
-            CoreId::from_bytes(array)
-        })
-        .collect();
     assert_eq!(remaining.len(), 6);
     assert!(remaining.contains(&fx.id(6)));
     assert!(remaining.contains(&fx.id(7)));

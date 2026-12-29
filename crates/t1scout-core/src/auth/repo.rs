@@ -11,7 +11,7 @@ use super::{
     TokenName,
 };
 use crate::id::CoreId;
-use crate::row::{core_id, instant};
+use crate::row::instant;
 use crate::text::BoundedText;
 use crate::time::EpochMillis;
 
@@ -203,7 +203,9 @@ pub(super) async fn get_role(
     let Some(row) = row else {
         return Ok(None);
     };
-    let role_id = core_id(&row, "id").map_err(AccessModelError::Db)?;
+    let role_id = row
+        .try_get::<CoreId, _>("id")
+        .map_err(AccessModelError::Db)?;
     let permissions = load_permissions(conn, role_id).await?;
     Ok(Some(Role {
         id: role_id,
@@ -268,7 +270,9 @@ pub(super) async fn get_token(
         return Ok(None);
     };
     Ok(Some(Token {
-        id: core_id(&row, "id").map_err(AccessModelError::Db)?,
+        id: row
+            .try_get::<CoreId, _>("id")
+            .map_err(AccessModelError::Db)?,
         name: token_name_from_row(&row)?,
         notes: notes_from_row(&row)?,
         created_at: instant(&row, "created_at").map_err(AccessModelError::Db)?,

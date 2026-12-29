@@ -9,7 +9,7 @@ use t1scout_core::change_feed::{ChangeFeed, Collection, Op};
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::db::WriteTx;
 use t1scout_core::glucose::GlucoseUnit;
-use t1scout_core::id::{CoreId, IdSource};
+use t1scout_core::id::{CoreId, IdSource, ids_json};
 use t1scout_core::profile::{
     self as core, MAX_WRITE_PROFILES, ProfileInsert, ProfileSchedules, ProfileStore, ProfileValues,
     SchedulePoint, SecondOfDay, Validity,
@@ -27,7 +27,6 @@ use super::*;
 use crate::doc::NsId;
 use crate::ids::NsIdSource;
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
-use crate::sql::ids_json;
 
 const T: i64 = 1_768_464_000_000;
 const DAY_MS: i64 = 86_400_000;
@@ -236,11 +235,10 @@ async fn c1_duplicate_id_across_calls() {
     assert_eq!(count(fx.pool(), "profile").await, 1);
     assert_eq!(count(fx.pool(), "ns_profile").await, 1);
     assert_eq!(last(fx.pool()).await, T);
-    let written_id: Vec<u8> = sqlx::query_scalar("SELECT id FROM profile")
+    let id: CoreId = sqlx::query_scalar("SELECT id FROM profile")
         .fetch_one(fx.pool())
         .await
         .expect("id");
-    let id = CoreId::from_bytes(<[u8; 16]>::try_from(written_id).expect("16 bytes"));
     let stored = fx.store.get_many(&[id]).await.expect("get");
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].ns_id.as_str(), AAAA);
