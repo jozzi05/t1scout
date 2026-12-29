@@ -1,12 +1,9 @@
 //! Shared row encoding and decoding for core collection tables.
 
-use sqlx::Row;
 use sqlx::Sqlite;
 use sqlx::query_builder::Separated;
-use sqlx::sqlite::SqliteRow;
 
 use crate::number::FiniteF64;
-use crate::time::EpochMillis;
 
 pub(crate) use crate::id::ids_json;
 
@@ -49,15 +46,14 @@ pub(crate) fn decode<E: std::error::Error + Send + Sync + 'static>(err: E) -> sq
 #[error("unexpected stored value in column {0}")]
 pub(crate) struct BadColumn(pub(crate) &'static str);
 
-pub(crate) fn instant(
-    row: &SqliteRow,
-    col: &'static str,
-) -> Result<Option<EpochMillis>, sqlx::Error> {
-    Ok(row.try_get::<Option<i64>, _>(col)?.map(EpochMillis::new))
-}
-
-pub(crate) fn finite(row: &SqliteRow, col: &'static str) -> Result<Option<FiniteF64>, sqlx::Error> {
-    row.try_get::<Option<f64>, _>(col)?
-        .map(|f| FiniteF64::try_from(f).map_err(decode))
-        .transpose()
+/// Test helper: the error source of a cell that failed to decode. Panics unless the read failed with
+/// `sqlx::Error::ColumnDecode`, the only error a bad stored value may produce.
+#[cfg(test)]
+pub(crate) fn column_decode_source<T: std::fmt::Debug>(
+    read: Result<T, sqlx::Error>,
+) -> Box<dyn std::error::Error + Send + Sync> {
+    match read {
+        Err(sqlx::Error::ColumnDecode { source, .. }) => source,
+        other => panic!("expected ColumnDecode, got {other:?}"),
+    }
 }

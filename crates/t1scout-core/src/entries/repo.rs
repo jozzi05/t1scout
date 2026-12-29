@@ -14,9 +14,9 @@ use super::{
 };
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::id::CoreId;
-use crate::row::{BadColumn, Bind, decode, finite, ids_json, instant, int, push, real};
+use crate::row::{BadColumn, Bind, decode, ids_json, int, push, real};
 use crate::text::BoundedText;
-use crate::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
+use crate::time::EpochMillis;
 
 /// The value columns in table order. Column `i` is mask bit `1 << i` of a patch and bind `5 + i` of a VALUES row.
 fn patch_columns(p: &EntryPatch) -> [(&'static str, Change<Bind<'_>>); 18] {
@@ -283,10 +283,7 @@ pub(super) async fn delete(
     let rows = query.build().fetch_all(conn).await?;
     let mut deleted = Vec::with_capacity(rows.len());
     for row in &rows {
-        deleted.push((
-            row.try_get::<CoreId, _>("id")?,
-            instant(row, "modified_at")?,
-        ));
+        deleted.push((row.try_get::<CoreId, _>("id")?, row.try_get("modified_at")?));
     }
     Ok(deleted)
 }
@@ -313,44 +310,31 @@ fn enumerated<T: Copy>(
 }
 
 pub(super) fn entry_from_row(row: &SqliteRow) -> Result<Entry, sqlx::Error> {
-    let utc_offset = row
-        .try_get::<Option<i64>, _>("utc_offset_min")?
-        .map(|m| {
-            i16::try_from(m)
-                .ok()
-                .and_then(|m| UtcOffsetMinutes::new(m).ok())
-                .ok_or_else(|| decode(BadColumn("utc_offset_min")))
-        })
-        .transpose()?;
-    let device = row
-        .try_get::<Option<String>, _>("device")?
-        .map(|s| BoundedText::new(s).map_err(decode))
-        .transpose()?;
     let values = EntryValues {
-        measured_at: DocInstant::new(row.try_get("measured_at")?).map_err(decode)?,
-        utc_offset,
+        measured_at: row.try_get("measured_at")?,
+        utc_offset: row.try_get("utc_offset_min")?,
         kind: enumerated(row, "kind", &EntryKind::ALL)?,
-        sgv_mgdl: finite(row, "sgv_mgdl")?,
-        mbg_mgdl: finite(row, "mbg_mgdl")?,
+        sgv_mgdl: row.try_get("sgv_mgdl")?,
+        mbg_mgdl: row.try_get("mbg_mgdl")?,
         direction: enumerated(row, "direction", &Direction::ALL)?,
         trend: row.try_get("trend")?,
-        trend_rate: finite(row, "trend_rate")?,
-        delta: finite(row, "delta")?,
+        trend_rate: row.try_get("trend_rate")?,
+        delta: row.try_get("delta")?,
         noise: row.try_get("noise")?,
-        raw_filtered: finite(row, "raw_filtered")?,
-        raw_unfiltered: finite(row, "raw_unfiltered")?,
+        raw_filtered: row.try_get("raw_filtered")?,
+        raw_unfiltered: row.try_get("raw_unfiltered")?,
         rssi: row.try_get("rssi")?,
-        device,
-        cal_slope: finite(row, "cal_slope")?,
-        cal_intercept: finite(row, "cal_intercept")?,
-        cal_scale: finite(row, "cal_scale")?,
+        device: row.try_get("device")?,
+        cal_slope: row.try_get("cal_slope")?,
+        cal_intercept: row.try_get("cal_intercept")?,
+        cal_scale: row.try_get("cal_scale")?,
         is_calibration: row.try_get::<Option<bool>, _>("is_calibration")?,
     };
     Ok(Entry {
         id: row.try_get::<CoreId, _>("id")?,
-        modified_at: instant(row, "modified_at")?,
-        server_created_at: instant(row, "server_created_at")?,
-        deleted_at: instant(row, "deleted_at")?,
+        modified_at: row.try_get("modified_at")?,
+        server_created_at: row.try_get("server_created_at")?,
+        deleted_at: row.try_get("deleted_at")?,
         values,
     })
 }

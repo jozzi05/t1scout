@@ -114,15 +114,7 @@ fn ns_id_of(row: &SqliteRow, prefix: &str) -> Result<NsId, sqlx::Error> {
 }
 
 fn date_at_of(row: &SqliteRow, prefix: &str) -> Result<Option<DocInstant>, sqlx::Error> {
-    let col = ns_name(prefix, "date_at");
-    row.try_get::<Option<i64>, _>(col.as_str())?
-        .map(|ms| {
-            DocInstant::new(ms).map_err(|_| sqlx::Error::ColumnDecode {
-                index: col.clone(),
-                source: "stored date_at is out of range".into(),
-            })
-        })
-        .transpose()
+    row.try_get(ns_name(prefix, "date_at").as_str())
 }
 
 /// Parse one `extra -> '$.…'` text. SQL NULL is a missing field. Any other parse failure is a bug: stored

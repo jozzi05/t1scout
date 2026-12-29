@@ -14,9 +14,9 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use super::{Activity, ActivityValues, ActivityWrite, Validity};
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::id::CoreId;
-use crate::row::{Bind, decode, finite, ids_json, instant, push, real};
+use crate::row::{Bind, ids_json, push, real};
 use crate::text::BoundedText;
-use crate::time::{DocInstant, EpochMillis};
+use crate::time::EpochMillis;
 
 const VALUE_COLUMN_COUNT: usize = 7;
 const INSERT_BINDS_PER_ROW: usize = 4 + VALUE_COLUMN_COUNT;
@@ -228,7 +228,7 @@ pub(super) async fn replace(
         for row in fetched {
             returned.push((
                 row.try_get::<CoreId, _>("id")?,
-                instant(&row, "server_created_at")?,
+                row.try_get("server_created_at")?,
             ));
         }
     }
@@ -252,38 +252,26 @@ pub(super) async fn delete(
     let rows = query.build().fetch_all(conn).await?;
     let mut deleted = Vec::with_capacity(rows.len());
     for row in &rows {
-        deleted.push((
-            row.try_get::<CoreId, _>("id")?,
-            instant(row, "modified_at")?,
-        ));
+        deleted.push((row.try_get::<CoreId, _>("id")?, row.try_get("modified_at")?));
     }
     Ok(deleted)
 }
 
-fn bounded<const MAX: usize>(
-    row: &SqliteRow,
-    col: &'static str,
-) -> Result<Option<BoundedText<MAX>>, sqlx::Error> {
-    row.try_get::<Option<String>, _>(col)?
-        .map(|s| BoundedText::new(s).map_err(decode))
-        .transpose()
-}
-
 pub(super) fn activity_from_row(row: &SqliteRow) -> Result<Activity, sqlx::Error> {
     let values = ActivityValues {
-        occurred_at: DocInstant::new(row.try_get("occurred_at")?).map_err(decode)?,
-        kind: bounded(row, "kind")?,
-        bpm: finite(row, "bpm")?,
-        steps: finite(row, "steps")?,
-        accuracy: finite(row, "accuracy")?,
-        heartrate: finite(row, "heartrate")?,
-        author: bounded(row, "author")?,
+        occurred_at: row.try_get("occurred_at")?,
+        kind: row.try_get("kind")?,
+        bpm: row.try_get("bpm")?,
+        steps: row.try_get("steps")?,
+        accuracy: row.try_get("accuracy")?,
+        heartrate: row.try_get("heartrate")?,
+        author: row.try_get("author")?,
     };
     Ok(Activity {
         id: row.try_get::<CoreId, _>("id")?,
-        modified_at: instant(row, "modified_at")?,
-        server_created_at: instant(row, "server_created_at")?,
-        deleted_at: instant(row, "deleted_at")?,
+        modified_at: row.try_get("modified_at")?,
+        server_created_at: row.try_get("server_created_at")?,
+        deleted_at: row.try_get("deleted_at")?,
         values,
     })
 }

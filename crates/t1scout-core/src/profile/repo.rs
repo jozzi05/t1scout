@@ -19,9 +19,9 @@ use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::glucose::{Glucose, GlucoseUnit};
 use crate::id::CoreId;
 use crate::number::FiniteF64;
-use crate::row::{BadColumn, Bind, decode, finite, ids_json, instant, push, real};
+use crate::row::{BadColumn, Bind, decode, ids_json, push, real};
 use crate::text::BoundedText;
-use crate::time::{DocInstant, EpochMillis};
+use crate::time::EpochMillis;
 
 /// The value columns in table order. Bind `5 + i` of an insert row.
 fn value_columns(v: &ProfileValues) -> [(&'static str, Bind<'_>); 4] {
@@ -536,45 +536,26 @@ fn glucose_point(row: ScheduleRow, units: GlucoseUnit) -> Result<GlucosePoint, s
     })
 }
 
-fn bounded<const MAX: usize>(
-    row: &SqliteRow,
-    col: &'static str,
-) -> Result<Option<BoundedText<MAX>>, sqlx::Error> {
-    row.try_get::<Option<String>, _>(col)?
-        .map(|s| BoundedText::new(s).map_err(decode))
-        .transpose()
-}
-
-fn required_bounded<const MAX: usize>(
-    row: &SqliteRow,
-    col: &'static str,
-) -> Result<BoundedText<MAX>, sqlx::Error> {
-    BoundedText::new(row.try_get::<String, _>(col)?).map_err(decode)
-}
-
 fn glucose_unit(text: &str) -> Result<GlucoseUnit, sqlx::Error> {
     text.parse().map_err(decode)
 }
 
 fn profile_from_row(row: &SqliteRow) -> Result<Profile, sqlx::Error> {
-    let recorded_at = DocInstant::new(row.try_get("recorded_at")?).map_err(decode)?;
-    let valid_from = row
-        .try_get::<Option<i64>, _>("valid_from")?
-        .map(|ms| DocInstant::new(ms).map_err(decode))
-        .transpose()?;
+    let recorded_at = row.try_get("recorded_at")?;
+    let valid_from = row.try_get("valid_from")?;
     let units_text: String = row.try_get("units")?;
     let values = ProfileValues {
         recorded_at,
         valid_from,
-        default_store: bounded(row, "default_store")?,
+        default_store: row.try_get("default_store")?,
         units: glucose_unit(&units_text)?,
         stores: Vec::new(),
     };
     Ok(Profile {
         id: row.try_get::<CoreId, _>("id")?,
-        modified_at: instant(row, "modified_at")?,
-        server_created_at: instant(row, "server_created_at")?,
-        deleted_at: instant(row, "deleted_at")?,
+        modified_at: row.try_get("modified_at")?,
+        server_created_at: row.try_get("server_created_at")?,
+        deleted_at: row.try_get("deleted_at")?,
         values,
     })
 }
@@ -585,12 +566,12 @@ fn store_from_row(row: &SqliteRow) -> Result<StoreRow, sqlx::Error> {
         profile_id: row.try_get::<CoreId, _>("profile_id")?,
         position: row.try_get("position")?,
         store: ProfileStore {
-            name: required_bounded(row, "name")?,
+            name: row.try_get("name")?,
             units: glucose_unit(&units_text)?,
-            dia: finite(row, "dia")?,
-            carbs_hr: finite(row, "carbs_hr")?,
-            delay: finite(row, "delay")?,
-            timezone: bounded(row, "timezone")?,
+            dia: row.try_get("dia")?,
+            carbs_hr: row.try_get("carbs_hr")?,
+            delay: row.try_get("delay")?,
+            timezone: row.try_get("timezone")?,
             schedules: ProfileSchedules::default(),
         },
     })
@@ -598,7 +579,7 @@ fn store_from_row(row: &SqliteRow) -> Result<StoreRow, sqlx::Error> {
 
 fn schedule_from_row(row: &SqliteRow) -> Result<ScheduleRow, sqlx::Error> {
     let seconds = SecondOfDay::try_from(row.try_get::<i64, _>("seconds")?).map_err(decode)?;
-    let value = finite(row, "value")?.ok_or_else(|| decode(BadColumn("value")))?;
+    let value = row.try_get::<FiniteF64, _>("value")?;
     Ok(ScheduleRow {
         profile_id: row.try_get::<CoreId, _>("profile_id")?,
         store_position: row.try_get("store_position")?,

@@ -14,9 +14,9 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use super::{Food, FoodValues, FoodWrite, Validity};
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::id::CoreId;
-use crate::row::{BadColumn, Bind, decode, finite, ids_json, instant, push, real};
+use crate::row::{Bind, ids_json, push, real};
 use crate::text::BoundedText;
-use crate::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
+use crate::time::{DocInstant, EpochMillis};
 
 const VALUE_COLUMN_COUNT: usize = 16;
 const INSERT_BINDS_PER_ROW: usize = 4 + VALUE_COLUMN_COUNT;
@@ -280,7 +280,7 @@ pub(super) async fn replace(
         for row in fetched {
             returned.push((
                 row.try_get::<CoreId, _>("id")?,
-                instant(&row, "server_created_at")?,
+                row.try_get("server_created_at")?,
             ));
         }
     }
@@ -339,56 +339,35 @@ pub(super) async fn delete(
     let rows = query.build().fetch_all(conn).await?;
     let mut deleted = Vec::with_capacity(rows.len());
     for row in &rows {
-        deleted.push((
-            row.try_get::<CoreId, _>("id")?,
-            instant(row, "modified_at")?,
-        ));
+        deleted.push((row.try_get::<CoreId, _>("id")?, row.try_get("modified_at")?));
     }
     Ok(deleted)
 }
 
-fn bounded<const MAX: usize>(
-    row: &SqliteRow,
-    col: &'static str,
-) -> Result<Option<BoundedText<MAX>>, sqlx::Error> {
-    row.try_get::<Option<String>, _>(col)?
-        .map(|s| BoundedText::new(s).map_err(decode))
-        .transpose()
-}
-
 pub(super) fn food_from_row(row: &SqliteRow) -> Result<Food, sqlx::Error> {
-    let utc_offset = row
-        .try_get::<Option<i64>, _>("utc_offset_min")?
-        .map(|m| {
-            i16::try_from(m)
-                .ok()
-                .and_then(|m| UtcOffsetMinutes::new(m).ok())
-                .ok_or_else(|| decode(BadColumn("utc_offset_min")))
-        })
-        .transpose()?;
     let values = FoodValues {
-        occurred_at: DocInstant::new(row.try_get("occurred_at")?).map_err(decode)?,
-        utc_offset,
-        kind: bounded(row, "kind")?,
-        name: bounded(row, "name")?,
-        category: bounded(row, "category")?,
-        subcategory: bounded(row, "subcategory")?,
-        portion: finite(row, "portion")?,
-        unit: bounded(row, "unit")?,
-        carbs: finite(row, "carbs")?,
-        fat: finite(row, "fat")?,
-        protein: finite(row, "protein")?,
-        energy: finite(row, "energy")?,
-        gi: finite(row, "gi")?,
+        occurred_at: row.try_get("occurred_at")?,
+        utc_offset: row.try_get("utc_offset_min")?,
+        kind: row.try_get("kind")?,
+        name: row.try_get("name")?,
+        category: row.try_get("category")?,
+        subcategory: row.try_get("subcategory")?,
+        portion: row.try_get("portion")?,
+        unit: row.try_get("unit")?,
+        carbs: row.try_get("carbs")?,
+        fat: row.try_get("fat")?,
+        protein: row.try_get("protein")?,
+        energy: row.try_get("energy")?,
+        gi: row.try_get("gi")?,
         hidden: row.try_get::<Option<bool>, _>("hidden")?,
         hide_after_use: row.try_get::<Option<bool>, _>("hide_after_use")?,
         position: row.try_get("position")?,
     };
     Ok(Food {
         id: row.try_get::<CoreId, _>("id")?,
-        modified_at: instant(row, "modified_at")?,
-        server_created_at: instant(row, "server_created_at")?,
-        deleted_at: instant(row, "deleted_at")?,
+        modified_at: row.try_get("modified_at")?,
+        server_created_at: row.try_get("server_created_at")?,
+        deleted_at: row.try_get("deleted_at")?,
         values,
     })
 }

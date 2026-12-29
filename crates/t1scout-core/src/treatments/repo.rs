@@ -15,9 +15,9 @@ use super::{KeyHit, Treatment, TreatmentKey, TreatmentValues, TreatmentWrite, Va
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::glucose::{Glucose, GlucoseTargets, GlucoseUnit};
 use crate::id::CoreId;
-use crate::row::{BadColumn, Bind, decode, finite, ids_json, instant, push, real};
+use crate::row::{BadColumn, Bind, decode, ids_json, push, real};
 use crate::text::BoundedText;
-use crate::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
+use crate::time::EpochMillis;
 
 /// The value columns in table order. Bind `5 + i` of an insert row and `4 + i` of a replace row.
 fn value_columns(v: &TreatmentValues) -> [(&'static str, Bind<'_>); 21] {
@@ -325,7 +325,7 @@ pub(super) async fn replace(
         for row in fetched {
             returned.push((
                 row.try_get::<CoreId, _>("id")?,
-                instant(&row, "server_created_at")?,
+                row.try_get("server_created_at")?,
             ));
         }
     }
@@ -369,8 +369,8 @@ pub(super) async fn find_keys(
             hits.push(KeyHit {
                 key,
                 id: row.try_get::<CoreId, _>("id")?,
-                carbs: finite(&row, "carbs")?,
-                insulin: finite(&row, "insulin")?,
+                carbs: row.try_get("carbs")?,
+                insulin: row.try_get("insulin")?,
             });
         }
     }
@@ -407,21 +407,9 @@ pub(super) async fn delete(
     let rows = query.build().fetch_all(conn).await?;
     let mut deleted = Vec::with_capacity(rows.len());
     for row in &rows {
-        deleted.push((
-            row.try_get::<CoreId, _>("id")?,
-            instant(row, "modified_at")?,
-        ));
+        deleted.push((row.try_get::<CoreId, _>("id")?, row.try_get("modified_at")?));
     }
     Ok(deleted)
-}
-
-fn bounded<const MAX: usize>(
-    row: &SqliteRow,
-    col: &'static str,
-) -> Result<Option<BoundedText<MAX>>, sqlx::Error> {
-    row.try_get::<Option<String>, _>(col)?
-        .map(|s| BoundedText::new(s).map_err(decode))
-        .transpose()
 }
 
 fn glucose_unit(text: &str) -> Result<GlucoseUnit, sqlx::Error> {
@@ -430,7 +418,7 @@ fn glucose_unit(text: &str) -> Result<GlucoseUnit, sqlx::Error> {
 
 fn glucose_from_row(row: &SqliteRow) -> Result<Option<Glucose>, sqlx::Error> {
     match (
-        finite(row, "glucose")?,
+        row.try_get("glucose")?,
         row.try_get::<Option<String>, _>("glucose_unit")?,
     ) {
         (None, None) => Ok(None),
@@ -443,8 +431,8 @@ fn glucose_from_row(row: &SqliteRow) -> Result<Option<Glucose>, sqlx::Error> {
 
 fn targets_from_row(row: &SqliteRow) -> Result<Option<GlucoseTargets>, sqlx::Error> {
     match (
-        finite(row, "target_top")?,
-        finite(row, "target_bottom")?,
+        row.try_get("target_top")?,
+        row.try_get("target_bottom")?,
         row.try_get::<Option<String>, _>("target_unit")?,
     ) {
         (None, None, None) => Ok(None),
@@ -456,40 +444,31 @@ fn targets_from_row(row: &SqliteRow) -> Result<Option<GlucoseTargets>, sqlx::Err
 }
 
 pub(super) fn treatment_from_row(row: &SqliteRow) -> Result<Treatment, sqlx::Error> {
-    let utc_offset = row
-        .try_get::<Option<i64>, _>("utc_offset_min")?
-        .map(|m| {
-            i16::try_from(m)
-                .ok()
-                .and_then(|m| UtcOffsetMinutes::new(m).ok())
-                .ok_or_else(|| decode(BadColumn("utc_offset_min")))
-        })
-        .transpose()?;
     let values = TreatmentValues {
-        occurred_at: DocInstant::new(row.try_get("occurred_at")?).map_err(decode)?,
-        utc_offset,
-        event_type: bounded(row, "event_type")?,
-        insulin: finite(row, "insulin")?,
-        carbs: finite(row, "carbs")?,
-        fat: finite(row, "fat")?,
-        protein: finite(row, "protein")?,
-        duration_min: finite(row, "duration_min")?,
-        rate: finite(row, "rate")?,
-        percent: finite(row, "percent")?,
-        absolute: finite(row, "absolute")?,
-        relative: finite(row, "relative")?,
-        notes: bounded(row, "notes")?,
-        author: bounded(row, "author")?,
+        occurred_at: row.try_get("occurred_at")?,
+        utc_offset: row.try_get("utc_offset_min")?,
+        event_type: row.try_get("event_type")?,
+        insulin: row.try_get("insulin")?,
+        carbs: row.try_get("carbs")?,
+        fat: row.try_get("fat")?,
+        protein: row.try_get("protein")?,
+        duration_min: row.try_get("duration_min")?,
+        rate: row.try_get("rate")?,
+        percent: row.try_get("percent")?,
+        absolute: row.try_get("absolute")?,
+        relative: row.try_get("relative")?,
+        notes: row.try_get("notes")?,
+        author: row.try_get("author")?,
         glucose: glucose_from_row(row)?,
-        glucose_source: bounded(row, "glucose_source")?,
+        glucose_source: row.try_get("glucose_source")?,
         targets: targets_from_row(row)?,
-        profile_name: bounded(row, "profile_name")?,
+        profile_name: row.try_get("profile_name")?,
     };
     Ok(Treatment {
         id: row.try_get::<CoreId, _>("id")?,
-        modified_at: instant(row, "modified_at")?,
-        server_created_at: instant(row, "server_created_at")?,
-        deleted_at: instant(row, "deleted_at")?,
+        modified_at: row.try_get("modified_at")?,
+        server_created_at: row.try_get("server_created_at")?,
+        deleted_at: row.try_get("deleted_at")?,
         values,
     })
 }

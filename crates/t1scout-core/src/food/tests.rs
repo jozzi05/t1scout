@@ -19,8 +19,8 @@ use crate::query::test_support::{
     assert_field_map_names_unique, assert_select_columns_unique, assert_table_contract,
 };
 use crate::query::{
-    CmpOp, DEFAULT_STATEMENT_BUDGET, Dir, Field, FieldMap, Filter, NoExt, Query, SortKey, Table,
-    Value, Visibility, delete_where,
+    CmpOp, DEFAULT_STATEMENT_BUDGET, Dir, Field, FieldMap, Filter, NoExt, Query, QueryError,
+    SortKey, Table, Value, Visibility, delete_where,
 };
 use crate::row::ids_json;
 use crate::test_db::{self, apply_sql_file, migration_files};
@@ -1728,5 +1728,45 @@ async fn food_hard_delete_returning_carries_last_stored_stamp() {
     assert_eq!(a_event.collection, Collection::Food);
     assert_eq!(a_event.srv_modified, stored_a[0].modified_at);
     assert_eq!(b_event.srv_modified, None);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn stored_kind_over_char_cap_is_column_decode() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    let kind = format!("\0{}", "a".repeat(1100));
+    sqlx::query("INSERT INTO food (id, occurred_at, kind) VALUES (?1, 0, ?2)")
+        .bind(id.as_bytes().to_vec())
+        .bind(&kind)
+        .execute(&db.pool)
+        .await
+        .expect("insert over-long kind past CHECK via NUL");
+
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let get_err = get_many(&mut conn, &[id])
+        .await
+        .expect_err("get_many rejects stored kind");
+    match get_err {
+        FoodError::Db(sqlx::Error::ColumnDecode { index, .. }) => {
+            assert_eq!(index, "\"kind\"");
+        }
+        other => panic!("expected FoodError::Db(ColumnDecode), got {other:?}"),
+    }
+
+    let search_err = crate::query::search::<NoExt<FoodTable>>(
+        &mut conn,
+        &core_query(Filter::And(vec![]), Visibility::All, default_sort(), 1_000),
+        DEFAULT_STATEMENT_BUDGET,
+    )
+    .await
+    .expect_err("search rejects stored kind");
+    match search_err {
+        QueryError::Db(sqlx::Error::ColumnDecode { index, .. }) => {
+            assert_eq!(index, "\"kind\"");
+        }
+        other => panic!("expected QueryError::Db(ColumnDecode), got {other:?}"),
+    }
+    drop(conn);
     db.close().await;
 }
