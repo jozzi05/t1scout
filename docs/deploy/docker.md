@@ -90,7 +90,7 @@ docker run -d \
 
 All persistent state lives under `/data` (`T1SCOUT_DATA_DIR`): the SQLite database (`t1scout.sqlite`)
 along with its WAL sidecar files (`t1scout.sqlite-wal`, `t1scout.sqlite-shm`). The keys are not stored
-there (see [Keys](#keys)).
+there (see [Keys](#keys)). After a complete checkpoint, SQLite trims the WAL sidecar back to at most 64 MiB.
 
 - **Named volume (recommended):** `compose.yaml` defines `t1scout-data:/data`. Docker initialises
   its ownership from the `/data` directory in the image (`65532:65532`).
