@@ -17,6 +17,21 @@ keywords = ["api_secret"]
 description = "Rust secrecy::SecretString type name"
 regexes = ['''^SecretString\b''']
 
+# Rust identifiers such as `api_secret: ApiSecretState` or `let api_secret = f()`
+# are names, not values. The Rust rule below covers Rust files instead.
+[[rules.allowlists]]
+description = "Rust source files"
+paths = ['''\.rs$''']
+
+# Rust files: an upper-case env assignment, or `api_secret` set to a string literal.
+[[rules]]
+id = "nightscout-api-secret-rust"
+description = "Nightscout API_SECRET value in Rust code"
+path = '''\.rs$'''
+regex = '''(?:\bAPI_SECRET\s*[:=]\s*["']?|(?i:\bapi_secret)\s*[:=]\s*")([^\s"'#]{12,})'''
+secretGroup = 1
+keywords = ["api_secret"]
+
 # Nightscout access tokens look like `<subject>-<16 hex>`.
 [[rules]]
 id = "nightscout-access-token"
