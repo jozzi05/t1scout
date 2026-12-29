@@ -5,6 +5,14 @@ import { en, renderWithProviders, screenshot } from '../../test/render';
 import { Text } from './Text';
 import { TextObject } from './Text.po';
 
+const PILL_VALUE = en('field.valueWithUnit', {
+  value: new Intl.NumberFormat('en', {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  }).format(1.2),
+  unit: en('common.unit.insulin'),
+});
+
 describe('Text', () => {
   test('body: renders a paragraph with body text', async () => {
     const { container, locator } = await renderWithProviders(
@@ -48,7 +56,7 @@ describe('Text', () => {
         <Text as="span" variant="muted" data-testid="inline-text">
           {en('catalog.sample.pillLabel')}
         </Text>{' '}
-        {en('catalog.sample.pillValue')}
+        {PILL_VALUE}
       </Text>,
     );
 
@@ -57,9 +65,7 @@ describe('Text', () => {
     await paragraph.expectAccessible();
     await inlineText.expectAccessible();
     await inlineText.expectText(en('catalog.sample.pillLabel'));
-    await paragraph.expectText(
-      `${en('catalog.sample.pillLabel')} ${en('catalog.sample.pillValue')}`,
-    );
+    await paragraph.expectText(`${en('catalog.sample.pillLabel')} ${PILL_VALUE}`);
     await expectNoAxeViolations(container);
     await screenshot();
   });

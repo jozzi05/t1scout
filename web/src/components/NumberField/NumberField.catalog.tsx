@@ -37,7 +37,7 @@ function InsulinNumberField() {
   return (
     <NumberField
       label={t('catalog.sample.numberFieldInsulinLabel')}
-      unit={t('unit.insulin')}
+      unit={t('common.unit.insulin')}
       minValue={0}
       maxValue={25}
       step={0.05}
@@ -51,7 +51,7 @@ function CarbsNumberField() {
   return (
     <NumberField
       label={t('catalog.sample.numberFieldCarbsLabel')}
-      unit={t('unit.carbs')}
+      unit={t('common.unit.carbs')}
       minValue={0}
       step={1}
       defaultValue={45}

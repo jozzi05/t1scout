@@ -81,7 +81,9 @@
     },
     "unit": {
       "mgdl": "mg/dL",
-      "mmol": "mmol/L"
+      "mmol": "mmol/L",
+      "insulin": "U",
+      "carbs": "g"
     }
   },
   "errorState": {
@@ -122,10 +124,6 @@
       "badInput": "Enter a valid number.",
       "invalid": "Enter a valid value."
     }
-  },
-  "unit": {
-    "insulin": "U",
-    "carbs": "g"
   },
   "catalog": {
     "title": "Component catalog",
@@ -193,7 +191,6 @@
       "badgeLabel_other": "{{count}} unread notifications",
       "badgeHighlight": "New",
       "pillLabel": "IOB",
-      "pillValue": "1.2 U",
       "pillSensorLabel": "Sensor",
       "pillSensorValue": "3 d",
       "pillPumpLabel": "Pump battery",
@@ -249,8 +246,6 @@
       "tableSensorDays_one": "{{count}} day",
       "tableSensorDays_other": "{{count}} days",
       "tableBatteryValue": "{{value}}%",
-      "tableCarbsValue": "{{value}} g",
-      "tableInsulinValue": "{{value}} U",
       "checkboxLabel": "Include treatments",
       "checkboxDescription": "Show insulin and carb entries alongside glucose readings.",
       "checkboxRequiredLabel": "Remember this device",

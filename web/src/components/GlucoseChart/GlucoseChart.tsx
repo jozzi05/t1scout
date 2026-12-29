@@ -251,12 +251,12 @@ export function GlucoseChart({
       carbs: (grams: number) =>
         t('glucoseChart.carbsAmount', {
           amount: new Intl.NumberFormat(locale).format(grams),
-          unit: t('unit.carbs'),
+          unit: t('common.unit.carbs'),
         }),
       insulin: (units: number) =>
         t('glucoseChart.insulinAmount', {
           amount: new Intl.NumberFormat(locale).format(units),
-          unit: t('unit.insulin'),
+          unit: t('common.unit.insulin'),
         }),
     }),
     [t, unit, locale],

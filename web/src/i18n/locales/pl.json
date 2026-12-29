@@ -81,7 +81,9 @@
     },
     "unit": {
       "mgdl": "mg/dL",
-      "mmol": "mmol/L"
+      "mmol": "mmol/L",
+      "insulin": "j.",
+      "carbs": "g"
     }
   },
   "errorState": {
@@ -126,10 +128,6 @@
       "badInput": "Wpisz prawidłową liczbę.",
       "invalid": "Wpisz prawidłową wartość."
     }
-  },
-  "unit": {
-    "insulin": "j.",
-    "carbs": "g"
   },
   "catalog": {
     "title": "Katalog komponentów",
@@ -199,7 +197,6 @@
       "badgeLabel_other": "{{count}} nieprzeczytanego powiadomienia",
       "badgeHighlight": "Nowe",
       "pillLabel": "IOB",
-      "pillValue": "1,2 U",
       "pillSensorLabel": "Sensor",
       "pillSensorValue": "3 d",
       "pillPumpLabel": "Bateria pompy",
@@ -257,8 +254,6 @@
       "tableSensorDays_many": "{{count}} dni",
       "tableSensorDays_other": "{{count}} dnia",
       "tableBatteryValue": "{{value}}%",
-      "tableCarbsValue": "{{value}} g",
-      "tableInsulinValue": "{{value}} j.",
       "checkboxLabel": "Uwzględnij zabiegi",
       "checkboxDescription": "Pokazuj wpisy insuliny i węglowodanów razem z odczytami glukozy.",
       "checkboxRequiredLabel": "Zapamiętaj to urządzenie",
