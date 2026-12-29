@@ -1,6 +1,7 @@
 // Catalog entry files export a CatalogEntry object, not components for Fast Refresh.
 /* eslint-disable react-refresh/only-export-components */
 import { useMemo, useState } from 'react';
+import { useLocale } from 'react-aria-components';
 import { useTranslation } from 'react-i18next';
 
 import type { CatalogEntry } from '../../catalog/entry';
@@ -104,17 +105,12 @@ function formatNumber(value: number, locale: string, fractionDigits = 0): string
   }).format(value);
 }
 
-function useLocale(): string {
-  const { i18n } = useTranslation();
-  return i18n.resolvedLanguage ?? i18n.language;
-}
-
 function useReadingColumns(options: {
   unit: 'mg/dL' | 'mmol/L';
   many?: boolean;
 }): readonly TableColumn<SampleReading>[] {
   const { t } = useTranslation();
-  const locale = useLocale();
+  const { locale } = useLocale();
   const { unit, many = false } = options;
 
   return useMemo(() => {
@@ -167,15 +163,20 @@ function useReadingColumns(options: {
           id: 'carbs',
           label: t('catalog.sample.tableCarbs'),
           align: 'end',
-          cell: (item) => t('catalog.sample.tableCarbsValue', { value: item.carbs }),
+          cell: (item) =>
+            t('field.valueWithUnit', {
+              value: formatNumber(item.carbs, locale),
+              unit: t('common.unit.carbs'),
+            }),
         },
         {
           id: 'insulin',
           label: t('catalog.sample.tableInsulin'),
           align: 'end',
           cell: (item) =>
-            t('catalog.sample.tableInsulinValue', {
+            t('field.valueWithUnit', {
               value: formatNumber(item.insulin, locale, 1),
+              unit: t('common.unit.insulin'),
             }),
         },
       );

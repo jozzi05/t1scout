@@ -228,9 +228,9 @@ describe('GlucoseChart', () => {
       .expectCellText(
         't-breakfast',
         'amount',
-        `${en('glucoseChart.carbsAmount', { amount: '45', unit: en('unit.carbs') })}, ${en(
+        `${en('glucoseChart.carbsAmount', { amount: '45', unit: en('common.unit.carbs') })}, ${en(
           'glucoseChart.insulinAmount',
-          { amount: '4.5', unit: en('unit.insulin') },
+          { amount: '4.5', unit: en('common.unit.insulin') },
         )}`,
       );
     await glucoseChart.treatmentsTable().expectCellText('t-breakfast', 'notes', 'Breakfast');

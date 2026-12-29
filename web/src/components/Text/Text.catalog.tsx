@@ -1,5 +1,6 @@
 // Catalog entry files export a CatalogEntry object, not components for Fast Refresh.
 /* eslint-disable react-refresh/only-export-components */
+import { useLocale } from 'react-aria-components';
 import { useTranslation } from 'react-i18next';
 
 import type { CatalogEntry } from '../../catalog/entry';
@@ -22,12 +23,17 @@ function SmallSample() {
 
 function InlineSpanSample() {
   const { t } = useTranslation();
+  const { locale } = useLocale();
+  const value = new Intl.NumberFormat(locale, {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  }).format(1.2);
   return (
     <Text data-testid="paragraph">
       <Text as="span" variant="muted" data-testid="inline-text">
         {t('catalog.sample.pillLabel')}
       </Text>{' '}
-      {t('catalog.sample.pillValue')}
+      {t('field.valueWithUnit', { value, unit: t('common.unit.insulin') })}
     </Text>
   );
 }

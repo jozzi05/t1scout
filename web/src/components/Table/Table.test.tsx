@@ -101,7 +101,11 @@ const MANY_COLUMNS: readonly TableColumn<SampleRow>[] = [
     id: 'carbs',
     label: en('catalog.sample.tableCarbs'),
     align: 'end',
-    cell: () => en('catalog.sample.tableCarbsValue', { value: 0 }),
+    cell: () =>
+      en('field.valueWithUnit', {
+        value: new Intl.NumberFormat('en').format(0),
+        unit: en('common.unit.carbs'),
+      }),
   },
 ];
 
@@ -373,13 +377,21 @@ function manyReadingColumns(unit: 'mg/dL' | 'mmol/L'): readonly TableColumn<Read
       id: 'carbs',
       label: en('catalog.sample.tableCarbs'),
       align: 'end',
-      cell: (item) => en('catalog.sample.tableCarbsValue', { value: item.carbs }),
+      cell: (item) =>
+        en('field.valueWithUnit', {
+          value: new Intl.NumberFormat('en').format(item.carbs),
+          unit: en('common.unit.carbs'),
+        }),
     },
     {
       id: 'insulin',
       label: en('catalog.sample.tableInsulin'),
       align: 'end',
-      cell: (item) => en('catalog.sample.tableInsulinValue', { value: item.insulin }),
+      cell: (item) =>
+        en('field.valueWithUnit', {
+          value: item.insulin,
+          unit: en('common.unit.insulin'),
+        }),
     },
   ];
 }
