@@ -57,7 +57,7 @@ Fields written by the server on POST (`server/entries:117-163`). Everything else
 | v1-entries-011 | Records without `type` get a `type` in the response only: `sgv` for `/entries/current`, `{type}` for `/entries/{type}`, the stored record's type for `/entries/{id}`, and the `find[type]` value for `/entries?find[type]=…`. Plain `/entries` leaves untyped records untyped. | `api/entries:65-76,134-138,376` |
 | v1-entries-012 | Setting `deNormalizeDates` (`DE_NORMALIZE_DATES`): when on, each result with `dateString` and `utcOffset` gets `dateString` re-expressed in that offset (`…T10:00:00.000+02:00`) and `utcOffset` removed. Default off. | `api/entries:78-85`, `lib/settings.js:51` |
 | v1-entries-013 | `obscureDeviceProvenance` setting: when set, every returned `device` is replaced by its value. | `lib/middleware/obscure-provenance.js:3-15`, `api/entries:429` |
-| v1-entries-014 | `Last-Modified` = newest returned record's `mills`/`date` (HTTP date). `If-Modified-Since` not older than that → **304**. An earlier check against the newest cached sgv can also answer 304 before the query runs. | `api/entries:95-123,161-183` |
+| v1-entries-014 | `Last-Modified` = newest returned record's `mills`/`date` (HTTP date). `If-Modified-Since` not older than that → **304**. An earlier check against the newest cached sgv can also answer 304 before the query runs. (KD-84) | `api/entries:95-123,161-183` |
 | v1-entries-015 | Empty result → `200 []` (JSON) or empty body (CSV/TSV/text). | `api/entries:185-186,241-243` |
 
 ### Formats

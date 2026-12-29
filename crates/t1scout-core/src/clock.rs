@@ -8,9 +8,10 @@
 //!
 //! `now` is only the input of [`tick`]; every timestamp column a write sets comes from the row's stamp (ADR 0006 §2).
 //!
-//! Stamps stay below [`EpochMillis::HTTP_DATE_LIMIT`] (year 10000): v3 history sends the largest stamp as an HTTP
-//! date. The UPDATE only matches when the whole block fits, and the table's CHECK rejects any other writer that goes
-//! past it. An exhausted clock is an error, never a wrap or a clamp.
+//! Stamps stay below [`EpochMillis::HTTP_DATE_LIMIT`] (year 10000). `Last-Modified` formatting works up to
+//! [`crate::time::DocInstant::MAX`] (jiff's range); a change stamp in the last ~26 h of year 9999 gets no
+//! `Last-Modified` (accepted, no machinery). The UPDATE only matches when the whole block fits, and the table's
+//! CHECK rejects any other writer that goes past it. An exhausted clock is an error, never a wrap or a clamp.
 //!
 //! [`clock_health`] measures how far the cursor runs ahead of the wall clock and how much room is left below the
 //! limit; [`DriftWarner`] turns that into a rate-limited operator warning, at startup and on every reservation.
