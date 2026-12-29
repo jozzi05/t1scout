@@ -75,3 +75,22 @@ pub(crate) struct FoodWrittenNs {
     pub stamp: EpochMillis,
     pub server_created_at: Option<EpochMillis>,
 }
+
+/// The `ns_food` columns of a stored food; `extra` as a JSON value.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NsFoodRow {
+    pub ns_id: NsId,
+    pub identifier: Option<String>,
+    pub date_at: Option<DocInstant>,
+    pub app: Option<String>,
+    pub subject: Option<String>,
+    pub modified_by: Option<String>,
+    pub is_read_only: Option<bool>,
+    pub read_only: Option<bool>,
+    pub readonly: Option<bool>,
+    pub extra: Option<Value>,
+}
+
+/// Query-engine extension row. `None` when the core food has no `ns_food` companion.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NsFoodJoinRow(pub(crate) Option<NsFoodRow>);

@@ -8,8 +8,8 @@
 //!
 //! A later `FoodStore` (#149 / #150) wraps these steps in the same pattern as `SettingsStore`:
 //! `find_identifying` / `find_one` → `food::get_many` → `insert` / `replace`. Caps and `Extra::check`
-//! run before the write lock. This slice does not ship HTTP, FieldMap, status codes, or identifier
-//! computation.
+//! run before the write lock. Search uses [`query::FOOD_FIELDS`] and [`query::FOOD_V3_DEFAULT_SORT`].
+//! This slice does not ship HTTP, status codes, or identifier computation.
 //!
 //! A composed v3 POST is at most 8 statements, constant per request: `BEGIN`, 1 identifying lookup
 //! for (a)+(b), then at most 1 core fallback lookup + 1 ns-by-PK, then 1 core `get_many` for the
@@ -17,6 +17,7 @@
 
 mod doc;
 mod plan;
+mod query;
 mod sql;
 
 use sqlx::SqliteConnection;
@@ -121,16 +122,16 @@ pub(crate) async fn find_one(
     let core = core_row(conn, ns.food_id).await?;
     Ok(Some(StoredFood {
         core,
-        ns_id: ns.ns_id,
-        identifier: ns.identifier,
-        date_at: ns.date_at,
-        app: ns.app,
-        subject: ns.subject,
-        modified_by: ns.modified_by,
-        is_read_only: ns.is_read_only,
-        read_only: ns.read_only,
-        readonly: ns.readonly,
-        extra: ns.extra,
+        ns_id: ns.ns.ns_id,
+        identifier: ns.ns.identifier,
+        date_at: ns.ns.date_at,
+        app: ns.ns.app,
+        subject: ns.ns.subject,
+        modified_by: ns.ns.modified_by,
+        is_read_only: ns.ns.is_read_only,
+        read_only: ns.ns.read_only,
+        readonly: ns.ns.readonly,
+        extra: ns.ns.extra,
     }))
 }
 
@@ -286,5 +287,7 @@ pub(crate) use sql::{
     replace_rows_per_chunk,
 };
 
+#[cfg(test)]
+mod query_tests;
 #[cfg(test)]
 mod tests;

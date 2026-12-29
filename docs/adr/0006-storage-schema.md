@@ -176,6 +176,12 @@ tables. Each holds what only Nightscout needs:
   `eventType`, `device`, and `app` / `subject` / `modifiedBy` when those columns are NULL); it does not load
   the whole `extra` document. The v3 fallback looks up core `occurred_at` through `food::find_occurred_at`
   (index `food_occurred_at`, a core migration that stays if the Nightscout layer is dropped).
+  v3 search with no `sort` orders `identifier`, `created_at`, `date`, then `_id` as
+  `(id_kind DESC, ns_id)` (strings before ObjectIds, then the stored `_id` text). NULLs first on
+  `identifier`, `created_at`, `date`; a food with no Nightscout row (no `_id`) sorts after the
+  others in its tie. Default `created_at` sort uses the stored instant (KD-79). No index serves
+  that order. The v3 food HTTP issue (#149/#150) must update the "Known differences (t1scout)" section of `docs/api/v3/search.md` so the
+  no-sort order exception for food is Nightscout's v3-search-031 order.
 - **Nightscout-only fields clients filter or deduplicate on** are typed, indexed columns: client ids (`uuid`, `id`,
   `syncIdentifier`, `NSCLIENT_ID`), pump ids, `profilePlugin`, `isAnnouncement`, the treatment `date`, the entry
   `dateString` instant and `sysTime`, the entry `type` as sent whenever one was sent (the dedup key, also for
@@ -706,10 +712,11 @@ touches.
   matches in t1scout and does not match in Nightscout, so a re-post replaces that food instead of adding one.
   Same choice as KD-18. See U-doc-2. The v3 default sort (v3-search-031) also orders `created_at` by that
   instant: MongoDB sorts the stored string. v3 writes (v3-common-060, `…SSSZ`) and v1 `toISOString()` agree
-  either way; imported rows with offsets or other spellings can sort differently. A v3 food field whose JSON
-  type does not match the column (`app`, `subject` or `modifiedBy` not a string; `isReadOnly`, `readOnly` or
-  `readonly` not a boolean) is kept in `extra` under its key and the column is NULL, same rule as KD-63. JSON
-  `null` is stored as absent.
+  either way; imported rows with offsets or other spellings can sort differently. The v3 default `_id`
+  order is `(id_kind DESC, ns_id)`: strings before ObjectIds, then the stored `_id` text. A v3 food field
+  whose JSON type does not match the column (`app`, `subject` or `modifiedBy` not a string; `isReadOnly`,
+  `readOnly` or `readonly` not a boolean) is kept in `extra` under its key and the column is NULL, same
+  rule as KD-63. JSON `null` is stored as absent.
 
 ## Alternatives considered
 
