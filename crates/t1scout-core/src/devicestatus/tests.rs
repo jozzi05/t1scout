@@ -244,7 +244,7 @@ async fn open_unmigrated() -> UnmigratedDb {
     UnmigratedDb { pool, dir }
 }
 
-fn migration_version(path: &Path) -> u32 {
+fn migration_version(path: &Path) -> u64 {
     path.file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.split('_').next())
@@ -1283,14 +1283,20 @@ async fn explain_query_plans_use_primary_keys() {
 }
 
 #[tokio::test]
-async fn migration_creates_no_secondary_indexes() {
+async fn migration_creates_recorded_at_index() {
     let db = test_db::open().await;
     let parent: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_index_list('devicestatus') ORDER BY name")
             .fetch_all(&db.pool)
             .await
             .expect("parent indexes");
-    assert_eq!(parent, ["sqlite_autoindex_devicestatus_1"]);
+    assert_eq!(
+        parent,
+        [
+            "devicestatus_recorded_at",
+            "sqlite_autoindex_devicestatus_1"
+        ]
+    );
     for table in CHILD_TABLES {
         let indexes: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT name FROM pragma_index_list('{table}') ORDER BY name"

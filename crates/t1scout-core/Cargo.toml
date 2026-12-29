@@ -25,7 +25,8 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 tempfile = { version = "3.27", optional = true }
 thiserror = "2"
 # Change feed: `sync` for `broadcast`, `rt` for `tokio::spawn` of commit+send.
-tokio = { version = "1", features = ["rt", "sync"] }
+# `time`: `tokio::time::sleep` between delete-by-filter chunks.
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 # Operator warnings: change clock drift, and a statement hitting its deadline.
 tracing = "0.1.45"
 # Test log capture (`test_db::capture_logs`). Same 0.3 line the server crate already uses.
