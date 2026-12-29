@@ -161,6 +161,8 @@ Known differences (t1scout), each described in [ADR 0006 §8](../../adr/0006-sto
 - **KD-7** ISO with lowercase `t`/`z`, and second `60` (read as 59), are accepted.
 - **KD-8** instants outside −9999-01-02T01:59:59Z … 9999-12-30T22:00:00.999Z answer 400, including millisecond
   values just below 2000 (`946684799999` × 1 000).
+- **KD-84** Last-Modified is omitted when the instant has a negative year or lies after 9999-12-30T22:00:00.999Z;
+  Nightscout sends a `toUTCString()` that is not a valid HTTP date there.
 - **KD-9** `utcOffset` with a fraction or outside i64 answers 400 (`utcOffset: 90.5` passes v3-common-063 in
   Nightscout).
 - **KD-75** RFC 2822 strings that are not ISO 8601 are parsed with `jiff::fmt::rfc2822`, not moment. Accepted

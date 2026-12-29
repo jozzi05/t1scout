@@ -440,6 +440,9 @@ touches.
   accepted by Nightscout and rejected by t1scout at the second document. A treatments `notes` string whose first
   sanitised form exceeds 64 KiB is rejected by Nightscout's second pass and can pass t1scout's single charge,
   then meet the `notes` 16 384 column cap.
+- **KD-84** Last-Modified is omitted when the instant has a negative year or lies after 9999-12-30T22:00:00.999Z
+  (the end of jiff's range); Nightscout sends a `toUTCString()` that is not a valid HTTP date there. Extends KD-8;
+  covered by the unit tests in `crates/t1scout-nightscout/src/http_date.rs`.
 - Dotted filters only for modelled nested fields; JavaScript-only regex syntax answers 400.
 - Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500; the `extra` caps, which
   Nightscout doesn't have, answer 400 too.

@@ -175,7 +175,7 @@ handling of edge cases the product does not face. Either is a major, with the re
 **HTTP (axum)**
 - Extractors parse into explicitly typed structs; router-level body limit; caps on `count` and similar.
 - Header values (HTTP dates, ETags) are range-checked before formatting; formatting never panics (an out-of-range
-  value gives no header).
+  value gives no header). HTTP dates use `http_date::last_modified`.
 - Permission check per route. Unknown Nightscout fields preserved only where Nightscout preserves them, with a cap.
 - Request spans record method, matched path and request id, never query strings (clients send `?token=` and
   `?secret=`) or headers.
