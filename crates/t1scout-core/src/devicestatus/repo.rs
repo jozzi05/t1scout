@@ -7,7 +7,7 @@
 //! is built in one function used by production and by the EXPLAIN tests.
 
 use sqlx::sqlite::SqliteRow;
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
+use sqlx::{FromRow, QueryBuilder, Row, Sqlite, SqliteConnection};
 
 use super::{
     DeviceStatus, DeviceStatusError, DeviceStatusValues, DeviceStatusWrite, LoopValues,
@@ -29,6 +29,8 @@ const LOOP_INSERT_SQL: &str = "INSERT INTO devicestatus_loop \
      (parent_id, iob, cob, enacted, enacted_at, failure_reason) ";
 const OPENAPS_INSERT_SQL: &str = "INSERT INTO devicestatus_openaps (parent_id, iob) ";
 
+/// Column aliases (`uploader_battery`, `loop_iob`, `openaps_iob`, `clock_at`) are read by the
+/// FromRow derives in mod.rs.
 const SELECT_SQL: &str = "SELECT t.id, t.modified_at, t.server_created_at, t.deleted_at, \
      t.recorded_at, t.utc_offset_min, t.device, \
      u.parent_id IS NOT NULL AS has_uploader, \
@@ -321,8 +323,7 @@ pub(super) async fn get_many(
     ids: &[CoreId],
 ) -> Result<Vec<DeviceStatus>, sqlx::Error> {
     let mut query = build_get_many_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    rows.iter().map(device_status_from_row).collect()
+    query.build_query_as::<DeviceStatus>().fetch_all(conn).await
 }
 
 pub(super) async fn soft_delete(
@@ -352,63 +353,37 @@ pub(super) async fn delete(
     ids: &[CoreId],
 ) -> Result<Vec<(CoreId, Option<EpochMillis>)>, sqlx::Error> {
     let mut query = build_delete_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    let mut deleted = Vec::with_capacity(rows.len());
-    for row in &rows {
-        deleted.push((row.try_get::<CoreId, _>("id")?, row.try_get("modified_at")?));
-    }
-    Ok(deleted)
+    query
+        .build_query_as::<(CoreId, Option<EpochMillis>)>()
+        .fetch_all(conn)
+        .await
 }
 
-fn device_status_from_row(row: &SqliteRow) -> Result<DeviceStatus, sqlx::Error> {
-    let uploader = if row.try_get::<bool, _>("has_uploader")? {
-        Some(UploaderValues {
-            battery: row.try_get("uploader_battery")?,
-        })
+/// Decodes `T` from this row only when the `flag` column is true; `None` otherwise.
+fn child<'r, T: FromRow<'r, SqliteRow>>(
+    row: &'r SqliteRow,
+    flag: &str,
+) -> Result<Option<T>, sqlx::Error> {
+    if row.try_get::<bool, _>(flag)? {
+        Ok(Some(T::from_row(row)?))
     } else {
-        None
-    };
-    let pump = if row.try_get::<bool, _>("has_pump")? {
-        Some(PumpValues {
-            reservoir: row.try_get("reservoir")?,
-            battery_percent: row.try_get("battery_percent")?,
-            clock: row.try_get("clock_at")?,
+        Ok(None)
+    }
+}
+
+/// Hand-written because sqlx 0.9 has no `FromRow` for `Option<T>` and no conditional flatten; the `has_*`
+/// gate must run before any child leaf is decoded (a NULL `enacted` would fail to decode for an absent
+/// loop child).
+impl<'r> FromRow<'r, SqliteRow> for DeviceStatusValues {
+    fn from_row(row: &'r SqliteRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            recorded_at: row.try_get("recorded_at")?,
+            utc_offset: row.try_get("utc_offset_min")?,
+            device: row.try_get("device")?,
+            uploader: child(row, "has_uploader")?,
+            pump: child(row, "has_pump")?,
+            loop_status: child(row, "has_loop")?,
+            openaps: child(row, "has_openaps")?,
         })
-    } else {
-        None
-    };
-    let loop_status = if row.try_get::<bool, _>("has_loop")? {
-        Some(LoopValues {
-            iob: row.try_get("loop_iob")?,
-            cob: row.try_get("cob")?,
-            enacted: row.try_get::<bool, _>("enacted")?,
-            enacted_at: row.try_get("enacted_at")?,
-            failure_reason: row.try_get("failure_reason")?,
-        })
-    } else {
-        None
-    };
-    let openaps = if row.try_get::<bool, _>("has_openaps")? {
-        Some(OpenapsValues {
-            iob: row.try_get("openaps_iob")?,
-        })
-    } else {
-        None
-    };
-    let values = DeviceStatusValues {
-        recorded_at: row.try_get("recorded_at")?,
-        utc_offset: row.try_get("utc_offset_min")?,
-        device: row.try_get("device")?,
-        uploader,
-        pump,
-        loop_status,
-        openaps,
-    };
-    Ok(DeviceStatus {
-        id: row.try_get::<CoreId, _>("id")?,
-        modified_at: row.try_get("modified_at")?,
-        server_created_at: row.try_get("server_created_at")?,
-        deleted_at: row.try_get("deleted_at")?,
-        values,
-    })
+    }
 }
