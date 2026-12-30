@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::{Row, SqlitePool};
 use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
@@ -11,7 +11,7 @@ use t1scout_core::id::{CoreId, IdSource, ids_json};
 use t1scout_core::test_db::{self, TestDb};
 use t1scout_core::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 
-use super::sql::{FALLBACK_NS_SQL, IDENTIFYING_LOOKUP_SQL};
+use super::sql::{FALLBACK_NS_SQL, IDENTIFYING_LOOKUP_SQL, identifying_lookup};
 use super::v1::prepare_v1_treatments_post_sync;
 use super::*;
 use crate::ids::NsIdSource;
@@ -708,5 +708,74 @@ async fn explain_identifying_and_fallback_lookups() {
     let analyzed = query_plan_binds(fx.pool(), FALLBACK_NS_SQL, &[&json]).await;
     eprintln!("EXPLAIN FALLBACK_NS_SQL with ANALYZE:\n{analyzed}");
     assert_fallback_plan(&analyzed);
+    fx.db.close().await;
+}
+
+/// KD-63: JSON `null` on extra `app` / `subject` / `modifiedBy` is read back as absent.
+#[tokio::test]
+async fn identifying_lookup_drops_json_null_on_extra_text_paths() {
+    let fx = open_fx().await;
+    sqlx::query("INSERT INTO treatments (id, occurred_at) VALUES (?1, ?2)")
+        .bind(tid(1).to_vec())
+        .bind(T)
+        .execute(fx.pool())
+        .await
+        .expect("core row");
+    sqlx::query(
+        "INSERT INTO ns_treatments (treatment_id, ns_id, id_kind, identifier, extra) \
+         VALUES (?1, ?2, ?3, ?4, jsonb(?5))",
+    )
+    .bind(tid(1).to_vec())
+    .bind("seed-id")
+    .bind(1_i64)
+    .bind("seed-row")
+    .bind(r#"{"app":null,"subject":null,"modifiedBy":null}"#)
+    .execute(fx.pool())
+    .await
+    .expect("ns row");
+    let mut conn = fx.pool().acquire().await.expect("acquire");
+    let row = identifying_lookup(&mut conn, "seed-row", "seed-row")
+        .await
+        .expect("lookup")
+        .expect("row");
+    assert_eq!(row.extra_app, None);
+    assert_eq!(row.extra_subject, None);
+    assert_eq!(row.extra_modified_by, None);
+    drop(conn);
+    fx.db.close().await;
+}
+
+/// JSON `null` on extra `date` / `utcOffset` / `eventType` / `device` stays `Some(Null)`.
+#[tokio::test]
+async fn identifying_lookup_keeps_json_null_on_plain_extra_paths() {
+    let fx = open_fx().await;
+    sqlx::query("INSERT INTO treatments (id, occurred_at) VALUES (?1, ?2)")
+        .bind(tid(1).to_vec())
+        .bind(T)
+        .execute(fx.pool())
+        .await
+        .expect("core row");
+    sqlx::query(
+        "INSERT INTO ns_treatments (treatment_id, ns_id, id_kind, identifier, extra) \
+         VALUES (?1, ?2, ?3, ?4, jsonb(?5))",
+    )
+    .bind(tid(1).to_vec())
+    .bind("seed-id")
+    .bind(1_i64)
+    .bind("seed-row")
+    .bind(r#"{"date":null,"utcOffset":null,"eventType":null,"device":null}"#)
+    .execute(fx.pool())
+    .await
+    .expect("ns row");
+    let mut conn = fx.pool().acquire().await.expect("acquire");
+    let row = identifying_lookup(&mut conn, "seed-row", "seed-row")
+        .await
+        .expect("lookup")
+        .expect("row");
+    assert_eq!(row.date, Some(Value::Null));
+    assert_eq!(row.utc_offset, Some(Value::Null));
+    assert_eq!(row.event_type, Some(Value::Null));
+    assert_eq!(row.device, Some(Value::Null));
+    drop(conn);
     fx.db.close().await;
 }
