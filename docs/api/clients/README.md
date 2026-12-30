@@ -237,7 +237,8 @@ the clients from issue #13 or the watch clients from issue #67.
      status line. Glance needs `Content-Type: application/json` on it.
    - **`GET /api/v2/properties`**, optional, from Glance (anonymous) and nsfitbit.
    - **The tab-separated default format** of `GET /api/v1/entries/sgv` without suffix (NightWear).
-   - **Query operators** `$or`, `$exists` and `$not` in `find` on devicestatus and treatments (urchin).
+   - **Query operators** `$or` and `$exists` in `find` on devicestatus and treatments (urchin). urchin also sends
+     `$not`, which gets the same 400 as from Nightscout (v1-query-042).
    - **Auth forms:** a raw access token in `api-secret` (nsfitbit); a raw token as `Bearer` together with
      `api-secret` = SHA-1 of the token and `?token=` (ZightScout), which pinned Nightscout serves because a failed
      JWT falls back to `api-secret` (`lib/authorization/index.js:191-206`).
