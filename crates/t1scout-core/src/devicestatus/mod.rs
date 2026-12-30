@@ -32,23 +32,26 @@ pub const MAX_WRITE_DEVICESTATUS: usize = 10_000;
 const _: () = assert!(MAX_WRITE_DEVICESTATUS <= crate::clock::MAX_STAMPS_PER_TICK as usize);
 
 /// Typed `uploader` leaves. A child row is written when [`DeviceStatusValues::uploader`] is `Some`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct UploaderValues {
+    #[sqlx(rename = "uploader_battery")]
     pub battery: Option<i64>,
 }
 
 /// Typed `pump` leaves. A child row is written when [`DeviceStatusValues::pump`] is `Some`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct PumpValues {
     pub reservoir: Option<FiniteF64>,
     pub battery_percent: Option<i64>,
+    #[sqlx(rename = "clock_at")]
     pub clock: Option<DocInstant>,
 }
 
 /// Typed `loop` leaves. A child row is written when [`DeviceStatusValues::loop_status`] is `Some`.
 /// `enacted` is true iff `loop.enacted` was stored as a JSON object.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct LoopValues {
+    #[sqlx(rename = "loop_iob")]
     pub iob: Option<FiniteF64>,
     pub cob: Option<FiniteF64>,
     pub enacted: bool,
@@ -57,8 +60,9 @@ pub struct LoopValues {
 }
 
 /// Typed `openaps` leaves. A child row is written when [`DeviceStatusValues::openaps`] is `Some`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct OpenapsValues {
+    #[sqlx(rename = "openaps_iob")]
     pub iob: Option<FiniteF64>,
 }
 
@@ -86,12 +90,13 @@ pub enum DeviceStatusWrite {
 }
 
 /// A stored device-status row.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct DeviceStatus {
     pub id: CoreId,
     pub modified_at: Option<EpochMillis>,
     pub server_created_at: Option<EpochMillis>,
     pub deleted_at: Option<EpochMillis>,
+    #[sqlx(flatten)]
     pub values: DeviceStatusValues,
 }
 

@@ -1608,3 +1608,34 @@ async fn devicestatus_hard_delete_returning_carries_last_stored_stamp() {
     assert_eq!(b_event.srv_modified, None);
     db.close().await;
 }
+
+#[tokio::test]
+async fn stored_failure_reason_over_char_cap_is_column_decode() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    let failure_reason = format!("\0{}", "a".repeat(16400));
+    sqlx::query("INSERT INTO devicestatus (id, recorded_at) VALUES (?1, 0)")
+        .bind(id.as_bytes().to_vec())
+        .execute(&db.pool)
+        .await
+        .expect("insert parent");
+    sqlx::query("INSERT INTO devicestatus_loop (parent_id, failure_reason) VALUES (?1, ?2)")
+        .bind(id.as_bytes().to_vec())
+        .bind(&failure_reason)
+        .execute(&db.pool)
+        .await
+        .expect("insert over-long failure_reason past CHECK via NUL");
+
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let get_err = get_many(&mut conn, &[id])
+        .await
+        .expect_err("get_many rejects stored failure_reason");
+    match get_err {
+        DeviceStatusError::Db(sqlx::Error::ColumnDecode { index, .. }) => {
+            assert_eq!(index, "\"failure_reason\"");
+        }
+        other => panic!("expected DeviceStatusError::Db(ColumnDecode), got {other:?}"),
+    }
+    drop(conn);
+    db.close().await;
+}
