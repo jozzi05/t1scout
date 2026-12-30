@@ -10,4 +10,9 @@ disallowed-methods = [
     { path = "serde_json::map::Map::remove_entry", reason = "swap_remove_entry under preserve_order reorders keys; use shift_remove_entry" },
     { path = "serde_json::map::OccupiedEntry::remove", reason = "swap_remove under preserve_order reorders keys; use shift_remove" },
     { path = "serde_json::map::OccupiedEntry::remove_entry", reason = "swap_remove_entry under preserve_order reorders keys; use shift_remove_entry" },
+    { path = "tracing::subscriber::set_default", reason = "tests capture logs with t1scout_core::test_db::capture_logs_with, which works around a tracing interest race that drops events" },
+    { path = "tracing::subscriber::with_default", reason = "tests capture logs with t1scout_core::test_db::capture_logs_with, which works around a tracing interest race that drops events" },
+    { path = "tracing::dispatcher::set_default", reason = "tests capture logs with t1scout_core::test_db::capture_logs_with, which works around a tracing interest race that drops events" },
+    { path = "tracing::dispatcher::with_default", reason = "tests capture logs with t1scout_core::test_db::capture_logs_with, which works around a tracing interest race that drops events" },
+    { path = "tracing_subscriber::util::SubscriberInitExt::set_default", reason = "tests capture logs with t1scout_core::test_db::capture_logs_with, which works around a tracing interest race that drops events" },
 ]

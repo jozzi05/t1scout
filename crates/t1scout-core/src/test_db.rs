@@ -144,7 +144,12 @@ mod capture {
             .with_env_filter(filter)
             .with_ansi(false)
             .finish();
-        (capture, tracing::subscriber::set_default(subscriber))
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the one place allowed to install a thread-local subscriber (after KEEP_REBUILDER)"
+        )]
+        let guard = tracing::subscriber::set_default(subscriber);
+        (capture, guard)
     }
 }
 

@@ -1,7 +1,6 @@
 //! In-crate router tests for request authentication. Stubs exist only under cfg(test).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -18,12 +17,12 @@ use t1scout_core::auth::{
     Origin, Permission, PermissionSet, RoleName, TokenName, assign_role, create_role, insert_token,
 };
 use t1scout_core::id::{CoreId, IdSource};
+use t1scout_core::test_db::capture_logs_with;
 use t1scout_core::time::EpochMillis;
 use t1scout_nightscout::legacy::{Actor, Flag, Group, Switch};
 use tempfile::TempDir;
 use tower::ServiceExt;
-use tracing::subscriber::DefaultGuard;
-use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::EnvFilter;
 
 use super::sources::{parse_query_for_test, slot_kind, slot_value};
 use super::{CredentialResolver, DataPermission, Identity, V1Caller, V3Caller};
@@ -378,43 +377,6 @@ fn assert_ok(status: StatusCode) {
     assert_eq!(status, StatusCode::OK);
 }
 
-#[derive(Clone, Default)]
-struct LogBuf(Arc<Mutex<Vec<u8>>>);
-
-impl<'a> MakeWriter<'a> for LogBuf {
-    type Writer = LogWriter;
-    fn make_writer(&'a self) -> Self::Writer {
-        LogWriter(self.0.clone())
-    }
-}
-
-struct LogWriter(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for LogWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("log").extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn capture_logs() -> (LogBuf, DefaultGuard) {
-    let buf = LogBuf::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(buf.clone())
-        .with_max_level(tracing::Level::TRACE)
-        .with_ansi(false)
-        .finish();
-    let guard = tracing::subscriber::set_default(subscriber);
-    (buf, guard)
-}
-
-fn logs(buf: &LogBuf) -> String {
-    String::from_utf8(buf.0.lock().expect("log").clone()).expect("utf8")
-}
-
 fn assert_no_secrets(text: &str) {
     for needle in [
         "stub-secret",
@@ -475,12 +437,12 @@ async fn t06_auth_perm_004_v1_wrong_token_public_read_on() {
 #[tokio::test]
 async fn t07_missing_public_read_role_logs_each_request() {
     let h = Harness::new(PublicRead::Missing, FlagsOn::default_secret()).await;
-    let (buf, _guard) = capture_logs();
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("trace"));
     let (s1, b1) = h.get("/api/v1/entries").await;
     let (s2, b2) = h.get("/api/v1/entries").await;
     assert_v1_401(s1, &b1);
     assert_v1_401(s2, &b2);
-    let text = logs(&buf);
+    let text = buf.text();
     assert_eq!(text.matches("public-read role is missing").count(), 2);
 }
 
@@ -513,7 +475,7 @@ async fn t09_api_secret_header_flag_off_warns_each_request() {
         },
     )
     .await;
-    let (buf, _guard) = capture_logs();
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("trace"));
     let (s1, b1) = h
         .get_h("/api/v1/entries", &[("api-secret", "stub-secret")])
         .await;
@@ -522,7 +484,7 @@ async fn t09_api_secret_header_flag_off_warns_each_request() {
         .await;
     assert_v1_401(s1, &b1);
     assert_v1_401(s2, &b2);
-    let text = logs(&buf);
+    let text = buf.text();
     assert_eq!(text.matches("api-secret.header").count(), 2);
     assert!(!text.contains("stub-secret"));
 }
@@ -560,12 +522,12 @@ async fn t11_api_secret_header_token_flag_off() {
 #[tokio::test]
 async fn t12_query_secret_default_off_then_on() {
     let off = Harness::new(PublicRead::Read, FlagsOn::default_secret()).await;
-    let (buf, _guard) = capture_logs();
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("trace"));
     let (s1, b1) = off.get("/api/v1/entries?secret=stub-secret").await;
     let (s2, b2) = off.get("/api/v1/entries?secret=stub-secret").await;
     assert_v1_401(s1, &b1);
     assert_v1_401(s2, &b2);
-    let text = logs(&buf);
+    let text = buf.text();
     assert_eq!(text.matches("api-secret.query").count(), 2);
     assert!(!text.contains("stub-secret"));
     drop(_guard);
@@ -1053,7 +1015,7 @@ async fn t40_corrupt_token_permission_is_500() {
         .await
         .expect("corrupt");
     drop(conn);
-    let (buf, _guard) = capture_logs();
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("trace"));
     let (status, body) = h
         .get_h(
             "/api/v3/entries",
@@ -1067,7 +1029,7 @@ async fn t40_corrupt_token_permission_is_500() {
     let (status, body) = h.get("/api/v1/entries?token=stub-tok-read").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body, V1_500);
-    let text = logs(&buf);
+    let text = buf.text();
     let column_hits =
         text.matches("column=\"permission\"").count() + text.matches("column=permission").count();
     assert_eq!(column_hits, 2);
@@ -1110,7 +1072,7 @@ async fn t42_db_error_closed_pool_is_500() {
 #[tokio::test]
 async fn t43_logs_and_bodies_do_not_leak_credentials() {
     let h = Harness::new(PublicRead::Read, FlagsOn::default_secret()).await;
-    let (buf, _guard) = capture_logs();
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("trace"));
     let cases = [
         h.get("/api/v1/entries?token=wrong").await,
         h.get_h("/api/v1/entries", &[("api-secret", "stub-secret")])
@@ -1128,7 +1090,7 @@ async fn t43_logs_and_bodies_do_not_leak_credentials() {
         )
         .await,
     ];
-    let text = logs(&buf);
+    let text = buf.text();
     assert_no_secrets(&text);
     for (_, body) in cases {
         assert_no_secrets(&body);
@@ -1274,12 +1236,12 @@ async fn t49_api_secret_group_off_header_flag_on() {
         },
     )
     .await;
-    let (buf, _guard) = capture_logs();
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("trace"));
     let (status, body) = h
         .get_h("/api/v1/entries", &[("api-secret", "stub-secret")])
         .await;
     assert_v1_401(status, &body);
-    let text = logs(&buf);
+    let text = buf.text();
     assert!(text.contains("api-secret.header"));
 }
 
