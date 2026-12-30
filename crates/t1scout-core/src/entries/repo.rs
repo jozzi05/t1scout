@@ -5,16 +5,12 @@
 
 use std::sync::LazyLock;
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
-use super::{
-    Change, Direction, Entry, EntryKind, EntryPatch, EntryValues, EntryWrite, Validity,
-    lookup_value,
-};
+use super::{Change, Direction, Entry, EntryKind, EntryPatch, EntryWrite, Validity};
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::id::CoreId;
-use crate::row::{BadColumn, Bind, decode, ids_json, int, push, real};
+use crate::row::{Bind, ids_json, int, push, real};
 use crate::text::BoundedText;
 use crate::time::EpochMillis;
 
@@ -280,61 +276,18 @@ pub(super) async fn delete(
     ids: &[CoreId],
 ) -> Result<Vec<(CoreId, Option<EpochMillis>)>, sqlx::Error> {
     let mut query = build_delete_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    let mut deleted = Vec::with_capacity(rows.len());
-    for row in &rows {
-        deleted.push((row.try_get::<CoreId, _>("id")?, row.try_get("modified_at")?));
-    }
-    Ok(deleted)
+    query
+        .build_query_as::<(CoreId, Option<EpochMillis>)>()
+        .fetch_all(conn)
+        .await
 }
 
 pub(super) async fn get(
     conn: &mut SqliteConnection,
     id: CoreId,
 ) -> Result<Option<Entry>, sqlx::Error> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(SELECT_SQL.as_str()))
+    sqlx::query_as::<_, Entry>(sqlx::AssertSqlSafe(SELECT_SQL.as_str()))
         .bind(id.as_bytes().to_vec())
         .fetch_optional(conn)
-        .await?;
-    row.map(|row| entry_from_row(&row)).transpose()
-}
-
-fn enumerated<T: Copy>(
-    row: &SqliteRow,
-    col: &'static str,
-    all: &[(T, &'static str)],
-) -> Result<Option<T>, sqlx::Error> {
-    row.try_get::<Option<String>, _>(col)?
-        .map(|s| lookup_value(all, &s).ok_or_else(|| decode(BadColumn(col))))
-        .transpose()
-}
-
-pub(super) fn entry_from_row(row: &SqliteRow) -> Result<Entry, sqlx::Error> {
-    let values = EntryValues {
-        measured_at: row.try_get("measured_at")?,
-        utc_offset: row.try_get("utc_offset_min")?,
-        kind: enumerated(row, "kind", &EntryKind::ALL)?,
-        sgv_mgdl: row.try_get("sgv_mgdl")?,
-        mbg_mgdl: row.try_get("mbg_mgdl")?,
-        direction: enumerated(row, "direction", &Direction::ALL)?,
-        trend: row.try_get("trend")?,
-        trend_rate: row.try_get("trend_rate")?,
-        delta: row.try_get("delta")?,
-        noise: row.try_get("noise")?,
-        raw_filtered: row.try_get("raw_filtered")?,
-        raw_unfiltered: row.try_get("raw_unfiltered")?,
-        rssi: row.try_get("rssi")?,
-        device: row.try_get("device")?,
-        cal_slope: row.try_get("cal_slope")?,
-        cal_intercept: row.try_get("cal_intercept")?,
-        cal_scale: row.try_get("cal_scale")?,
-        is_calibration: row.try_get::<Option<bool>, _>("is_calibration")?,
-    };
-    Ok(Entry {
-        id: row.try_get::<CoreId, _>("id")?,
-        modified_at: row.try_get("modified_at")?,
-        server_created_at: row.try_get("server_created_at")?,
-        deleted_at: row.try_get("deleted_at")?,
-        values,
-    })
+        .await
 }

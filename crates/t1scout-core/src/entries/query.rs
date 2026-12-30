@@ -6,9 +6,6 @@
 
 use std::sync::LazyLock;
 
-use sqlx::FromRow;
-use sqlx::sqlite::SqliteRow;
-
 use super::Entry;
 use super::repo;
 use crate::query::{Column, ColumnDef, Shape, Table, ValueType};
@@ -225,10 +222,4 @@ impl Table for EntryTable {
 
     type Column = EntryColumn;
     type Row = Entry;
-}
-
-impl<'r> FromRow<'r, SqliteRow> for Entry {
-    fn from_row(row: &'r SqliteRow) -> Result<Self, sqlx::Error> {
-        repo::entry_from_row(row)
-    }
 }

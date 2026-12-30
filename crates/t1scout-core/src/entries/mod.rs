@@ -33,8 +33,12 @@ pub mod query_fixture;
 pub const MAX_WRITE_ENTRIES: usize = 10_000;
 const _: () = assert!(MAX_WRITE_ENTRIES <= crate::clock::MAX_STAMPS_PER_TICK as usize);
 
-/// The entry `type` (`kind` column). Any text other than the three standard spellings is `Other`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The entry `type` (`kind` column). Stored values decode by exact match (`sgv`, `mbg`, `cal`,
+/// `other`); unknown text fails as `ColumnDecode` (the CHECK keeps it out of the table).
+/// [`from_type_text`](Self::from_type_text) is the lenient input parser: any text other than the
+/// three standard spellings is `Other`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, sqlx::Type)]
+#[sqlx(rename_all = "lowercase")]
 pub enum EntryKind {
     Sgv,
     Mbg,
@@ -43,13 +47,6 @@ pub enum EntryKind {
 }
 
 impl EntryKind {
-    const ALL: [(Self, &'static str); 4] = [
-        (Self::Sgv, "sgv"),
-        (Self::Mbg, "mbg"),
-        (Self::Cal, "cal"),
-        (Self::Other, "other"),
-    ];
-
     /// Exact match on `sgv`, `mbg`, `cal`; anything else (`SGV`, `""`, `Sensor`) is `Other`.
     pub fn from_type_text(text: &str) -> Self {
         match text {
@@ -71,22 +68,37 @@ impl EntryKind {
     }
 }
 
-/// Trend arrow (`direction` column): the spellings of Nightscout's `lib/plugins/direction.js:55-67`, matched exactly.
-/// Anything else is `Other`; the caller keeps the original text (ADR 0006 §2: never 400).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Trend arrow (`direction` column): the spellings of Nightscout's `lib/plugins/direction.js:55-67`.
+/// Stored values decode by exact match; unknown text fails as `ColumnDecode` (the CHECK keeps it
+/// out of the table). [`from_text`](Self::from_text) is the lenient input parser: anything else is
+/// `Other`; the caller keeps the original text (ADR 0006 §2: never 400).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, sqlx::Type)]
 pub enum Direction {
+    #[sqlx(rename = "TripleUp")]
     TripleUp,
+    #[sqlx(rename = "DoubleUp")]
     DoubleUp,
+    #[sqlx(rename = "SingleUp")]
     SingleUp,
+    #[sqlx(rename = "FortyFiveUp")]
     FortyFiveUp,
+    #[sqlx(rename = "Flat")]
     Flat,
+    #[sqlx(rename = "FortyFiveDown")]
     FortyFiveDown,
+    #[sqlx(rename = "SingleDown")]
     SingleDown,
+    #[sqlx(rename = "DoubleDown")]
     DoubleDown,
+    #[sqlx(rename = "TripleDown")]
     TripleDown,
+    #[sqlx(rename = "NONE")]
     None,
+    #[sqlx(rename = "NOT COMPUTABLE")]
     NotComputable,
+    #[sqlx(rename = "RATE OUT OF RANGE")]
     RateOutOfRange,
+    #[sqlx(rename = "other")]
     Other,
 }
 
@@ -135,14 +147,11 @@ impl Direction {
     }
 }
 
-fn lookup_value<T: Copy>(all: &[(T, &'static str)], name: &str) -> Option<T> {
-    all.iter().find(|(_, n)| *n == name).map(|(v, _)| *v)
-}
-
 /// Every modelled column except the core bookkeeping ones: a full row, for inserts and reads.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct EntryValues {
     pub measured_at: DocInstant,
+    #[sqlx(rename = "utc_offset_min")]
     pub utc_offset: Option<UtcOffsetMinutes>,
     pub kind: Option<EntryKind>,
     pub sgv_mgdl: Option<FiniteF64>,
@@ -254,12 +263,13 @@ pub enum EntryWrite {
 }
 
 /// A stored entry.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Entry {
     pub id: CoreId,
     pub modified_at: Option<EpochMillis>,
     pub server_created_at: Option<EpochMillis>,
     pub deleted_at: Option<EpochMillis>,
+    #[sqlx(flatten)]
     pub values: EntryValues,
 }
 
