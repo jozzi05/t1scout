@@ -6,7 +6,7 @@ use t1scout_core::id::CoreId;
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis};
 
-use crate::doc::NsId;
+use crate::doc::{ExtStoredNsId, NsId};
 use crate::pipeline::extra::Extra;
 
 /// Read / DELETE hit: Nightscout columns plus the core row and the whole `extra` document.
@@ -77,17 +77,27 @@ pub(crate) struct FoodWrittenNs {
 }
 
 /// The `ns_food` columns of a stored food; `extra` as a JSON value.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub(crate) struct NsFoodRow {
+    #[sqlx(flatten, try_from = "ExtStoredNsId")]
     pub ns_id: NsId,
+    #[sqlx(rename = "ext_identifier")]
     pub identifier: Option<String>,
+    #[sqlx(rename = "ext_date_at")]
     pub date_at: Option<DocInstant>,
+    #[sqlx(rename = "ext_app")]
     pub app: Option<String>,
+    #[sqlx(rename = "ext_subject")]
     pub subject: Option<String>,
+    #[sqlx(rename = "ext_modified_by")]
     pub modified_by: Option<String>,
+    #[sqlx(rename = "ext_is_read_only")]
     pub is_read_only: Option<bool>,
+    #[sqlx(rename = "ext_read_only")]
     pub read_only: Option<bool>,
+    #[sqlx(rename = "ext_readonly")]
     pub readonly: Option<bool>,
+    #[sqlx(rename = "ext_extra")]
     pub extra: Option<Value>,
 }
 

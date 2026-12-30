@@ -126,6 +126,23 @@ impl TryFrom<StoredNsId> for NsId {
     }
 }
 
+/// Stored `ext_ns_id` + `ext_id_kind` columns. Shared by the ext_-aliased join rows.
+#[derive(sqlx::FromRow)]
+pub(crate) struct ExtStoredNsId {
+    #[sqlx(rename = "ext_ns_id")]
+    ns_id: String,
+    #[sqlx(rename = "ext_id_kind")]
+    id_kind: i64,
+}
+
+impl TryFrom<ExtStoredNsId> for NsId {
+    type Error = NsIdError;
+
+    fn try_from(stored: ExtStoredNsId) -> Result<Self, Self::Error> {
+        NsId::stored(stored.ns_id, stored.id_kind)
+    }
+}
+
 /// Outcome of a v3 DELETE. The route maps `NotFound` → 404, `ReadOnly` → 422, `Deleted(_)` → 200.
 /// Entries and treatments share this type; there is no second enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
