@@ -8,14 +8,14 @@
 
 use std::sync::LazyLock;
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{KeyHit, Treatment, TreatmentKey, TreatmentValues, TreatmentWrite, Validity};
 use crate::db::WRITE_BINDS_PER_STATEMENT;
-use crate::glucose::{Glucose, GlucoseTargets, GlucoseUnit};
+use crate::glucose::{Glucose, GlucoseError, GlucoseTargets, GlucoseUnit};
 use crate::id::CoreId;
-use crate::row::{BadColumn, Bind, decode, ids_json, push, real};
+use crate::number::FiniteF64;
+use crate::row::{Bind, ids_json, push, real};
 use crate::text::BoundedText;
 use crate::time::EpochMillis;
 
@@ -318,16 +318,14 @@ pub(super) async fn replace(
     let mut returned = Vec::with_capacity(rows.len());
     for chunk in rows.chunks(replace_rows_per_chunk()) {
         let mut query = build_replace_query(chunk);
-        let fetched =
-            crate::db::build_batch_query(&mut query, chunk.len(), replace_rows_per_chunk())
-                .fetch_all(&mut *conn)
-                .await?;
-        for row in fetched {
-            returned.push((
-                row.try_get::<CoreId, _>("id")?,
-                row.try_get("server_created_at")?,
-            ));
-        }
+        let fetched = crate::db::build_batch_query_as::<(CoreId, Option<EpochMillis>)>(
+            &mut query,
+            chunk.len(),
+            replace_rows_per_chunk(),
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        returned.extend(fetched);
     }
     Ok(returned)
 }
@@ -337,8 +335,7 @@ pub(super) async fn get_many(
     ids: &[CoreId],
 ) -> Result<Vec<Treatment>, sqlx::Error> {
     let mut query = build_get_many_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    rows.iter().map(treatment_from_row).collect()
+    query.build_query_as::<Treatment>().fetch_all(conn).await
 }
 
 pub(super) async fn find_keys(
@@ -359,20 +356,14 @@ pub(super) async fn find_keys(
             rows.push((index, *key));
         }
         let mut query = build_find_keys_query(&rows);
-        let fetched =
-            crate::db::build_batch_query(&mut query, rows.len(), find_keys_rows_per_chunk())
-                .fetch_all(&mut *conn)
-                .await?;
-        for row in fetched {
-            let key_i: i64 = row.try_get("key")?;
-            let key = usize::try_from(key_i).map_err(|_| decode(BadColumn("key")))?;
-            hits.push(KeyHit {
-                key,
-                id: row.try_get::<CoreId, _>("id")?,
-                carbs: row.try_get("carbs")?,
-                insulin: row.try_get("insulin")?,
-            });
-        }
+        let fetched = crate::db::build_batch_query_as::<KeyHit>(
+            &mut query,
+            rows.len(),
+            find_keys_rows_per_chunk(),
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        hits.extend(fetched);
     }
     Ok(hits)
 }
@@ -404,71 +395,55 @@ pub(super) async fn delete(
     ids: &[CoreId],
 ) -> Result<Vec<(CoreId, Option<EpochMillis>)>, sqlx::Error> {
     let mut query = build_delete_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    let mut deleted = Vec::with_capacity(rows.len());
-    for row in &rows {
-        deleted.push((row.try_get::<CoreId, _>("id")?, row.try_get("modified_at")?));
+    query
+        .build_query_as::<(CoreId, Option<EpochMillis>)>()
+        .fetch_all(conn)
+        .await
+}
+
+/// Stored `glucose` / `glucose_unit` pair. `TreatmentValues` flattens this and converts with [`TryFrom`].
+#[derive(sqlx::FromRow)]
+pub(super) struct GlucoseColumns {
+    glucose: Option<FiniteF64>,
+    glucose_unit: Option<GlucoseUnit>,
+}
+
+/// Stored `target_top` / `target_bottom` / `target_unit`. `TreatmentValues` flattens this and converts with [`TryFrom`].
+#[derive(sqlx::FromRow)]
+pub(super) struct TargetColumns {
+    target_top: Option<FiniteF64>,
+    target_bottom: Option<FiniteF64>,
+    target_unit: Option<GlucoseUnit>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum PairError {
+    #[error("glucose or targets columns are unpaired")]
+    Unpaired,
+    #[error("stored glucose is invalid")]
+    Glucose(#[from] GlucoseError),
+}
+
+impl TryFrom<GlucoseColumns> for Option<Glucose> {
+    type Error = PairError;
+
+    fn try_from(cols: GlucoseColumns) -> Result<Self, Self::Error> {
+        match (cols.glucose, cols.glucose_unit) {
+            (None, None) => Ok(None),
+            (Some(value), Some(unit)) => Ok(Some(Glucose::new(value, unit)?)),
+            _ => Err(PairError::Unpaired),
+        }
     }
-    Ok(deleted)
 }
 
-fn glucose_unit(text: &str) -> Result<GlucoseUnit, sqlx::Error> {
-    text.parse().map_err(decode)
-}
+impl TryFrom<TargetColumns> for Option<GlucoseTargets> {
+    type Error = PairError;
 
-fn glucose_from_row(row: &SqliteRow) -> Result<Option<Glucose>, sqlx::Error> {
-    match (
-        row.try_get("glucose")?,
-        row.try_get::<Option<String>, _>("glucose_unit")?,
-    ) {
-        (None, None) => Ok(None),
-        (Some(value), Some(unit)) => Glucose::new(value, glucose_unit(&unit)?)
-            .map(Some)
-            .map_err(decode),
-        _ => Err(decode(BadColumn("glucose"))),
+    fn try_from(cols: TargetColumns) -> Result<Self, Self::Error> {
+        match (cols.target_top, cols.target_bottom, cols.target_unit) {
+            (None, None, None) => Ok(None),
+            (top, bottom, Some(unit)) => Ok(Some(GlucoseTargets::new(unit, top, bottom)?)),
+            _ => Err(PairError::Unpaired),
+        }
     }
-}
-
-fn targets_from_row(row: &SqliteRow) -> Result<Option<GlucoseTargets>, sqlx::Error> {
-    match (
-        row.try_get("target_top")?,
-        row.try_get("target_bottom")?,
-        row.try_get::<Option<String>, _>("target_unit")?,
-    ) {
-        (None, None, None) => Ok(None),
-        (top, bottom, Some(unit)) => GlucoseTargets::new(glucose_unit(&unit)?, top, bottom)
-            .map(Some)
-            .map_err(decode),
-        _ => Err(decode(BadColumn("target_unit"))),
-    }
-}
-
-pub(super) fn treatment_from_row(row: &SqliteRow) -> Result<Treatment, sqlx::Error> {
-    let values = TreatmentValues {
-        occurred_at: row.try_get("occurred_at")?,
-        utc_offset: row.try_get("utc_offset_min")?,
-        event_type: row.try_get("event_type")?,
-        insulin: row.try_get("insulin")?,
-        carbs: row.try_get("carbs")?,
-        fat: row.try_get("fat")?,
-        protein: row.try_get("protein")?,
-        duration_min: row.try_get("duration_min")?,
-        rate: row.try_get("rate")?,
-        percent: row.try_get("percent")?,
-        absolute: row.try_get("absolute")?,
-        relative: row.try_get("relative")?,
-        notes: row.try_get("notes")?,
-        author: row.try_get("author")?,
-        glucose: glucose_from_row(row)?,
-        glucose_source: row.try_get("glucose_source")?,
-        targets: targets_from_row(row)?,
-        profile_name: row.try_get("profile_name")?,
-    };
-    Ok(Treatment {
-        id: row.try_get::<CoreId, _>("id")?,
-        modified_at: row.try_get("modified_at")?,
-        server_created_at: row.try_get("server_created_at")?,
-        deleted_at: row.try_get("deleted_at")?,
-        values,
-    })
 }

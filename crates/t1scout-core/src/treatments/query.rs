@@ -6,9 +6,6 @@
 
 use std::sync::LazyLock;
 
-use sqlx::FromRow;
-use sqlx::sqlite::SqliteRow;
-
 use super::Treatment;
 use super::repo;
 use crate::query::{Column, ColumnDef, Shape, Table, ValueType};
@@ -255,10 +252,4 @@ impl Table for TreatmentTable {
 
     type Column = TreatmentColumn;
     type Row = Treatment;
-}
-
-impl<'r> FromRow<'r, SqliteRow> for Treatment {
-    fn from_row(row: &'r SqliteRow) -> Result<Self, sqlx::Error> {
-        repo::treatment_from_row(row)
-    }
 }
