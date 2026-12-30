@@ -17,7 +17,8 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - SQL only with bound parameters; dynamic fields (Nightscout `find[...]`, sort) map through an allow-list.
    - Timeouts, caps and backpressure against denial of service.
    - Secrets wrapped (`secrecy`, `zeroize`) and never logged.
-   - Crypto only from well-vetted crates (RustCrypto, `ring`/`aws-lc-rs`), constant-time comparisons (`subtle`),
+   - Crypto only from well-vetted crates (RustCrypto, `ring`/`aws-lc-rs`), constant-time comparisons (`subtle`, or
+     `Mac::verify` / `verify_slice` for RustCrypto MACs, which use `ctutils`),
      `OsRng`, and the hashing/encryption decisions in [auth.md](../api/auth.md) (D1–D4).
    - Error bodies don't leak internals; audit entries as required by [ADR 0003](../adr/0003-auth-and-audit.md).
    - Unauthenticated routes (`/healthz`, `/api/v1/status.json` where public, `/api/v3/version`) expose nothing

@@ -73,6 +73,7 @@ pub(crate) enum AuditAction {
     InsertToken,
     AssignRole,
     LegacyFlag,
+    SecretEnable,
 }
 
 impl AuditAction {
@@ -89,6 +90,7 @@ impl AuditAction {
             Self::InsertToken => "insert_token",
             Self::AssignRole => "assign_role",
             Self::LegacyFlag => "legacy_flag",
+            Self::SecretEnable => "secret_enable",
         }
     }
 }
@@ -294,7 +296,8 @@ pub(crate) fn entry_from_events(
                 | AuditAction::DeleteRole
                 | AuditAction::InsertToken
                 | AuditAction::AssignRole
-                | AuditAction::LegacyFlag,
+                | AuditAction::LegacyFlag
+                | AuditAction::SecretEnable,
             ) => return Err(AuditError::Invalid),
         }
     } else {

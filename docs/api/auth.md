@@ -280,7 +280,7 @@ the [decisions](#decisions) below.
 | Throttling: 5 s cumulative delay per failure, before checking, keyed by IP and credential; IP spoofable without `TRUST_PROXY` | auth-throttle-001…005 | **Change:** rate limiting on every auth path (ADR) without delaying successful requests by a different credential; trusted-proxy setting required to key on IP. Exact algorithm is an implementation issue. | AAPS retries once after 401/403 and then backs off; must not be locked out by a single failed refresh. |
 | Failed-auth admin notification | auth-throttle-004 | **Change:** recorded as an audit entry (ADR: every auth event); UI may summarise. | None. |
 | Subject/role create/update/delete via v2 | auth-v2-004…005 | **Keep** API; each write records an audit entry (ADR: every token change). | None. |
-| No audit trail for auth events | | **Change:** sign-ins, failed auth, token create/revoke, role changes, secret enable/disable/rotate are audited. Reads only if opted in. Failed-auth audit rows are aggregated (issue #161). | None. |
+| No audit trail for auth events | | **Change:** sign-ins, failed auth, token create/revoke, role changes, secret enable/disable/rotate are audited. Reads only if opted in. Failed-auth audit rows are aggregated (issue #161). Storing the secret on first start writes one `secret_enable` row with actor `system` and no subject or target. | None. |
 | People sign in with the API secret (web UI) | auth-ws-005 | **Change:** people use passkeys or GitHub (ADR); the API secret is for devices only. | Web UI is t1scout's own; no client impact. |
 
 t1scout request authentication (issue #141) adds these differences on top of the table:
@@ -293,6 +293,45 @@ t1scout request authentication (issue #141) adds these differences on top of the
 - Body `secret` and body `token` are not read yet (#374). Until that lands, v1 write parsing must drop those keys.
 - `permissions_of_token` / role load `Corrupt` or `Db` answers **500**, never an empty permission set and never public read. v1/v2 body: `{"error":{"message":"Internal Server Error","status":500}}`. v3 body: `{"status":500,"message":"Internal Server Error"}`. `Content-Type` is `application/json`.
 - API v3 never uses public read.
+
+t1scout API secret (issue #142) adds these, on top of the table and the list above:
+
+- **Bootstrap only (D2).** `API_SECRET`, else the file named by `API_SECRET_FILE`, is read on every start but used
+  only when the database holds no secret yet. Then it is stored and the log says `API secret stored from
+  API_SECRET` (or `API_SECRET_FILE`). Later starts use the stored secret:
+
+  | Stored secret | Value set | Result |
+  |---|---|---|
+  | none | none | No secret; `info` "no API secret is set". |
+  | none | 32+ characters | Stored, in one `BEGIN IMMEDIATE` transaction. |
+  | none | under 32 characters | Startup error naming the variable; nothing stored. |
+  | yes | none | Stored secret used; `info` "using the stored API secret". |
+  | yes | same secret | Stored secret used; `API_SECRET` gives a `warn` to remove it from the environment, `API_SECRET_FILE` a `debug` line. |
+  | yes | different (any length) | Stored secret used; the value is ignored with a `warn` naming the variable and pointing at [Changing or recovering the API secret](../deploy/docker.md#changing-or-recovering-the-api-secret). |
+
+  Replacing the stored secret is host recovery (#162 `t1scout admin reset-secret`, by hand until then).
+- **32 characters** for a new secret, counted in Unicode scalar values (JS counts UTF-16 units; they differ only
+  for characters outside the BMP). Nightscout accepts 12 (auth-secret-002) and has no entropy or MongoDB-password
+  notices here (auth-secret-004). Shorter legacy secrets arrive only through import (#208, D1).
+- **Both variables set** (non-empty) is a startup error. Nightscout uses `API_SECRET` and ignores the file
+  (`lib/server/env.js:117`).
+- **`API_SECRET` is used exactly as set, without trimming** (a known difference from Nightscout, which trims every
+  environment value, `lib/server/env.js:37-39`). Only an empty value counts as missing. Leading or trailing
+  spaces, tabs or a carriage return (an env file saved with CRLF line endings) become part of the secret, and
+  clients that send the hash of the trimmed secret are refused. `API_SECRET_FILE` is the safer form.
+- **`API_SECRET_FILE`** is read as UTF-8 and trimmed of whitespace and U+FEFF (a BOM), like JS `trim()`
+  (`lib/server/env.js:251-256`); empty after trimming counts as missing. A missing, unreadable or non-UTF-8 file is
+  a startup error. Nightscout records a boot error and runs without a secret (`lib/server/env.js:257-258`), and
+  decodes invalid UTF-8 lossily.
+- The Azure forms `CUSTOMCONNSTR_API_SECRET` and lower-case `api_secret` are not read (`lib/server/env.js:212-217`),
+  and the process environment is not cleared (Nightscout deletes `API_SECRET`, `lib/server/env.js:127`).
+- **Storage:** the database holds only HMAC-SHA256 tags, keyed with `T1SCOUT_PEPPER`, over the SHA-1 and SHA-512
+  digests (table `api_secret`), never the secret or a plain digest (D2).
+- **Matching** keeps auth-secret-006: the SHA-1 hex in any case or the SHA-512 hex in lower case; the plain secret is
+  refused. The presented hex is decoded constant-time (`base16ct`) and its tag compared with `Mac::verify_slice`
+  (constant-time), not `==`. The check reads nothing from the database per request.
+- Compatibility cases for auth-secret-006…008 are recorded against Nightscout in a follow-up and stay pending for
+  t1scout until `GET /api/v1/verifyauth` exists (#166).
 
 ## Decisions
 

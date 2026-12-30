@@ -9,6 +9,7 @@ use clap::parser::ValueSource;
 use clap::{Arg, Command, CommandFactory, FromArgMatches};
 use secrecy::SecretString;
 
+pub use crate::auth::{ENV_API_SECRET, ENV_API_SECRET_FILE};
 use crate::keys::KeyInput;
 pub use crate::keys::{ENV_ENCRYPTION_KEY, ENV_JWT_KEY, ENV_PEPPER};
 
@@ -24,14 +25,15 @@ pub const DEFAULT_DATA_DIR: &str = "data";
 /// File name of the database inside the data directory, unless `T1SCOUT_DATABASE_PATH` overrides it.
 pub const DATABASE_FILE_NAME: &str = "t1scout.sqlite";
 
-/// Arg ids (from the derive) and variables of the key settings, which are read from the environment only.
-const KEY_ARGS: [(&str, &str); 3] = [
+/// Arg ids (from the derive) and variables of the secret settings, which are read from the environment only.
+const SECRET_ARGS: [(&str, &str); 4] = [
     ("pepper", ENV_PEPPER),
     ("encryption_key", ENV_ENCRYPTION_KEY),
     ("jwt_key", ENV_JWT_KEY),
+    ("api_secret", ENV_API_SECRET),
 ];
 
-// Secret settings (the three keys now, API_SECRET later) are read from the environment only; `Config::load`
+// Secret settings (the three keys and API_SECRET) are read from the environment only; `Config::load`
 // refuses a value given on the command line (command lines are visible to other processes). They use
 // `hide_env_values = true`, no default, and an infallible value parser straight into a `secrecy` type (clap
 // errors print the raw value). They are validated after parsing by their own module, whose error names the
@@ -118,6 +120,26 @@ pub struct Config {
         value_parser = KeyInputParser,
     )]
     pub jwt_key: Option<KeyInput>,
+
+    /// Legacy API secret for Nightscout clients, at least 32 characters. Stored (as keyed hashes) on the first
+    /// start only; later starts use the stored secret. Environment only; prefer API_SECRET_FILE.
+    #[arg(
+        long = "api-secret",
+        env = ENV_API_SECRET,
+        value_name = ENV_API_SECRET,
+        hide_env_values = true,
+        value_parser = KeyInputParser,
+    )]
+    pub api_secret: Option<KeyInput>,
+
+    /// File holding the legacy API secret (trimmed), such as a Compose secret. Not together with API_SECRET.
+    #[arg(
+        long = "api-secret-file",
+        env = ENV_API_SECRET_FILE,
+        value_name = ENV_API_SECRET_FILE,
+        value_parser = non_empty_path,
+    )]
+    pub api_secret_file: Option<PathBuf>,
 }
 
 fn non_empty_path(s: &str) -> Result<PathBuf, String> {
@@ -128,8 +150,8 @@ fn non_empty_path(s: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// Infallible, so clap never builds an error holding a key value, and a non-UTF-8 value reaches `Keys::load`,
-/// which names the variable (clap's own UTF-8 error names none).
+/// Infallible, so clap never builds an error holding a secret value, and a non-UTF-8 value reaches `Keys::load`
+/// or `ApiSecretInput::read`, which name the variable (clap's own UTF-8 error names none).
 #[derive(Debug, Clone, Copy)]
 struct KeyInputParser;
 
@@ -150,7 +172,7 @@ impl TypedValueParser for KeyInputParser {
 }
 
 impl Config {
-    /// Parse the process arguments and environment. Use this, not `Config::parse`: it refuses key values given
+    /// Parse the process arguments and environment. Use this, not `Config::parse`: it refuses secret values given
     /// on the command line.
     pub fn load() -> Result<Self, clap::Error> {
         Self::load_with(Self::command(), std::env::args_os())
@@ -162,7 +184,7 @@ impl Config {
         T: Into<OsString> + Clone,
     {
         let mut matches = cmd.try_get_matches_from_mut(args)?;
-        for (id, var) in KEY_ARGS {
+        for (id, var) in SECRET_ARGS {
             if matches.value_source(id) == Some(ValueSource::CommandLine) {
                 drop(matches);
                 return Err(cmd.error(
@@ -313,10 +335,11 @@ mod tests {
         assert_eq!(cfg.database_path(), PathBuf::from("/srv/db/t1scout.sqlite"));
     }
 
-    const KEY_FLAGS: [(&str, &str); 3] = [
+    const SECRET_FLAGS: [(&str, &str); 4] = [
         ("--pepper", ENV_PEPPER),
         ("--encryption-key", ENV_ENCRYPTION_KEY),
         ("--jwt-key", ENV_JWT_KEY),
+        ("--api-secret", ENV_API_SECRET),
     ];
 
     #[test]
@@ -325,13 +348,15 @@ mod tests {
         assert!(cfg.pepper.is_none());
         assert!(cfg.encryption_key.is_none());
         assert!(cfg.jwt_key.is_none());
+        assert!(cfg.api_secret.is_none());
+        assert!(cfg.api_secret_file.is_none());
     }
 
     #[test]
-    fn key_settings_read_their_env_vars_and_hide_values() {
+    fn secret_settings_read_their_env_vars_and_hide_values() {
         // Setting variables in-process needs `unsafe`; the binary tests set them for real.
         let command = Config::command();
-        for (id, var) in KEY_ARGS {
+        for (id, var) in SECRET_ARGS {
             let arg = command
                 .get_arguments()
                 .find(|arg| arg.get_id() == id)
@@ -346,8 +371,8 @@ mod tests {
     }
 
     #[test]
-    fn key_on_the_command_line_is_rejected_without_echoing_it() {
-        for (flag, var) in KEY_FLAGS {
+    fn secret_on_the_command_line_is_rejected_without_echoing_it() {
+        for (flag, var) in SECRET_FLAGS {
             let joined = format!("{flag}={HEX}");
             for args in [vec![flag, HEX], vec![joined.as_str()]] {
                 let err = parse(&args).expect_err("a key on the command line should fail");
@@ -360,11 +385,12 @@ mod tests {
     }
 
     #[test]
-    fn config_debug_redacts_keys() {
+    fn config_debug_redacts_secrets() {
         let mut cfg = parse(&[]).expect("defaults should parse");
         cfg.pepper = Some(KeyInput::Text(SecretString::from(HEX)));
         cfg.encryption_key = Some(KeyInput::Text(SecretString::from(HEX)));
         cfg.jwt_key = Some(KeyInput::NotUtf8);
+        cfg.api_secret = Some(KeyInput::Text(SecretString::from(HEX)));
         let debug = format!("{cfg:?}");
         assert!(!debug.contains(HEX), "Debug should redact keys: {debug}");
         assert!(!debug.contains(&HEX[..16]), "Debug leaks a prefix: {debug}");
@@ -391,6 +417,27 @@ mod tests {
     }
 
     #[test]
+    fn api_secret_file_is_a_path_allowed_on_the_command_line() {
+        let cfg = parse(&["--api-secret-file", "/run/secrets/api_secret"]).expect("path parses");
+        assert_eq!(
+            cfg.api_secret_file,
+            Some(PathBuf::from("/run/secrets/api_secret"))
+        );
+        let command = Config::command();
+        let arg = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "api_secret_file")
+            .expect("argument should exist");
+        assert_eq!(
+            arg.get_env().and_then(|env| env.to_str()),
+            Some(ENV_API_SECRET_FILE)
+        );
+        let err = parse(&["--api-secret-file", " "]).expect_err("empty path");
+        assert_eq!(err.kind(), ErrorKind::ValueValidation);
+        assert!(err.to_string().contains(ENV_API_SECRET_FILE), "{err}");
+    }
+
+    #[test]
     fn clap_command_is_valid() {
         Config::command().debug_assert();
     }
@@ -407,6 +454,8 @@ mod tests {
             ENV_PEPPER,
             ENV_ENCRYPTION_KEY,
             ENV_JWT_KEY,
+            ENV_API_SECRET,
+            ENV_API_SECRET_FILE,
         ] {
             assert!(
                 help.contains(&format!("[env: {var}")),

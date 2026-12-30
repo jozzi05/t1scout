@@ -24,7 +24,10 @@ use tracing_subscriber::EnvFilter;
 
 use super::MAX_PAYLOAD;
 use crate::auth::StubTable;
-use crate::auth::{Caller, CredentialResolver, Identity};
+use crate::auth::test_values::{S32, S32_SHA1};
+use crate::auth::{
+    ApiSecretState, Caller, CredentialResolver, Identity, bootstrap_api_secret, env_input, test_mac,
+};
 use crate::config::DATABASE_FILE_NAME;
 use crate::store::Store;
 use crate::trace::log_filter;
@@ -32,7 +35,6 @@ use crate::{AppState, ClientIpSource};
 use socketioxide::extract::SocketRef;
 
 const TOKEN: &str = "stub-tok-read";
-const SECRET: &str = "stub-secret";
 const PROBE: &str = "/__auth_probe";
 const T: i64 = 1_768_464_000_000;
 
@@ -91,7 +93,9 @@ impl Harness {
             .expect("assign");
         tx.commit().await.expect("commit");
 
-        let state = AppState::load(store.clone()).await.expect("flags");
+        let state = AppState::load(store.clone(), test_mac(1), ApiSecretState::none())
+            .await
+            .expect("flags");
         if header || query {
             let actor = test_audit_context();
             let at = EpochMillis::new(T);
@@ -118,8 +122,20 @@ impl Harness {
         let state = if stubs {
             let mut access = HashMap::new();
             access.insert(TOKEN.into(), token_id);
+            let api_secret = bootstrap_api_secret(
+                &store,
+                &test_mac(1),
+                Some(env_input(S32).await),
+                EpochMillis::new(T),
+            )
+            .await
+            .expect("bootstrap");
             state.with_auth(
-                CredentialResolver::with_stubs(StubTable::new(SECRET, access, HashMap::new())),
+                CredentialResolver::with_stubs(
+                    test_mac(1),
+                    api_secret,
+                    StubTable::new(access, HashMap::new()),
+                ),
                 public_read.then_some(role_id),
             )
         } else {
@@ -378,7 +394,7 @@ async fn connect_with_valid_api_secret_header_succeeds() {
     let h = Harness::stubs(false, true, false).await;
     let slot = Arc::new(Mutex::new(None));
     let app = h.probe(slot.clone());
-    let (_, body) = connect_probe(&app, "", &[("api-secret", SECRET)], "").await;
+    let (_, body) = connect_probe(&app, "", &[("api-secret", S32_SHA1)], "").await;
     assert!(body.contains("0/__auth_probe"), "{body}");
     assert_eq!(stored(&slot).expect("caller").identity, Identity::ApiSecret);
 }
@@ -410,14 +426,14 @@ async fn connect_with_disabled_legacy_source_is_unauthorized() {
     let header_off = Harness::stubs(false, false, true).await;
     let slot = Arc::new(Mutex::new(None));
     let app = header_off.probe(slot.clone());
-    let (_, body) = connect_probe(&app, "", &[("api-secret", SECRET)], "").await;
+    let (_, body) = connect_probe(&app, "", &[("api-secret", S32_SHA1)], "").await;
     assert!(body.contains(r#""message":"Unauthorized""#), "{body}");
     assert!(stored(&slot).is_none());
 
     let query_off = Harness::stubs(false, true, false).await;
     let slot = Arc::new(Mutex::new(None));
     let app = query_off.probe(slot.clone());
-    let (_, body) = connect_probe(&app, &format!("secret={SECRET}"), &[], "").await;
+    let (_, body) = connect_probe(&app, &format!("secret={S32_SHA1}"), &[], "").await;
     assert!(body.contains(r#""message":"Unauthorized""#), "{body}");
     assert!(stored(&slot).is_none());
 }

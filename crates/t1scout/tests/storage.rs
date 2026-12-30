@@ -17,10 +17,11 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-use t1scout::AppState;
 use t1scout::config::DATABASE_FILE_NAME;
 use t1scout::store::{Store, StoreError};
 use t1scout_core::time::EpochMillis;
+
+mod common;
 
 /// Frozen numbered set (0001-0030, 0029 unused). Never add to this list; new migrations use a UTC timestamp.
 const NUMBERED_MIGRATIONS: &[i64] = &[
@@ -378,9 +379,7 @@ async fn healthz_returns_200_when_healthy_and_503_after_close() {
     let dir = TempDir::new().expect("temp dir should be created");
     let path = dir.path().join(DATABASE_FILE_NAME);
     let store = Store::open(&path).await.expect("store should open");
-    let state = AppState::load(store.clone())
-        .await
-        .expect("legacy flags should load");
+    let state = common::load_state(&store).await;
 
     let ok_response = t1scout::try_router(state.clone(), t1scout::ClientIpSource::ConnectInfo)
         .expect("router should build")
