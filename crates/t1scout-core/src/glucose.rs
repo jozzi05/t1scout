@@ -11,9 +11,12 @@ use crate::number::FiniteF64;
 /// (`× MGDL_PER_MMOL`) is the strict one, so the CHECK is never hit by the app.
 pub const MGDL_PER_MMOL: f64 = 18.01559;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Storage mapping is exact (`mg/dL`, `mmol/L`) via `sqlx::Type`. [`FromStr`] is the lenient input parser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, sqlx::Type)]
 pub enum GlucoseUnit {
+    #[sqlx(rename = "mg/dL")]
     MgDl,
+    #[sqlx(rename = "mmol/L")]
     MmolL,
 }
 
@@ -27,7 +30,8 @@ impl GlucoseUnit {
 }
 
 /// Canonical spellings only, in any case: "mg/dL" and "mmol/L" (so "mg/dl" parses too). Other spellings Nightscout
-/// clients send belong to the Nightscout layer. There is no default unit.
+/// clients send belong to the Nightscout layer. There is no default unit. This is the lenient input parser; stored
+/// values decode with the exact `sqlx::Type` mapping above.
 impl FromStr for GlucoseUnit {
     type Err = GlucoseError;
 
@@ -133,6 +137,9 @@ impl GlucoseTargets {
 
 #[cfg(test)]
 mod tests {
+    use sqlx::Connection;
+    use sqlx::Row;
+
     use super::*;
 
     fn finite(f: f64) -> FiniteF64 {
@@ -312,6 +319,89 @@ mod tests {
             GlucoseTargets::new(GlucoseUnit::MmolL, None, Some(finite(-next))),
             Err(GlucoseError::OutOfRange)
         );
+    }
+
+    #[tokio::test]
+    async fn glucose_unit_decodes_from_sqlite() {
+        let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .expect("memory sqlite");
+        sqlx::query("CREATE TABLE t (v TEXT) STRICT")
+            .execute(&mut conn)
+            .await
+            .expect("create");
+
+        sqlx::query("INSERT INTO t (v) VALUES (?1)")
+            .bind("mg/dL")
+            .execute(&mut conn)
+            .await
+            .expect("insert mg/dL");
+        let row = sqlx::query("SELECT v FROM t")
+            .fetch_one(&mut conn)
+            .await
+            .expect("select mg/dL");
+        let got: GlucoseUnit = row.try_get("v").expect("decode mg/dL");
+        assert_eq!(got, GlucoseUnit::MgDl);
+
+        sqlx::query("DELETE FROM t")
+            .execute(&mut conn)
+            .await
+            .expect("clear");
+        sqlx::query("INSERT INTO t (v) VALUES (?1)")
+            .bind("mmol/L")
+            .execute(&mut conn)
+            .await
+            .expect("insert mmol/L");
+        let row = sqlx::query("SELECT v FROM t")
+            .fetch_one(&mut conn)
+            .await
+            .expect("select mmol/L");
+        let got: GlucoseUnit = row.try_get("v").expect("decode mmol/L");
+        assert_eq!(got, GlucoseUnit::MmolL);
+
+        sqlx::query("DELETE FROM t")
+            .execute(&mut conn)
+            .await
+            .expect("clear");
+        sqlx::query("INSERT INTO t (v) VALUES (?1)")
+            .bind("mg/dl")
+            .execute(&mut conn)
+            .await
+            .expect("insert mg/dl");
+        let row = sqlx::query("SELECT v FROM t")
+            .fetch_one(&mut conn)
+            .await
+            .expect("select mg/dl");
+        let _ = crate::row::column_decode_source(row.try_get::<GlucoseUnit, _>("v"));
+
+        sqlx::query("DELETE FROM t")
+            .execute(&mut conn)
+            .await
+            .expect("clear");
+        sqlx::query("INSERT INTO t (v) VALUES (?1)")
+            .bind("mmol")
+            .execute(&mut conn)
+            .await
+            .expect("insert mmol");
+        let row = sqlx::query("SELECT v FROM t")
+            .fetch_one(&mut conn)
+            .await
+            .expect("select mmol");
+        let _ = crate::row::column_decode_source(row.try_get::<GlucoseUnit, _>("v"));
+
+        sqlx::query("DELETE FROM t")
+            .execute(&mut conn)
+            .await
+            .expect("clear");
+        sqlx::query("INSERT INTO t (v) VALUES (NULL)")
+            .execute(&mut conn)
+            .await
+            .expect("insert null");
+        let row = sqlx::query("SELECT v FROM t")
+            .fetch_one(&mut conn)
+            .await
+            .expect("select null");
+        let _ = crate::row::column_decode_source(row.try_get::<GlucoseUnit, _>("v"));
     }
 
     #[test]

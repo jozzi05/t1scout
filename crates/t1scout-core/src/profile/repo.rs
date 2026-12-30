@@ -8,12 +8,11 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{
-    GlucosePoint, Profile, ProfileInsert, ProfileSchedules, ProfileStore, ProfileValues,
-    SchedulePoint, SecondOfDay, Validity,
+    GlucosePoint, Profile, ProfileInsert, ProfileStore, ProfileValues, SchedulePoint, SecondOfDay,
+    Validity,
 };
 use crate::db::WRITE_BINDS_PER_STATEMENT;
 use crate::glucose::{Glucose, GlucoseUnit};
@@ -260,12 +259,9 @@ pub(super) fn newest_ids_sql() -> &'static str {
 }
 
 pub(super) async fn newest_ids(conn: &mut SqliteConnection) -> Result<Vec<CoreId>, sqlx::Error> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(newest_ids_sql()))
+    sqlx::query_scalar::<_, CoreId>(sqlx::AssertSqlSafe(newest_ids_sql()))
         .fetch_all(conn)
-        .await?;
-    rows.iter()
-        .map(|row| row.try_get::<CoreId, _>("id"))
-        .collect()
+        .await
 }
 
 /// Inserts the writes, `stamps[i]` belonging to `writes[i]`.
@@ -412,27 +408,29 @@ pub(super) async fn get_many(
     ids: &[CoreId],
 ) -> Result<Vec<Profile>, sqlx::Error> {
     let mut query = build_get_many_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    rows.iter().map(profile_from_row).collect()
+    query.build_query_as::<Profile>().fetch_all(conn).await
 }
 
 pub(super) async fn current(conn: &mut SqliteConnection) -> Result<Option<Profile>, sqlx::Error> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(current_sql()))
+    sqlx::query_as::<_, Profile>(sqlx::AssertSqlSafe(current_sql()))
         .fetch_optional(conn)
-        .await?;
-    row.map(|row| profile_from_row(&row)).transpose()
+        .await
 }
 
+#[derive(sqlx::FromRow)]
 struct StoreRow {
     profile_id: CoreId,
     position: i64,
+    #[sqlx(flatten)]
     store: ProfileStore,
 }
 
+#[derive(sqlx::FromRow)]
 struct ScheduleRow {
     profile_id: CoreId,
     store_position: i64,
     kind: String,
+    #[sqlx(try_from = "i64")]
     seconds: SecondOfDay,
     value: FiniteF64,
 }
@@ -445,8 +443,7 @@ async fn load_stores(
         return Ok(Vec::new());
     }
     let mut query = build_load_stores_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    rows.iter().map(store_from_row).collect()
+    query.build_query_as::<StoreRow>().fetch_all(conn).await
 }
 
 async fn load_schedules(
@@ -457,8 +454,7 @@ async fn load_schedules(
         return Ok(Vec::new());
     }
     let mut query = build_load_schedules_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    rows.iter().map(schedule_from_row).collect()
+    query.build_query_as::<ScheduleRow>().fetch_all(conn).await
 }
 
 /// Loads stores and schedules for `parents` and attaches them. Empty parents → no SQL.
@@ -533,58 +529,5 @@ fn glucose_point(row: ScheduleRow, units: GlucoseUnit) -> Result<GlucosePoint, s
     Ok(GlucosePoint {
         seconds: row.seconds,
         value: Glucose::new(row.value, units).map_err(decode)?,
-    })
-}
-
-fn glucose_unit(text: &str) -> Result<GlucoseUnit, sqlx::Error> {
-    text.parse().map_err(decode)
-}
-
-fn profile_from_row(row: &SqliteRow) -> Result<Profile, sqlx::Error> {
-    let recorded_at = row.try_get("recorded_at")?;
-    let valid_from = row.try_get("valid_from")?;
-    let units_text: String = row.try_get("units")?;
-    let values = ProfileValues {
-        recorded_at,
-        valid_from,
-        default_store: row.try_get("default_store")?,
-        units: glucose_unit(&units_text)?,
-        stores: Vec::new(),
-    };
-    Ok(Profile {
-        id: row.try_get::<CoreId, _>("id")?,
-        modified_at: row.try_get("modified_at")?,
-        server_created_at: row.try_get("server_created_at")?,
-        deleted_at: row.try_get("deleted_at")?,
-        values,
-    })
-}
-
-fn store_from_row(row: &SqliteRow) -> Result<StoreRow, sqlx::Error> {
-    let units_text: String = row.try_get("units")?;
-    Ok(StoreRow {
-        profile_id: row.try_get::<CoreId, _>("profile_id")?,
-        position: row.try_get("position")?,
-        store: ProfileStore {
-            name: row.try_get("name")?,
-            units: glucose_unit(&units_text)?,
-            dia: row.try_get("dia")?,
-            carbs_hr: row.try_get("carbs_hr")?,
-            delay: row.try_get("delay")?,
-            timezone: row.try_get("timezone")?,
-            schedules: ProfileSchedules::default(),
-        },
-    })
-}
-
-fn schedule_from_row(row: &SqliteRow) -> Result<ScheduleRow, sqlx::Error> {
-    let seconds = SecondOfDay::try_from(row.try_get::<i64, _>("seconds")?).map_err(decode)?;
-    let value = row.try_get::<FiniteF64, _>("value")?;
-    Ok(ScheduleRow {
-        profile_id: row.try_get::<CoreId, _>("profile_id")?,
-        store_position: row.try_get("store_position")?,
-        kind: row.try_get("kind")?,
-        seconds,
-        value,
     })
 }
