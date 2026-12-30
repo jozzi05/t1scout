@@ -22,7 +22,8 @@ use t1scout_core::treatments::{TreatmentColumn, TreatmentTable};
 
 use super::query::{NsTreatmentsColumn, TREATMENT_FIELDS, V1_DEFAULT_SORT};
 use super::query_seed::{
-    EXTRA_JSON_AT, EXTRA_JSON_NS_ID, HEX24_NS_ID, JOIN_MISS_AT, UUID_IDENT, seed_ns,
+    EVERY_NS_AT, EVERY_NS_ID, EXTRA_JSON_AT, EXTRA_JSON_NS_ID, HEX24_NS_ID, JOIN_MISS_AT,
+    UUID_IDENT, seed_every_ns_column, seed_ns,
 };
 use super::*;
 use crate::ids::{NsIdSource, ns_id_lookup_key};
@@ -288,6 +289,28 @@ async fn search_decodes_ns_companion() {
     assert_eq!(got.len(), 1);
     assert_eq!(ns, &got[0].ns);
     assert_eq!(ns.extra.as_deref(), Some("{\"insulinType\":\"synthetic\"}"));
+    fx.db.close().await;
+}
+
+/// Query-engine join reads the same `NsTreatmentRow` as `sql::get`.
+#[tokio::test]
+async fn join_row_equals_get_row() {
+    let fx = open().await;
+    let id = seed_every_ns_column(fx.pool()).await;
+    let rows = fx
+        .store
+        .search(&live_query(occurred_term(CmpOp::Eq, EVERY_NS_AT), 10))
+        .await
+        .expect("search");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].core.id, id);
+    let mut conn = fx.pool().acquire().await.expect("acquire");
+    let got = super::sql::get(&mut conn, EVERY_NS_ID, false)
+        .await
+        .expect("get");
+    drop(conn);
+    assert_eq!(got.len(), 1);
+    assert_eq!(rows[0].ns.as_ref(), Some(&got[0].1));
     fx.db.close().await;
 }
 

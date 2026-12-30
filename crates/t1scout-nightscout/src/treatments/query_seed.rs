@@ -1,7 +1,11 @@
 //! Nightscout rows for the shared core treatments query fixture.
 
 use sqlx::SqlitePool;
+use t1scout_core::id::CoreId;
+use t1scout_core::time::EpochMillis;
 use t1scout_core::treatments::query_fixture::{self, FOUR_DAY_MS, SERIES_END, SERIES_ROWS};
+
+use super::doc::NsTreatmentRow;
 
 /// Lowercase 24-hex `_id` of the `id_kind` 0 fixture row (xDrip4iOS X11).
 pub(crate) const HEX24_NS_ID: &str = "65a4f00000000000000000b1";
@@ -210,4 +214,87 @@ pub(crate) async fn seed_ns(pool: &SqlitePool) {
         .await
         .expect("core count");
     assert_eq!(core_n, SERIES_ROWS + 8 + 12);
+}
+
+/// Core id of the every-column `ns_treatments` fixture.
+pub(crate) const EVERY_NS_CORE: [u8; 16] = [0x31; 16];
+/// Non-hex string `_id` (`id_kind` 1).
+pub(crate) const EVERY_NS_ID: &str = "legacy-every-col-ns-id";
+/// UUID identifier used by the uuid get path and `get_by_identifier`.
+pub(crate) const EVERY_NS_IDENTIFIER: &str = "a1b2c3d4-0000-4000-8000-00000000c0de";
+/// `occurred_at` of the every-column core row.
+pub(crate) const EVERY_NS_AT: i64 = 1_768_464_000_123;
+const EVERY_NS_DATE_AT: i64 = 1_768_464_000_456;
+
+/// Expected companion of [`seed_every_ns_column`].
+pub(crate) fn every_ns_column_row() -> NsTreatmentRow {
+    NsTreatmentRow {
+        ns_id: EVERY_NS_ID.to_owned(),
+        id_kind: 1,
+        identifier: Some(EVERY_NS_IDENTIFIER.to_owned()),
+        subject: Some("synthetic-subject".to_owned()),
+        modified_by: Some("synthetic-modified".to_owned()),
+        app: Some("synthetic-app".to_owned()),
+        is_read_only: Some(true),
+        read_only: Some(false),
+        readonly: None,
+        sync_identifier: Some("synthetic-sync".to_owned()),
+        client_id: Some("synthetic-client-id".to_owned()),
+        client_uuid: Some("synthetic-client-uuid".to_owned()),
+        nsclient_id: Some("synthetic-nsclient".to_owned()),
+        client_ids_numeric: 5,
+        pump_id: Some(42),
+        pump_serial: Some("synthetic-pump-serial".to_owned()),
+        pump_type: Some("synthetic-pump-type".to_owned()),
+        profile_plugin: Some("synthetic.EveryColPlugin".to_owned()),
+        is_announcement: Some(true),
+        date_at: Some(EpochMillis::new(EVERY_NS_DATE_AT)),
+        units_text: Some("mmol".to_owned()),
+        pre_bolus_min: Some(7.5),
+        extra: Some("{\"unknownField\":\"synthetic\"}".to_owned()),
+    }
+}
+
+/// Seeds one core treatment and one `ns_treatments` row with every column set to a distinct value.
+pub(crate) async fn seed_every_ns_column(pool: &SqlitePool) -> CoreId {
+    let id = CoreId::from_bytes(EVERY_NS_CORE);
+    sqlx::query("INSERT INTO treatments (id, occurred_at) VALUES (?1, ?2)")
+        .bind(id.as_bytes().to_vec())
+        .bind(EVERY_NS_AT)
+        .execute(pool)
+        .await
+        .expect("core row");
+    sqlx::query(
+        "INSERT INTO ns_treatments (
+             treatment_id, ns_id, id_kind, identifier, subject, modified_by, app,
+             is_read_only, read_only, readonly, sync_identifier, client_id, client_uuid,
+             nsclient_id, client_ids_numeric, pump_id, pump_serial, pump_type, profile_plugin,
+             is_announcement, date_at, units_text, pre_bolus_min, extra
+         ) VALUES (
+             ?1, ?2, 1, ?3, ?4, ?5, ?6, 1, 0, NULL, ?7, ?8, ?9, ?10, 5, ?11, ?12, ?13, ?14,
+             1, ?15, ?16, ?17, jsonb(?18)
+         )",
+    )
+    .bind(id.as_bytes().to_vec())
+    .bind(EVERY_NS_ID)
+    .bind(EVERY_NS_IDENTIFIER)
+    .bind("synthetic-subject")
+    .bind("synthetic-modified")
+    .bind("synthetic-app")
+    .bind("synthetic-sync")
+    .bind("synthetic-client-id")
+    .bind("synthetic-client-uuid")
+    .bind("synthetic-nsclient")
+    .bind(42_i64)
+    .bind("synthetic-pump-serial")
+    .bind("synthetic-pump-type")
+    .bind("synthetic.EveryColPlugin")
+    .bind(EVERY_NS_DATE_AT)
+    .bind("mmol")
+    .bind(7.5_f64)
+    .bind(r#"{"unknownField":"synthetic"}"#)
+    .execute(pool)
+    .await
+    .expect("ns row");
+    id
 }

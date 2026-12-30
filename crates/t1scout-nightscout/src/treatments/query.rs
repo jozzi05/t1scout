@@ -9,7 +9,6 @@ use t1scout_core::query::{
 use t1scout_core::treatments::{Treatment, TreatmentColumn, TreatmentTable};
 
 use super::doc::{NsJoinRow, NsTreatmentRow};
-use super::sql;
 
 /// Filterable `ns_treatments` columns. Nightscout names live in [`TREATMENT_FIELDS`].
 /// `ns_id`, `id_kind`, `client_ids_numeric` and `extra` are selected for decode and are not
@@ -226,7 +225,7 @@ impl<'r> FromRow<'r, SqliteRow> for NsJoinRow {
         if ns_id.is_none() {
             return Ok(Self(None));
         }
-        Ok(Self(Some(sql::ns_treatment_row(row, "ext_")?)))
+        Ok(Self(Some(NsTreatmentRow::from_row(row)?)))
     }
 }
 
