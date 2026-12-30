@@ -6,9 +6,6 @@
 
 use std::sync::LazyLock;
 
-use sqlx::FromRow;
-use sqlx::sqlite::SqliteRow;
-
 use super::Food;
 use super::repo;
 use crate::query::{Column, ColumnDef, Field, NoColumn, Shape, SortKey, Table, ValueType};
@@ -195,12 +192,6 @@ impl Table for FoodTable {
 
     type Column = FoodColumn;
     type Row = Food;
-}
-
-impl<'r> FromRow<'r, SqliteRow> for Food {
-    fn from_row(row: &'r SqliteRow) -> Result<Self, sqlx::Error> {
-        repo::food_from_row(row)
-    }
 }
 
 /// Default core food sort: empty. The engine appends `id ASC`.
