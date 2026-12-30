@@ -66,6 +66,14 @@ impl AppKey {
     }
 }
 
+impl TryFrom<String> for AppKey {
+    type Error = AppKeyError;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        Self::new(s)
+    }
+}
+
 /// Why [`AppKey::new`] rejected a value. The value is never included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AppKeyError {
@@ -76,8 +84,9 @@ pub enum AppKeyError {
 }
 
 /// Every modelled column except bookkeeping: a full row (insert, replace, read).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct AppSettingsValues {
+    #[sqlx(try_from = "String")]
     pub app_key: AppKey,
 }
 
@@ -109,12 +118,13 @@ pub struct AppSettingsWritten {
 }
 
 /// A stored app-settings row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct AppSettings {
     pub id: CoreId,
     pub modified_at: Option<EpochMillis>,
     pub server_created_at: Option<EpochMillis>,
     pub deleted_at: Option<EpochMillis>,
+    #[sqlx(flatten)]
     pub values: AppSettingsValues,
 }
 
