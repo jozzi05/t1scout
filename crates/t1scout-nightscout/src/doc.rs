@@ -1,7 +1,10 @@
-//! Shared Nightscout document pieces: a field as the client sent it, a stored `_id`, and the v3 DELETE outcome.
+//! Shared Nightscout document pieces: a field as the client sent it, a stored `_id`, the v3 DELETE outcome, and the
+//! number, date and `extra` rules every rendered document uses.
 
 use serde::Deserialize;
 use serde::Deserializer;
+use serde_json::{Map, Number, Value};
+use t1scout_core::number::FiniteF64;
 use t1scout_core::text::{BoundedText, TextTooLong};
 
 use crate::ids::parse_object_id;
@@ -160,4 +163,126 @@ pub(crate) enum NsIdError {
     TooLong(TextTooLong),
     #[error("stored _id is not a valid Nightscout id")]
     BadStored,
+}
+
+/// JSON number of a stored REAL: an integral value with |x| <= 2^53 renders as an integer (`104`, not `104.0`; `-0` as
+/// `0`), anything else as a float. Nightscout stores JS numbers, which have no integer/float split.
+pub(crate) fn json_real(number: FiniteF64) -> Value {
+    let x = number.get();
+    const MAX_SAFE: f64 = 9_007_199_254_740_992.0;
+    if x.fract() == 0.0 && x.abs() <= MAX_SAFE {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "integral finite REAL with |x| <= 2^53 fits i64"
+        )]
+        {
+            Value::Number(Number::from(x as i64))
+        }
+    } else {
+        Number::from_f64(x).map_or(Value::Null, Value::Number)
+    }
+}
+
+/// Merges the unknown fields stored as `extra` JSON text into `map`; a key already in `map` (a modelled field) wins.
+/// `level` names the document kind in the log line when the text is not an object.
+pub(crate) fn merge_extra(map: &mut Map<String, Value>, extra: Option<&str>, level: &str) {
+    let Some(text) = extra else {
+        return;
+    };
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(extra)) => {
+            for (key, value) in extra {
+                map.entry(key).or_insert(value);
+            }
+        }
+        _ => {
+            debug_assert!(false, "stored extra is a JSON object");
+            tracing::warn!(level, "stored extra is not a JSON object");
+        }
+    }
+}
+
+/// UTC ISO-8601 with millisecond precision. Years outside `0..=9999` use the JS `toISOString`
+/// expanded form (`-009999-…`). [`DocInstant`] is inside jiff's timestamp range (KD-8).
+pub(crate) fn iso_utc(ms: i64) -> String {
+    let ts = match jiff::Timestamp::from_millisecond(ms) {
+        Ok(ts) => ts,
+        Err(_) => {
+            debug_assert!(false, "DocInstant milliseconds are inside jiff's range");
+            jiff::Timestamp::UNIX_EPOCH
+        }
+    };
+    let dt = jiff::tz::Offset::UTC.to_datetime(ts);
+    format!(
+        "{}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        iso_year(dt.year()),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second(),
+        dt.millisecond()
+    )
+}
+
+fn iso_year(year: i16) -> String {
+    if year < 0 {
+        format!("-{:06}", year.unsigned_abs())
+    } else {
+        format!("{year:04}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use t1scout_core::time::DocInstant;
+
+    use super::*;
+
+    fn real(x: f64) -> FiniteF64 {
+        FiniteF64::try_from(x).expect("finite")
+    }
+
+    #[test]
+    fn iso_utc_doc_instant_min_uses_js_expanded_year() {
+        assert_eq!(iso_utc(DocInstant::MIN), "-009999-01-02T01:59:59.000Z");
+    }
+
+    #[test]
+    fn json_real_integral_renders_as_integer() {
+        assert_eq!(json_real(real(104.0)).to_string(), "104");
+        assert_eq!(json_real(real(-0.0)).to_string(), "0");
+        assert_eq!(json_real(real(-40.0)).to_string(), "-40");
+    }
+
+    #[test]
+    fn json_real_fraction_renders_as_float() {
+        assert_eq!(json_real(real(5.25)).to_string(), "5.25");
+    }
+
+    #[test]
+    fn json_real_at_and_beyond_2_pow_53() {
+        assert_eq!(
+            json_real(real(9_007_199_254_740_992.0)).to_string(),
+            "9007199254740992"
+        );
+        assert_eq!(
+            json_real(real(-9_007_199_254_740_992.0)).to_string(),
+            "-9007199254740992"
+        );
+        assert_eq!(
+            json_real(real(18_014_398_509_481_984.0)),
+            json!(18_014_398_509_481_984.0_f64)
+        );
+        assert!(json_real(real(18_014_398_509_481_984.0)).is_f64());
+    }
+
+    #[test]
+    fn merge_extra_never_overrides_a_modelled_key() {
+        let mut map = Map::new();
+        map.insert("sgv".to_owned(), json!(104));
+        merge_extra(&mut map, Some(r#"{"sgv":1,"mills":5}"#), "entry");
+        assert_eq!(Value::Object(map), json!({"sgv": 104, "mills": 5}));
+    }
 }

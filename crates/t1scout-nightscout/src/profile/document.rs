@@ -6,6 +6,7 @@ use t1scout_core::number::FiniteF64;
 use t1scout_core::profile::{GlucosePoint, ProfileStore, SchedulePoint};
 
 use super::{NsItemLoaded, NsProfile, NsStoreLoaded};
+use crate::doc::{iso_utc, json_real, merge_extra};
 
 /// Rebuild the Nightscout profile object from a stored row.
 pub(crate) fn to_document(profile: &NsProfile) -> Value {
@@ -172,22 +173,6 @@ fn insert_opt_number(
     }
 }
 
-fn json_real(number: FiniteF64) -> Value {
-    let x = number.get();
-    const MAX_SAFE: f64 = 9_007_199_254_740_992.0;
-    if x.fract() == 0.0 && x.abs() <= MAX_SAFE {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "integral finite REAL with |x| <= 2^53 fits i64"
-        )]
-        {
-            Value::Number(Number::from(x as i64))
-        }
-    } else {
-        Number::from_f64(x).map_or(Value::Null, Value::Number)
-    }
-}
-
 fn insert_opt_text(map: &mut Map<String, Value>, key: &str, value: Option<&str>) {
     if let Some(text) = value {
         map.insert(key.to_owned(), Value::String(text.to_owned()));
@@ -197,65 +182,5 @@ fn insert_opt_text(map: &mut Map<String, Value>, key: &str, value: Option<&str>)
 fn insert_opt_bool(map: &mut Map<String, Value>, key: &str, value: Option<bool>) {
     if let Some(flag) = value {
         map.insert(key.to_owned(), Value::Bool(flag));
-    }
-}
-
-fn merge_extra(map: &mut Map<String, Value>, extra: Option<&str>, level: &str) {
-    let Some(text) = extra else {
-        return;
-    };
-    match serde_json::from_str::<Value>(text) {
-        Ok(Value::Object(extra)) => {
-            for (key, value) in extra {
-                map.entry(key).or_insert(value);
-            }
-        }
-        _ => {
-            debug_assert!(false, "stored extra is a JSON object");
-            tracing::warn!(level, "stored extra is not a JSON object");
-        }
-    }
-}
-
-/// UTC ISO-8601 with millisecond precision. Years outside `0..=9999` use the JS `toISOString`
-/// expanded form (`-009999-…`). [`DocInstant`] is inside jiff's timestamp range (KD-8).
-fn iso_utc(ms: i64) -> String {
-    let ts = match jiff::Timestamp::from_millisecond(ms) {
-        Ok(ts) => ts,
-        Err(_) => {
-            debug_assert!(false, "DocInstant milliseconds are inside jiff's range");
-            jiff::Timestamp::UNIX_EPOCH
-        }
-    };
-    let dt = jiff::tz::Offset::UTC.to_datetime(ts);
-    format!(
-        "{}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        iso_year(dt.year()),
-        dt.month(),
-        dt.day(),
-        dt.hour(),
-        dt.minute(),
-        dt.second(),
-        dt.millisecond()
-    )
-}
-
-fn iso_year(year: i16) -> String {
-    if year < 0 {
-        format!("-{:06}", year.unsigned_abs())
-    } else {
-        format!("{year:04}")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use t1scout_core::time::DocInstant;
-
-    use super::*;
-
-    #[test]
-    fn iso_utc_doc_instant_min_uses_js_expanded_year() {
-        assert_eq!(iso_utc(DocInstant::MIN), "-009999-01-02T01:59:59.000Z");
     }
 }

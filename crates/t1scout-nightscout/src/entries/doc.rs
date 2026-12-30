@@ -27,9 +27,10 @@ impl<T: Clone> Sent<T> {
 /// One v1 entry after write-pipeline steps 1-7 (built by the v1 body conversion), with the
 /// server-computed fields (`sysTime`, normalised `dateString`, `utcOffset`) applied.
 ///
-/// It is also the source of the POST answer (v1-entries-055): the route renders every `Sent::Value` under its
-/// Nightscout name, every `Sent::Null` as `null`, omits `Absent`, then the unknown fields of `extra`, then `_id`,
-/// `srvModified` and `srvCreated` from [`WrittenEntry`]. That is why `type` and `direction` keep their exact text.
+/// It is also the source of the POST answer (v1-entries-055), rendered by [`super::render::from_written`]: every
+/// `Sent::Value` under its Nightscout name, every `Sent::Null` as `null`, `Absent` omitted, then `sysTime`,
+/// `srvModified`, `_id` and `srvCreated` from [`WrittenEntry`], then the unknown fields of `extra` (a modelled key
+/// wins). That is why `type` and `direction` keep their exact text.
 #[derive(Debug, PartialEq)]
 pub(crate) struct V1EntryDoc {
     /// Client `_id` after v1-entries-054. Key path: ignored; untyped: selects the row to update.
@@ -84,9 +85,23 @@ impl V1EntryDoc {
 #[derive(Debug)]
 pub(crate) struct WrittenEntry {
     pub(crate) doc: V1EntryDoc,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the v3 create answer reads the core id; v1 answers use ns_id"
+        )
+    )]
     pub(crate) row: CoreId,
     /// The stored `_id` text (a merge answers the stored row's id, v1-entries-052).
     pub(crate) ns_id: String,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the v3 create answer (201 or isDeduplication) reads it; v1 answers have no such field"
+        )
+    )]
     pub(crate) created: bool,
     /// The row's stamp; documents of one request that hit one row share it.
     pub(crate) modified_at: EpochMillis,

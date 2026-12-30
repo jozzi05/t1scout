@@ -102,7 +102,14 @@ async fn main() -> ExitCode {
             }
         };
 
-    let state = match AppState::load(store.clone(), credential_mac, api_secret).await {
+    let state = match AppState::load(
+        store.clone(),
+        credential_mac,
+        api_secret,
+        Arc::clone(&drift_warner),
+    )
+    .await
+    {
         Ok(state) => state,
         Err(err) => {
             let detail = report(&err);
@@ -152,8 +159,6 @@ async fn main() -> ExitCode {
     let result = t1scout::serve(listener, app, shutdown).await;
 
     store.close().await;
-    // Held for the server's lifetime; #126 moves it into `AppState` and hands it to the stores.
-    drop(drift_warner);
     // Held for the server's lifetime: the pepper now lives in the `CredentialMac` inside `AppState`; #147 moves
     // the JWT key.
     drop(keys);

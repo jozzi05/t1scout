@@ -6,12 +6,12 @@ import { collectEvents, connectNamespace } from './socket.mjs';
 import { bootstrapAuth, removeSubject, withCredentials } from './auth.mjs';
 
 const COLLECTIONS = ['entries', 'treatments', 'devicestatus'];
-// Delete everything the cases can create; explicit date bounds skip the 4-day default window (v1-query-060).
-const RESET = [
-  '/api/v1/entries/*?find[date][$gte]=0',
-  '/api/v1/treatments/*?find[created_at][$gte]=1970',
-  '/api/v1/devicestatus/*?find[created_at][$gte]=1970',
-];
+// Deletes every document of one collection; explicit date bounds skip the 4-day default window (v1-query-060).
+const RESET = {
+  entries: '/api/v1/entries/*?find[date][$gte]=0',
+  treatments: '/api/v1/treatments/*?find[created_at][$gte]=1970',
+  devicestatus: '/api/v1/devicestatus/*?find[created_at][$gte]=1970',
+};
 // Nightscout has no filtered DELETE for activity, only DELETE /activity/:_id.
 // The 1970 bound lists leftover rows outside the 4-day window (v1-query-060).
 const ACTIVITY_LIST =
@@ -21,6 +21,16 @@ const HEX_ID = /^[0-9a-f]{24}$/i;
 /** True when this case seeds or calls `/api/v1/activity`. Realtime cases may omit `request`. */
 export function touchesActivity(c) {
   return c.setup?.activity !== undefined || c.request?.path?.startsWith('/api/v1/activity') === true;
+}
+
+/**
+ * The collections a case seeds or calls (`/api/v1/<collection>`, `/api/v3/<collection>`, any suffix). Only these are
+ * reset, so a case needs no DELETE route of a collection it never uses (a CORS probe resets nothing).
+ */
+export function touchedCollections(c, docs = setupDocs(c.setup)) {
+  const path = c.request?.path ?? '';
+  return COLLECTIONS.filter((col) =>
+    docs[col].length > 0 || new RegExp(`^/api/v[13]/${col}(?:[./?]|$)`).test(path));
 }
 
 /** The documents a case's `setup` inserts, per collection. */
@@ -44,7 +54,7 @@ async function parseBody(res) {
 }
 
 /**
- * Each case first deletes all data on the target, so only throwaway servers are allowed: loopback or a
+ * Each case first deletes the data of the collections it uses, so only throwaway servers are allowed: loopback or a
  * Docker service name (no dot, not an IP literal). A real Nightscout site has a dotted name or an IP address.
  */
 export function assertThrowawayTarget(baseUrl) {
@@ -88,11 +98,12 @@ async function resetActivity(request) {
 }
 
 export async function prepare(request, c) {
-  for (const path of RESET) {
+  const docs = setupDocs(c.setup);
+  for (const collection of touchedCollections(c, docs)) {
+    const path = RESET[collection];
     const r = await request({ method: 'DELETE', path });
     if (r.status !== 200) throw new Error(`reset ${path} answered ${r.status}`);
   }
-  const docs = setupDocs(c.setup);
   for (const collection of COLLECTIONS) {
     if (!docs[collection].length) continue;
     const r = await request({ method: 'POST', path: `/api/v1/${collection}`, body: docs[collection] });

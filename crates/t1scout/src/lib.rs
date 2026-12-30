@@ -8,8 +8,10 @@ mod serve;
 pub mod store;
 pub mod trace;
 pub mod ui;
+mod v1_entries;
 
 use std::future::Future;
+use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
@@ -17,10 +19,12 @@ use axum::middleware::from_fn;
 use axum::routing::any;
 use axum::{Json, Router};
 use serde::Serialize;
+use t1scout_core::clock::DriftWarner;
 use t1scout_core::id::CoreId;
 use t1scout_nightscout::legacy::{
     Flag, LegacyFlags, LegacyFlagsError, LegacyRouteError, LegacyRoutes,
 };
+use t1scout_nightscout::v1::entries::V1Entries;
 use t1scout_nightscout::v1::{MAX_BODY_BYTES, strip_suffix};
 use tokio::net::TcpListener;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -45,15 +49,18 @@ pub struct AppState {
     legacy_flags: LegacyFlags,
     resolver: CredentialResolver,
     public_read_role: Option<CoreId>,
+    v1_entries: V1Entries,
 }
 
 impl AppState {
-    /// Load Nightscout-layer state that the HTTP stack needs: the legacy flags, and the credential resolver built
-    /// from the pepper's MAC and the API secret bootstrapped at startup.
+    /// Load Nightscout-layer state that the HTTP stack needs: the legacy flags, the credential resolver built from
+    /// the pepper's MAC and the API secret bootstrapped at startup, and the v1 entries facade on `store`, sharing
+    /// the process's clock drift warner.
     pub async fn load(
         store: Store,
         mac: CredentialMac,
         api_secret: ApiSecretState,
+        drift: Arc<DriftWarner>,
     ) -> Result<Self, LegacyFlagsError> {
         let legacy_flags = LegacyFlags::load(store.pool().clone()).await?;
         // The flags are not turned on automatically: serving the secret is the operator's choice.
@@ -66,11 +73,13 @@ impl AppState {
                  (or api-secret.query) legacy flag to accept it"
             );
         }
+        let v1_entries = V1Entries::new(store.pool().clone(), store.change_feed(), drift);
         Ok(Self {
             store,
             legacy_flags,
             resolver: CredentialResolver::new(mac, api_secret),
             public_read_role: None,
+            v1_entries,
         })
     }
 
@@ -237,9 +246,9 @@ pub fn with_outer_layers(inner: Router, client_ip_source: ClientIpSource) -> Rou
         ))
 }
 
-/// Production bindings. Empty in this PR. Later tickets add `handle(route::…, handler)?` here.
+/// Production bindings: `handle(route::…, handler)?` per catalogue route.
 fn legacy_routes(r: LegacyRoutes<AppState>) -> Result<LegacyRoutes<AppState>, LegacyRouteError> {
-    Ok(r)
+    v1_entries::bind(r)
 }
 
 /// The HTTP router with `ui` as the fallback for every path no route matches. Routes are registered
@@ -394,6 +403,7 @@ mod legacy_composition {
             store,
             crate::auth::test_mac(1),
             crate::auth::ApiSecretState::none(),
+            std::sync::Arc::new(t1scout_core::clock::DriftWarner::new()),
         )
         .await
         .expect("legacy flags");

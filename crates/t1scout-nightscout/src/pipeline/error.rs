@@ -193,6 +193,10 @@ impl PipelineError {
     }
 
     /// Never carries a document index (v3 bodies are single documents).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v3 write routes")
+    )]
     pub(crate) fn v3_body(&self) -> (StatusCode, V3ErrorBody) {
         let message = match self {
             // v3-common-011: a body-parser error is Nightscout's 500.
@@ -246,6 +250,10 @@ pub(crate) struct V1ParserError {
 }
 
 /// v3-common-030.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v3 write routes")
+)]
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct V3ErrorBody {
     status: u16,
