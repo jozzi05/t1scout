@@ -107,30 +107,55 @@ pub(crate) struct WrittenTreatment {
 }
 
 /// The `ns_treatments` columns of a stored treatment; `extra` as JSON text.
-#[derive(Debug, Clone, PartialEq)]
+/// Decoded from columns named `ext_<col>`: select them through `ns_get_columns!` (get path) or
+/// `NsTreatmentsExt::select()` (query join), so a new column must be added to both.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub(crate) struct NsTreatmentRow {
+    #[sqlx(rename = "ext_ns_id")]
     pub(crate) ns_id: String,
+    #[sqlx(rename = "ext_id_kind")]
     pub(crate) id_kind: i64,
+    #[sqlx(rename = "ext_identifier")]
     pub(crate) identifier: Option<String>,
+    #[sqlx(rename = "ext_subject")]
     pub(crate) subject: Option<String>,
+    #[sqlx(rename = "ext_modified_by")]
     pub(crate) modified_by: Option<String>,
+    #[sqlx(rename = "ext_app")]
     pub(crate) app: Option<String>,
+    #[sqlx(rename = "ext_is_read_only")]
     pub(crate) is_read_only: Option<bool>,
+    #[sqlx(rename = "ext_read_only")]
     pub(crate) read_only: Option<bool>,
+    #[sqlx(rename = "ext_readonly")]
     pub(crate) readonly: Option<bool>,
+    #[sqlx(rename = "ext_sync_identifier")]
     pub(crate) sync_identifier: Option<String>,
+    #[sqlx(rename = "ext_client_id")]
     pub(crate) client_id: Option<String>,
+    #[sqlx(rename = "ext_client_uuid")]
     pub(crate) client_uuid: Option<String>,
+    #[sqlx(rename = "ext_nsclient_id")]
     pub(crate) nsclient_id: Option<String>,
+    #[sqlx(rename = "ext_client_ids_numeric")]
     pub(crate) client_ids_numeric: i64,
+    #[sqlx(rename = "ext_pump_id")]
     pub(crate) pump_id: Option<i64>,
+    #[sqlx(rename = "ext_pump_serial")]
     pub(crate) pump_serial: Option<String>,
+    #[sqlx(rename = "ext_pump_type")]
     pub(crate) pump_type: Option<String>,
+    #[sqlx(rename = "ext_profile_plugin")]
     pub(crate) profile_plugin: Option<String>,
+    #[sqlx(rename = "ext_is_announcement")]
     pub(crate) is_announcement: Option<bool>,
+    #[sqlx(rename = "ext_date_at")]
     pub(crate) date_at: Option<EpochMillis>,
+    #[sqlx(rename = "ext_units_text")]
     pub(crate) units_text: Option<String>,
+    #[sqlx(rename = "ext_pre_bolus_min")]
     pub(crate) pre_bolus_min: Option<f64>,
+    #[sqlx(rename = "ext_extra")]
     pub(crate) extra: Option<String>,
 }
 

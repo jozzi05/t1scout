@@ -23,6 +23,9 @@ use super::plan::{
     IdentHit, KeyNs, ObjectHit, WritePlan, distinct_rule1_identifiers, plan_v1,
     reset_rule3_lookups, rule3_lookups,
 };
+use super::query_seed::{
+    EVERY_NS_ID, EVERY_NS_IDENTIFIER, every_ns_column_row, seed_every_ns_column,
+};
 use super::sql::{
     DELETE_LOOKUP_SQL, GET_BY_IDENTIFIER_SQL, GET_BY_MATCH_SQL, GET_BY_UUID_SQL,
     IDENT_BINDS_PER_KEY, NS_BINDS_PER_ROW, V1_DELETE_MATCH_SQL, V1_DELETE_UUID_SQL,
@@ -5533,5 +5536,29 @@ async fn v3_treatments_permanent_delete_one_event_per_row() {
     for event in [v_event, w_event] {
         assert_eq!(event.op, Op::Delete);
     }
+    fx.db.close().await;
+}
+
+/// Get path reads every `ns_treatments` column through `NsTreatmentRow`.
+#[tokio::test]
+async fn get_reads_every_ns_column() {
+    let fx = fx().await;
+    let id = seed_every_ns_column(fx.pool()).await;
+    let expected = every_ns_column_row();
+    let mut conn = fx.pool().acquire().await.expect("acquire");
+    let by_match = super::sql::get(&mut conn, EVERY_NS_ID, false)
+        .await
+        .expect("match");
+    assert_eq!(by_match, vec![(id, expected.clone())]);
+    let by_uuid = super::sql::get(&mut conn, EVERY_NS_IDENTIFIER, true)
+        .await
+        .expect("uuid");
+    assert_eq!(by_uuid, vec![(id, expected.clone())]);
+    let key = ns_id_lookup_key(EVERY_NS_IDENTIFIER);
+    let by_ident = super::sql::get_by_identifier(&mut conn, EVERY_NS_IDENTIFIER, key.as_ref())
+        .await
+        .expect("identifier");
+    assert_eq!(by_ident, Some((id, expected)));
+    drop(conn);
     fx.db.close().await;
 }

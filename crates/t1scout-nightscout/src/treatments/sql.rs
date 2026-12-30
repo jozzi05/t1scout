@@ -86,27 +86,22 @@ static REPLACE_SET: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-pub(super) const GET_BY_MATCH_SQL: &str = "SELECT treatment_id, ns_id, id_kind, identifier, subject, \
-     modified_by, app, is_read_only, read_only, readonly, sync_identifier, client_id, client_uuid, \
-     nsclient_id, client_ids_numeric, pump_id, pump_serial, pump_type, profile_plugin, is_announcement, \
-     date_at, units_text, pre_bolus_min, json(extra) AS extra FROM ns_treatments \
-     WHERE ns_id_match = ?1 ORDER BY treatment_id";
-
-pub(super) const GET_BY_UUID_SQL: &str = "SELECT treatment_id, ns_id, id_kind, identifier, subject, \
-     modified_by, app, is_read_only, read_only, readonly, sync_identifier, client_id, client_uuid, \
-     nsclient_id, client_ids_numeric, pump_id, pump_serial, pump_type, profile_plugin, is_announcement, \
-     date_at, units_text, pre_bolus_min, json(extra) AS extra FROM ns_treatments \
-     WHERE identifier = ?1 OR ns_id_match = ?1 ORDER BY treatment_id";
-
-/// v3-common-051 GET. `?1` path identifier, `?2` `ns_id_lookup_key(?1)`.
-/// Partial index qualifies because `=` implies `IS NOT NULL`.
-pub(super) const GET_BY_IDENTIFIER_SQL: &str = "SELECT treatment_id, ns_id, id_kind, identifier, subject, \
-     modified_by, app, is_read_only, read_only, readonly, sync_identifier, client_id, client_uuid, \
-     nsclient_id, client_ids_numeric, pump_id, pump_serial, pump_type, profile_plugin, is_announcement, \
-     date_at, units_text, pre_bolus_min, json(extra) AS extra FROM ns_treatments \
-     WHERE identifier = ?1 OR ns_id_match = ?2 \
-     ORDER BY identifier DESC, id_kind ASC, ns_id DESC \
-     LIMIT 1";
+/// Shared GET SELECT list: `treatment_id` plus every `ns_treatments` column aliased `ext_*`.
+/// The three GET statements use this so the readers cannot drift.
+macro_rules! ns_get_columns {
+    () => {
+        "treatment_id, ns_id AS ext_ns_id, id_kind AS ext_id_kind, identifier AS ext_identifier, \
+         subject AS ext_subject, modified_by AS ext_modified_by, app AS ext_app, \
+         is_read_only AS ext_is_read_only, read_only AS ext_read_only, readonly AS ext_readonly, \
+         sync_identifier AS ext_sync_identifier, client_id AS ext_client_id, \
+         client_uuid AS ext_client_uuid, nsclient_id AS ext_nsclient_id, \
+         client_ids_numeric AS ext_client_ids_numeric, pump_id AS ext_pump_id, \
+         pump_serial AS ext_pump_serial, pump_type AS ext_pump_type, \
+         profile_plugin AS ext_profile_plugin, is_announcement AS ext_is_announcement, \
+         date_at AS ext_date_at, units_text AS ext_units_text, \
+         pre_bolus_min AS ext_pre_bolus_min, json(extra) AS ext_extra"
+    };
+}
 
 /// Shared identifying SELECT list. Both lookup statements use this so the two readers cannot drift.
 macro_rules! identifying_columns {
@@ -119,6 +114,33 @@ macro_rules! identifying_columns {
          extra -> '$.modifiedBy' AS extra_modified_by"
     };
 }
+
+/// Nightscout columns are aliased `ext_*` so the get path and the query-engine join decode through
+/// the same [`NsTreatmentRow`].
+pub(super) const GET_BY_MATCH_SQL: &str = concat!(
+    "SELECT ",
+    ns_get_columns!(),
+    " FROM ns_treatments \
+     WHERE ns_id_match = ?1 ORDER BY treatment_id"
+);
+
+pub(super) const GET_BY_UUID_SQL: &str = concat!(
+    "SELECT ",
+    ns_get_columns!(),
+    " FROM ns_treatments \
+     WHERE identifier = ?1 OR ns_id_match = ?1 ORDER BY treatment_id"
+);
+
+/// v3-common-051 GET. `?1` path identifier, `?2` `ns_id_lookup_key(?1)`.
+/// Partial index qualifies because `=` implies `IS NOT NULL`.
+pub(super) const GET_BY_IDENTIFIER_SQL: &str = concat!(
+    "SELECT ",
+    ns_get_columns!(),
+    " FROM ns_treatments \
+     WHERE identifier = ?1 OR ns_id_match = ?2 \
+     ORDER BY identifier DESC, id_kind ASC, ns_id DESC \
+     LIMIT 1"
+);
 
 /// PUT / PATCH / POST dedup lookup (`identifyingFilter`). Bound `?1` = path identifier,
 /// `?2` = `ns_id_lookup_key(?1)`. Soft-deleted rows are returned. Unary `+` keeps the `IS NULL` arm
@@ -566,40 +588,12 @@ pub(super) async fn replace_rows(
     Ok(())
 }
 
-/// Decodes an `ns_treatments` row. `prefix` is `""` on the get path and `"ext_"` on query aliases.
-/// Does not read `treatment_id`; get-path callers read that themselves.
-pub(super) fn ns_treatment_row(
-    row: &SqliteRow,
-    prefix: &str,
-) -> Result<NsTreatmentRow, sqlx::Error> {
-    let instant = |col: &str| -> Result<Option<EpochMillis>, sqlx::Error> {
-        row.try_get([prefix, col].concat().as_str())
-    };
-    Ok(NsTreatmentRow {
-        ns_id: row.try_get([prefix, "ns_id"].concat().as_str())?,
-        id_kind: row.try_get([prefix, "id_kind"].concat().as_str())?,
-        identifier: row.try_get([prefix, "identifier"].concat().as_str())?,
-        subject: row.try_get([prefix, "subject"].concat().as_str())?,
-        modified_by: row.try_get([prefix, "modified_by"].concat().as_str())?,
-        app: row.try_get([prefix, "app"].concat().as_str())?,
-        is_read_only: row.try_get([prefix, "is_read_only"].concat().as_str())?,
-        read_only: row.try_get([prefix, "read_only"].concat().as_str())?,
-        readonly: row.try_get([prefix, "readonly"].concat().as_str())?,
-        sync_identifier: row.try_get([prefix, "sync_identifier"].concat().as_str())?,
-        client_id: row.try_get([prefix, "client_id"].concat().as_str())?,
-        client_uuid: row.try_get([prefix, "client_uuid"].concat().as_str())?,
-        nsclient_id: row.try_get([prefix, "nsclient_id"].concat().as_str())?,
-        client_ids_numeric: row.try_get([prefix, "client_ids_numeric"].concat().as_str())?,
-        pump_id: row.try_get([prefix, "pump_id"].concat().as_str())?,
-        pump_serial: row.try_get([prefix, "pump_serial"].concat().as_str())?,
-        pump_type: row.try_get([prefix, "pump_type"].concat().as_str())?,
-        profile_plugin: row.try_get([prefix, "profile_plugin"].concat().as_str())?,
-        is_announcement: row.try_get([prefix, "is_announcement"].concat().as_str())?,
-        date_at: instant("date_at")?,
-        units_text: row.try_get([prefix, "units_text"].concat().as_str())?,
-        pre_bolus_min: row.try_get([prefix, "pre_bolus_min"].concat().as_str())?,
-        extra: row.try_get([prefix, "extra"].concat().as_str())?,
-    })
+/// Get-path row: core id plus the Nightscout companion, decoded through [`NsTreatmentRow`].
+#[derive(sqlx::FromRow)]
+struct GetRow {
+    treatment_id: CoreId,
+    #[sqlx(flatten)]
+    ns: NsTreatmentRow,
 }
 
 /// UUID: identifier or `ns_id_match`. Otherwise `ns_id_match` of the lookup key. Soft-deleted rows included.
@@ -618,15 +612,13 @@ pub(super) async fn get(
     } else {
         ns_id_lookup_key(id).into_owned()
     };
-    let rows = sqlx::query(sql).bind(key).fetch_all(conn).await?;
-    rows.iter()
-        .map(|row| {
-            Ok((
-                row.try_get::<CoreId, _>("treatment_id")?,
-                ns_treatment_row(row, "")?,
-            ))
-        })
-        .collect()
+    Ok(sqlx::query_as::<_, GetRow>(sql)
+        .bind(key)
+        .fetch_all(conn)
+        .await?
+        .into_iter()
+        .map(|row| (row.treatment_id, row.ns))
+        .collect())
 }
 
 /// v3-common-051 winner: identifier OR `ns_id_match`, Mongo identifier DESC order.
@@ -635,18 +627,12 @@ pub(super) async fn get_by_identifier(
     identifier: &str,
     key: &str,
 ) -> Result<Option<(CoreId, NsTreatmentRow)>, sqlx::Error> {
-    let Some(row) = sqlx::query(GET_BY_IDENTIFIER_SQL)
+    Ok(sqlx::query_as::<_, GetRow>(GET_BY_IDENTIFIER_SQL)
         .bind(identifier)
         .bind(key)
         .fetch_optional(conn)
         .await?
-    else {
-        return Ok(None);
-    };
-    Ok(Some((
-        row.try_get::<CoreId, _>("treatment_id")?,
-        ns_treatment_row(&row, "")?,
-    )))
+        .map(|row| (row.treatment_id, row.ns)))
 }
 
 /// One delete-lookup candidate. Winner is the first row (051 order).
