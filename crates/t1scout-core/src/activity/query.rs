@@ -6,9 +6,6 @@
 
 use std::sync::LazyLock;
 
-use sqlx::FromRow;
-use sqlx::sqlite::SqliteRow;
-
 use super::Activity;
 use super::repo;
 use crate::query::{Column, ColumnDef, Dir, Shape, SortKey, Table, ValueType};
@@ -122,12 +119,6 @@ impl Table for ActivityTable {
 
     type Column = ActivityColumn;
     type Row = Activity;
-}
-
-impl<'r> FromRow<'r, SqliteRow> for Activity {
-    fn from_row(row: &'r SqliteRow) -> Result<Self, sqlx::Error> {
-        repo::activity_from_row(row)
-    }
 }
 
 /// Default activity sort: `occurred_at DESC`. The engine appends `id DESC`.

@@ -34,7 +34,7 @@ pub const MAX_WRITE_ACTIVITY: usize = 10_000;
 const _: () = assert!(MAX_WRITE_ACTIVITY <= crate::clock::MAX_STAMPS_PER_TICK as usize);
 
 /// Every modelled column except bookkeeping: a full row (insert, replace, read).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ActivityValues {
     pub occurred_at: DocInstant,
     pub kind: Option<BoundedText<1024>>,
@@ -75,12 +75,13 @@ pub struct ActivityWritten {
 }
 
 /// A stored activity row.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Activity {
     pub id: CoreId,
     pub modified_at: Option<EpochMillis>,
     pub server_created_at: Option<EpochMillis>,
     pub deleted_at: Option<EpochMillis>,
+    #[sqlx(flatten)]
     pub values: ActivityValues,
 }
 
