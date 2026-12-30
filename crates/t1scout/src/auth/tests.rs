@@ -13,21 +13,28 @@ use axum::{Json, Router};
 use http_body_util::BodyExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use t1scout_core::audit::{Actor, AuditContext, test_audit_context};
 use t1scout_core::auth::{
     Origin, Permission, PermissionSet, RoleName, TokenName, assign_role, create_role, insert_token,
 };
+use t1scout_core::change_feed::ChangeFeed;
+use t1scout_core::db::WriteTx;
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::test_db::capture_logs_with;
 use t1scout_core::time::EpochMillis;
-use t1scout_nightscout::legacy::{Actor, Flag, Group, Switch};
+use t1scout_nightscout::legacy::{Flag, Group, Switch};
 use tempfile::TempDir;
 use tower::ServiceExt;
 use tracing_subscriber::EnvFilter;
 
 use super::sources::{parse_query_for_test, slot_kind, slot_value};
-use super::{CredentialResolver, DataPermission, Identity, V1Caller, V3Caller};
+use super::{
+    Caller, CredentialResolver, DataPermission, Identity, V1Caller, V3Caller,
+    audit_context_from_caller,
+};
 use crate::AppState;
 use crate::auth::resolve::StubTable;
+use crate::client_ip::ResolvedClientIp;
 use crate::config::DATABASE_FILE_NAME;
 use crate::store::Store;
 
@@ -83,16 +90,17 @@ fn perms(list: &[Permission]) -> PermissionSet {
 }
 
 async fn role_with_token(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    pool: &sqlx::SqlitePool,
     ids: &IdSource,
-    now: EpochMillis,
     name: &str,
     permissions: PermissionSet,
 ) -> (CoreId, CoreId) {
+    let mut tx = WriteTx::begin_for_tests(pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let role_id = create_role(
-        tx,
+        &mut tx,
         ids,
-        now,
         RoleName::new(format!("R_{name}")).expect("name"),
         Origin::T1scout,
         None,
@@ -102,19 +110,27 @@ async fn role_with_token(
     .await
     .expect("role")
     .id;
+    tx.commit().await.expect("commit");
+    let mut tx = WriteTx::begin_for_tests(pool, ChangeFeed::new())
+        .await
+        .expect("begin");
     let token_id = insert_token(
-        tx,
+        &mut tx,
         ids,
-        now,
         TokenName::new(format!("T_{name}")).expect("name"),
         None,
     )
     .await
     .expect("token")
     .id;
-    assign_role(tx, token_id, role_id, Origin::T1scout)
+    tx.commit().await.expect("commit");
+    let mut tx = WriteTx::begin_for_tests(pool, ChangeFeed::new())
+        .await
+        .expect("begin");
+    assign_role(&mut tx, token_id, role_id, Origin::T1scout)
         .await
         .expect("assign");
+    tx.commit().await.expect("commit");
     (role_id, token_id)
 }
 
@@ -217,39 +233,29 @@ impl Harness {
                 .expect("store")
         };
         let ids = IdSource::sequence(T as u64, 1);
-        let mut tx = store
-            .pool()
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .expect("begin");
-        let now = EpochMillis::new(T);
         let (r_read, t_read) = role_with_token(
-            &mut tx,
+            store.pool(),
             &ids,
-            now,
             "read",
             perms(&[Permission::EntriesRead]),
         )
         .await;
         let (_r_rw, t_rw) = role_with_token(
-            &mut tx,
+            store.pool(),
             &ids,
-            now,
             "rw",
             perms(&[Permission::EntriesRead, Permission::EntriesCreate]),
         )
         .await;
         let (_r_create, t_create) = role_with_token(
-            &mut tx,
+            store.pool(),
             &ids,
-            now,
             "create",
             perms(&[Permission::EntriesCreate]),
         )
         .await;
         let (r_empty, t_none) =
-            role_with_token(&mut tx, &ids, now, "empty", PermissionSet::empty()).await;
-        tx.commit().await.expect("commit");
+            role_with_token(store.pool(), &ids, "empty", PermissionSet::empty()).await;
         let gone = ids.next_id();
 
         let mut access = HashMap::new();
@@ -265,26 +271,26 @@ impl Harness {
         jwts.insert("stub-jwt-gone".into(), gone);
 
         let state = AppState::load(store.clone()).await.expect("flags");
-        let actor = Actor::new("test").expect("actor");
+        let actor = test_audit_context();
         let at = EpochMillis::new(T);
         if flags.group {
             state
                 .legacy_flags()
-                .set(Switch::Group(Group::ApiSecret), true, &actor, at)
+                .set(Switch::Group(Group::ApiSecret), true, actor, at)
                 .await
                 .expect("group");
         }
         if flags.header {
             state
                 .legacy_flags()
-                .set(Switch::Flag(Flag::ApiSecretHeader), true, &actor, at)
+                .set(Switch::Flag(Flag::ApiSecretHeader), true, actor, at)
                 .await
                 .expect("header flag");
         }
         if flags.query {
             state
                 .legacy_flags()
-                .set(Switch::Flag(Flag::ApiSecretQuery), true, &actor, at)
+                .set(Switch::Flag(Flag::ApiSecretQuery), true, actor, at)
                 .await
                 .expect("query flag");
         }
@@ -1184,13 +1190,13 @@ async fn t48_flag_checked_per_request() {
         .get_h("/api/v1/entries", &[("api-secret", "stub-secret")])
         .await;
     assert_ok(status);
-    let actor = Actor::new("test").expect("actor");
+    let actor = test_audit_context();
     h.state
         .legacy_flags()
         .set(
             Switch::Flag(Flag::ApiSecretHeader),
             false,
-            &actor,
+            actor,
             EpochMillis::new(T),
         )
         .await
@@ -1216,7 +1222,7 @@ async fn t48_flag_checked_per_request() {
         .set(
             Switch::Flag(Flag::ApiSecretQuery),
             false,
-            &actor,
+            actor,
             EpochMillis::new(T),
         )
         .await
@@ -1288,4 +1294,39 @@ async fn closed_pool_skips_db_for_secret_and_anonymous() {
     assert_ok(status);
     let (status, body) = h.get("/api/v1/entries").await;
     assert_v1_401(status, &body);
+}
+
+#[test]
+fn audit_context_from_token_caller_uses_token_id_and_resolved_ip() {
+    let token_id = CoreId::from_bytes([7; 16]);
+    let ip = "192.0.2.10".parse().expect("ip");
+    let ctx = audit_context_from_caller(
+        Caller {
+            permissions: PermissionSet::empty(),
+            identity: Identity::Token(token_id),
+        },
+        Some(ResolvedClientIp(ip)),
+    );
+    assert_eq!(
+        ctx,
+        AuditContext {
+            actor: Actor::Token(token_id),
+            client_ip: Some(ip),
+        }
+    );
+}
+
+#[test]
+fn audit_context_from_api_secret_has_no_actor_id() {
+    let ip = "192.0.2.20".parse().expect("ip");
+    let ctx = audit_context_from_caller(
+        Caller {
+            permissions: PermissionSet::empty(),
+            identity: Identity::ApiSecret,
+        },
+        Some(ResolvedClientIp(ip)),
+    );
+    assert_eq!(ctx.actor, Actor::ApiSecret);
+    assert_eq!(ctx.actor.actor_id(), None);
+    assert_eq!(ctx.client_ip, Some(ip));
 }

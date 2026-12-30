@@ -5,33 +5,24 @@
 use std::sync::{Arc, RwLock};
 
 use sqlx::SqlitePool;
+use t1scout_core::audit::{Actor, AuditContext};
+use t1scout_core::change_feed::ChangeFeed;
+use t1scout_core::db::WriteTx;
 use t1scout_core::time::EpochMillis;
 
 use super::catalogue::{Flag, Group, Switch};
 
-/// Who made a change. 1–256 chars, no control characters, checked here. Replaced by #161's actor
-/// type when that lands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Actor(String);
-
-impl Actor {
-    pub fn new(s: impl Into<String>) -> Result<Self, InvalidActor> {
-        let s = s.into();
-        let n = s.chars().count();
-        if n == 0 || n > 256 || s.chars().any(char::is_control) {
-            return Err(InvalidActor);
+/// `ns_legacy_flags.changed_by`: `actor_kind`, or `token:<32 hex>` for a token actor.
+fn changed_by(actor: Actor) -> String {
+    match actor {
+        Actor::Token(id) => {
+            let mut out = String::from("token:");
+            out.push_str(&id.as_uuid().simple().to_string());
+            out
         }
-        Ok(Self(s))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
+        Actor::System | Actor::ApiSecret | Actor::Anonymous => actor.as_str().to_owned(),
     }
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the actor reference must be 1 to 256 characters with no control characters")]
-pub struct InvalidActor;
 
 /// Result of [`LegacyFlags::set`]. `old == new` means nothing was written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +56,7 @@ pub struct LegacyFlags(Arc<Inner>);
 #[derive(Debug)]
 struct Inner {
     pool: SqlitePool,
+    feed: ChangeFeed,
     cache: RwLock<Snapshot>,
     // Serialises same-switch `set`s (and a real `set` racing a no-op re-sync of that switch) so
     // commit order equals cache order. Admin-only and rare; never taken on a request path.
@@ -189,6 +181,7 @@ impl LegacyFlags {
         tracing::info!(served = ?served, "legacy flags loaded");
         Ok(Self(Arc::new(Inner {
             pool,
+            feed: ChangeFeed::new(),
             cache: RwLock::new(snapshot),
             writer: tokio::sync::Mutex::new(()),
             #[cfg(test)]
@@ -213,17 +206,16 @@ impl LegacyFlags {
     /// The body runs in a spawned task so caller cancellation cannot separate commit from the
     /// cache update. The task is owned through the awaited [`tokio::task::JoinHandle`] and
     /// detaches only if the caller is cancelled. On runtime shutdown it is dropped together with
-    /// the cache. Not reachable from HTTP until #173, which waits for the #161 audit entry.
+    /// the cache. Not reachable from HTTP until #173.
     pub async fn set(
         &self,
         switch: Switch,
         enabled: bool,
-        actor: &Actor,
+        ctx: AuditContext,
         at: EpochMillis,
     ) -> Result<Change, LegacyFlagsError> {
         let this = self.clone();
-        let actor = actor.clone();
-        tokio::spawn(async move { this.set_body(switch, enabled, actor, at).await })
+        tokio::spawn(async move { this.set_body(switch, enabled, ctx, at).await })
             .await
             .map_err(LegacyFlagsError::Join)?
     }
@@ -232,14 +224,11 @@ impl LegacyFlags {
         &self,
         switch: Switch,
         enabled: bool,
-        actor: Actor,
+        ctx: AuditContext,
         at: EpochMillis,
     ) -> Result<Change, LegacyFlagsError> {
         let _guard = self.0.writer.lock().await;
-        let mut tx = self
-            .0
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
+        let mut tx = WriteTx::begin(&self.0.pool, self.0.feed.clone(), ctx, at)
             .await
             .map_err(|source| write_error(switch, source))?;
 
@@ -273,16 +262,16 @@ impl LegacyFlags {
         .bind(switch.id())
         .bind(if enabled { 1_i64 } else { 0_i64 })
         .bind(at.get())
-        .bind(actor.as_str())
+        .bind(changed_by(ctx.actor))
         .execute(&mut *tx)
         .await
         .map_err(|source| write_error(switch, source))?;
 
-        // #161: record the audit entry in this transaction (actor, `at`, switch id, old → new).
+        tx.set_legacy_flag_audit(switch.id());
 
         tx.commit()
             .await
-            .map_err(|source| write_error(switch, source))?;
+            .map_err(|err| write_error(switch, err.into_sqlx_error()))?;
 
         #[cfg(test)]
         self.pause_after_commit().await;
@@ -481,8 +470,8 @@ mod tests {
 
     const AT: EpochMillis = EpochMillis::new(1_768_464_000_000);
 
-    fn actor() -> Actor {
-        Actor::new("tester").expect("actor should be valid")
+    fn actor() -> AuditContext {
+        t1scout_core::audit::test_audit_context()
     }
 
     fn install_pause(flags: &LegacyFlags) -> Arc<Pause> {
@@ -514,11 +503,11 @@ mod tests {
             .await
             .expect("flags should load");
         flags
-            .set(Switch::Flag(Flag::V1EntriesRead), true, &actor(), AT)
+            .set(Switch::Flag(Flag::V1EntriesRead), true, actor(), AT)
             .await
             .expect("flag on should succeed");
         flags
-            .set(Switch::Group(Group::V1), true, &actor(), AT)
+            .set(Switch::Group(Group::V1), true, actor(), AT)
             .await
             .expect("group on should succeed");
         // The set below must take the commit path, or the pause is never reached.
@@ -528,7 +517,7 @@ mod tests {
         let writer = flags.clone();
         let task = tokio::spawn(async move {
             writer
-                .set(Switch::Group(Group::V1), false, &actor(), AT)
+                .set(Switch::Group(Group::V1), false, actor(), AT)
                 .await
         });
 
@@ -563,7 +552,7 @@ mod tests {
         let writer = flags.clone();
         let outer = tokio::spawn(async move {
             writer
-                .set(Switch::Flag(Flag::V1EntriesRead), true, &actor(), AT)
+                .set(Switch::Flag(Flag::V1EntriesRead), true, actor(), AT)
                 .await
         });
 
@@ -611,7 +600,7 @@ mod tests {
             .expect("rename should succeed");
 
         let err = flags
-            .set(Switch::Flag(Flag::V1EntriesRead), true, &actor(), AT)
+            .set(Switch::Flag(Flag::V1EntriesRead), true, actor(), AT)
             .await
             .expect_err("set should fail after the table is renamed");
         assert!(

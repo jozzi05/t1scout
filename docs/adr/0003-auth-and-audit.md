@@ -45,3 +45,22 @@ Decided with the auth spec ([docs/api/auth.md](../api/auth.md#decisions), D1–D
   is a host command, not an environment switch. Keys and the JWT signing key live outside the database.
 - **No default roles.** Migration adds the source site's default roles to migrated subjects explicitly. The
   permission model is [ADR 0005](0005-roles-and-permissions.md).
+
+## Amendment (2026-12-29): role, token and settings audit entries
+
+Creating, changing or deleting a role, creating a token, assigning a role to a token, and changing a
+legacy API switch each write one `audit_log` row in the same `WriteTx` as the change.
+`WriteTx::commit` inserts that row. A write that changes nothing (duplicate role name, missing role,
+legacy switch already at the requested value) leaves no row.
+
+The actor is the request caller (`token` with the token id, `api_secret`, or `anonymous`) and the
+client IP from `ResolvedClientIp`. Collection writes still leave `target` NULL. `assign_role` stores
+the role id as 32 lowercase hex characters in `target`. A legacy-flag change stores the switch id.
+`ns_legacy_flags.changed_by` is the actor kind, or `token:<32 hex>` for a token.
+
+Permission strings, role notes, token names and presented secrets are not stored. Failed
+authentication is not written on the request path; aggregation is a later change.
+
+Writes that need several audited changes in one transaction (token + roles in one step,
+migration import) must choose between one composite entry or several rows in one multi-row
+insert when they are designed.

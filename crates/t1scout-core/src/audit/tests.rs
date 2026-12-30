@@ -314,6 +314,7 @@ fn audit_rust_rejects_what_check_rejects() {
         subject: Some(AuditSubject::Entries),
         document_ids: vec![crate::id::CoreId::from_bytes([1; 16])],
         count: 1,
+        target: None,
     };
     validate(at, &ok).expect("valid");
 
@@ -329,6 +330,45 @@ fn audit_rust_rejects_what_check_rejects() {
         validate(EpochMillis::new(-1), &ok),
         Err(AuditError::Invalid)
     ));
+}
+
+#[test]
+fn core_id_simple_hex_is_lowercase_32() {
+    let id = crate::id::CoreId::from_bytes([
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32,
+        0x10,
+    ]);
+    let hex = id.as_uuid().simple().to_string();
+    assert_eq!(hex, "0123456789abcdeffedcba9876543210");
+    assert_eq!(hex.len(), 32);
+    assert_eq!(AuditTarget::Role(id).as_text(), hex);
+    assert_eq!(crate::row::ids_json(&[id]), format!("[\"{hex}\"]"));
+}
+
+#[test]
+fn audit_target_rejects_empty_switch_id() {
+    let at = TEST_AUDIT_AT;
+    let empty = AuditEntry {
+        action: AuditAction::LegacyFlag,
+        subject: Some(AuditSubject::LegacyFlags),
+        document_ids: Vec::new(),
+        count: 1,
+        target: Some(AuditTarget::LegacySwitch("")),
+    };
+    assert!(matches!(validate(at, &empty), Err(AuditError::Invalid)));
+    const TOO_LONG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let long = AuditEntry {
+        target: Some(AuditTarget::LegacySwitch(TOO_LONG)),
+        ..empty.clone()
+    };
+    assert!(matches!(validate(at, &long), Err(AuditError::Invalid)));
+    assert_eq!(
+        AuditTarget::LegacySwitch("v1.entries.read").as_text(),
+        "v1.entries.read"
+    );
+    let role = crate::id::CoreId::from_bytes([0xab; 16]);
+    assert_eq!(AuditTarget::Role(role).as_text(), "ab".repeat(16));
+    assert!(!AuditTarget::Role(role).as_text().is_empty());
 }
 
 async fn last_action(pool: &sqlx::SqlitePool) -> (String, i64, Vec<u8>) {

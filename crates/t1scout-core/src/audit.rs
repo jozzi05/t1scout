@@ -14,6 +14,9 @@ use crate::change_feed::{ChangeEvent, Collection, Op};
 use crate::id::CoreId;
 use crate::time::EpochMillis;
 
+/// Inclusive upper bound of `audit_log.target` (`length(target) <= 256`).
+const TARGET_MAX: usize = 256;
+
 /// Inclusive lower bound of `audit_log.at` (epoch ms).
 const AT_MIN: i64 = 0;
 /// Inclusive upper bound of `audit_log.at`: last millisecond an HTTP date can express, matching
@@ -57,13 +60,19 @@ pub struct AuditContext {
     pub client_ip: Option<IpAddr>,
 }
 
-/// Collection-write actions. The table CHECK lists later actions; Rust variants wait for callers.
+/// Actions with a caller. The table CHECK lists later actions; Rust variants wait for callers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuditAction {
+pub(crate) enum AuditAction {
     Write,
     SoftDelete,
     Delete,
     DeleteByFilter,
+    CreateRole,
+    SetRolePermissions,
+    DeleteRole,
+    InsertToken,
+    AssignRole,
+    LegacyFlag,
 }
 
 impl AuditAction {
@@ -74,13 +83,19 @@ impl AuditAction {
             Self::SoftDelete => "soft_delete",
             Self::Delete => "delete",
             Self::DeleteByFilter => "delete_by_filter",
+            Self::CreateRole => "create_role",
+            Self::SetRolePermissions => "set_role_permissions",
+            Self::DeleteRole => "delete_role",
+            Self::InsertToken => "insert_token",
+            Self::AssignRole => "assign_role",
+            Self::LegacyFlag => "legacy_flag",
         }
     }
 }
 
-/// Collection subjects. `as_str` equals [`crate::query::Table::TABLE`].
+/// Subjects with a caller. Collection `as_str` equals [`crate::query::Table::TABLE`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuditSubject {
+pub(crate) enum AuditSubject {
     Entries,
     Treatments,
     DeviceStatus,
@@ -88,6 +103,10 @@ pub enum AuditSubject {
     Food,
     Activity,
     AppSettings,
+    Roles,
+    Tokens,
+    TokenRoleAssignments,
+    LegacyFlags,
 }
 
 impl AuditSubject {
@@ -101,6 +120,28 @@ impl AuditSubject {
             Self::Food => "food",
             Self::Activity => "activity",
             Self::AppSettings => "app_settings",
+            Self::Roles => "roles",
+            Self::Tokens => "tokens",
+            Self::TokenRoleAssignments => "token_role_assignments",
+            Self::LegacyFlags => "legacy_flags",
+        }
+    }
+}
+
+/// `audit_log.target`: role id hex for `assign_role`, legacy switch id for flag changes.
+/// Collection writes leave it unset. [`validate`] rejects empty or over-long switch ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AuditTarget {
+    Role(CoreId),
+    LegacySwitch(&'static str),
+}
+
+impl AuditTarget {
+    /// Canonical `target` text. Role ids are 32 lowercase hex characters (`Uuid::simple`).
+    pub fn as_text(&self) -> String {
+        match self {
+            Self::Role(id) => id.as_uuid().simple().to_string(),
+            Self::LegacySwitch(id) => (*id).to_owned(),
         }
     }
 }
@@ -121,11 +162,12 @@ impl From<Collection> for AuditSubject {
 
 /// One audit row. Collection writes fill this from change events at commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuditEntry {
+pub(crate) struct AuditEntry {
     pub action: AuditAction,
     pub subject: Option<AuditSubject>,
     pub document_ids: Vec<CoreId>,
     pub count: u32,
+    pub target: Option<AuditTarget>,
 }
 
 /// Audit insert failures. [`Self::Invalid`] is a caller bug (500), never a client error.
@@ -152,9 +194,10 @@ pub(crate) async fn insert(
     let client_ip = ctx.client_ip.map(|ip| ip.to_string());
     let document_ids = ids_blob(&entry.document_ids);
     let count = i64::from(entry.count);
+    let target = entry.target.as_ref().map(AuditTarget::as_text);
     sqlx::query(
-        "INSERT INTO audit_log (at, actor_kind, actor_id, client_ip, action, subject, document_ids, count)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO audit_log (at, actor_kind, actor_id, client_ip, action, subject, document_ids, count, target)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )
     .bind(at.get())
     .bind(ctx.actor.as_str())
@@ -164,6 +207,7 @@ pub(crate) async fn insert(
     .bind(entry.subject.map(AuditSubject::as_str))
     .bind(document_ids.as_deref())
     .bind(count)
+    .bind(target.as_deref())
     .execute(&mut *conn)
     .await
     .map_err(AuditError::Db)?;
@@ -190,6 +234,12 @@ pub(crate) fn validate(at: EpochMillis, entry: &AuditEntry) -> Result<(), AuditE
             .and_then(|n| n.checked_mul(16))
             .ok_or(AuditError::Invalid)?;
         if bytes != count_bytes {
+            return Err(AuditError::Invalid);
+        }
+    }
+    if let Some(target) = &entry.target {
+        let text = target.as_text();
+        if text.is_empty() || text.chars().count() > TARGET_MAX {
             return Err(AuditError::Invalid);
         }
     }
@@ -237,7 +287,15 @@ pub(crate) fn entry_from_events(
             None | Some(AuditAction::SoftDelete) => AuditAction::SoftDelete,
             Some(AuditAction::Delete) => AuditAction::Delete,
             Some(AuditAction::DeleteByFilter) => AuditAction::DeleteByFilter,
-            Some(AuditAction::Write) => return Err(AuditError::Invalid),
+            Some(
+                AuditAction::Write
+                | AuditAction::CreateRole
+                | AuditAction::SetRolePermissions
+                | AuditAction::DeleteRole
+                | AuditAction::InsertToken
+                | AuditAction::AssignRole
+                | AuditAction::LegacyFlag,
+            ) => return Err(AuditError::Invalid),
         }
     } else {
         match action_override {
@@ -251,6 +309,7 @@ pub(crate) fn entry_from_events(
         subject: Some(AuditSubject::from(collection)),
         document_ids,
         count,
+        target: None,
     }))
 }
 

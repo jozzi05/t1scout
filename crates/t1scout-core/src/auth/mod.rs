@@ -3,9 +3,9 @@
 //!
 //! [`Permission`] is the closed permission list, [`PermissionSet`] is a set of those permissions,
 //! and [`Template`] is a named preset used when creating a role. The service works on the caller's
-//! connection and never commits (ADR 0006 §1). Multi-statement writes need the caller's
-//! `BEGIN IMMEDIATE`. Writes record no audit entry yet and must not be wired to a route before
-//! #161 adds the actor and the in-transaction audit insert.
+//! [`WriteTx`] and never commits (ADR 0006 §1). A successful role or token write records one
+//! explicit audit entry; [`WriteTx::commit`] inserts it. A write that changes nothing (duplicate
+//! name, missing role) sets no entry.
 
 mod name;
 mod origin;
@@ -15,6 +15,8 @@ mod template;
 
 use sqlx::SqliteConnection;
 
+use crate::audit::{AuditAction, AuditEntry, AuditSubject, AuditTarget};
+use crate::db::WriteTx;
 use crate::id::{CoreId, IdSource};
 use crate::text::BoundedText;
 use crate::time::EpochMillis;
@@ -92,23 +94,17 @@ fn origin_allows_creator(origin: Origin, created_by_token_id: Option<CoreId>) ->
     }
 }
 
-/// Inserts a role and its permission rows. Needs the caller's `BEGIN IMMEDIATE`. Never commits.
-/// Writes no audit entry yet; must not be wired to a route before #161.
+/// Inserts a role and its permission rows. Needs the caller's [`WriteTx`]. Never commits.
 ///
 /// `Origin::Client` may leave `created_by_token_id` NULL. If the id is `Some`, that token must
 /// exist. `Origin::T1scout` and `Origin::Migration` require `created_by_token_id` NULL.
-/// `created_at` is always `now`; the column stays nullable for import.
+/// `created_at` is the transaction's [`WriteTx::at`]; the column stays nullable for import.
 ///
 /// Duplicate `roles.name` → [`AccessModelError::DuplicateRoleName`]. Any other unique violation
-/// (including a repeated role id) stays [`AccessModelError::Db`].
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the stored role columns plus the id source and clock; a builder would hide them"
-)]
+/// (including a repeated role id) stays [`AccessModelError::Db`]. Failed writes set no audit entry.
 pub async fn create_role(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     ids: &IdSource,
-    now: EpochMillis,
     name: RoleName,
     origin: Origin,
     created_by_token_id: Option<CoreId>,
@@ -119,7 +115,7 @@ pub async fn create_role(
         return Err(AccessModelError::OriginTokenMismatch);
     }
     if let Some(token_id) = created_by_token_id
-        && !repo::token_exists(conn, token_id).await?
+        && !repo::token_exists(tx, token_id).await?
     {
         return Err(AccessModelError::TokenNotFound);
     }
@@ -129,10 +125,17 @@ pub async fn create_role(
         origin,
         created_by_token_id,
         notes,
-        created_at: Some(now),
+        created_at: Some(tx.at()),
         permissions,
     };
-    repo::insert_role(conn, &role).await?;
+    repo::insert_role(tx, &role).await?;
+    tx.set_audit_entry(AuditEntry {
+        action: AuditAction::CreateRole,
+        subject: Some(AuditSubject::Roles),
+        document_ids: vec![role.id],
+        count: 1,
+        target: None,
+    });
     Ok(role)
 }
 
@@ -144,40 +147,53 @@ pub async fn get_role(
     repo::get_role(conn, id).await
 }
 
-/// Replaces a role's permission rows. Needs the caller's `BEGIN IMMEDIATE`. Never commits.
-/// Writes no audit entry yet; must not be wired to a route before #161.
+/// Replaces a role's permission rows. Needs the caller's [`WriteTx`]. Never commits.
 ///
 /// Looks the role up first, so an empty set on a missing role is [`AccessModelError::RoleNotFound`].
+/// A missing role sets no audit entry.
 pub async fn set_role_permissions(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     id: CoreId,
     permissions: PermissionSet,
 ) -> Result<(), AccessModelError> {
-    if !repo::role_exists(conn, id).await? {
+    if !repo::role_exists(tx, id).await? {
         return Err(AccessModelError::RoleNotFound);
     }
-    repo::delete_permissions(conn, id).await?;
-    repo::insert_permissions(conn, id, permissions).await
+    repo::delete_permissions(tx, id).await?;
+    repo::insert_permissions(tx, id, permissions).await?;
+    tx.set_audit_entry(AuditEntry {
+        action: AuditAction::SetRolePermissions,
+        subject: Some(AuditSubject::Roles),
+        document_ids: vec![id],
+        count: 1,
+        target: None,
+    });
+    Ok(())
 }
 
-/// Deletes a role. Permissions and assignments cascade. Needs the caller's `BEGIN IMMEDIATE`.
-/// Never commits. Writes no audit entry yet; must not be wired to a route before #161.
-pub async fn delete_role(conn: &mut SqliteConnection, id: CoreId) -> Result<(), AccessModelError> {
-    let affected = repo::delete_role(conn, id).await?;
+/// Deletes a role. Permissions and assignments cascade. Needs the caller's [`WriteTx`].
+/// Never commits. A missing role sets no audit entry.
+pub async fn delete_role(tx: &mut WriteTx, id: CoreId) -> Result<(), AccessModelError> {
+    let affected = repo::delete_role(tx, id).await?;
     if affected == 0 {
         Err(AccessModelError::RoleNotFound)
     } else {
+        tx.set_audit_entry(AuditEntry {
+            action: AuditAction::DeleteRole,
+            subject: Some(AuditSubject::Roles),
+            document_ids: vec![id],
+            count: 1,
+            target: None,
+        });
         Ok(())
     }
 }
 
 /// Inserts a token identity row. #146 adds `token_secrets` and refuses a token without a secret.
-/// Needs the caller's `BEGIN IMMEDIATE`. Never commits. Writes no audit entry yet; must not be
-/// wired to a route before #161. `created_at` is always `now`.
+/// Needs the caller's [`WriteTx`]. Never commits. `created_at` is the transaction's [`WriteTx::at`].
 pub async fn insert_token(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     ids: &IdSource,
-    now: EpochMillis,
     name: TokenName,
     notes: Option<BoundedText<16384>>,
 ) -> Result<Token, AccessModelError> {
@@ -185,9 +201,16 @@ pub async fn insert_token(
         id: ids.next_id(),
         name,
         notes,
-        created_at: Some(now),
+        created_at: Some(tx.at()),
     };
-    repo::insert_token(conn, &token).await?;
+    repo::insert_token(tx, &token).await?;
+    tx.set_audit_entry(AuditEntry {
+        action: AuditAction::InsertToken,
+        subject: Some(AuditSubject::Tokens),
+        document_ids: vec![token.id],
+        count: 1,
+        target: None,
+    });
     Ok(token)
 }
 
@@ -199,28 +222,28 @@ pub async fn get_token(
     repo::get_token(conn, id).await
 }
 
-/// Assigns `role_id` to `token_id` at the next position. Needs the caller's `BEGIN IMMEDIATE`.
-/// Never commits. Writes no audit entry yet; must not be wired to a route before #161.
+/// Assigns `role_id` to `token_id` at the next position. Needs the caller's [`WriteTx`].
+/// Never commits. Failed writes set no audit entry.
 ///
 /// Pre-checks inside the caller's transaction: missing token → `TokenNotFound`; missing role →
 /// `RoleNotFound`; duplicate pair → `AlreadyAssigned`. A later unique violation of
 /// `(token_id, role_id)` maps to `AlreadyAssigned`; any other unique violation stays `Db`.
 pub async fn assign_role(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     token_id: CoreId,
     role_id: CoreId,
     origin: Origin,
 ) -> Result<Assignment, AccessModelError> {
-    if !repo::token_exists(conn, token_id).await? {
+    if !repo::token_exists(tx, token_id).await? {
         return Err(AccessModelError::TokenNotFound);
     }
-    if !repo::role_exists(conn, role_id).await? {
+    if !repo::role_exists(tx, role_id).await? {
         return Err(AccessModelError::RoleNotFound);
     }
-    if repo::assignment_exists(conn, token_id, role_id).await? {
+    if repo::assignment_exists(tx, token_id, role_id).await? {
         return Err(AccessModelError::AlreadyAssigned);
     }
-    let next = match repo::max_assignment_position(conn, token_id).await? {
+    let next = match repo::max_assignment_position(tx, token_id).await? {
         None => 0,
         Some(max) => max
             .checked_add(1)
@@ -232,7 +255,14 @@ pub async fn assign_role(
         origin,
         position: next,
     };
-    repo::insert_assignment(conn, &assignment).await?;
+    repo::insert_assignment(tx, &assignment).await?;
+    tx.set_audit_entry(AuditEntry {
+        action: AuditAction::AssignRole,
+        subject: Some(AuditSubject::TokenRoleAssignments),
+        document_ids: vec![token_id],
+        count: 1,
+        target: Some(AuditTarget::Role(role_id)),
+    });
     Ok(assignment)
 }
 

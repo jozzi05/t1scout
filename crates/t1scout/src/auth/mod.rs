@@ -12,11 +12,13 @@ mod tests;
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
+use t1scout_core::audit::{Actor, AuditContext};
 use t1scout_core::auth::{Permission, PermissionSet};
 use t1scout_core::id::CoreId;
 use t1scout_nightscout::nightscout_string;
 
 use crate::AppState;
+use crate::client_ip::ResolvedClientIp;
 
 pub use reject::AuthRejection;
 #[cfg(test)]
@@ -37,6 +39,20 @@ pub enum Identity {
 pub struct Caller {
     pub permissions: PermissionSet,
     pub identity: Identity,
+}
+
+/// Map the HTTP caller and the resolved client IP onto the audit context stored on a write.
+/// `Unresolved` is treated as anonymous: writes never run for that identity.
+pub fn audit_context_from_caller(caller: Caller, ip: Option<ResolvedClientIp>) -> AuditContext {
+    let actor = match caller.identity {
+        Identity::Token(id) => Actor::Token(id),
+        Identity::ApiSecret => Actor::ApiSecret,
+        Identity::Anonymous | Identity::Unresolved => Actor::Anonymous,
+    };
+    AuditContext {
+        actor,
+        client_ip: ip.map(|ResolvedClientIp(addr)| addr),
+    }
 }
 
 /// Which Nightscout API surface the request is on.

@@ -1,7 +1,10 @@
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use sqlx::{Row, SqlitePool};
 
 use super::*;
+use crate::audit::AuditError;
+use crate::change_feed::{ChangeEvent, ChangeFeed, Collection, Op};
 use crate::clock::Clock;
+use crate::db::{CommitError, WriteTx};
 use crate::id::IdSource;
 use crate::test_db;
 use crate::time::EpochMillis;
@@ -30,8 +33,15 @@ fn perms(list: &[Permission]) -> PermissionSet {
         .fold(PermissionSet::empty(), PermissionSet::with)
 }
 
-async fn begin(pool: &SqlitePool) -> sqlx::Transaction<'_, sqlx::Sqlite> {
-    pool.begin_with("BEGIN IMMEDIATE").await.expect("begin")
+async fn begin(pool: &SqlitePool) -> WriteTx {
+    WriteTx::begin_for_tests(pool, ChangeFeed::new())
+        .await
+        .expect("begin")
+}
+
+async fn commit_begin(tx: WriteTx, pool: &SqlitePool) -> WriteTx {
+    tx.commit().await.expect("commit");
+    begin(pool).await
 }
 
 async fn count(pool: &SqlitePool, sql: &'static str) -> i64 {
@@ -41,14 +51,14 @@ async fn count(pool: &SqlitePool, sql: &'static str) -> i64 {
         .expect("count")
 }
 
-async fn insert_phone(conn: &mut SqliteConnection, ids: &IdSource) -> Token {
-    insert_token(conn, ids, now(), token_name("phone"), None)
+async fn insert_phone(tx: &mut WriteTx, ids: &IdSource) -> Token {
+    insert_token(tx, ids, token_name("phone"), None)
         .await
         .expect("insert_token")
 }
 
 async fn create_named_role(
-    conn: &mut SqliteConnection,
+    tx: &mut WriteTx,
     ids: &IdSource,
     name: &str,
     origin: Origin,
@@ -56,9 +66,8 @@ async fn create_named_role(
     permissions: PermissionSet,
 ) -> Role {
     create_role(
-        conn,
+        tx,
         ids,
-        now(),
         role_name(name),
         origin,
         created_by,
@@ -149,6 +158,7 @@ async fn union_of_two_roles_with_different_origins() {
     let ids = ids();
     let mut tx = begin(&db.pool).await;
     let token = insert_phone(&mut tx, &ids).await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let role_a = create_named_role(
         &mut tx,
         &ids,
@@ -158,6 +168,7 @@ async fn union_of_two_roles_with_different_origins() {
         perms(&[Permission::EntriesRead]),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let role_b = create_named_role(
         &mut tx,
         &ids,
@@ -167,9 +178,11 @@ async fn union_of_two_roles_with_different_origins() {
         perms(&[Permission::TreatmentsRead]),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     assign_role(&mut tx, token.id, role_a.id, Origin::T1scout)
         .await
         .expect("assign A");
+    let mut tx = commit_begin(tx, &db.pool).await;
     assign_role(&mut tx, token.id, role_b.id, Origin::Client)
         .await
         .expect("assign B");
@@ -218,6 +231,7 @@ async fn assign_each_origin_gets_positions_0_1_2() {
     let ids = ids();
     let mut tx = begin(&db.pool).await;
     let token = insert_phone(&mut tx, &ids).await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let role_t = create_named_role(
         &mut tx,
         &ids,
@@ -227,6 +241,7 @@ async fn assign_each_origin_gets_positions_0_1_2() {
         PermissionSet::empty(),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let role_c = create_named_role(
         &mut tx,
         &ids,
@@ -236,6 +251,7 @@ async fn assign_each_origin_gets_positions_0_1_2() {
         PermissionSet::empty(),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let role_m = create_named_role(
         &mut tx,
         &ids,
@@ -245,12 +261,15 @@ async fn assign_each_origin_gets_positions_0_1_2() {
         PermissionSet::empty(),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     assign_role(&mut tx, token.id, role_t.id, Origin::T1scout)
         .await
         .expect("assign t1scout");
+    let mut tx = commit_begin(tx, &db.pool).await;
     assign_role(&mut tx, token.id, role_c.id, Origin::Client)
         .await
         .expect("assign client");
+    let mut tx = commit_begin(tx, &db.pool).await;
     assign_role(&mut tx, token.id, role_m.id, Origin::Migration)
         .await
         .expect("assign migration");
@@ -289,6 +308,7 @@ async fn raw_sql_check_failures() {
     let ids = ids();
     let mut tx = begin(&db.pool).await;
     let token = insert_phone(&mut tx, &ids).await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let role = create_named_role(
         &mut tx,
         &ids,
@@ -398,6 +418,7 @@ async fn corrupt_assigned_permission_fails_closed() {
     let ids = ids();
     let mut tx = begin(&db.pool).await;
     let token = insert_phone(&mut tx, &ids).await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let role = create_named_role(
         &mut tx,
         &ids,
@@ -407,6 +428,7 @@ async fn corrupt_assigned_permission_fails_closed() {
         perms(&[Permission::EntriesRead]),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     assign_role(&mut tx, token.id, role.id, Origin::T1scout)
         .await
         .expect("assign");
@@ -453,7 +475,6 @@ async fn role_names() {
     let dup = create_role(
         &mut tx,
         &ids,
-        now(),
         role_name("Watch"),
         Origin::T1scout,
         None,
@@ -463,6 +484,7 @@ async fn role_names() {
     .await
     .expect_err("duplicate");
     assert!(matches!(dup, AccessModelError::DuplicateRoleName));
+    let mut tx = commit_begin(tx, &db.pool).await;
 
     create_named_role(
         &mut tx,
@@ -473,6 +495,7 @@ async fn role_names() {
         PermissionSet::empty(),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
 
     assert!(matches!(
         RoleName::new(String::new()),
@@ -504,6 +527,7 @@ async fn role_names() {
         PermissionSet::empty(),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     create_named_role(
         &mut tx,
         &ids,
@@ -513,6 +537,7 @@ async fn role_names() {
         PermissionSet::empty(),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     create_named_role(
         &mut tx,
         &ids,
@@ -552,7 +577,6 @@ async fn id_clash_is_not_duplicate_role_name() {
     let err = create_role(
         &mut tx,
         &second_ids,
-        now(),
         role_name("second-name"),
         Origin::T1scout,
         None,
@@ -573,6 +597,7 @@ async fn origin_and_creating_token() {
     let ids = ids();
     let mut tx = begin(&db.pool).await;
     let token = insert_phone(&mut tx, &ids).await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let with_creator = create_named_role(
         &mut tx,
         &ids,
@@ -582,6 +607,7 @@ async fn origin_and_creating_token() {
         PermissionSet::empty(),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let without_creator = create_named_role(
         &mut tx,
         &ids,
@@ -594,7 +620,6 @@ async fn origin_and_creating_token() {
     let mismatch = create_role(
         &mut tx,
         &ids,
-        now(),
         role_name("t1scout-with-token"),
         Origin::T1scout,
         Some(token.id),
@@ -608,7 +633,6 @@ async fn origin_and_creating_token() {
     let missing = create_role(
         &mut tx,
         &ids,
-        now(),
         role_name("client-unknown-token"),
         Origin::Client,
         Some(unknown),
@@ -646,7 +670,6 @@ async fn create_role_client_unknown_token_is_not_found() {
     let err = create_role(
         &mut tx,
         &ids,
-        now(),
         role_name("client-unknown-token"),
         Origin::Client,
         Some(unknown),
@@ -675,6 +698,7 @@ async fn set_role_permissions_replaces_the_set() {
         perms(&[Permission::EntriesRead]),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     set_role_permissions(&mut tx, role.id, perms(&[Permission::TreatmentsRead]))
         .await
         .expect("set");
@@ -715,6 +739,7 @@ async fn delete_role_cascades() {
     let ids = ids();
     let mut tx = begin(&db.pool).await;
     let token = insert_phone(&mut tx, &ids).await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let role = create_named_role(
         &mut tx,
         &ids,
@@ -724,9 +749,11 @@ async fn delete_role_cascades() {
         perms(&[Permission::EntriesRead]),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     assign_role(&mut tx, token.id, role.id, Origin::T1scout)
         .await
         .expect("assign");
+    let mut tx = commit_begin(tx, &db.pool).await;
     delete_role(&mut tx, role.id).await.expect("delete");
     let missing = ids.next_id();
     let err = delete_role(&mut tx, missing)
@@ -760,6 +787,7 @@ async fn token_delete_cascades_assignments_and_clears_creator() {
     let ids = ids();
     let mut tx = begin(&db.pool).await;
     let token = insert_phone(&mut tx, &ids).await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let role = create_named_role(
         &mut tx,
         &ids,
@@ -769,6 +797,7 @@ async fn token_delete_cascades_assignments_and_clears_creator() {
         perms(&[Permission::StatusRead]),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     assign_role(&mut tx, token.id, role.id, Origin::Client)
         .await
         .expect("assign");
@@ -803,6 +832,7 @@ async fn assign_unknown_or_duplicate() {
     let ids = ids();
     let mut tx = begin(&db.pool).await;
     let token = insert_phone(&mut tx, &ids).await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let role = create_named_role(
         &mut tx,
         &ids,
@@ -812,6 +842,7 @@ async fn assign_unknown_or_duplicate() {
         PermissionSet::empty(),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let unknown_token = ids.next_id();
     let unknown_role = ids.next_id();
     let err = assign_role(&mut tx, unknown_token, role.id, Origin::T1scout)
@@ -904,6 +935,7 @@ async fn assign_after_delete_appends_past_gap() {
     let ids = ids();
     let mut tx = begin(&db.pool).await;
     let token = insert_phone(&mut tx, &ids).await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let role_a = create_named_role(
         &mut tx,
         &ids,
@@ -913,6 +945,7 @@ async fn assign_after_delete_appends_past_gap() {
         PermissionSet::empty(),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let role_b = create_named_role(
         &mut tx,
         &ids,
@@ -922,6 +955,7 @@ async fn assign_after_delete_appends_past_gap() {
         PermissionSet::empty(),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let role_c = create_named_role(
         &mut tx,
         &ids,
@@ -931,6 +965,7 @@ async fn assign_after_delete_appends_past_gap() {
         PermissionSet::empty(),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let role_d = create_named_role(
         &mut tx,
         &ids,
@@ -940,16 +975,21 @@ async fn assign_after_delete_appends_past_gap() {
         PermissionSet::empty(),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     assign_role(&mut tx, token.id, role_a.id, Origin::T1scout)
         .await
         .expect("assign A");
+    let mut tx = commit_begin(tx, &db.pool).await;
     assign_role(&mut tx, token.id, role_b.id, Origin::T1scout)
         .await
         .expect("assign B");
+    let mut tx = commit_begin(tx, &db.pool).await;
     assign_role(&mut tx, token.id, role_c.id, Origin::T1scout)
         .await
         .expect("assign C");
+    let mut tx = commit_begin(tx, &db.pool).await;
     delete_role(&mut tx, role_a.id).await.expect("delete A");
+    let mut tx = commit_begin(tx, &db.pool).await;
     let assigned = assign_role(&mut tx, token.id, role_d.id, Origin::T1scout)
         .await
         .expect("assign D after gap");
@@ -995,6 +1035,7 @@ async fn created_at_null_accepted() {
         PermissionSet::empty(),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let inserted = insert_phone(&mut tx, &ids).await;
     tx.commit().await.expect("commit");
 
@@ -1092,21 +1133,17 @@ fn assert_permissions_plan(plan: &str) {
 async fn permissions_of_token_query_plan() {
     let db = test_db::open().await;
     let ids = ids();
-    let mut tx = begin(&db.pool).await;
     let mut first_token = None;
     for i in 0..40 {
-        let token = insert_token(
-            &mut tx,
-            &ids,
-            now(),
-            token_name(&format!("plan-token-{i}")),
-            None,
-        )
-        .await
-        .expect("token");
+        let mut tx = begin(&db.pool).await;
+        let token = insert_token(&mut tx, &ids, token_name(&format!("plan-token-{i}")), None)
+            .await
+            .expect("token");
+        tx.commit().await.expect("commit");
         if first_token.is_none() {
             first_token = Some(token.id);
         }
+        let mut tx = begin(&db.pool).await;
         let role = create_named_role(
             &mut tx,
             &ids,
@@ -1116,11 +1153,13 @@ async fn permissions_of_token_query_plan() {
             perms(&[Permission::EntriesRead, Permission::StatusRead]),
         )
         .await;
+        tx.commit().await.expect("commit");
+        let mut tx = begin(&db.pool).await;
         assign_role(&mut tx, token.id, role.id, Origin::T1scout)
             .await
             .expect("assign");
+        tx.commit().await.expect("commit");
     }
-    tx.commit().await.expect("commit");
     let token_id = first_token.expect("seeded token");
 
     let plan = query_plan(&db.pool, token_id).await;
@@ -1199,6 +1238,7 @@ async fn empty_role_permissions() {
     let ids = ids();
     let mut tx = begin(&db.pool).await;
     let token = insert_phone(&mut tx, &ids).await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     let role = create_named_role(
         &mut tx,
         &ids,
@@ -1208,6 +1248,7 @@ async fn empty_role_permissions() {
         PermissionSet::empty(),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     assign_role(&mut tx, token.id, role.id, Origin::T1scout)
         .await
         .expect("assign");
@@ -1275,6 +1316,7 @@ async fn permissions_of_role_returns_only_that_roles_permissions() {
         perms(&[Permission::EntriesRead, Permission::StatusRead]),
     )
     .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
     create_named_role(
         &mut tx,
         &ids,
@@ -1380,9 +1422,9 @@ fn assert_role_permissions_plan(plan: &str) {
 async fn permissions_of_role_query_plan() {
     let db = test_db::open().await;
     let ids = ids();
-    let mut tx = begin(&db.pool).await;
     let mut first_role = None;
     for i in 0..40 {
+        let mut tx = begin(&db.pool).await;
         let role = create_named_role(
             &mut tx,
             &ids,
@@ -1392,11 +1434,11 @@ async fn permissions_of_role_query_plan() {
             perms(&[Permission::EntriesRead, Permission::StatusRead]),
         )
         .await;
+        tx.commit().await.expect("commit");
         if first_role.is_none() {
             first_role = Some(role.id);
         }
     }
-    tx.commit().await.expect("commit");
     let role_id = first_role.expect("seeded role");
 
     let plan = role_query_plan(&db.pool, role_id).await;
@@ -1407,5 +1449,288 @@ async fn permissions_of_role_query_plan() {
         .expect("ANALYZE");
     let plan = role_query_plan(&db.pool, role_id).await;
     assert_role_permissions_plan(&plan);
+    db.close().await;
+}
+
+async fn audit_count(pool: &SqlitePool) -> i64 {
+    count(pool, "SELECT count(*) FROM audit_log").await
+}
+
+async fn last_audit(
+    pool: &SqlitePool,
+) -> (String, Option<String>, Option<Vec<u8>>, i64, Option<String>) {
+    let row = sqlx::query(
+        "SELECT action, subject, document_ids, count, target FROM audit_log ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("audit row");
+    (
+        row.get("action"),
+        row.get("subject"),
+        row.get("document_ids"),
+        row.get("count"),
+        row.get("target"),
+    )
+}
+
+#[tokio::test]
+async fn create_role_inserts_one_audit_row() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let mut tx = begin(&db.pool).await;
+    let role = create_named_role(
+        &mut tx,
+        &ids,
+        "audited-role",
+        Origin::T1scout,
+        None,
+        PermissionSet::empty(),
+    )
+    .await;
+    tx.commit().await.expect("commit");
+    assert_eq!(audit_count(&db.pool).await, 1);
+    let (action, subject, document_ids, n, target) = last_audit(&db.pool).await;
+    assert_eq!(action, "create_role");
+    assert_eq!(subject.as_deref(), Some("roles"));
+    assert_eq!(document_ids.as_deref(), Some(role.id.as_bytes().as_slice()));
+    assert_eq!(n, 1);
+    assert_eq!(target, None);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn set_role_permissions_inserts_one_audit_row() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let mut tx = begin(&db.pool).await;
+    let role = create_named_role(
+        &mut tx,
+        &ids,
+        "perm-role",
+        Origin::T1scout,
+        None,
+        perms(&[Permission::EntriesRead]),
+    )
+    .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
+    set_role_permissions(&mut tx, role.id, perms(&[Permission::TreatmentsRead]))
+        .await
+        .expect("set");
+    tx.commit().await.expect("commit");
+    assert_eq!(audit_count(&db.pool).await, 2);
+    let (action, subject, document_ids, n, target) = last_audit(&db.pool).await;
+    assert_eq!(action, "set_role_permissions");
+    assert_eq!(subject.as_deref(), Some("roles"));
+    assert_eq!(document_ids.as_deref(), Some(role.id.as_bytes().as_slice()));
+    assert_eq!(n, 1);
+    assert_eq!(target, None);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn delete_role_inserts_one_audit_row() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let mut tx = begin(&db.pool).await;
+    let role = create_named_role(
+        &mut tx,
+        &ids,
+        "gone-role",
+        Origin::T1scout,
+        None,
+        PermissionSet::empty(),
+    )
+    .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
+    delete_role(&mut tx, role.id).await.expect("delete");
+    tx.commit().await.expect("commit");
+    assert_eq!(audit_count(&db.pool).await, 2);
+    let (action, subject, document_ids, n, target) = last_audit(&db.pool).await;
+    assert_eq!(action, "delete_role");
+    assert_eq!(subject.as_deref(), Some("roles"));
+    assert_eq!(document_ids.as_deref(), Some(role.id.as_bytes().as_slice()));
+    assert_eq!(n, 1);
+    assert_eq!(target, None);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn insert_token_inserts_one_audit_row() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let mut tx = begin(&db.pool).await;
+    let token = insert_phone(&mut tx, &ids).await;
+    tx.commit().await.expect("commit");
+    assert_eq!(audit_count(&db.pool).await, 1);
+    let (action, subject, document_ids, n, target) = last_audit(&db.pool).await;
+    assert_eq!(action, "insert_token");
+    assert_eq!(subject.as_deref(), Some("tokens"));
+    assert_eq!(
+        document_ids.as_deref(),
+        Some(token.id.as_bytes().as_slice())
+    );
+    assert_eq!(n, 1);
+    assert_eq!(target, None);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn assign_role_inserts_one_audit_row() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let mut tx = begin(&db.pool).await;
+    let token = insert_phone(&mut tx, &ids).await;
+    let mut tx = commit_begin(tx, &db.pool).await;
+    let role = create_named_role(
+        &mut tx,
+        &ids,
+        "assign-audit",
+        Origin::T1scout,
+        None,
+        PermissionSet::empty(),
+    )
+    .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
+    assign_role(&mut tx, token.id, role.id, Origin::T1scout)
+        .await
+        .expect("assign");
+    tx.commit().await.expect("commit");
+    assert_eq!(audit_count(&db.pool).await, 3);
+    let (action, subject, document_ids, n, target) = last_audit(&db.pool).await;
+    assert_eq!(action, "assign_role");
+    assert_eq!(subject.as_deref(), Some("token_role_assignments"));
+    assert_eq!(
+        document_ids.as_deref(),
+        Some(token.id.as_bytes().as_slice())
+    );
+    assert_eq!(n, 1);
+    let role_hex = role.id.as_uuid().simple().to_string();
+    assert_eq!(target.as_deref(), Some(role_hex.as_str()));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn create_role_duplicate_name_inserts_no_audit_row() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let mut tx = begin(&db.pool).await;
+    create_named_role(
+        &mut tx,
+        &ids,
+        "dup-audit",
+        Origin::T1scout,
+        None,
+        PermissionSet::empty(),
+    )
+    .await;
+    let mut tx = commit_begin(tx, &db.pool).await;
+    assert_eq!(audit_count(&db.pool).await, 1);
+    let err = create_role(
+        &mut tx,
+        &ids,
+        role_name("dup-audit"),
+        Origin::T1scout,
+        None,
+        None,
+        PermissionSet::empty(),
+    )
+    .await
+    .expect_err("duplicate");
+    assert!(matches!(err, AccessModelError::DuplicateRoleName));
+    tx.commit().await.expect("commit");
+    assert_eq!(audit_count(&db.pool).await, 1);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn set_role_permissions_missing_role_inserts_no_audit_row() {
+    let db = test_db::open().await;
+    let missing = ids().next_id();
+    let mut tx = begin(&db.pool).await;
+    let err = set_role_permissions(&mut tx, missing, PermissionSet::empty())
+        .await
+        .expect_err("missing role");
+    assert!(matches!(err, AccessModelError::RoleNotFound));
+    tx.commit().await.expect("commit");
+    assert_eq!(audit_count(&db.pool).await, 0);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn role_write_rollback_leaves_no_audit_row() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let mut tx = begin(&db.pool).await;
+    create_named_role(
+        &mut tx,
+        &ids,
+        "rolled-back",
+        Origin::T1scout,
+        None,
+        PermissionSet::empty(),
+    )
+    .await;
+    tx.rollback().await.expect("rollback");
+    assert_eq!(audit_count(&db.pool).await, 0);
+    assert_eq!(count(&db.pool, "SELECT count(*) FROM roles").await, 0);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn two_explicit_audit_entries_fail_commit_and_roll_back() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let mut tx = begin(&db.pool).await;
+    create_named_role(
+        &mut tx,
+        &ids,
+        "first-audit",
+        Origin::T1scout,
+        None,
+        PermissionSet::empty(),
+    )
+    .await;
+    create_named_role(
+        &mut tx,
+        &ids,
+        "second-audit",
+        Origin::T1scout,
+        None,
+        PermissionSet::empty(),
+    )
+    .await;
+    let err = tx.commit().await.expect_err("two explicit entries");
+    assert!(matches!(err, CommitError::Audit(AuditError::Invalid)));
+    assert_eq!(count(&db.pool, "SELECT count(*) FROM roles").await, 0);
+    assert_eq!(count(&db.pool, "SELECT count(*) FROM tokens").await, 0);
+    assert_eq!(audit_count(&db.pool).await, 0);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn explicit_audit_entry_plus_change_event_fails_commit_and_rolls_back() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let mut tx = begin(&db.pool).await;
+    create_named_role(
+        &mut tx,
+        &ids,
+        "mixed-audit",
+        Origin::T1scout,
+        None,
+        PermissionSet::empty(),
+    )
+    .await;
+    tx.record(ChangeEvent {
+        collection: Collection::Entries,
+        op: Op::Create,
+        id: ids.next_id(),
+        srv_modified: Some(now()),
+    });
+    let err = tx.commit().await.expect_err("explicit entry plus event");
+    assert!(matches!(err, CommitError::Audit(AuditError::Invalid)));
+    assert_eq!(count(&db.pool, "SELECT count(*) FROM roles").await, 0);
+    assert_eq!(audit_count(&db.pool).await, 0);
     db.close().await;
 }

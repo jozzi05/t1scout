@@ -8,13 +8,16 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::Value;
+use t1scout_core::audit::test_audit_context;
 use t1scout_core::auth::{
     Origin, Permission, PermissionSet, RoleName, TokenName, assign_role, create_role, insert_token,
 };
+use t1scout_core::change_feed::ChangeFeed;
+use t1scout_core::db::WriteTx;
 use t1scout_core::id::IdSource;
 use t1scout_core::test_db::capture_logs_with;
 use t1scout_core::time::EpochMillis;
-use t1scout_nightscout::legacy::{Actor, Flag, Group, Switch};
+use t1scout_nightscout::legacy::{Flag, Group, Switch};
 use tempfile::TempDir;
 use tower::ServiceExt;
 use tracing_subscriber::EnvFilter;
@@ -55,17 +58,12 @@ impl Harness {
             .await
             .expect("store");
         let ids = IdSource::sequence(T as u64, 1);
-        let mut tx = store
-            .pool()
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .expect("begin");
-        let now = EpochMillis::new(T);
+        let begin = || WriteTx::begin_for_tests(store.pool(), ChangeFeed::new());
         let read_perms = PermissionSet::empty().with(Permission::EntriesRead);
+        let mut tx = begin().await.expect("begin");
         let role_id = create_role(
             &mut tx,
             &ids,
-            now,
             RoleName::new("R_read".to_owned()).expect("name"),
             Origin::T1scout,
             None,
@@ -75,16 +73,19 @@ impl Harness {
         .await
         .expect("role")
         .id;
+        tx.commit().await.expect("commit");
+        let mut tx = begin().await.expect("begin");
         let token_id = insert_token(
             &mut tx,
             &ids,
-            now,
             TokenName::new("T_read".to_owned()).expect("name"),
             None,
         )
         .await
         .expect("token")
         .id;
+        tx.commit().await.expect("commit");
+        let mut tx = begin().await.expect("begin");
         assign_role(&mut tx, token_id, role_id, Origin::T1scout)
             .await
             .expect("assign");
@@ -92,24 +93,24 @@ impl Harness {
 
         let state = AppState::load(store.clone()).await.expect("flags");
         if header || query {
-            let actor = Actor::new("test").expect("actor");
+            let actor = test_audit_context();
             let at = EpochMillis::new(T);
             state
                 .legacy_flags()
-                .set(Switch::Group(Group::ApiSecret), true, &actor, at)
+                .set(Switch::Group(Group::ApiSecret), true, actor, at)
                 .await
                 .expect("group");
             if header {
                 state
                     .legacy_flags()
-                    .set(Switch::Flag(Flag::ApiSecretHeader), true, &actor, at)
+                    .set(Switch::Flag(Flag::ApiSecretHeader), true, actor, at)
                     .await
                     .expect("header");
             }
             if query {
                 state
                     .legacy_flags()
-                    .set(Switch::Flag(Flag::ApiSecretQuery), true, &actor, at)
+                    .set(Switch::Flag(Flag::ApiSecretQuery), true, actor, at)
                     .await
                     .expect("query");
             }

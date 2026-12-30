@@ -21,7 +21,8 @@ use tower::ServiceExt;
 
 use t1scout::AppState;
 use t1scout::ClientIpSource;
-use t1scout::legacy::{Actor, Flag, Group, LegacyRouteError, LegacyRoutes, Switch, route};
+use t1scout::legacy::{Flag, Group, LegacyRouteError, LegacyRoutes, Switch, route};
+use t1scout_core::audit::{AuditContext, test_audit_context};
 use t1scout_core::time::EpochMillis;
 use t1scout_nightscout::v1::{MAX_BODY_BYTES, V1Body};
 
@@ -73,8 +74,8 @@ struct Captured {
     body: Vec<u8>,
 }
 
-fn actor() -> Actor {
-    Actor::new("tester").expect("actor should be valid")
+fn actor() -> AuditContext {
+    test_audit_context()
 }
 
 fn ui_fixture() -> Router {
@@ -147,7 +148,7 @@ fn bypass(ui: Router) -> Router {
 async fn set_switch(env: &TestEnv, switch: Switch, enabled: bool) {
     env.state()
         .legacy_flags()
-        .set(switch, enabled, &actor(), AT)
+        .set(switch, enabled, actor(), AT)
         .await
         .expect("flag set should succeed");
 }

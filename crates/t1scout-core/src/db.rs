@@ -9,7 +9,9 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tracing::Instrument;
 
-use crate::audit::{self, AuditAction, AuditContext, AuditError};
+use crate::audit::{
+    self, AuditAction, AuditContext, AuditEntry, AuditError, AuditSubject, AuditTarget,
+};
 use crate::change_feed::{ChangeEvent, ChangeFeed};
 use crate::time::EpochMillis;
 
@@ -109,7 +111,8 @@ impl CommitError {
 /// moves the SQL transaction, the pending events and the feed into `tokio::spawn` (in the current
 /// tracing span) and awaits the join handle, so dropping the commit future still commits and
 /// sends. Dropping `WriteTx` without commit, a failed commit, or [`Self::rollback`] drops the
-/// pending events and rolls back. An empty pending list writes no audit row and sends nothing.
+/// pending events and rolls back. An empty pending list with no explicit audit entry writes no
+/// audit row and sends nothing. Role, token and legacy-flag writes set an explicit entry.
 ///
 /// The audit INSERT runs in that spawned task **before** `COMMIT`. A failed INSERT rolls the
 /// transaction back (SQLite only cancels the failed statement) and returns [`CommitError`];
@@ -125,6 +128,8 @@ pub struct WriteTx {
     ctx: AuditContext,
     at: EpochMillis,
     audit_action: Option<AuditAction>,
+    audit_entry: Option<AuditEntry>,
+    audit_entry_conflict: bool,
 }
 
 impl WriteTx {
@@ -144,6 +149,8 @@ impl WriteTx {
             ctx,
             at,
             audit_action: None,
+            audit_entry: None,
+            audit_entry_conflict: false,
         })
     }
 
@@ -171,9 +178,41 @@ impl WriteTx {
         self.audit_action = Some(AuditAction::Delete);
     }
 
+    /// Instant stored at [`Self::begin`]. Role and token rows use this for `created_at`.
+    pub fn at(&self) -> EpochMillis {
+        self.at
+    }
+
     /// Hard delete and delete-by-filter: the change events only say [`crate::change_feed::Op::Delete`].
     pub(crate) fn set_audit_action(&mut self, action: AuditAction) {
         self.audit_action = Some(action);
+    }
+
+    /// Role and token writes: no change events. A second call, or a call after recorded events,
+    /// fails the commit ([`AuditError::Invalid`]).
+    pub(crate) fn set_audit_entry(&mut self, entry: AuditEntry) {
+        // Core tests call this twice to exercise the commit conflict path. Library debug
+        // builds still fail at the call site.
+        #[cfg(not(test))]
+        debug_assert!(
+            self.audit_entry.is_none(),
+            "one explicit audit entry per WriteTx"
+        );
+        if self.audit_entry.is_some() {
+            self.audit_entry_conflict = true;
+        }
+        self.audit_entry = Some(entry);
+    }
+
+    /// Nightscout legacy-flag writer: one `legacy_flag` entry for `switch_id`.
+    pub fn set_legacy_flag_audit(&mut self, switch_id: &'static str) {
+        self.set_audit_entry(AuditEntry {
+            action: AuditAction::LegacyFlag,
+            subject: Some(AuditSubject::LegacyFlags),
+            document_ids: Vec::new(),
+            count: 1,
+            target: Some(AuditTarget::LegacySwitch(switch_id)),
+        });
     }
 
     /// Derive one audit row from pending events, INSERT it, commit, then send.
@@ -189,13 +228,23 @@ impl WriteTx {
             ctx,
             at,
             audit_action,
+            audit_entry,
+            audit_entry_conflict,
         } = self;
         let handle = tokio::spawn(
             async move {
-                let audit_result = match audit::entry_from_events(&pending, audit_action) {
-                    Ok(None) => Ok(()),
-                    Ok(Some(entry)) => audit::insert(&mut tx, ctx, at, entry).await,
-                    Err(err) => Err(err),
+                let audit_result = if audit_entry_conflict
+                    || (audit_entry.is_some() && (!pending.is_empty() || audit_action.is_some()))
+                {
+                    Err(AuditError::Invalid)
+                } else if let Some(entry) = audit_entry {
+                    audit::insert(&mut tx, ctx, at, entry).await
+                } else {
+                    match audit::entry_from_events(&pending, audit_action) {
+                        Ok(None) => Ok(()),
+                        Ok(Some(entry)) => audit::insert(&mut tx, ctx, at, entry).await,
+                        Err(err) => Err(err),
+                    }
                 };
                 if let Err(err) = audit_result {
                     tracing::error!(error = %err, "audit write failed");
