@@ -5,9 +5,7 @@
 //! lookup statements. PUT lookup reads the immutable JSON paths (`date`, `utcOffset`, `eventType`, `device`,
 //! and `app` / `subject` / `modifiedBy` when those columns are NULL); it never loads the whole `extra` document.
 
-use serde_json::Value;
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqliteConnection};
+use sqlx::SqliteConnection;
 use t1scout_core::id::CoreId;
 
 use super::{FoundSettings, NsAppSettings, SettingsStoreError, flags_read_only};
@@ -57,68 +55,22 @@ const REPLACE_SQL: &str = "UPDATE ns_app_settings SET identifier = ?2, subject =
      is_read_only = ?6, read_only = ?7, readonly = ?8, extra = jsonb(?9) \
      WHERE app_settings_id = ?1";
 
-/// Parse one `extra -> '$.…'` text. SQL NULL is a missing field. Any other parse failure is a bug: stored
-/// `extra` is `Extra::check` output.
-fn json_path(row: &SqliteRow, col: &str) -> Result<Option<Value>, SettingsStoreError> {
-    let text: Option<String> = row.try_get(col)?;
-    match text {
-        None => Ok(None),
-        Some(text) => serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|_| SettingsStoreError::ExtraText),
+/// `find_one` columns. Combined into [`FoundSettings`] by [`flags_read_only`].
+#[derive(sqlx::FromRow)]
+struct FoundRow {
+    app_settings_id: CoreId,
+    is_read_only: Option<bool>,
+    read_only: Option<bool>,
+    readonly: Option<bool>,
+}
+
+impl From<FoundRow> for FoundSettings {
+    fn from(row: FoundRow) -> Self {
+        Self {
+            app_settings_id: row.app_settings_id,
+            read_only: flags_read_only(row.is_read_only, row.read_only, row.readonly),
+        }
     }
-}
-
-/// Like [`json_path`], but JSON `null` is read back as absent (KD-63).
-fn json_path_or_absent(row: &SqliteRow, col: &str) -> Result<Option<Value>, SettingsStoreError> {
-    Ok(json_path(row, col)?.filter(|value| !value.is_null()))
-}
-
-fn ns_from_row(row: &SqliteRow) -> Result<NsAppSettings, SettingsStoreError> {
-    let id_kind: i64 = row.try_get("id_kind")?;
-    let ns_id_text: String = row.try_get("ns_id")?;
-    let ns_id = if id_kind == 0 {
-        let oid =
-            crate::ids::parse_object_id(&ns_id_text).ok_or_else(|| sqlx::Error::ColumnDecode {
-                index: "ns_id".to_owned(),
-                source: "stored ObjectId is not 24 hex".into(),
-            })?;
-        NsId::object(oid)
-    } else {
-        NsId::text(ns_id_text).map_err(|_| sqlx::Error::ColumnDecode {
-            index: "ns_id".to_owned(),
-            source: "stored string _id failed NsId".into(),
-        })?
-    };
-    Ok(NsAppSettings {
-        app_settings_id: row.try_get::<CoreId, _>("app_settings_id")?,
-        ns_id,
-        identifier: row.try_get("identifier")?,
-        app: row.try_get("app")?,
-        subject: row.try_get("subject")?,
-        modified_by: row.try_get("modified_by")?,
-        is_read_only: row.try_get::<Option<bool>, _>("is_read_only")?,
-        read_only: row.try_get::<Option<bool>, _>("read_only")?,
-        readonly: row.try_get::<Option<bool>, _>("readonly")?,
-        date: json_path(row, "date")?,
-        utc_offset: json_path(row, "utc_offset")?,
-        event_type: json_path(row, "event_type")?,
-        device: json_path(row, "device")?,
-        extra_app: json_path_or_absent(row, "extra_app")?,
-        extra_subject: json_path_or_absent(row, "extra_subject")?,
-        extra_modified_by: json_path_or_absent(row, "extra_modified_by")?,
-    })
-}
-
-fn found_from_row(row: &SqliteRow) -> Result<FoundSettings, sqlx::Error> {
-    Ok(FoundSettings {
-        app_settings_id: row.try_get::<CoreId, _>("app_settings_id")?,
-        read_only: flags_read_only(
-            row.try_get::<Option<bool>, _>("is_read_only")?,
-            row.try_get::<Option<bool>, _>("read_only")?,
-            row.try_get::<Option<bool>, _>("readonly")?,
-        ),
-    })
 }
 
 /// Nightscout `findOne` (`filterForOne`). Production and EXPLAIN tests share [`FIND_ONE_SQL`].
@@ -127,14 +79,12 @@ pub(super) async fn find_one(
     identifier: &str,
     ns_id_match: &str,
 ) -> Result<Option<FoundSettings>, SettingsStoreError> {
-    let row = sqlx::query(FIND_ONE_SQL)
+    Ok(sqlx::query_as::<_, FoundRow>(FIND_ONE_SQL)
         .bind(identifier)
         .bind(ns_id_match)
         .fetch_optional(conn)
-        .await?;
-    row.map(|row| found_from_row(&row))
-        .transpose()
-        .map_err(Into::into)
+        .await?
+        .map(Into::into))
 }
 
 /// Every stored form (`filterForEveryForm`). Production and EXPLAIN tests share [`EVERY_FORM_SQL`].
@@ -143,16 +93,11 @@ pub(super) async fn every_form(
     identifier: &str,
     ns_id_match: &str,
 ) -> Result<Vec<CoreId>, SettingsStoreError> {
-    let rows = sqlx::query(EVERY_FORM_SQL)
+    Ok(sqlx::query_scalar::<_, CoreId>(EVERY_FORM_SQL)
         .bind(identifier)
         .bind(ns_id_match)
         .fetch_all(conn)
-        .await?;
-    let mut ids = Vec::with_capacity(rows.len());
-    for row in rows {
-        ids.push(row.try_get::<CoreId, _>("app_settings_id")?);
-    }
-    Ok(ids)
+        .await?)
 }
 
 /// PUT lookup. Production and EXPLAIN tests share [`PUT_LOOKUP_SQL`].
@@ -161,12 +106,11 @@ pub(super) async fn put_lookup(
     identifier: &str,
     ns_id_match: &str,
 ) -> Result<Option<NsAppSettings>, SettingsStoreError> {
-    let row = sqlx::query(PUT_LOOKUP_SQL)
+    Ok(sqlx::query_as::<_, NsAppSettings>(PUT_LOOKUP_SQL)
         .bind(identifier)
         .bind(ns_id_match)
         .fetch_optional(conn)
-        .await?;
-    row.map(|row| ns_from_row(&row)).transpose()
+        .await?)
 }
 
 pub(super) struct NsWrite<'a> {
