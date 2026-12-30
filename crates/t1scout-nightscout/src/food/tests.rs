@@ -15,7 +15,7 @@ use t1scout_core::test_db::{self, TestDb};
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis};
 
-use super::sql::NsWrite;
+use super::sql::{NsWrite, fallback_ns, identifying_lookup};
 use super::*;
 use crate::doc::NsId;
 use crate::ids::parse_object_id;
@@ -1265,5 +1265,148 @@ async fn ns_food_checks_reject_bad_values() {
             "{sql}: {err}"
         );
     }
+    db.close().await;
+}
+
+/// Identifying lookup reads the seven extra JSON paths. Typed `app` / `subject` / `modified_by` stay
+/// NULL; `identifier` is NULL so `fallback_ns` can load the same row.
+#[tokio::test]
+async fn identifying_lookup_reads_extra_path_values() {
+    let db = open().await;
+    let id = ids().next_id();
+    sqlx::query("INSERT INTO food (id, occurred_at) VALUES (?1, ?2)")
+        .bind(id.as_bytes().to_vec())
+        .bind(T)
+        .execute(&db.pool)
+        .await
+        .expect("core row");
+    sqlx::query(
+        "INSERT INTO ns_food (food_id, ns_id, id_kind, date_at, extra) \
+         VALUES (?1, ?2, ?3, ?4, jsonb(?5))",
+    )
+    .bind(id.as_bytes().to_vec())
+    .bind("seed-id")
+    .bind(1_i64)
+    .bind(T)
+    .bind(
+        json!({
+            "date": T,
+            "utcOffset": 120,
+            "eventType": "x",
+            "device": "synthetic-device",
+            "app": 12,
+            "subject": 7,
+            "modifiedBy": true
+        })
+        .to_string(),
+    )
+    .execute(&db.pool)
+    .await
+    .expect("ns row");
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let row = identifying_lookup(&mut conn, "seed-id", "seed-id")
+        .await
+        .expect("lookup")
+        .expect("row");
+    assert_eq!(row.date, Some(json!(T)));
+    assert_eq!(row.utc_offset, Some(json!(120)));
+    assert_eq!(row.event_type, Some(json!("x")));
+    assert_eq!(row.device, Some(json!("synthetic-device")));
+    assert_eq!(row.extra_app, Some(json!(12)));
+    assert_eq!(row.extra_subject, Some(json!(7)));
+    assert_eq!(row.extra_modified_by, Some(json!(true)));
+    assert_eq!(row.date_at, Some(instant(T)));
+    assert_eq!(row.ns_id, string_id("seed-id"));
+    let fallback = fallback_ns(&mut conn, &[id]).await.expect("fallback");
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback[0].food_id, row.food_id);
+    assert_eq!(fallback[0].ns_id, row.ns_id);
+    assert_eq!(fallback[0].identifier, row.identifier);
+    assert_eq!(fallback[0].date_at, row.date_at);
+    assert_eq!(fallback[0].app, row.app);
+    assert_eq!(fallback[0].subject, row.subject);
+    assert_eq!(fallback[0].modified_by, row.modified_by);
+    assert_eq!(fallback[0].is_read_only, row.is_read_only);
+    assert_eq!(fallback[0].read_only, row.read_only);
+    assert_eq!(fallback[0].readonly, row.readonly);
+    assert_eq!(fallback[0].date, row.date);
+    assert_eq!(fallback[0].utc_offset, row.utc_offset);
+    assert_eq!(fallback[0].event_type, row.event_type);
+    assert_eq!(fallback[0].device, row.device);
+    assert_eq!(fallback[0].extra_app, row.extra_app);
+    assert_eq!(fallback[0].extra_subject, row.extra_subject);
+    assert_eq!(fallback[0].extra_modified_by, row.extra_modified_by);
+    drop(conn);
+    db.close().await;
+}
+
+/// KD-63: JSON `null` on extra `app` / `subject` / `modifiedBy` is read back as absent.
+#[tokio::test]
+async fn identifying_lookup_drops_json_null_on_extra_text_paths() {
+    let db = open().await;
+    let id = ids().next_id();
+    sqlx::query("INSERT INTO food (id, occurred_at) VALUES (?1, ?2)")
+        .bind(id.as_bytes().to_vec())
+        .bind(T)
+        .execute(&db.pool)
+        .await
+        .expect("core row");
+    sqlx::query(
+        "INSERT INTO ns_food (food_id, ns_id, id_kind, identifier, extra) \
+         VALUES (?1, ?2, ?3, ?4, jsonb(?5))",
+    )
+    .bind(id.as_bytes().to_vec())
+    .bind("seed-id")
+    .bind(1_i64)
+    .bind("seed-row")
+    .bind(r#"{"app":null,"subject":null,"modifiedBy":null}"#)
+    .execute(&db.pool)
+    .await
+    .expect("ns row");
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let row = identifying_lookup(&mut conn, "seed-row", "seed-row")
+        .await
+        .expect("lookup")
+        .expect("row");
+    assert_eq!(row.extra_app, None);
+    assert_eq!(row.extra_subject, None);
+    assert_eq!(row.extra_modified_by, None);
+    drop(conn);
+    db.close().await;
+}
+
+/// JSON `null` on extra `date` / `utcOffset` / `eventType` / `device` stays `Some(Null)`.
+#[tokio::test]
+async fn identifying_lookup_keeps_json_null_on_plain_extra_paths() {
+    let db = open().await;
+    let id = ids().next_id();
+    sqlx::query("INSERT INTO food (id, occurred_at) VALUES (?1, ?2)")
+        .bind(id.as_bytes().to_vec())
+        .bind(T)
+        .execute(&db.pool)
+        .await
+        .expect("core row");
+    sqlx::query(
+        "INSERT INTO ns_food (food_id, ns_id, id_kind, identifier, extra) \
+         VALUES (?1, ?2, ?3, ?4, jsonb(?5))",
+    )
+    .bind(id.as_bytes().to_vec())
+    .bind("seed-id")
+    .bind(1_i64)
+    .bind("seed-row")
+    .bind(r#"{"date":null,"utcOffset":null,"eventType":null,"device":null}"#)
+    .execute(&db.pool)
+    .await
+    .expect("ns row");
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let row = identifying_lookup(&mut conn, "seed-row", "seed-row")
+        .await
+        .expect("lookup")
+        .expect("row");
+    assert_eq!(row.date, Some(Value::Null));
+    assert_eq!(row.utc_offset, Some(Value::Null));
+    assert_eq!(row.event_type, Some(Value::Null));
+    assert_eq!(row.device, Some(Value::Null));
+    drop(conn);
     db.close().await;
 }

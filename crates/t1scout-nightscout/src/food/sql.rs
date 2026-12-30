@@ -18,7 +18,7 @@ use t1scout_core::time::DocInstant;
 
 use super::NsFoodError;
 use super::doc::NsFoodRow;
-use crate::doc::NsId;
+use crate::doc::{NsId, StoredNsId};
 use crate::sql::ns_name;
 
 const INSERT_BINDS_PER_ROW: usize = 12;
@@ -117,27 +117,14 @@ fn date_at_of(row: &SqliteRow, prefix: &str) -> Result<Option<DocInstant>, sqlx:
     row.try_get(ns_name(prefix, "date_at").as_str())
 }
 
-/// Parse one `extra -> '$.…'` text. SQL NULL is a missing field. Any other parse failure is a bug: stored
-/// `extra` is `Extra::check` output.
-fn json_path(row: &SqliteRow, col: &str) -> Result<Option<Value>, NsFoodError> {
-    let text: Option<String> = row.try_get(col)?;
-    match text {
-        None => Ok(None),
-        Some(text) => serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|_| NsFoodError::Internal),
-    }
-}
-
-/// Like [`json_path`], but JSON `null` is read back as absent (KD-63 / KD-79).
-fn json_path_or_absent(row: &SqliteRow, col: &str) -> Result<Option<Value>, NsFoodError> {
-    Ok(json_path(row, col)?.filter(|value| !value.is_null()))
-}
-
 /// Identifying lookup row: Nightscout columns and selected `extra` paths. The core row is loaded
-/// after the winner is chosen.
+/// after the winner is chosen. `extra_app` / `extra_subject` / `extra_modified_by` hold a KD-63
+/// non-string value when the column is NULL. JSON `null` on those paths is read back as absent by
+/// `#[sqlx(json(nullable))]`.
+#[derive(sqlx::FromRow)]
 pub(super) struct IdentifyingRow {
     pub food_id: CoreId,
+    #[sqlx(flatten, try_from = "StoredNsId")]
     pub ns_id: NsId,
     pub identifier: Option<String>,
     pub date_at: Option<DocInstant>,
@@ -151,31 +138,12 @@ pub(super) struct IdentifyingRow {
     pub utc_offset: Option<Value>,
     pub event_type: Option<Value>,
     pub device: Option<Value>,
+    #[sqlx(json(nullable))]
     pub extra_app: Option<Value>,
+    #[sqlx(json(nullable))]
     pub extra_subject: Option<Value>,
+    #[sqlx(json(nullable))]
     pub extra_modified_by: Option<Value>,
-}
-
-fn identifying_from_row(row: &SqliteRow) -> Result<IdentifyingRow, NsFoodError> {
-    Ok(IdentifyingRow {
-        food_id: row.try_get::<CoreId, _>("food_id")?,
-        ns_id: ns_id_of(row, "")?,
-        identifier: row.try_get("identifier")?,
-        date_at: date_at_of(row, "")?,
-        app: row.try_get("app")?,
-        subject: row.try_get("subject")?,
-        modified_by: row.try_get("modified_by")?,
-        is_read_only: row.try_get::<Option<bool>, _>("is_read_only")?,
-        read_only: row.try_get::<Option<bool>, _>("read_only")?,
-        readonly: row.try_get::<Option<bool>, _>("readonly")?,
-        date: json_path(row, "date")?,
-        utc_offset: json_path(row, "utc_offset")?,
-        event_type: json_path(row, "event_type")?,
-        device: json_path(row, "device")?,
-        extra_app: json_path_or_absent(row, "extra_app")?,
-        extra_subject: json_path_or_absent(row, "extra_subject")?,
-        extra_modified_by: json_path_or_absent(row, "extra_modified_by")?,
-    })
 }
 
 pub(super) struct FindOneRow {
@@ -210,12 +178,11 @@ pub(super) async fn identifying_lookup(
     identifier: &str,
     ns_id_match: &str,
 ) -> Result<Option<IdentifyingRow>, NsFoodError> {
-    let row = sqlx::query(IDENTIFYING_LOOKUP_SQL)
+    Ok(sqlx::query_as::<_, IdentifyingRow>(IDENTIFYING_LOOKUP_SQL)
         .bind(identifier)
         .bind(ns_id_match)
         .fetch_optional(conn)
-        .await?;
-    row.map(|row| identifying_from_row(&row)).transpose()
+        .await?)
 }
 
 /// Fallback ns-by-PK. Empty `ids` runs no statement. Production and EXPLAIN tests share [`FALLBACK_NS_SQL`].
@@ -226,11 +193,10 @@ pub(super) async fn fallback_ns(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let rows = sqlx::query(FALLBACK_NS_SQL)
+    Ok(sqlx::query_as::<_, IdentifyingRow>(FALLBACK_NS_SQL)
         .bind(ids_json(ids))
         .fetch_all(conn)
-        .await?;
-    rows.iter().map(identifying_from_row).collect()
+        .await?)
 }
 
 /// Builds one INSERT chunk. Production and EXPLAIN tests share this function.
