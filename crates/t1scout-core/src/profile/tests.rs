@@ -1248,3 +1248,43 @@ async fn newest_ids_explain_uses_visible_valid_from_index() {
     assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
     db.close().await;
 }
+
+#[tokio::test]
+async fn stored_default_store_over_char_cap_is_column_decode() {
+    let db = test_db::open().await;
+    let id = id_source().next_id();
+    // `length()` stops at the first NUL, so this passes the CHECK; BoundedText still rejects it on read.
+    // `load_children` is never reached because the parent decode fails first.
+    let default_store = format!("\0{}", "a".repeat(257));
+    sqlx::query(
+        "INSERT INTO profile (id, recorded_at, default_store, units) VALUES (?1, 0, ?2, 'mmol/L')",
+    )
+    .bind(id.as_bytes().to_vec())
+    .bind(&default_store)
+    .execute(&db.pool)
+    .await
+    .expect("insert over-long default_store past CHECK via NUL");
+
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let get_err = get_many(&mut conn, &[id])
+        .await
+        .expect_err("get_many rejects stored default_store");
+    match get_err {
+        ProfileError::Db(sqlx::Error::ColumnDecode { index, .. }) => {
+            assert_eq!(index, "\"default_store\"");
+        }
+        other => panic!("expected ProfileError::Db(ColumnDecode), got {other:?}"),
+    }
+
+    let current_err = current(&mut conn)
+        .await
+        .expect_err("current rejects stored default_store");
+    match current_err {
+        ProfileError::Db(sqlx::Error::ColumnDecode { index, .. }) => {
+            assert_eq!(index, "\"default_store\"");
+        }
+        other => panic!("expected ProfileError::Db(ColumnDecode), got {other:?}"),
+    }
+    drop(conn);
+    db.close().await;
+}

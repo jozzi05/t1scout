@@ -100,7 +100,7 @@ pub struct ProfileSchedules {
 }
 
 /// One named store. `units` is required: the Nightscout layer pins it before calling core.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ProfileStore {
     pub name: BoundedText<256>,
     pub units: GlucoseUnit,
@@ -108,16 +108,18 @@ pub struct ProfileStore {
     pub carbs_hr: Option<FiniteF64>,
     pub delay: Option<FiniteF64>,
     pub timezone: Option<BoundedText<1024>>,
+    #[sqlx(skip)]
     pub schedules: ProfileSchedules,
 }
 
 /// Every modelled parent column except bookkeeping, plus stores in caller order.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct ProfileValues {
     pub recorded_at: DocInstant,
     pub valid_from: Option<DocInstant>,
     pub default_store: Option<BoundedText<256>>,
     pub units: GlucoseUnit,
+    #[sqlx(skip)]
     pub stores: Vec<ProfileStore>,
 }
 
@@ -130,12 +132,13 @@ pub struct ProfileInsert {
 }
 
 /// A stored profile, with stores and schedules.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Profile {
     pub id: CoreId,
     pub modified_at: Option<EpochMillis>,
     pub server_created_at: Option<EpochMillis>,
     pub deleted_at: Option<EpochMillis>,
+    #[sqlx(flatten)]
     pub values: ProfileValues,
 }
 
