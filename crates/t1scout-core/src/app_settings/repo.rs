@@ -6,12 +6,11 @@
 //! built in one function used by production and by the EXPLAIN tests. Varying-length statements go through
 //! `build_batch_query` with `rows_per_chunk = 1`, so only a one-row statement stays cached.
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
-use super::{AppKey, AppSettings, AppSettingsValues, AppSettingsWrite, Validity};
+use super::{AppSettings, AppSettingsValues, AppSettingsWrite, Validity};
 use crate::id::CoreId;
-use crate::row::{decode, ids_json};
+use crate::row::ids_json;
 use crate::time::EpochMillis;
 
 const INSERT_SQL: &str =
@@ -130,28 +129,19 @@ pub(super) async fn replace(
         return Ok(Vec::new());
     }
     let mut query = build_replace_query(&rows);
-    let fetched = crate::db::build_batch_query(&mut query, rows.len(), 1)
+    crate::db::build_batch_query_as::<(CoreId, Option<EpochMillis>)>(&mut query, rows.len(), 1)
         .fetch_all(&mut *conn)
-        .await?;
-    let mut returned = Vec::with_capacity(fetched.len());
-    for row in fetched {
-        returned.push((
-            row.try_get::<CoreId, _>("id")?,
-            row.try_get("server_created_at")?,
-        ));
-    }
-    Ok(returned)
+        .await
 }
 
 pub(super) async fn get(
     conn: &mut SqliteConnection,
     id: CoreId,
 ) -> Result<Option<AppSettings>, sqlx::Error> {
-    let row = sqlx::query(sqlx::AssertSqlSafe(SELECT_SQL))
+    sqlx::query_as::<_, AppSettings>(sqlx::AssertSqlSafe(SELECT_SQL))
         .bind(id.as_bytes().to_vec())
         .fetch_optional(conn)
-        .await?;
-    row.map(|row| app_settings_from_row(&row)).transpose()
+        .await
 }
 
 pub(super) async fn soft_delete(
@@ -176,21 +166,8 @@ pub(super) async fn delete(
     ids: &[CoreId],
 ) -> Result<Vec<(CoreId, Option<EpochMillis>)>, sqlx::Error> {
     let mut query = build_delete_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    let mut deleted = Vec::with_capacity(rows.len());
-    for row in &rows {
-        deleted.push((row.try_get::<CoreId, _>("id")?, row.try_get("modified_at")?));
-    }
-    Ok(deleted)
-}
-
-fn app_settings_from_row(row: &SqliteRow) -> Result<AppSettings, sqlx::Error> {
-    let app_key = AppKey::new(row.try_get::<String, _>("app_key")?).map_err(decode)?;
-    Ok(AppSettings {
-        id: row.try_get::<CoreId, _>("id")?,
-        modified_at: row.try_get("modified_at")?,
-        server_created_at: row.try_get("server_created_at")?,
-        deleted_at: row.try_get("deleted_at")?,
-        values: AppSettingsValues { app_key },
-    })
+    query
+        .build_query_as::<(CoreId, Option<EpochMillis>)>()
+        .fetch_all(conn)
+        .await
 }

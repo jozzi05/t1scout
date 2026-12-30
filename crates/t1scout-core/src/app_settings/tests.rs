@@ -258,6 +258,49 @@ async fn app_key_nul_parity_with_sql_check() {
 }
 
 #[tokio::test]
+async fn stored_app_key_over_char_cap_is_column_decode() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    let long_nul = format!("\0{}", "x".repeat(1100));
+    sqlx::query("INSERT INTO app_settings (id, app_key) VALUES (?1, ?2)")
+        .bind(id.as_bytes().to_vec())
+        .bind(&long_nul)
+        .execute(&db.pool)
+        .await
+        .expect("insert over-long app_key past CHECK via NUL");
+
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let get_err = get(&mut conn, id)
+        .await
+        .expect_err("get rejects stored app_key");
+    match get_err {
+        AppSettingsError::Db(sqlx::Error::ColumnDecode { index, .. }) => {
+            assert_eq!(index, "app_key");
+        }
+        other => panic!("expected AppSettingsError::Db(ColumnDecode), got {other:?}"),
+    }
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn stored_nul_app_key_reads_back_exactly() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    let short_nul = "\0x";
+    sqlx::query("INSERT INTO app_settings (id, app_key) VALUES (?1, ?2)")
+        .bind(id.as_bytes().to_vec())
+        .bind(short_nul)
+        .execute(&db.pool)
+        .await
+        .expect("insert NUL-containing app_key");
+
+    let row = read(&db.pool, id).await.expect("stored");
+    assert_eq!(row.values.app_key.as_str(), "\0x");
+    db.close().await;
+}
+
+#[tokio::test]
 async fn insert_stamps_and_second_write_advances_clock() {
     let db = test_db::open().await;
     let source = ids();
