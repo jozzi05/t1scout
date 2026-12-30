@@ -211,7 +211,7 @@ These notes apply once a v1 list route calls the `find` parser. Nightscout rows 
 
 - `+` in a query value is decoded as a space (Trio `Temporary+Target`, urchin `Temp+Basal`).
 - A stray `'` in a value is kept. `find[device]=a'` does not match `a`.
-- `$not` is refused with v1-query-042 (**400**). ADR 0006 §4 still mentions `loop.failureReason $not $exists`; that narrowing is for the maintainer.
+- `$not` is refused with v1-query-042 (**400**), as in Nightscout. Richer operators are left for t1scout's own future API, not added to v1.
 - Unparsable `find[date]` (`NaN`) and unparsable date operands answer **400**, not Nightscout's 500 (v1-entries-008, v1-query-064). The message does not include the raw value.
 - `created_at`, `dateString` and other NsDate fields are compared as **instants**, not as ISO strings (v1-query-065, v1-query-066).
 

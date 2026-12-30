@@ -45,7 +45,8 @@ urchin ("Urchin CGM": graph of recent readings, configurable status line) is a *
 - U2–U7 run only for the graph or status-line options that need them (`UD:676-695`). U2–U6 add
   `find[<date key>][$gt]=<newest cached>` once their cache has data (`UD:720-728`).
 - Every GET sends `Cache-Control: no-cache` (`UD:115-117`).
-- U3 and U6 use `$or`, `$exists` and `$not` in `find`: t1scout's v1 query parser must accept them.
+- U3 and U6 use `$or`, `$exists` and `$not` in `find`. t1scout accepts `$or` and `$exists`; `$not` gets the same 400 as
+  from Nightscout (v1-query-042), so U6 behaves exactly as it does against Nightscout.
 - U8 reads `iob` and `cob` with `parseFloat`, so string or number both work (`UD:150-170`).
 
 ### Units and scheduling

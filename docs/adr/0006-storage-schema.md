@@ -271,8 +271,9 @@ Nightscout normalisation rules (each has a test in the issue that owns its colle
 - **Core builds the SQL.** A filter is a tree of comparisons, `IN`, exists, regex, `AND`, `OR` and `NOT` over the
   collection's field enum. SQL is built with `sqlx::QueryBuilder`: **values are always bound; only string literals
   and `Column` names (an enum whose names are `'static` strings) are ever pushed as SQL text.** Fields of child
-  tables are rendered as fixed `EXISTS (…)` predicates, so Nightscout's `loop.failureReason $not $exists` also
-  matches documents without `loop`, as in MongoDB. Client-driven query statements are not cached
+  tables are rendered as fixed `EXISTS (…)` predicates, so a negated condition on a child field also matches
+  documents without that child, as in MongoDB. v1 follows Nightscout and refuses `$not` with 400 (v1-query-042);
+  richer operators are left for t1scout's own future API. Client-driven query statements are not cached
   (`.persistent(false)`). Each statement runs under a progress-handler deadline, and the pool's
   `after_release` removes that handler so a dropped future cannot leave it on a reused connection.
   Sort indexes end in `id`.
@@ -548,7 +549,7 @@ touches.
   MongoDB matches only strings, so Nightscout returns no documents for numbers and matches ISO strings where dates
   are stored as strings.
 - **KD-24** `$exists: true` does not match a field sent as `null`, because `null` is stored as absent (§8).
-  `$ne`, `$nin` and `$not` match documents without the field, as in MongoDB.
+  `$ne` and `$nin` match documents without the field, as in MongoDB.
 - **KD-25** `UUID_HANDLING` is always on (Nightscout's default). t1scout has no switch. Any non-empty string `_id`
   that is not 24 hex characters becomes `identifier`, rule 1 also matches a string `_id` equal to the identifier,
   and `find[_id]=<UUID>` matches `identifier`.
