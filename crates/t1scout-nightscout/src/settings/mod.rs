@@ -24,7 +24,7 @@ use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::EpochMillis;
 
-use crate::doc::NsId;
+use crate::doc::{NsId, StoredNsId};
 use crate::ids::{NsIdSource, ns_id_lookup_key};
 use crate::pipeline::caps::{self, CapError};
 use crate::pipeline::extra::{Extra, ExtraBudget, ExtraError, SETTINGS_EXTRA_LIMITS};
@@ -32,10 +32,11 @@ use crate::pipeline::extra::{Extra, ExtraBudget, ExtraError, SETTINGS_EXTRA_LIMI
 /// Nightscout row of one app-settings document. Immutable fields that live in `extra` are the JSON
 /// paths selected by PUT lookup, already parsed. The rest of `extra` is not loaded here.
 /// `extra_app` / `extra_subject` / `extra_modified_by` hold a KD-63 non-string value when the column is NULL.
-/// JSON `null` on those paths is read back as absent.
-#[derive(Debug, Clone, PartialEq)]
+/// JSON `null` on those paths is read back as absent by `#[sqlx(json(nullable))]`.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub(crate) struct NsAppSettings {
     pub app_settings_id: CoreId,
+    #[sqlx(flatten, try_from = "StoredNsId")]
     pub ns_id: NsId,
     pub identifier: Option<String>,
     pub app: Option<String>,
@@ -48,8 +49,11 @@ pub(crate) struct NsAppSettings {
     pub utc_offset: Option<Value>,
     pub event_type: Option<Value>,
     pub device: Option<Value>,
+    #[sqlx(json(nullable))]
     pub extra_app: Option<Value>,
+    #[sqlx(json(nullable))]
     pub extra_subject: Option<Value>,
+    #[sqlx(json(nullable))]
     pub extra_modified_by: Option<Value>,
 }
 
@@ -115,7 +119,7 @@ pub(crate) struct StoredSettings {
 ///
 /// Logging is done here, in the store: `Gone` / `ReadOnly` / `Immutable` / `NotFound` at `debug` (variant
 /// name only); `DuplicateId`, `Extra`, `Cap`, `TooLong`, `EmptyIdentifier`, `NotObject` and `InvalidId` at
-/// `warn` (variant name); only `Core`, `Db`, `Plan` and `ExtraText` at `error`. Never values, ids or
+/// `warn` (variant name); only `Core`, `Db` and `Plan` at `error`. Never values, ids or
 /// document content. The HTTP layer (#150) must not log these errors again.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SettingsStoreError {
@@ -153,9 +157,6 @@ pub(crate) enum SettingsStoreError {
     /// Later 500 `Database error`. v3-doc-013.
     #[error("an _id is already used")]
     DuplicateId,
-    /// 500. A selected `extra` path failed to parse as JSON. A bug: only `Extra::check` output is stored.
-    #[error("checked extra path failed to parse")]
-    ExtraText,
     /// 500.
     #[error(transparent)]
     Core(#[from] AppSettingsError),
@@ -193,7 +194,6 @@ impl SettingsStoreError {
             Self::EmptyIdentifier => tracing::warn!(variant = "EmptyIdentifier"),
             Self::NotObject => tracing::warn!(variant = "NotObject"),
             Self::InvalidId => tracing::warn!(variant = "InvalidId"),
-            Self::ExtraText => tracing::error!(variant = "ExtraText"),
             Self::Core(_) => tracing::error!(variant = "Core"),
             Self::Db(_) => tracing::error!(variant = "Db"),
             Self::Plan(_) => tracing::error!(variant = "Plan"),

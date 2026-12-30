@@ -1993,3 +1993,157 @@ async fn settings_put_error_rolls_back_and_sends_nothing() {
     assert_eq!(last(fx.pool()).await, T);
     fx.close().await;
 }
+
+/// Literal SELECT of every [`PUT_LOOKUP_SQL`] column, so `NsAppSettings` can decode ids the table CHECKs reject.
+const STORED_NS_ID_SELECT: &str = "SELECT \
+     x'01010101010101010101010101010101' AS app_settings_id, \
+     ?1 AS ns_id, ?2 AS id_kind, \
+     NULL AS identifier, NULL AS app, NULL AS subject, NULL AS modified_by, \
+     NULL AS is_read_only, NULL AS read_only, NULL AS readonly, \
+     NULL AS date, NULL AS utc_offset, NULL AS event_type, NULL AS device, \
+     NULL AS extra_app, NULL AS extra_subject, NULL AS extra_modified_by";
+
+#[tokio::test]
+async fn stored_ns_id_kind_0_hex_decodes() {
+    let db = test_db::open().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let row = sqlx::query_as::<_, NsAppSettings>(STORED_NS_ID_SELECT)
+        .bind(HEX)
+        .bind(0_i64)
+        .fetch_one(&mut *conn)
+        .await
+        .expect("kind 0 hex");
+    assert_eq!(row.ns_id.id_kind(), 0);
+    assert_eq!(row.ns_id.as_str(), HEX);
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn stored_ns_id_kind_1_text_decodes() {
+    let db = test_db::open().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let row = sqlx::query_as::<_, NsAppSettings>(STORED_NS_ID_SELECT)
+        .bind("stored-text-id")
+        .bind(1_i64)
+        .fetch_one(&mut *conn)
+        .await
+        .expect("kind 1 text");
+    assert_eq!(row.ns_id.id_kind(), 1);
+    assert_eq!(row.ns_id.as_str(), "stored-text-id");
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn stored_ns_id_kind_0_non_hex_is_column_decode() {
+    let db = test_db::open().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let err = sqlx::query_as::<_, NsAppSettings>(STORED_NS_ID_SELECT)
+        .bind("not-24-hex")
+        .bind(0_i64)
+        .fetch_one(&mut *conn)
+        .await
+        .expect_err("kind 0 non-hex");
+    match err {
+        sqlx::Error::ColumnDecode { index, .. } => {
+            assert_eq!(index, "ns_id");
+        }
+        other => panic!("expected ColumnDecode, got {other:?}"),
+    }
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn stored_ns_id_kind_2_is_column_decode() {
+    let db = test_db::open().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let err = sqlx::query_as::<_, NsAppSettings>(STORED_NS_ID_SELECT)
+        .bind(HEX)
+        .bind(2_i64)
+        .fetch_one(&mut *conn)
+        .await
+        .expect_err("kind 2");
+    match err {
+        sqlx::Error::ColumnDecode { index, .. } => {
+            assert_eq!(index, "ns_id");
+        }
+        other => panic!("expected ColumnDecode, got {other:?}"),
+    }
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn put_lookup_reads_json_path_fields() {
+    let fx = fx().await;
+    let doc = json!({
+        "date": T,
+        "utcOffset": 0,
+        "eventType": "synthetic-event",
+        "device": "synthetic-device",
+        "app": null,
+        "subject": 5
+    });
+    fx.put("aaps", doc).await.expect("insert");
+    let ns_row = ns_by_identifier(fx.pool(), "aaps").await;
+    assert_eq!(ns_row.app, None);
+    assert_eq!(ns_row.subject, None);
+    let got = fx
+        .store
+        .get_put_target("aaps")
+        .await
+        .expect("lookup")
+        .expect("row");
+    assert_eq!(got.ns.date, Some(json!(T)));
+    assert_eq!(got.ns.utc_offset, Some(json!(0)));
+    assert_eq!(got.ns.event_type, Some(json!("synthetic-event")));
+    assert_eq!(got.ns.device, Some(json!("synthetic-device")));
+    assert_eq!(got.ns.extra_subject, Some(json!(5)));
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn put_lookup_keeps_json_null_on_immutable_path() {
+    let fx = fx().await;
+    seed(
+        fx.pool(),
+        seed_row(Some("aaps"), "seed-id", 1, "aaps", Some(r#"{"date":null}"#)),
+    )
+    .await;
+    let got = fx
+        .store
+        .get_put_target("aaps")
+        .await
+        .expect("lookup")
+        .expect("row");
+    assert_eq!(got.ns.date, Some(Value::Null));
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn put_lookup_drops_json_null_on_extra_text_paths() {
+    let fx = fx().await;
+    seed(
+        fx.pool(),
+        seed_row(
+            Some("aaps"),
+            "seed-id",
+            1,
+            "aaps",
+            Some(r#"{"app":null,"subject":null,"modifiedBy":null}"#),
+        ),
+    )
+    .await;
+    let got = fx
+        .store
+        .get_put_target("aaps")
+        .await
+        .expect("lookup")
+        .expect("row");
+    assert_eq!(got.ns.extra_app, None);
+    assert_eq!(got.ns.extra_subject, None);
+    assert_eq!(got.ns.extra_modified_by, None);
+    fx.close().await;
+}

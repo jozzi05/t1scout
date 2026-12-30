@@ -42,7 +42,8 @@ serde_path_to_error = "0.1.20"
 # `LengthLimitError` on the v1 body extractor when axum wraps the wire-cap error too deeply to classify.
 http-body-util = "0.1"
 # Same SQLite driver as the core, without REGEXP: this crate runs SQL only on `ns_*` tables.
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
+# `derive`: FromRow on ns_* rows; `json`: `extra -> '$.x'` text decodes to `serde_json::Value`.
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "derive", "json"] }
 t1scout-core = { path = "../t1scout-core" }
 thiserror = "2"
 # `rt`: `spawn_blocking` for the entries write planner and the `extra` merge (#126).

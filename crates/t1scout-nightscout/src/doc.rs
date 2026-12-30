@@ -111,6 +111,21 @@ impl NsId {
     }
 }
 
+/// Stored `ns_id` + `id_kind` columns. Flattened by `FromRow` on `ns_*` rows.
+#[derive(sqlx::FromRow)]
+pub(crate) struct StoredNsId {
+    ns_id: String,
+    id_kind: i64,
+}
+
+impl TryFrom<StoredNsId> for NsId {
+    type Error = NsIdError;
+
+    fn try_from(stored: StoredNsId) -> Result<Self, Self::Error> {
+        NsId::stored(stored.ns_id, stored.id_kind)
+    }
+}
+
 /// Outcome of a v3 DELETE. The route maps `NotFound` → 404, `ReadOnly` → 422, `Deleted(_)` → 200.
 /// Entries and treatments share this type; there is no second enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
