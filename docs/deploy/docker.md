@@ -126,7 +126,7 @@ invalid, t1scout names the variable (never the value) and exits before opening t
 
 | Variable | Used for | Effect of changing it |
 |---|---|---|
-| `T1SCOUT_PEPPER` | Keyed hashes (HMAC-SHA256) of the stored API secret and of every token. | The stored API-secret hash and every token hash stop matching: every uploader and follower app fails until the secret is reset on the host (`t1scout admin reset-secret`) and new tokens are issued to each device. Rotate it in a maintenance window. |
+| `T1SCOUT_PEPPER` | Keyed hashes (HMAC-SHA256) of the stored API secret and of every token. | The stored API-secret hash and every token hash stop matching: every uploader and follower app fails until the secret is reset on the host (#162 `t1scout admin reset-secret`, or the steps in [Changing or recovering the API secret](#changing-or-recovering-the-api-secret) until then) and new tokens are issued to each device. For now t1scout cannot tell that the pepper changed: it starts without any message and every device just gets 401. Rotate it in a maintenance window. |
 | `T1SCOUT_ENCRYPTION_KEY` | Encrypted copies of tokens that clients read back (`GET /api/v2/authorization/subjects`). | Those copies can't be decrypted any more; the affected tokens must be issued again. |
 | `T1SCOUT_JWT_KEY` | Signing the JWTs t1scout issues. | Issued JWTs stop verifying; clients exchange their token for a new JWT and people sign in again. |
 
@@ -140,6 +140,51 @@ invalid, t1scout names the variable (never the value) and exits before opening t
   example through `docker inspect` and `/proc/<pid>/environ`). Keep `.env` at mode `0600` and the
   Docker socket restricted. t1scout never logs the keys.
 
+## API secret
+
+Nightscout uploaders and followers that don't use tokens authenticate with the legacy API secret. t1scout
+stores it on the first start that has `API_SECRET` or `API_SECRET_FILE` set while no secret is stored yet, and
+logs `API secret stored from API_SECRET` (or `API_SECRET_FILE`). It stores only keyed hashes (HMAC-SHA256 with
+`T1SCOUT_PEPPER`), never the secret itself. From then on the database is the source of truth: the variable is
+not stored again, and a value that differs from the stored secret is ignored with a warning that points here.
+
+- **Length:** a new secret needs at least 32 characters, for example `openssl rand -hex 24` (48 characters). A
+  shorter one stops startup with an error naming the variable, and nothing is stored.
+- **Prefer `API_SECRET_FILE`**, for example a Docker or Compose secret mounted at `/run/secrets/api_secret`
+  (readable by the container user, `65532`). The file content is trimmed. Set one of the two, not both.
+- **`API_SECRET` is used exactly as set, without trimming.** This differs from Nightscout, which trims
+  environment values. Stray spaces or tabs around the value, or a carriage return from an `.env` file saved with
+  Windows (CRLF) line endings, become part of the stored secret, and your apps (which send the hash of the
+  trimmed secret) are then refused. Check the value before the first start, or use `API_SECRET_FILE`. Once the
+  secret is stored, remove `API_SECRET` from the environment (t1scout warns while it is still set).
+- **Command line:** `--api-secret` is refused (command lines are visible to other processes); a file path
+  (`--api-secret-file`) is fine.
+- **Clients** can present the secret only while the `api-secret.header` (or `api-secret.query`) legacy flag is
+  on. These flags are not turned on automatically; t1scout logs a hint at startup when a secret is set and both
+  are off.
+
+### Changing or recovering the API secret
+
+Use these steps for a typo in the first value, a leaked secret, or a changed or lost `T1SCOUT_PEPPER` (the stored
+secret can't be matched any more). #162 adds `t1scout admin reset-secret`, which replaces these steps. Removing the old
+secret by hand is **not** recorded in the audit log; storing the new one at the next start records a `secret_enable` entry.
+
+1. Stop the server: `docker compose down` (this checkpoints the WAL into `t1scout.sqlite`).
+2. Back up the data volume (see [Data volume and backups](#data-volume-and-backups)).
+3. Delete the stored secret with the `sqlite3` CLI on the host, against the stopped database. For the named
+   volume, find it with `docker volume ls` (Compose names it `<project>_t1scout-data`); with a bind mount, use the
+   host directory:
+
+   ```sh
+   db="$(docker volume inspect --format '{{ .Mountpoint }}' <project>_t1scout-data)/t1scout.sqlite"
+   sudo sqlite3 "$db" 'DELETE FROM api_secret;'
+   sudo chown 65532:65532 "$db"*
+   ```
+
+4. Put the new secret (32+ characters) in `API_SECRET_FILE` or `API_SECRET` and start: `docker compose up -d`.
+5. Check that the log has the line `API secret stored from …`: `docker compose logs t1scout | grep "API secret"`.
+6. Enter the new secret in every uploader and follower app.
+
 ## Environment variables
 
 | Variable | Image default | Description |
@@ -152,9 +197,11 @@ invalid, t1scout names the variable (never the value) and exits before opening t
 | `T1SCOUT_PEPPER` | none, required | Pepper: 64 hex characters. See [Keys](#keys). |
 | `T1SCOUT_ENCRYPTION_KEY` | none, required | Encryption key: 64 hex characters. See [Keys](#keys). |
 | `T1SCOUT_JWT_KEY` | none, required | JWT signing key: 64 hex characters. See [Keys](#keys). |
+| `API_SECRET` | none | Legacy API secret, 32+ characters, used exactly as set: not trimmed, unlike Nightscout, so stray spaces or a CR become part of the secret. Read on the first start only; later the stored secret wins and a different value is ignored and logged. Environment only. See [API secret](#api-secret). |
+| `API_SECRET_FILE` | none | File holding the API secret (trimmed); preferred over `API_SECRET`, not together with it. Same first-start rule. See [API secret](#api-secret). |
 | `RUST_LOG` | `info` | `tracing_subscriber` filter (e.g. `info`, `t1scout=debug`). `socketioxide`, `engineioxide` and `tungstenite` stay at `info` for global or crate-level directives, because they log credentials; a directive naming one of their modules (e.g. `tungstenite::protocol=trace`) turns that logging back on. |
 
-Run `t1scout --help` (in a container: `docker run --rm <image> --help`, the binary is the entrypoint) to list every setting with its environment variable name and corresponding CLI flag. Precedence is CLI flag > environment variable > default, except for the three keys, which are read from the environment only (a key given on the command line is refused).
+Run `t1scout --help` (in a container: `docker run --rm <image> --help`, the binary is the entrypoint) to list every setting with its environment variable name and corresponding CLI flag. Precedence is CLI flag > environment variable > default, except for the three keys and `API_SECRET`, which are read from the environment only (a value given on the command line is refused).
 
 ## Security and read-only root filesystem
 

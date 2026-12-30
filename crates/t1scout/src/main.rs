@@ -4,6 +4,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 
 use t1scout::AppState;
+use t1scout::auth::{ApiSecretInput, ApiSecretSources, CredentialMac, bootstrap_api_secret};
 use t1scout::config::Config;
 use t1scout::keys::{KeySources, Keys};
 use t1scout::store::Store;
@@ -22,7 +23,8 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // Before the database: credential work needs the keys, and a bad key must not leave a half-started server.
+    // Before the database: credential work needs the keys, and a bad key or API secret setting must not leave a
+    // half-started server.
     // Moved out of `config`, so the decoded keys and the process environment are the only plaintext copies.
     let key_sources = KeySources {
         pepper: config.pepper.take(),
@@ -31,6 +33,28 @@ async fn main() -> ExitCode {
     };
     let keys = match Keys::load(key_sources) {
         Ok(keys) => keys,
+        Err(err) => {
+            let detail = report(&err);
+            tracing::error!(error = %detail, "invalid key settings");
+            eprintln!("invalid key settings: {detail}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let secret_sources = ApiSecretSources {
+        value: config.api_secret.take(),
+        file: config.api_secret_file.take(),
+    };
+    let api_secret_input = match ApiSecretInput::read(secret_sources).await {
+        Ok(input) => input,
+        Err(err) => {
+            let detail = report(&err);
+            tracing::error!(error = %detail, "invalid API secret settings");
+            eprintln!("invalid API secret settings: {detail}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let credential_mac = match CredentialMac::new(keys.pepper()) {
+        Ok(mac) => mac,
         Err(err) => {
             let detail = report(&err);
             tracing::error!(error = %detail, "invalid key settings");
@@ -66,7 +90,19 @@ async fn main() -> ExitCode {
         }
     }
 
-    let state = match AppState::load(store.clone()).await {
+    let api_secret =
+        match bootstrap_api_secret(&store, &credential_mac, api_secret_input, now).await {
+            Ok(api_secret) => api_secret,
+            Err(err) => {
+                let detail = report(&err);
+                tracing::error!(error = %detail, "cannot set up the API secret");
+                eprintln!("cannot set up the API secret: {detail}");
+                store.close().await;
+                return ExitCode::FAILURE;
+            }
+        };
+
+    let state = match AppState::load(store.clone(), credential_mac, api_secret).await {
         Ok(state) => state,
         Err(err) => {
             let detail = report(&err);
@@ -118,7 +154,8 @@ async fn main() -> ExitCode {
     store.close().await;
     // Held for the server's lifetime; #126 moves it into `AppState` and hands it to the stores.
     drop(drift_warner);
-    // Held for the server's lifetime; the first consumer (#142) moves it into `AppState`.
+    // Held for the server's lifetime: the pepper now lives in the `CredentialMac` inside `AppState`; #147 moves
+    // the JWT key.
     drop(keys);
 
     if let Err(err) = result {

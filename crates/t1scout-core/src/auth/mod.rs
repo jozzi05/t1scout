@@ -1,5 +1,5 @@
 //! Permission model (ADR 0005): explicit `resource:action` permissions, role templates, and
-//! storage for roles, tokens and token-role assignments.
+//! storage for roles, tokens, token-role assignments and the legacy API secret's keyed tags.
 //!
 //! [`Permission`] is the closed permission list, [`PermissionSet`] is a set of those permissions,
 //! and [`Template`] is a named preset used when creating a role. The service works on the caller's
@@ -7,6 +7,7 @@
 //! explicit audit entry; [`WriteTx::commit`] inserts it. A write that changes nothing (duplicate
 //! name, missing role) sets no entry.
 
+mod api_secret;
 mod name;
 mod origin;
 mod permission;
@@ -21,6 +22,7 @@ use crate::id::{CoreId, IdSource};
 use crate::text::BoundedText;
 use crate::time::EpochMillis;
 
+pub use api_secret::{ApiSecretTags, TAG_LEN, insert_api_secret, load_api_secret};
 pub use name::{RoleName, TokenName, parse_notes};
 pub use origin::Origin;
 pub use permission::{Permission, PermissionSet};

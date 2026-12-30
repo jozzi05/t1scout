@@ -9,7 +9,6 @@ use std::path::Path;
 use sqlx::Connection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
-use t1scout::AppState;
 use t1scout::config::DATABASE_FILE_NAME;
 use t1scout::legacy::{Flag, Group, Switch};
 use t1scout::store::Store;
@@ -89,9 +88,7 @@ async fn set_writes_one_row_and_survives_restart() {
 
     env.store.close().await;
     let store = Store::open(&path).await.expect("store should reopen");
-    let state = AppState::load(store.clone())
-        .await
-        .expect("legacy flags should load");
+    let state = common::load_state(&store).await;
     assert!(
         state
             .legacy_flags()
@@ -157,9 +154,7 @@ async fn restore_after_group_toggle_survives_restart() {
     let path = db_path(&env);
     env.store.close().await;
     let store = Store::open(&path).await.expect("store should reopen");
-    let state = AppState::load(store.clone())
-        .await
-        .expect("legacy flags should load");
+    let state = common::load_state(&store).await;
     assert!(state.legacy_flags().is_served(Flag::V1EntriesRead));
     store.close().await;
 }
@@ -380,9 +375,7 @@ async fn concurrent_sets_leave_cache_equal_to_database() {
     let path = db_path(&env);
     env.store.close().await;
     let store = Store::open(&path).await.expect("store should reopen");
-    let reloaded = AppState::load(store.clone())
-        .await
-        .expect("legacy flags should load");
+    let reloaded = common::load_state(&store).await;
     for switch in Switch::all() {
         assert_eq!(
             flags.is_enabled(switch),

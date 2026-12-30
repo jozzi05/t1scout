@@ -18,7 +18,9 @@ use axum::routing::any;
 use axum::{Json, Router};
 use serde::Serialize;
 use t1scout_core::id::CoreId;
-use t1scout_nightscout::legacy::{LegacyFlags, LegacyFlagsError, LegacyRouteError, LegacyRoutes};
+use t1scout_nightscout::legacy::{
+    Flag, LegacyFlags, LegacyFlagsError, LegacyRouteError, LegacyRoutes,
+};
 use t1scout_nightscout::v1::{MAX_BODY_BYTES, strip_suffix};
 use tokio::net::TcpListener;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -29,7 +31,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 use utoipa::ToSchema;
 
-use crate::auth::CredentialResolver;
+use crate::auth::{ApiSecretState, CredentialMac, CredentialResolver};
 use crate::store::Store;
 
 pub use crate::serve::{HEADER_READ_TIMEOUT, SHUTDOWN_GRACE, serve_with};
@@ -46,13 +48,28 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Load Nightscout-layer state that the HTTP stack needs, including the legacy flags.
-    pub async fn load(store: Store) -> Result<Self, LegacyFlagsError> {
+    /// Load Nightscout-layer state that the HTTP stack needs: the legacy flags, and the credential resolver built
+    /// from the pepper's MAC and the API secret bootstrapped at startup.
+    pub async fn load(
+        store: Store,
+        mac: CredentialMac,
+        api_secret: ApiSecretState,
+    ) -> Result<Self, LegacyFlagsError> {
         let legacy_flags = LegacyFlags::load(store.pool().clone()).await?;
+        // The flags are not turned on automatically: serving the secret is the operator's choice.
+        if api_secret.is_set()
+            && !legacy_flags.is_served(Flag::ApiSecretHeader)
+            && !legacy_flags.is_served(Flag::ApiSecretQuery)
+        {
+            tracing::info!(
+                "an API secret is set, but no request can present it: turn on the api-secret.header \
+                 (or api-secret.query) legacy flag to accept it"
+            );
+        }
         Ok(Self {
             store,
             legacy_flags,
-            resolver: CredentialResolver::pending(),
+            resolver: CredentialResolver::new(mac, api_secret),
             public_read_role: None,
         })
     }
@@ -373,7 +390,13 @@ mod legacy_composition {
         let store = Store::open(&dir.path().join(DATABASE_FILE_NAME))
             .await
             .expect("store");
-        let state = AppState::load(store).await.expect("legacy flags");
+        let state = AppState::load(
+            store,
+            crate::auth::test_mac(1),
+            crate::auth::ApiSecretState::none(),
+        )
+        .await
+        .expect("legacy flags");
         let built = legacy_routes(LegacyRoutes::new(
             state.legacy_flags().clone(),
             unrouted(Router::new()),

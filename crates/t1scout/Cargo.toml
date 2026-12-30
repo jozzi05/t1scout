@@ -29,11 +29,16 @@ clap = { version = "4.6", default-features = false, features = ["std", "derive",
 rust-embed = { version = "8.14", features = ["debug-embed", "mime-guess", "deterministic-timestamps"] }
 # Parse `token` / `secret` query families without `Query<Struct>` (clients send arrays and duplicates).
 form_urlencoded = "1.2.3"
+# HMAC-SHA256 keyed hashes of stored credentials (auth spec D2); `verify_slice` is the constant-time compare.
+hmac = { version = "0.13.0", default-features = false, features = ["zeroize"] }
 # Key material in zeroizing boxes with redacted `Debug`.
 secrecy = { version = "0.10.3", default-features = false }
 serde = { version = "1", features = ["derive"] }
 # Engine.IO v4 / Socket.IO v5 on `/socket.io/`. `extensions` stores the CONNECT `Caller`.
 socketioxide = { version = "0.19.2", default-features = false, features = ["extensions"] }
+# SHA-1 / SHA-512 of the API secret at bootstrap (Nightscout digests, auth-secret-005), SHA-256 for HMAC.
+sha1 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
+sha2 = { version = "0.11.3", default-features = false, features = ["zeroize"] }
 # `sqlite-bundled` instead of the `sqlite` umbrella so native extension loading is not compiled in.
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "migrate", "macros"] }
 t1scout-core = { path = "../t1scout-core" }

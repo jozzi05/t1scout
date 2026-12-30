@@ -1,11 +1,12 @@
 //! Request authentication: resolve the caller's credential and check permissions.
 //!
 //! HTTP mapping lives in [`AuthRejection`]. Domain resolution is [`resolve`], reused later by
-//! socket.io. Credential verification itself is filled in by later issues; production methods
-//! currently leave every presented value unresolved.
+//! socket.io. The legacy API secret is verified in `secret`; access tokens and JWTs are filled in by later
+//! issues and stay unresolved until then.
 
 mod reject;
 mod resolve;
+mod secret;
 mod sources;
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,14 @@ pub use reject::AuthRejection;
 #[cfg(test)]
 pub(crate) use resolve::StubTable;
 pub(crate) use resolve::{CredentialResolver, resolve};
+pub use secret::{
+    ApiSecretError, ApiSecretInput, ApiSecretSources, ApiSecretState, CredentialMac,
+    ENV_API_SECRET, ENV_API_SECRET_FILE, bootstrap_api_secret,
+};
+#[cfg(test)]
+pub(crate) use secret::{test_mac, test_values};
+#[cfg(test)]
+pub(crate) use tests::env_input;
 
 /// Who the request is, after credential resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

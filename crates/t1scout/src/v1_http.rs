@@ -124,7 +124,13 @@ async fn production_router() -> (TempDir, Router) {
     let store = Store::open(&dir.path().join(DATABASE_FILE_NAME))
         .await
         .expect("store");
-    let state = AppState::load(store).await.expect("legacy flags");
+    let state = AppState::load(
+        store,
+        crate::auth::test_mac(1),
+        crate::auth::ApiSecretState::none(),
+    )
+    .await
+    .expect("legacy flags");
     let app = crate::try_router(state, ClientIpSource::ConnectInfo).expect("router should build");
     (dir, app)
 }

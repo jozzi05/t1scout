@@ -1,12 +1,15 @@
 //! Domain credential resolution. HTTP mapping is only in [`super::AuthRejection`].
 
+use std::sync::Arc;
+
 #[cfg(test)]
 use secrecy::ExposeSecret;
 use secrecy::SecretString;
 use sqlx::SqlitePool;
-use t1scout_core::auth::{self, AccessModelError, PermissionSet};
+use t1scout_core::auth::{self, AccessModelError, ApiSecretTags, PermissionSet};
 use t1scout_core::id::CoreId;
 
+use super::secret::{self, ApiSecretState, CredentialMac};
 use super::sources::{BearerSlot, Presented, Slot, V3Header};
 use super::{ApiSurface, Caller, Identity};
 
@@ -25,10 +28,18 @@ pub(crate) enum StorageKind {
     Db,
 }
 
-/// Looks up presented secrets, access tokens and JWTs. Production returns unresolved until
-/// later issues fill in each method. Test stubs exist only under `cfg(test)`.
+/// Looks up presented secrets, access tokens and JWTs. The API secret is checked against the tags loaded at
+/// startup; access tokens and JWTs stay unresolved until later issues fill in their methods. Test stubs for
+/// tokens and JWTs exist only under `cfg(test)`. `Arc`: the state is cloned per request.
 #[derive(Clone)]
-pub(crate) struct CredentialResolver {
+pub(crate) struct CredentialResolver(Arc<Inner>);
+
+struct Inner {
+    /// Shared by every stored-credential check; #146 adds token lookup with its own labels.
+    mac: CredentialMac,
+    /// Loaded once at startup. Nothing writes the row at runtime yet; #162 / #171 must swap this in commit order
+    /// (or restart) when they add a writer.
+    api_secret: Option<ApiSecretTags>,
     #[cfg(test)]
     stubs: Option<StubTable>,
 }
@@ -40,42 +51,45 @@ impl std::fmt::Debug for CredentialResolver {
 }
 
 impl CredentialResolver {
-    /// Production resolver: every presented value is unresolved.
-    pub fn pending() -> Self {
-        Self {
+    pub fn new(mac: CredentialMac, api_secret: ApiSecretState) -> Self {
+        Self(Arc::new(Inner {
+            mac,
+            api_secret: api_secret.into_tags(),
             #[cfg(test)]
             stubs: None,
-        }
+        }))
     }
 
-    /// Test-only accepting double.
+    /// Test-only accepting double for tokens and JWTs. The API secret is always checked for real.
     #[cfg(test)]
-    pub fn with_stubs(stubs: StubTable) -> Self {
-        Self { stubs: Some(stubs) }
+    pub fn with_stubs(mac: CredentialMac, api_secret: ApiSecretState, stubs: StubTable) -> Self {
+        Self(Arc::new(Inner {
+            mac,
+            api_secret: api_secret.into_tags(),
+            stubs: Some(stubs),
+        }))
     }
 
-    /// Secret slot equals the API secret.
-    ///
-    /// #142 compares fixed-length digests with `subtle::ConstantTimeEq`, never `==` on raw strings.
+    /// Secret slot holds the API secret's SHA-1 or SHA-512 hex. Matched by HMAC-SHA256 tags compared with
+    /// `Mac::verify_slice` (constant-time), never `==`. No database access.
     pub async fn check_api_secret(&self, presented: &SecretString) -> Result<bool, ResolveError> {
-        #[cfg(test)]
-        if let Some(stubs) = &self.stubs {
-            stubs.record_call();
-            return Ok(stubs.api_secret.expose_secret() == presented.expose_secret());
-        }
-        let _ = presented;
-        Ok(false)
+        Ok(self
+            .0
+            .api_secret
+            .as_ref()
+            .is_some_and(|stored| secret::matches(&self.0.mac, stored, presented)))
     }
 
     /// Exact access token or exact SHA-1 hex.
     ///
-    /// #142 compares fixed-length digests with `subtle::ConstantTimeEq`, never `==` on raw strings.
+    /// #146 tags the presented value with the same `CredentialMac` and its own token labels and compares the
+    /// tags with `Mac::verify_slice`, never `==` on raw strings.
     pub async fn find_access_token(
         &self,
         presented: &SecretString,
     ) -> Result<Option<CoreId>, ResolveError> {
         #[cfg(test)]
-        if let Some(stubs) = &self.stubs {
+        if let Some(stubs) = &self.0.stubs {
             stubs.record_call();
             return Ok(stubs.access_tokens.get(presented.expose_secret()).copied());
         }
@@ -89,7 +103,7 @@ impl CredentialResolver {
         presented: &SecretString,
     ) -> Result<Option<CoreId>, ResolveError> {
         #[cfg(test)]
-        if let Some(stubs) = &self.stubs {
+        if let Some(stubs) = &self.0.stubs {
             stubs.record_call();
             return Ok(stubs.jwts.get(presented.expose_secret()).copied());
         }
@@ -99,15 +113,14 @@ impl CredentialResolver {
 
     #[cfg(test)]
     pub fn stub_calls(&self) -> usize {
-        self.stubs.as_ref().map(StubTable::calls).unwrap_or(0)
+        self.0.stubs.as_ref().map(StubTable::calls).unwrap_or(0)
     }
 }
 
-/// Accepting double for in-crate tests. Not constructible outside `cfg(test)`.
+/// Accepting double for tokens and JWTs in in-crate tests. Not constructible outside `cfg(test)`.
 #[cfg(test)]
 #[derive(Clone)]
 pub struct StubTable {
-    pub api_secret: SecretString,
     pub access_tokens: std::collections::HashMap<String, CoreId>,
     pub jwts: std::collections::HashMap<String, CoreId>,
     calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -116,12 +129,10 @@ pub struct StubTable {
 #[cfg(test)]
 impl StubTable {
     pub fn new(
-        api_secret: &str,
         access_tokens: std::collections::HashMap<String, CoreId>,
         jwts: std::collections::HashMap<String, CoreId>,
     ) -> Self {
         Self {
-            api_secret: SecretString::from(api_secret.to_owned()),
             access_tokens,
             jwts,
             calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),

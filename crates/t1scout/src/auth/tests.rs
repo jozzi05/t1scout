@@ -11,6 +11,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use http_body_util::BodyExt;
+use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use t1scout_core::audit::{Actor, AuditContext, test_audit_context};
@@ -27,15 +28,17 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 use tracing_subscriber::EnvFilter;
 
+use super::secret::test_values::{S32, S32_SHA1, S32_SHA512};
 use super::sources::{parse_query_for_test, slot_kind, slot_value};
 use super::{
-    Caller, CredentialResolver, DataPermission, Identity, V1Caller, V3Caller,
-    audit_context_from_caller,
+    ApiSecretInput, ApiSecretSources, ApiSecretState, Caller, CredentialResolver, DataPermission,
+    Identity, V1Caller, V3Caller, audit_context_from_caller, bootstrap_api_secret, test_mac,
 };
 use crate::AppState;
 use crate::auth::resolve::StubTable;
 use crate::client_ip::ResolvedClientIp;
 use crate::config::DATABASE_FILE_NAME;
+use crate::keys::KeyInput;
 use crate::store::Store;
 
 const V1_401: &str = r#"{"status":401,"message":"Unauthorized","description":"Invalid/Missing"}"#;
@@ -71,6 +74,7 @@ struct Harness {
     store: Store,
     state: AppState,
     r_read: CoreId,
+    t_read: CoreId,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +142,7 @@ fn test_router(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/entries", get(v1_get_entries).post(v1_post_entries))
         .route("/api/v1/verifyauth-probe", get(v1_verifyauth_probe))
+        .route("/api/v1/caller-probe", get(v1_caller_probe))
         .route("/api/v1/authenticated-probe", get(v1_authenticated_probe))
         .route(
             "/api/v2/authorization/debug/check/{permission}",
@@ -163,6 +168,13 @@ async fn v1_get_entries(
 async fn v1_post_entries(caller: V1Caller) -> Result<Json<Value>, super::AuthRejection> {
     caller.require_v1_write(Permission::EntriesCreate)?;
     Ok(Json(json!([])))
+}
+
+async fn v1_caller_probe(caller: V1Caller) -> Json<Value> {
+    Json(json!({
+        "identity": identity_name(caller.0.identity),
+        "nightscout_admin": caller.0.permissions == PermissionSet::nightscout_admin(),
+    }))
 }
 
 async fn v1_verifyauth_probe(caller: V1Caller) -> Json<Value> {
@@ -270,7 +282,14 @@ impl Harness {
         jwts.insert("stub-jwt-create".into(), t_create);
         jwts.insert("stub-jwt-gone".into(), gone);
 
-        let state = AppState::load(store.clone()).await.expect("flags");
+        let now = EpochMillis::new(T);
+        let api_secret =
+            bootstrap_api_secret(&store, &test_mac(1), Some(env_input(S32).await), now)
+                .await
+                .expect("bootstrap S32");
+        let state = AppState::load(store.clone(), test_mac(1), ApiSecretState::none())
+            .await
+            .expect("flags");
         let actor = test_audit_context();
         let at = EpochMillis::new(T);
         if flags.group {
@@ -301,7 +320,7 @@ impl Harness {
             PublicRead::Missing => Some(gone),
         };
         let state = state.with_auth(
-            CredentialResolver::with_stubs(StubTable::new("stub-secret", access, jwts)),
+            CredentialResolver::with_stubs(test_mac(1), api_secret, StubTable::new(access, jwts)),
             public_read_role,
         );
         Self {
@@ -309,6 +328,7 @@ impl Harness {
             store,
             state,
             r_read,
+            t_read,
         }
     }
 
@@ -383,15 +403,33 @@ fn assert_ok(status: StatusCode) {
     assert_eq!(status, StatusCode::OK);
 }
 
-fn assert_no_secrets(text: &str) {
+/// `value` as if it came from `API_SECRET`.
+pub(crate) async fn env_input(value: &str) -> ApiSecretInput {
+    ApiSecretInput::read(ApiSecretSources {
+        value: Some(KeyInput::Text(SecretString::from(value))),
+        file: None,
+    })
+    .await
+    .expect("read")
+    .expect("set")
+}
+
+/// Neither the test secret nor its SHA-1 / SHA-512 hex (either case) appears in `text`.
+fn assert_no_secret_material(text: &str) {
     for needle in [
-        "stub-secret",
-        "stub-tok",
-        "stub-jwt",
-        "stub-wrong",
-        "?token=",
-        "?secret=",
+        S32.to_owned(),
+        S32_SHA1.to_owned(),
+        S32_SHA1.to_uppercase(),
+        S32_SHA512.to_owned(),
+        S32_SHA512.to_uppercase(),
     ] {
+        assert!(!text.contains(&needle), "leaked {needle} in {text}");
+    }
+}
+
+fn assert_no_secrets(text: &str) {
+    assert_no_secret_material(text);
+    for needle in ["stub-tok", "stub-jwt", "stub-wrong", "?token=", "?secret="] {
         assert!(!text.contains(needle), "leaked {needle} in {text}");
     }
 }
@@ -456,15 +494,15 @@ async fn t07_missing_public_read_role_logs_each_request() {
 async fn t08_auth_secret_009_api_secret_header_on() {
     let h = Harness::new(PublicRead::Off, FlagsOn::default_secret()).await;
     let (status, _) = h
-        .get_h("/api/v1/entries", &[("api-secret", "stub-secret")])
+        .get_h("/api/v1/entries", &[("api-secret", S32_SHA1)])
         .await;
     assert_ok(status);
     let (status, _) = h
-        .post_h("/api/v1/entries", &[("api-secret", "stub-secret")])
+        .post_h("/api/v1/entries", &[("api-secret", S32_SHA1)])
         .await;
     assert_ok(status);
     let (status, body) = h
-        .get_h("/api/v1/verifyauth-probe", &[("api-secret", "stub-secret")])
+        .get_h("/api/v1/verifyauth-probe", &[("api-secret", S32_SHA1)])
         .await;
     assert_ok(status);
     assert!(body.contains("ApiSecret"));
@@ -483,16 +521,16 @@ async fn t09_api_secret_header_flag_off_warns_each_request() {
     .await;
     let (buf, _guard) = capture_logs_with(EnvFilter::new("trace"));
     let (s1, b1) = h
-        .get_h("/api/v1/entries", &[("api-secret", "stub-secret")])
+        .get_h("/api/v1/entries", &[("api-secret", S32_SHA1)])
         .await;
     let (s2, b2) = h
-        .get_h("/api/v1/entries", &[("api-secret", "stub-secret")])
+        .get_h("/api/v1/entries", &[("api-secret", S32_SHA1)])
         .await;
     assert_v1_401(s1, &b1);
     assert_v1_401(s2, &b2);
     let text = buf.text();
     assert_eq!(text.matches("api-secret.header").count(), 2);
-    assert!(!text.contains("stub-secret"));
+    assert_no_secret_material(&text);
 }
 
 #[tokio::test]
@@ -529,13 +567,13 @@ async fn t11_api_secret_header_token_flag_off() {
 async fn t12_query_secret_default_off_then_on() {
     let off = Harness::new(PublicRead::Read, FlagsOn::default_secret()).await;
     let (buf, _guard) = capture_logs_with(EnvFilter::new("trace"));
-    let (s1, b1) = off.get("/api/v1/entries?secret=stub-secret").await;
-    let (s2, b2) = off.get("/api/v1/entries?secret=stub-secret").await;
+    let (s1, b1) = off.get(&format!("/api/v1/entries?secret={S32_SHA1}")).await;
+    let (s2, b2) = off.get(&format!("/api/v1/entries?secret={S32_SHA1}")).await;
     assert_v1_401(s1, &b1);
     assert_v1_401(s2, &b2);
     let text = buf.text();
     assert_eq!(text.matches("api-secret.query").count(), 2);
-    assert!(!text.contains("stub-secret"));
+    assert_no_secret_material(&text);
     drop(_guard);
 
     let on = Harness::new(
@@ -547,13 +585,13 @@ async fn t12_query_secret_default_off_then_on() {
         },
     )
     .await;
-    let (status, _) = on.get("/api/v1/entries?secret=stub-secret").await;
+    let (status, _) = on.get(&format!("/api/v1/entries?secret={S32_SHA1}")).await;
     assert_ok(status);
 
     let (status, body) = off
         .get_h(
-            "/api/v1/entries?secret=stub-secret",
-            &[("api-secret", "stub-secret")],
+            &format!("/api/v1/entries?secret={S32_SHA1}"),
+            &[("api-secret", S32_SHA1)],
         )
         .await;
     assert_v1_401(status, &body);
@@ -569,7 +607,7 @@ async fn t13_auth_secret_007_query_secret_wins() {
     let h = Harness::new(PublicRead::Off, flags).await;
     let (status, _) = h
         .get_h(
-            "/api/v1/entries?secret=stub-secret",
+            &format!("/api/v1/entries?secret={S32_SHA1}"),
             &[("api-secret", "garbage")],
         )
         .await;
@@ -577,7 +615,7 @@ async fn t13_auth_secret_007_query_secret_wins() {
     let (status, body) = h
         .get_h(
             "/api/v1/entries?secret=garbage",
-            &[("api-secret", "stub-secret")],
+            &[("api-secret", S32_SHA1)],
         )
         .await;
     assert_v1_401(status, &body);
@@ -603,8 +641,8 @@ async fn t15_two_api_secret_headers_unresolved() {
     let h = Harness::new(PublicRead::Read, FlagsOn::default_secret()).await;
     let req = Request::builder()
         .uri("/api/v1/entries")
-        .header("api-secret", "stub-secret")
-        .header("api-secret", "stub-secret")
+        .header("api-secret", S32_SHA1)
+        .header("api-secret", S32_SHA1)
         .body(Body::empty())
         .expect("req");
     let (status, body) = h.send(req).await;
@@ -895,7 +933,7 @@ async fn t35_auth_v3_002_query_and_header_ignored() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body, V3_MISSING);
     let (status, body) = h
-        .get_h("/api/v3/entries", &[("api-secret", "stub-secret")])
+        .get_h("/api/v3/entries", &[("api-secret", S32_SHA1)])
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body, V3_MISSING);
@@ -1081,7 +1119,7 @@ async fn t43_logs_and_bodies_do_not_leak_credentials() {
     let (buf, _guard) = capture_logs_with(EnvFilter::new("trace"));
     let cases = [
         h.get("/api/v1/entries?token=wrong").await,
-        h.get_h("/api/v1/entries", &[("api-secret", "stub-secret")])
+        h.get_h("/api/v1/entries", &[("api-secret", S32_SHA1)])
             .await,
         h.get_h(
             "/api/v1/entries",
@@ -1111,7 +1149,7 @@ async fn t44_resolve_releases_pool_connection() {
         .await
         .expect("completed");
     assert_ok(status);
-    let fut = h.get_h("/api/v1/pool-probe", &[("api-secret", "stub-secret")]);
+    let fut = h.get_h("/api/v1/pool-probe", &[("api-secret", S32_SHA1)]);
     let (status, _) = tokio::time::timeout(Duration::from_secs(2), fut)
         .await
         .expect("completed");
@@ -1187,7 +1225,7 @@ fn t47_query_source_parser() {
 async fn t48_flag_checked_per_request() {
     let h = Harness::new(PublicRead::Off, FlagsOn::default_secret()).await;
     let (status, _) = h
-        .get_h("/api/v1/entries", &[("api-secret", "stub-secret")])
+        .get_h("/api/v1/entries", &[("api-secret", S32_SHA1)])
         .await;
     assert_ok(status);
     let actor = test_audit_context();
@@ -1202,7 +1240,7 @@ async fn t48_flag_checked_per_request() {
         .await
         .expect("flag off");
     let (status, body) = h
-        .get_h("/api/v1/entries", &[("api-secret", "stub-secret")])
+        .get_h("/api/v1/entries", &[("api-secret", S32_SHA1)])
         .await;
     assert_v1_401(status, &body);
 
@@ -1215,7 +1253,7 @@ async fn t48_flag_checked_per_request() {
         },
     )
     .await;
-    let (status, _) = q.get("/api/v1/entries?secret=stub-secret").await;
+    let (status, _) = q.get(&format!("/api/v1/entries?secret={S32_SHA1}")).await;
     assert_ok(status);
     q.state
         .legacy_flags()
@@ -1227,7 +1265,7 @@ async fn t48_flag_checked_per_request() {
         )
         .await
         .expect("flag off");
-    let (status, body) = q.get("/api/v1/entries?secret=stub-secret").await;
+    let (status, body) = q.get(&format!("/api/v1/entries?secret={S32_SHA1}")).await;
     assert_v1_401(status, &body);
 }
 
@@ -1244,7 +1282,7 @@ async fn t49_api_secret_group_off_header_flag_on() {
     .await;
     let (buf, _guard) = capture_logs_with(EnvFilter::new("trace"));
     let (status, body) = h
-        .get_h("/api/v1/entries", &[("api-secret", "stub-secret")])
+        .get_h("/api/v1/entries", &[("api-secret", S32_SHA1)])
         .await;
     assert_v1_401(status, &body);
     let text = buf.text();
@@ -1289,7 +1327,7 @@ async fn closed_pool_skips_db_for_secret_and_anonymous() {
     let h = Harness::new(PublicRead::Off, FlagsOn::default_secret()).await;
     h.store.close().await;
     let (status, _) = h
-        .get_h("/api/v1/entries", &[("api-secret", "stub-secret")])
+        .get_h("/api/v1/entries", &[("api-secret", S32_SHA1)])
         .await;
     assert_ok(status);
     let (status, body) = h.get("/api/v1/entries").await;
@@ -1329,4 +1367,60 @@ fn audit_context_from_api_secret_has_no_actor_id() {
     assert_eq!(ctx.actor, Actor::ApiSecret);
     assert_eq!(ctx.actor.actor_id(), None);
     assert_eq!(ctx.client_ip, Some(ip));
+}
+
+#[tokio::test]
+async fn t27_auth_secret_006_009_real_secret_forms() {
+    let h = Harness::new(PublicRead::Read, FlagsOn::default_secret()).await;
+    let (status, body) = h
+        .get_h("/api/v1/caller-probe", &[("api-secret", S32_SHA1)])
+        .await;
+    assert_ok(status);
+    assert_eq!(body, r#"{"identity":"ApiSecret","nightscout_admin":true}"#);
+    let upper = S32_SHA512.to_uppercase();
+    for refused in [upper.as_str(), S32] {
+        let (status, body) = h.get_h("/api/v1/entries", &[("api-secret", refused)]).await;
+        assert_v1_401(status, &body);
+    }
+}
+
+#[tokio::test]
+async fn t31_secret_wins_over_a_token_with_the_same_text() {
+    let h = Harness::new(PublicRead::Off, FlagsOn::default_secret()).await;
+    let mut access = HashMap::new();
+    access.insert("stub-tok-read".to_owned(), h.t_read);
+    access.insert(S32_SHA1.to_owned(), h.t_read);
+    let stored = bootstrap_api_secret(&h.store, &test_mac(1), None, EpochMillis::new(T))
+        .await
+        .expect("stored secret");
+    let state = h.state.clone().with_auth(
+        CredentialResolver::with_stubs(test_mac(1), stored, StubTable::new(access, HashMap::new())),
+        None,
+    );
+    let probe = |value: &'static str| {
+        let router = test_router(state.clone());
+        async move {
+            let req = Request::builder()
+                .uri("/api/v1/caller-probe")
+                .header("api-secret", value)
+                .body(Body::empty())
+                .expect("req");
+            let response = router.oneshot(req).await.expect("oneshot");
+            let bytes = response
+                .into_body()
+                .collect()
+                .await
+                .expect("body")
+                .to_bytes();
+            String::from_utf8(bytes.to_vec()).expect("utf8")
+        }
+    };
+    assert_eq!(
+        probe("stub-tok-read").await,
+        r#"{"identity":"Token","nightscout_admin":false}"#
+    );
+    assert_eq!(
+        probe(S32_SHA1).await,
+        r#"{"identity":"ApiSecret","nightscout_admin":true}"#
+    );
 }
