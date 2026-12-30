@@ -25,6 +25,7 @@ use crate::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 #[cfg(debug_assertions)]
 use crate::write::all_unique;
 use crate::write::{first_seen, tick_count};
+use repo::{GlucoseColumns, TargetColumns};
 
 pub use crate::row::Validity;
 pub use query::{TreatmentColumn, TreatmentTable};
@@ -39,9 +40,10 @@ pub const MAX_WRITE_TREATMENTS: usize = 20_000;
 const _: () = assert!(MAX_WRITE_TREATMENTS <= crate::clock::MAX_STAMPS_PER_TICK as usize);
 
 /// Every modelled column except bookkeeping: a full row (insert, replace, read).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct TreatmentValues {
     pub occurred_at: DocInstant,
+    #[sqlx(rename = "utc_offset_min")]
     pub utc_offset: Option<UtcOffsetMinutes>,
     pub event_type: Option<BoundedText<1024>>,
     pub insulin: Option<FiniteF64>,
@@ -55,8 +57,10 @@ pub struct TreatmentValues {
     pub relative: Option<FiniteF64>,
     pub notes: Option<BoundedText<16384>>,
     pub author: Option<BoundedText<1024>>,
+    #[sqlx(flatten, try_from = "GlucoseColumns")]
     pub glucose: Option<Glucose>,
     pub glucose_source: Option<BoundedText<1024>>,
+    #[sqlx(flatten, try_from = "TargetColumns")]
     pub targets: Option<GlucoseTargets>,
     pub profile_name: Option<BoundedText<256>>,
 }
@@ -88,12 +92,13 @@ pub struct TreatmentWritten {
 }
 
 /// A stored treatment.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Treatment {
     pub id: CoreId,
     pub modified_at: Option<EpochMillis>,
     pub server_created_at: Option<EpochMillis>,
     pub deleted_at: Option<EpochMillis>,
+    #[sqlx(flatten)]
     pub values: TreatmentValues,
 }
 
@@ -106,8 +111,9 @@ pub struct TreatmentKey<'a> {
 
 /// A stored row with key `keys[key]`, soft-deleted rows included. Only what rule 4 needs from the core.
 /// `key` is the **global** index into the caller's `keys` slice (chunk offset added).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct KeyHit {
+    #[sqlx(try_from = "i64")]
     pub key: usize,
     pub id: CoreId,
     pub carbs: Option<FiniteF64>,

@@ -2221,3 +2221,163 @@ async fn treatments_hard_delete_returning_carries_last_stored_stamp() {
     assert_eq!(b_event.srv_modified, None);
     db.close().await;
 }
+
+#[tokio::test]
+async fn stored_author_over_char_cap_is_column_decode() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    let author = format!("\0{}", "a".repeat(1025));
+    sqlx::query("INSERT INTO treatments (id, occurred_at, author) VALUES (?1, 0, ?2)")
+        .bind(id.as_bytes().to_vec())
+        .bind(&author)
+        .execute(&db.pool)
+        .await
+        .expect("insert over-long author past CHECK via NUL");
+
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let get_err = get_many(&mut conn, &[id])
+        .await
+        .expect_err("get_many rejects stored author");
+    match get_err {
+        TreatmentsError::Db(sqlx::Error::ColumnDecode { index, .. }) => {
+            assert_eq!(index, "\"author\"");
+        }
+        other => panic!("expected TreatmentsError::Db(ColumnDecode), got {other:?}"),
+    }
+
+    let search_err = search::<NoExt<TreatmentTable>>(
+        &mut conn,
+        &core_query(Filter::And(vec![]), Visibility::All, Dir::Asc, 1_000),
+        DEFAULT_STATEMENT_BUDGET,
+    )
+    .await
+    .expect_err("search rejects stored author");
+    match search_err {
+        QueryError::Db(sqlx::Error::ColumnDecode { index, .. }) => {
+            assert_eq!(index, "\"author\"");
+        }
+        other => panic!("expected QueryError::Db(ColumnDecode), got {other:?}"),
+    }
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn stored_unit_out_of_check_is_column_decode() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let glucose_id = ids.next_id();
+    let target_id = ids.next_id();
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    sqlx::query("PRAGMA ignore_check_constraints = ON")
+        .execute(&mut *conn)
+        .await
+        .expect("ignore checks");
+    sqlx::query(
+        "INSERT INTO treatments (id, occurred_at, glucose, glucose_unit) VALUES (?1, 0, 100.0, 'mg/dl')",
+    )
+    .bind(glucose_id.as_bytes().to_vec())
+    .execute(&mut *conn)
+    .await
+    .expect("insert glucose_unit outside CHECK");
+    sqlx::query(
+        "INSERT INTO treatments (id, occurred_at, target_top, target_unit) VALUES (?1, 0, 180.0, 'mg/dl')",
+    )
+    .bind(target_id.as_bytes().to_vec())
+    .execute(&mut *conn)
+    .await
+    .expect("insert target_unit outside CHECK");
+
+    let glucose_err = super::repo::get_many(&mut conn, &[glucose_id])
+        .await
+        .expect_err("get_many rejects stored glucose_unit");
+    match glucose_err {
+        sqlx::Error::ColumnDecode { index, .. } => {
+            assert_eq!(index, "\"glucose_unit\"");
+        }
+        other => panic!("expected ColumnDecode, got {other:?}"),
+    }
+
+    let target_err = super::repo::get_many(&mut conn, &[target_id])
+        .await
+        .expect_err("get_many rejects stored target_unit");
+    match target_err {
+        sqlx::Error::ColumnDecode { index, .. } => {
+            assert_eq!(index, "\"target_unit\"");
+        }
+        other => panic!("expected ColumnDecode, got {other:?}"),
+    }
+
+    sqlx::query("PRAGMA ignore_check_constraints = OFF")
+        .execute(&mut *conn)
+        .await
+        .expect("restore checks");
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn unpaired_glucose_or_targets_is_column_decode() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let glucose_id = ids.next_id();
+    let top_id = ids.next_id();
+    let unit_id = ids.next_id();
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    sqlx::query("PRAGMA ignore_check_constraints = ON")
+        .execute(&mut *conn)
+        .await
+        .expect("ignore checks");
+    sqlx::query("INSERT INTO treatments (id, occurred_at, glucose) VALUES (?1, 0, 100.0)")
+        .bind(glucose_id.as_bytes().to_vec())
+        .execute(&mut *conn)
+        .await
+        .expect("insert glucose without unit");
+    sqlx::query("INSERT INTO treatments (id, occurred_at, target_top) VALUES (?1, 0, 180.0)")
+        .bind(top_id.as_bytes().to_vec())
+        .execute(&mut *conn)
+        .await
+        .expect("insert target_top without unit");
+    sqlx::query("INSERT INTO treatments (id, occurred_at, target_unit) VALUES (?1, 0, 'mg/dL')")
+        .bind(unit_id.as_bytes().to_vec())
+        .execute(&mut *conn)
+        .await
+        .expect("insert target_unit without top or bottom");
+
+    let glucose_err = super::repo::get_many(&mut conn, &[glucose_id])
+        .await
+        .expect_err("get_many rejects unpaired glucose");
+    match glucose_err {
+        sqlx::Error::ColumnDecode { index, .. } => {
+            assert_eq!(index, "glucose");
+        }
+        other => panic!("expected ColumnDecode, got {other:?}"),
+    }
+
+    let top_err = super::repo::get_many(&mut conn, &[top_id])
+        .await
+        .expect_err("get_many rejects target_top without unit");
+    match top_err {
+        sqlx::Error::ColumnDecode { index, .. } => {
+            assert_eq!(index, "targets");
+        }
+        other => panic!("expected ColumnDecode, got {other:?}"),
+    }
+
+    let unit_err = super::repo::get_many(&mut conn, &[unit_id])
+        .await
+        .expect_err("get_many rejects target_unit without top or bottom");
+    match unit_err {
+        sqlx::Error::ColumnDecode { index, .. } => {
+            assert_eq!(index, "targets");
+        }
+        other => panic!("expected ColumnDecode, got {other:?}"),
+    }
+
+    sqlx::query("PRAGMA ignore_check_constraints = OFF")
+        .execute(&mut *conn)
+        .await
+        .expect("restore checks");
+    drop(conn);
+    db.close().await;
+}
