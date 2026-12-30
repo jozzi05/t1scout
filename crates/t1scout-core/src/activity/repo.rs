@@ -8,8 +8,7 @@
 
 use std::sync::LazyLock;
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{Activity, ActivityValues, ActivityWrite, Validity};
 use crate::db::WRITE_BINDS_PER_STATEMENT;
@@ -221,16 +220,14 @@ pub(super) async fn replace(
     let mut returned = Vec::with_capacity(rows.len());
     for chunk in rows.chunks(replace_rows_per_chunk()) {
         let mut query = build_replace_query(chunk);
-        let fetched =
-            crate::db::build_batch_query(&mut query, chunk.len(), replace_rows_per_chunk())
-                .fetch_all(&mut *conn)
-                .await?;
-        for row in fetched {
-            returned.push((
-                row.try_get::<CoreId, _>("id")?,
-                row.try_get("server_created_at")?,
-            ));
-        }
+        let fetched = crate::db::build_batch_query_as::<(CoreId, Option<EpochMillis>)>(
+            &mut query,
+            chunk.len(),
+            replace_rows_per_chunk(),
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        returned.extend(fetched);
     }
     Ok(returned)
 }
@@ -240,8 +237,7 @@ pub(super) async fn get_many(
     ids: &[CoreId],
 ) -> Result<Vec<Activity>, sqlx::Error> {
     let mut query = build_get_many_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    rows.iter().map(activity_from_row).collect()
+    query.build_query_as::<Activity>().fetch_all(conn).await
 }
 
 pub(super) async fn delete(
@@ -249,29 +245,8 @@ pub(super) async fn delete(
     ids: &[CoreId],
 ) -> Result<Vec<(CoreId, Option<EpochMillis>)>, sqlx::Error> {
     let mut query = build_delete_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    let mut deleted = Vec::with_capacity(rows.len());
-    for row in &rows {
-        deleted.push((row.try_get::<CoreId, _>("id")?, row.try_get("modified_at")?));
-    }
-    Ok(deleted)
-}
-
-pub(super) fn activity_from_row(row: &SqliteRow) -> Result<Activity, sqlx::Error> {
-    let values = ActivityValues {
-        occurred_at: row.try_get("occurred_at")?,
-        kind: row.try_get("kind")?,
-        bpm: row.try_get("bpm")?,
-        steps: row.try_get("steps")?,
-        accuracy: row.try_get("accuracy")?,
-        heartrate: row.try_get("heartrate")?,
-        author: row.try_get("author")?,
-    };
-    Ok(Activity {
-        id: row.try_get::<CoreId, _>("id")?,
-        modified_at: row.try_get("modified_at")?,
-        server_created_at: row.try_get("server_created_at")?,
-        deleted_at: row.try_get("deleted_at")?,
-        values,
-    })
+    query
+        .build_query_as::<(CoreId, Option<EpochMillis>)>()
+        .fetch_all(conn)
+        .await
 }
