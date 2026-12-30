@@ -1,4 +1,4 @@
-use sqlx::SqlitePool;
+use sqlx::{Connection, Row, SqlitePool};
 
 use super::query_fixture::{self, FOUR_DAY_MS, SERIES_END, T as FIXTURE_T};
 use super::repo::{
@@ -17,7 +17,7 @@ use crate::query::test_support::{
 };
 use crate::query::{
     CmpOp, DEFAULT_STATEMENT_BUDGET, Dir, Field, FieldMap, Filter, NoExt, PageQuery, Query,
-    SortKey, Table, Value, Visibility, search, search_page,
+    QueryError, SortKey, Table, Value, Visibility, search, search_page,
 };
 use crate::test_db;
 use crate::text::TextTooLong;
@@ -1553,5 +1553,154 @@ async fn bulk_write_over_one_chunk_is_one_batch_of_n_events() {
         assert_eq!(event.id, *id);
         assert_eq!(event.srv_modified, Some(*stamp));
     }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn entry_kind_decodes_from_sqlite() {
+    let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:")
+        .await
+        .expect("memory sqlite");
+    sqlx::query("CREATE TABLE t (v TEXT) STRICT")
+        .execute(&mut conn)
+        .await
+        .expect("create");
+
+    for (text, kind) in [
+        ("sgv", EntryKind::Sgv),
+        ("mbg", EntryKind::Mbg),
+        ("cal", EntryKind::Cal),
+        ("other", EntryKind::Other),
+    ] {
+        sqlx::query("DELETE FROM t")
+            .execute(&mut conn)
+            .await
+            .expect("clear");
+        sqlx::query("INSERT INTO t (v) VALUES (?1)")
+            .bind(text)
+            .execute(&mut conn)
+            .await
+            .expect("insert");
+        let row = sqlx::query("SELECT v FROM t")
+            .fetch_one(&mut conn)
+            .await
+            .expect("select");
+        let got: EntryKind = row.try_get("v").expect("decode");
+        assert_eq!(got, kind, "{text}");
+        assert_eq!(kind.as_str(), text, "write spelling matches decode");
+    }
+
+    for text in ["SGV", "Sensor"] {
+        sqlx::query("DELETE FROM t")
+            .execute(&mut conn)
+            .await
+            .expect("clear");
+        sqlx::query("INSERT INTO t (v) VALUES (?1)")
+            .bind(text)
+            .execute(&mut conn)
+            .await
+            .expect("insert");
+        let row = sqlx::query("SELECT v FROM t")
+            .fetch_one(&mut conn)
+            .await
+            .expect("select");
+        let src = crate::row::column_decode_source(row.try_get::<EntryKind, _>("v"));
+        assert!(src.to_string().contains("EntryKind"), "{src}");
+    }
+}
+
+#[tokio::test]
+async fn direction_decodes_from_sqlite() {
+    let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:")
+        .await
+        .expect("memory sqlite");
+    sqlx::query("CREATE TABLE t (v TEXT) STRICT")
+        .execute(&mut conn)
+        .await
+        .expect("create");
+
+    for (direction, name) in Direction::ALL {
+        sqlx::query("DELETE FROM t")
+            .execute(&mut conn)
+            .await
+            .expect("clear");
+        sqlx::query("INSERT INTO t (v) VALUES (?1)")
+            .bind(name)
+            .execute(&mut conn)
+            .await
+            .expect("insert");
+        let row = sqlx::query("SELECT v FROM t")
+            .fetch_one(&mut conn)
+            .await
+            .expect("select");
+        let got: Direction = row.try_get("v").expect("decode");
+        assert_eq!(got, direction, "{name}");
+    }
+
+    for text in ["flat", "none", "NOT_COMPUTABLE"] {
+        sqlx::query("DELETE FROM t")
+            .execute(&mut conn)
+            .await
+            .expect("clear");
+        sqlx::query("INSERT INTO t (v) VALUES (?1)")
+            .bind(text)
+            .execute(&mut conn)
+            .await
+            .expect("insert");
+        let row = sqlx::query("SELECT v FROM t")
+            .fetch_one(&mut conn)
+            .await
+            .expect("select");
+        let src = crate::row::column_decode_source(row.try_get::<Direction, _>("v"));
+        assert!(src.to_string().contains("Direction"), "{src}");
+    }
+}
+
+#[tokio::test]
+async fn stored_device_over_char_cap_is_column_decode() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    let device = format!("\0{}", "a".repeat(1025));
+    sqlx::query("INSERT INTO entries (id, measured_at, device) VALUES (?1, 0, ?2)")
+        .bind(id.as_bytes().to_vec())
+        .bind(&device)
+        .execute(&db.pool)
+        .await
+        .expect("insert over-long device past CHECK via NUL");
+
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let get_err = get(&mut conn, id)
+        .await
+        .expect_err("get rejects stored device");
+    match get_err {
+        EntriesError::Db(sqlx::Error::ColumnDecode { index, .. }) => {
+            assert_eq!(index, "\"device\"");
+        }
+        other => panic!("expected EntriesError::Db(ColumnDecode), got {other:?}"),
+    }
+
+    let search_err = search::<NoExt<EntryTable>>(
+        &mut conn,
+        &Query {
+            filter: Filter::And(vec![]),
+            visibility: Visibility::All,
+            sort: vec![SortKey {
+                col: Field::Core(EntryColumn::MeasuredAt),
+                dir: Dir::Asc,
+            }],
+            limit: 1_000,
+            skip: 0,
+        },
+        DEFAULT_STATEMENT_BUDGET,
+    )
+    .await
+    .expect_err("search rejects stored device");
+    match search_err {
+        QueryError::Db(sqlx::Error::ColumnDecode { index, .. }) => {
+            assert_eq!(index, "\"device\"");
+        }
+        other => panic!("expected QueryError::Db(ColumnDecode), got {other:?}"),
+    }
+    drop(conn);
     db.close().await;
 }
