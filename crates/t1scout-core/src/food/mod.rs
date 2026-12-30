@@ -36,10 +36,11 @@ pub const MAX_WRITE_FOOD: usize = 10_000;
 const _: () = assert!(MAX_WRITE_FOOD <= crate::clock::MAX_STAMPS_PER_TICK as usize);
 
 /// Every modelled column except bookkeeping: a full row (insert, replace, read).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct FoodValues {
     /// Required. Callers fill this before the write; storage rejects a missing instant.
     pub occurred_at: DocInstant,
+    #[sqlx(rename = "utc_offset_min")]
     pub utc_offset: Option<UtcOffsetMinutes>,
     pub kind: Option<BoundedText<1024>>,
     pub name: Option<BoundedText<1024>>,
@@ -84,12 +85,13 @@ pub struct FoodWritten {
 }
 
 /// A stored food row.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Food {
     pub id: CoreId,
     pub modified_at: Option<EpochMillis>,
     pub server_created_at: Option<EpochMillis>,
     pub deleted_at: Option<EpochMillis>,
+    #[sqlx(flatten)]
     pub values: FoodValues,
 }
 

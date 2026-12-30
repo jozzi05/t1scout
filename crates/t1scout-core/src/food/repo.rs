@@ -8,8 +8,7 @@
 
 use std::sync::LazyLock;
 
-use sqlx::sqlite::SqliteRow;
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{Food, FoodValues, FoodWrite, Validity};
 use crate::db::WRITE_BINDS_PER_STATEMENT;
@@ -273,16 +272,14 @@ pub(super) async fn replace(
     let mut returned = Vec::with_capacity(rows.len());
     for chunk in rows.chunks(replace_rows_per_chunk()) {
         let mut query = build_replace_query(chunk);
-        let fetched =
-            crate::db::build_batch_query(&mut query, chunk.len(), replace_rows_per_chunk())
-                .fetch_all(&mut *conn)
-                .await?;
-        for row in fetched {
-            returned.push((
-                row.try_get::<CoreId, _>("id")?,
-                row.try_get("server_created_at")?,
-            ));
-        }
+        let fetched = crate::db::build_batch_query_as::<(CoreId, Option<EpochMillis>)>(
+            &mut query,
+            chunk.len(),
+            replace_rows_per_chunk(),
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        returned.extend(fetched);
     }
     Ok(returned)
 }
@@ -292,8 +289,7 @@ pub(super) async fn get_many(
     ids: &[CoreId],
 ) -> Result<Vec<Food>, sqlx::Error> {
     let mut query = build_get_many_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    rows.iter().map(food_from_row).collect()
+    query.build_query_as::<Food>().fetch_all(conn).await
 }
 
 pub(super) async fn soft_delete(
@@ -322,13 +318,10 @@ pub(super) async fn find_occurred_at(
     conn: &mut SqliteConnection,
     at: DocInstant,
 ) -> Result<Vec<CoreId>, sqlx::Error> {
-    let rows = sqlx::query(FIND_OCCURRED_AT_SQL)
+    sqlx::query_scalar::<_, CoreId>(FIND_OCCURRED_AT_SQL)
         .bind(at.get().get())
         .fetch_all(conn)
-        .await?;
-    rows.iter()
-        .map(|row| row.try_get::<CoreId, _>("id"))
-        .collect()
+        .await
 }
 
 pub(super) async fn delete(
@@ -336,38 +329,8 @@ pub(super) async fn delete(
     ids: &[CoreId],
 ) -> Result<Vec<(CoreId, Option<EpochMillis>)>, sqlx::Error> {
     let mut query = build_delete_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    let mut deleted = Vec::with_capacity(rows.len());
-    for row in &rows {
-        deleted.push((row.try_get::<CoreId, _>("id")?, row.try_get("modified_at")?));
-    }
-    Ok(deleted)
-}
-
-pub(super) fn food_from_row(row: &SqliteRow) -> Result<Food, sqlx::Error> {
-    let values = FoodValues {
-        occurred_at: row.try_get("occurred_at")?,
-        utc_offset: row.try_get("utc_offset_min")?,
-        kind: row.try_get("kind")?,
-        name: row.try_get("name")?,
-        category: row.try_get("category")?,
-        subcategory: row.try_get("subcategory")?,
-        portion: row.try_get("portion")?,
-        unit: row.try_get("unit")?,
-        carbs: row.try_get("carbs")?,
-        fat: row.try_get("fat")?,
-        protein: row.try_get("protein")?,
-        energy: row.try_get("energy")?,
-        gi: row.try_get("gi")?,
-        hidden: row.try_get::<Option<bool>, _>("hidden")?,
-        hide_after_use: row.try_get::<Option<bool>, _>("hide_after_use")?,
-        position: row.try_get("position")?,
-    };
-    Ok(Food {
-        id: row.try_get::<CoreId, _>("id")?,
-        modified_at: row.try_get("modified_at")?,
-        server_created_at: row.try_get("server_created_at")?,
-        deleted_at: row.try_get("deleted_at")?,
-        values,
-    })
+    query
+        .build_query_as::<(CoreId, Option<EpochMillis>)>()
+        .fetch_all(conn)
+        .await
 }

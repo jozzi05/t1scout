@@ -51,6 +51,21 @@ pub fn build_batch_query<'q>(
         .persistent(batch_chunk_is_full(chunk_len, rows_per_chunk))
 }
 
+/// Typed twin of [`build_batch_query`]: decodes each row as `O` (a struct or tuple deriving `FromRow`) and
+/// follows the same cache rule.
+pub fn build_batch_query_as<'q, O>(
+    builder: &'q mut sqlx::QueryBuilder<sqlx::Sqlite>,
+    chunk_len: usize,
+    rows_per_chunk: usize,
+) -> sqlx::query::QueryAs<'q, sqlx::Sqlite, O, sqlx::sqlite::SqliteArguments>
+where
+    O: for<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow>,
+{
+    builder
+        .build_query_as()
+        .persistent(batch_chunk_is_full(chunk_len, rows_per_chunk))
+}
+
 /// The connection settings every t1scout database uses, production and tests alike: create if missing, WAL,
 /// `synchronous = NORMAL`, `foreign_keys = ON`, a 5 s busy timeout, `journal_size_limit` of 64 MiB, and REGEXP.
 /// Patterns are compiled and rejected in Rust before any SQL runs (ADR 0006 §4), so sqlx's "invalid regex" log
@@ -251,6 +266,19 @@ mod tests {
         assert!(batch_chunk_is_full(372, 372));
         assert!(!batch_chunk_is_full(371, 372));
         assert!(!batch_chunk_is_full(1, 372));
+    }
+
+    #[test]
+    fn typed_batch_statements_follow_the_same_cache_rule() {
+        use sqlx::Execute;
+        let mut full = sqlx::QueryBuilder::<Sqlite>::new("SELECT 1");
+        assert!(Execute::persistent(&build_batch_query_as::<(i64,)>(
+            &mut full, 372, 372
+        )));
+        let mut tail = sqlx::QueryBuilder::<Sqlite>::new("SELECT 1");
+        assert!(!Execute::persistent(&build_batch_query_as::<(i64,)>(
+            &mut tail, 371, 372
+        )));
     }
 
     #[tokio::test]
