@@ -1,6 +1,7 @@
 //! Nightscout food query tests (#130 / 130d). One behaviour per test. Synthetic ids and payloads only.
 //! Write tests pass `&DriftWarner::new()`.
 
+use serde_json::json;
 use sqlx::SqlitePool;
 use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::DriftWarner;
@@ -17,10 +18,11 @@ use t1scout_core::query::{
 use t1scout_core::test_db;
 use t1scout_core::time::{DocInstant, EpochMillis};
 
+use super::doc::NsFoodRow;
 use super::query::{FOOD_FIELDS, FOOD_V3_DEFAULT_SORT, FoodField, NsFoodColumn, NsFoodExt};
 use super::*;
 use crate::doc::NsId;
-use crate::ids::parse_object_id;
+use crate::ids::{ns_id_lookup_key, parse_object_id};
 use crate::pipeline::extra::Extra;
 
 const T: i64 = 1_768_464_000_000;
@@ -429,5 +431,89 @@ async fn explain_v3_default_order_full_scan_temp_btree() {
             "sqlite_autoindex_ns_food_1"
         ]
     );
+    db.close().await;
+}
+
+/// Query-engine join reads every `ns_food` column through the same `NsFoodRow` as `find_one`.
+#[tokio::test]
+async fn search_join_reads_every_ns_column() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    sqlx::query("INSERT INTO food (id, occurred_at) VALUES (?1, ?2)")
+        .bind(id.as_bytes().to_vec())
+        .bind(T)
+        .execute(&db.pool)
+        .await
+        .expect("core row");
+    sqlx::query(
+        "INSERT INTO ns_food (food_id, ns_id, id_kind, identifier, date_at, app, subject, modified_by, \
+         is_read_only, read_only, readonly, extra) \
+         VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7, 1, 0, NULL, jsonb(?8))",
+    )
+    .bind(id.as_bytes().to_vec())
+    .bind(HEX)
+    .bind("every-col")
+    .bind(T)
+    .bind("synthetic-app")
+    .bind("synthetic-subject")
+    .bind("synthetic-modified")
+    .bind(r#"{"unknownField":"synthetic"}"#)
+    .execute(&db.pool)
+    .await
+    .expect("ns row");
+    let expected = NsFoodRow {
+        ns_id: object_id(HEX),
+        identifier: Some("every-col".to_owned()),
+        date_at: Some(instant(T)),
+        app: Some("synthetic-app".to_owned()),
+        subject: Some("synthetic-subject".to_owned()),
+        modified_by: Some("synthetic-modified".to_owned()),
+        is_read_only: Some(true),
+        read_only: Some(false),
+        readonly: None,
+        extra: Some(json!({"unknownField": "synthetic"})),
+    };
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let rows = search::<NsFoodExt>(&mut conn, &live_default_query(), DEFAULT_STATEMENT_BUDGET)
+        .await
+        .expect("search");
+    let join = rows
+        .iter()
+        .find(|(core, _)| core.id == id)
+        .map(|(_, join)| join)
+        .expect("join row");
+    assert_eq!(join.0.as_ref(), Some(&expected));
+    let key = ns_id_lookup_key("every-col");
+    let found = super::sql::find_one(&mut conn, "every-col", key.as_ref())
+        .await
+        .expect("find_one")
+        .expect("row");
+    assert_eq!(found.ns, expected);
+    drop(conn);
+    db.close().await;
+}
+
+/// A core food row with no `ns_food` companion decodes as `join.0 == None`.
+#[tokio::test]
+async fn search_join_without_ns_food_is_none() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    sqlx::query("INSERT INTO food (id, occurred_at) VALUES (?1, ?2)")
+        .bind(id.as_bytes().to_vec())
+        .bind(T)
+        .execute(&db.pool)
+        .await
+        .expect("core row");
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let rows = search::<NsFoodExt>(&mut conn, &live_default_query(), DEFAULT_STATEMENT_BUDGET)
+        .await
+        .expect("search");
+    let join = rows
+        .iter()
+        .find(|(core, _)| core.id == id)
+        .map(|(_, join)| join)
+        .expect("join row");
+    assert_eq!(join.0, None);
+    drop(conn);
     db.close().await;
 }

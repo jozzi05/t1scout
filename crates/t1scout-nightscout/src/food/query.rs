@@ -14,8 +14,7 @@ use t1scout_core::query::{
     Column, ColumnDef, Dir, Field, FieldMap, Join, QueryExtension, Shape, SortKey, ValueType,
 };
 
-use super::doc::NsFoodJoinRow;
-use super::sql;
+use super::doc::{NsFoodJoinRow, NsFoodRow};
 
 /// Filterable `ns_food` columns. Nightscout names live in [`FOOD_FIELDS`]. `id_kind` and `ns_id`
 /// are sort keys of [`FOOD_V3_DEFAULT_SORT`]; they have no Nightscout API name of their own.
@@ -153,7 +152,7 @@ impl<'r> FromRow<'r, SqliteRow> for NsFoodJoinRow {
         if ns_id.is_none() {
             return Ok(Self(None));
         }
-        Ok(Self(Some(sql::ns_food_row(row, "ext_")?)))
+        Ok(Self(Some(NsFoodRow::from_row(row)?)))
     }
 }
 

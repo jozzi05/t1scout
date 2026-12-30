@@ -10,8 +10,7 @@
 //! of the identifying `IS NULL` arm.
 
 use serde_json::Value;
-use sqlx::sqlite::SqliteRow;
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 use t1scout_core::db::{WRITE_BINDS_PER_STATEMENT, build_batch_query};
 use t1scout_core::id::{CoreId, ids_json};
 use t1scout_core::time::DocInstant;
@@ -19,7 +18,6 @@ use t1scout_core::time::DocInstant;
 use super::NsFoodError;
 use super::doc::NsFoodRow;
 use crate::doc::{NsId, StoredNsId};
-use crate::sql::ns_name;
 
 const INSERT_BINDS_PER_ROW: usize = 12;
 const REPLACE_BINDS_PER_ROW: usize = 10;
@@ -36,9 +34,11 @@ const _: () = {
 /// Read / DELETE lookup (`filterForOne`). Bound `?1` = path identifier, `?2` = `ns_id_lookup_key(?1)`.
 /// Soft-deleted rows are returned (`deleted_at` lives on the core row). SQLite `ORDER BY identifier DESC`
 /// puts NULL last and `''` above NULL, like Mongo; `TEXT` compares as BINARY. `id_kind ASC` then
-/// `ns_id DESC` is ObjectId before string, then larger `_id`.
-pub(crate) const FIND_ONE_SQL: &str = "SELECT food_id, ns_id, id_kind, identifier, date_at, app, subject, modified_by, \
-     is_read_only, read_only, readonly, json(extra) AS extra \
+/// `ns_id DESC` is ObjectId before string, then larger `_id`. Nightscout columns are aliased `ext_*`
+/// so the get path and the query-engine join decode through the same [`NsFoodRow`].
+pub(crate) const FIND_ONE_SQL: &str = "SELECT food_id, ns_id AS ext_ns_id, id_kind AS ext_id_kind, identifier AS ext_identifier, \
+     date_at AS ext_date_at, app AS ext_app, subject AS ext_subject, modified_by AS ext_modified_by, \
+     is_read_only AS ext_is_read_only, read_only AS ext_read_only, readonly AS ext_readonly, json(extra) AS ext_extra \
      FROM ns_food \
      WHERE identifier = ?1 \
         OR ns_id_match = ?2 \
@@ -104,19 +104,6 @@ pub(crate) struct NsWrite<'a> {
     pub extra: Option<&'a str>,
 }
 
-fn ns_id_of(row: &SqliteRow, prefix: &str) -> Result<NsId, sqlx::Error> {
-    let id_kind: i64 = row.try_get(ns_name(prefix, "id_kind").as_str())?;
-    let ns_id_text: String = row.try_get(ns_name(prefix, "ns_id").as_str())?;
-    NsId::stored(ns_id_text, id_kind).map_err(|_| sqlx::Error::ColumnDecode {
-        index: ns_name(prefix, "ns_id"),
-        source: "stored _id failed NsId".into(),
-    })
-}
-
-fn date_at_of(row: &SqliteRow, prefix: &str) -> Result<Option<DocInstant>, sqlx::Error> {
-    row.try_get(ns_name(prefix, "date_at").as_str())
-}
-
 /// Identifying lookup row: Nightscout columns and selected `extra` paths. The core row is loaded
 /// after the winner is chosen. `extra_app` / `extra_subject` / `extra_modified_by` hold a KD-63
 /// non-string value when the column is NULL. JSON `null` on those paths is read back as absent by
@@ -146,16 +133,11 @@ pub(super) struct IdentifyingRow {
     pub extra_modified_by: Option<Value>,
 }
 
+#[derive(sqlx::FromRow)]
 pub(super) struct FindOneRow {
     pub food_id: CoreId,
+    #[sqlx(flatten)]
     pub ns: NsFoodRow,
-}
-
-fn find_one_from_row(row: &SqliteRow) -> Result<FindOneRow, NsFoodError> {
-    Ok(FindOneRow {
-        food_id: row.try_get::<CoreId, _>("food_id")?,
-        ns: ns_food_row(row, "")?,
-    })
 }
 
 /// Nightscout `findOne` (`filterForOne`). Production and EXPLAIN tests share [`FIND_ONE_SQL`].
@@ -164,12 +146,11 @@ pub(super) async fn find_one(
     identifier: &str,
     ns_id_match: &str,
 ) -> Result<Option<FindOneRow>, NsFoodError> {
-    let row = sqlx::query(FIND_ONE_SQL)
+    Ok(sqlx::query_as::<_, FindOneRow>(FIND_ONE_SQL)
         .bind(identifier)
         .bind(ns_id_match)
         .fetch_optional(conn)
-        .await?;
-    row.map(|row| find_one_from_row(&row)).transpose()
+        .await?)
 }
 
 /// Identifying lookup. Production and EXPLAIN tests share [`IDENTIFYING_LOOKUP_SQL`].
@@ -253,34 +234,6 @@ pub(super) async fn insert_rows(
             .await?;
     }
     Ok(())
-}
-
-/// Decodes an `ns_food` companion. `prefix` is `""` on the get path and `"ext_"` on query aliases.
-/// A stored `extra` that is not JSON is [`sqlx::Error::ColumnDecode`].
-pub(super) fn ns_food_row(row: &SqliteRow, prefix: &str) -> Result<NsFoodRow, sqlx::Error> {
-    let extra_col = ns_name(prefix, "extra");
-    let extra_text: Option<String> = row.try_get(extra_col.as_str())?;
-    let extra = match extra_text {
-        None => None,
-        Some(text) => Some(
-            serde_json::from_str(&text).map_err(|_| sqlx::Error::ColumnDecode {
-                index: extra_col,
-                source: "stored extra is not JSON".into(),
-            })?,
-        ),
-    };
-    Ok(NsFoodRow {
-        ns_id: ns_id_of(row, prefix)?,
-        identifier: row.try_get(ns_name(prefix, "identifier").as_str())?,
-        date_at: date_at_of(row, prefix)?,
-        app: row.try_get(ns_name(prefix, "app").as_str())?,
-        subject: row.try_get(ns_name(prefix, "subject").as_str())?,
-        modified_by: row.try_get(ns_name(prefix, "modified_by").as_str())?,
-        is_read_only: row.try_get::<Option<bool>, _>(ns_name(prefix, "is_read_only").as_str())?,
-        read_only: row.try_get::<Option<bool>, _>(ns_name(prefix, "read_only").as_str())?,
-        readonly: row.try_get::<Option<bool>, _>(ns_name(prefix, "readonly").as_str())?,
-        extra,
-    })
 }
 
 /// Replaces ns rows. Returns the summed affected-row count.

@@ -15,10 +15,11 @@ use t1scout_core::test_db::{self, TestDb};
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis};
 
+use super::doc::NsFoodRow;
 use super::sql::{NsWrite, fallback_ns, identifying_lookup};
 use super::*;
 use crate::doc::NsId;
-use crate::ids::parse_object_id;
+use crate::ids::{ns_id_lookup_key, parse_object_id};
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
 
 const T: i64 = 1_768_464_000_000;
@@ -1336,6 +1337,59 @@ async fn identifying_lookup_reads_extra_path_values() {
     assert_eq!(fallback[0].extra_app, row.extra_app);
     assert_eq!(fallback[0].extra_subject, row.extra_subject);
     assert_eq!(fallback[0].extra_modified_by, row.extra_modified_by);
+    drop(conn);
+    db.close().await;
+}
+
+/// Get path reads every `ns_food` column through `NsFoodRow`.
+#[tokio::test]
+async fn find_one_reads_every_ns_column() {
+    let db = open().await;
+    let id = ids().next_id();
+    sqlx::query("INSERT INTO food (id, occurred_at) VALUES (?1, ?2)")
+        .bind(id.as_bytes().to_vec())
+        .bind(T)
+        .execute(&db.pool)
+        .await
+        .expect("core row");
+    sqlx::query(
+        "INSERT INTO ns_food (food_id, ns_id, id_kind, identifier, date_at, app, subject, modified_by, \
+         is_read_only, read_only, readonly, extra) \
+         VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7, 1, 0, NULL, jsonb(?8))",
+    )
+    .bind(id.as_bytes().to_vec())
+    .bind(HEX)
+    .bind("every-col")
+    .bind(T)
+    .bind("synthetic-app")
+    .bind("synthetic-subject")
+    .bind("synthetic-modified")
+    .bind(r#"{"unknownField":"synthetic"}"#)
+    .execute(&db.pool)
+    .await
+    .expect("ns row");
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let key = ns_id_lookup_key("every-col");
+    let row = super::sql::find_one(&mut conn, "every-col", key.as_ref())
+        .await
+        .expect("find_one")
+        .expect("row");
+    assert_eq!(row.food_id, id);
+    assert_eq!(
+        row.ns,
+        NsFoodRow {
+            ns_id: object_id(HEX),
+            identifier: Some("every-col".to_owned()),
+            date_at: Some(instant(T)),
+            app: Some("synthetic-app".to_owned()),
+            subject: Some("synthetic-subject".to_owned()),
+            modified_by: Some("synthetic-modified".to_owned()),
+            is_read_only: Some(true),
+            read_only: Some(false),
+            readonly: None,
+            extra: Some(json!({"unknownField": "synthetic"})),
+        }
+    );
     drop(conn);
     db.close().await;
 }
