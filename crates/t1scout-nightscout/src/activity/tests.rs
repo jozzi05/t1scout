@@ -18,7 +18,7 @@ use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis};
 use tokio::sync::broadcast::error::TryRecvError;
 
-use super::doc::{NsActivity, NsActivityRow, V1ActivityDoc, WrittenActivity};
+use super::doc::{NsActivity, V1ActivityDoc, WrittenActivity};
 use super::plan::{IdHit, plan_v1};
 use super::sql::{
     LOOKUP_ACTIVITY_ID_SQL, NS_ROWS_PER_CHUNK, build_lookup_ids_query, build_replace_query,
@@ -184,14 +184,7 @@ async fn get_by_ns_id(store: &ActivityStore, id: &str) -> Option<NsActivity> {
         .into_iter()
         .find(|row| row.id == found.activity_id)
         .expect("core row for ns_activity");
-    Some(NsActivity {
-        core,
-        ns: NsActivityRow {
-            ns_id: found.ns_id,
-            id_kind: found.id_kind,
-            extra: found.extra,
-        },
-    })
+    Some(NsActivity { core, ns: found.ns })
 }
 
 fn plan(docs: &[V1ActivityDoc], hits: Vec<IdHit>) -> super::plan::WritePlan {

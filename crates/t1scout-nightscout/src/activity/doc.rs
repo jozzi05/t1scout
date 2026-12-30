@@ -39,7 +39,7 @@ pub(crate) struct WrittenActivity {
 }
 
 /// The `ns_activity` columns of a stored activity; `extra` as JSON text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 #[cfg(test)]
 pub(crate) struct NsActivityRow {
     pub(crate) ns_id: String,

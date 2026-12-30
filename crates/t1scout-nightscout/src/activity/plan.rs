@@ -10,9 +10,10 @@ use crate::doc::NsId;
 use crate::ids::{NsIdSource, ns_id_lookup_key};
 
 /// One stored `ns_id_match` hit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub(crate) struct IdHit {
     pub(crate) activity_id: CoreId,
+    #[sqlx(rename = "ns_id_match")]
     pub(crate) match_key: String,
 }
 

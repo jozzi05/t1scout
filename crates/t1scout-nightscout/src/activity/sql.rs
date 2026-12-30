@@ -5,12 +5,14 @@
 //! production and by the EXPLAIN tests.
 
 use serde_json::json;
-use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 use t1scout_core::activity::ActivityWrite;
 use t1scout_core::db::{WRITE_BINDS_PER_STATEMENT, build_batch_query};
 use t1scout_core::id::CoreId;
 
 use super::NsActivityError;
+#[cfg(test)]
+use super::doc::NsActivityRow;
 use super::doc::V1ActivityDoc;
 use super::plan::{IdHit, NsWrite};
 use crate::doc::NsId;
@@ -40,11 +42,11 @@ pub(super) const LOOKUP_MATCH_SQL: &str = "SELECT activity_id, ns_id, id_kind, j
 
 /// One `ns_activity` row matched by `ns_id_match`. Test helper only.
 #[cfg(test)]
+#[derive(sqlx::FromRow)]
 pub(super) struct MatchRow {
     pub(super) activity_id: CoreId,
-    pub(super) ns_id: String,
-    pub(super) id_kind: i64,
-    pub(super) extra: Option<String>,
+    #[sqlx(flatten)]
+    pub(super) ns: NsActivityRow,
 }
 
 /// Builds the ObjectId lookup. Production and EXPLAIN tests share this function.
@@ -96,15 +98,7 @@ pub(super) async fn lookup_ids(
         return Ok(Vec::new());
     }
     let mut query = build_lookup_ids_query(keys);
-    let rows = query.build().fetch_all(conn).await?;
-    rows.iter()
-        .map(|row| {
-            Ok(IdHit {
-                activity_id: row.try_get::<CoreId, _>("activity_id")?,
-                match_key: row.try_get("ns_id_match")?,
-            })
-        })
-        .collect()
+    query.build_query_as::<IdHit>().fetch_all(conn).await
 }
 
 fn extra_of(extra_doc: usize, docs: &[V1ActivityDoc]) -> Option<&str> {
@@ -174,14 +168,10 @@ pub(super) async fn lookup_activity_id(
     conn: &mut SqliteConnection,
     key: &str,
 ) -> Result<Option<CoreId>, sqlx::Error> {
-    let Some(row) = sqlx::query(LOOKUP_ACTIVITY_ID_SQL)
+    sqlx::query_scalar::<_, CoreId>(LOOKUP_ACTIVITY_ID_SQL)
         .bind(key)
         .fetch_optional(conn)
-        .await?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(row.try_get::<CoreId, _>("activity_id")?))
+        .await
 }
 
 /// One row whose `ns_id_match` is `key`. Soft-deleted core rows are not filtered here. Test helper only.
@@ -190,17 +180,8 @@ pub(super) async fn lookup_match(
     conn: &mut SqliteConnection,
     key: &str,
 ) -> Result<Option<MatchRow>, sqlx::Error> {
-    let Some(row) = sqlx::query(LOOKUP_MATCH_SQL)
+    sqlx::query_as::<_, MatchRow>(LOOKUP_MATCH_SQL)
         .bind(key)
         .fetch_optional(conn)
-        .await?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(MatchRow {
-        activity_id: row.try_get::<CoreId, _>("activity_id")?,
-        ns_id: row.try_get("ns_id")?,
-        id_kind: row.try_get("id_kind")?,
-        extra: row.try_get("extra")?,
-    }))
+        .await
 }
