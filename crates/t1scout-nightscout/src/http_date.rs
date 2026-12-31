@@ -5,7 +5,7 @@
 
 use axum::http::HeaderValue;
 use jiff::Timestamp;
-use jiff::fmt::rfc2822::DateTimePrinter;
+use jiff::fmt::rfc2822::{DateTimeParser, DateTimePrinter};
 use t1scout_core::time::EpochMillis;
 
 /// IMF-fixdate `Last-Modified` for `at`, or `None` when the instant cannot be a valid HTTP date.
@@ -25,11 +25,26 @@ pub(crate) fn last_modified(at: EpochMillis) -> Option<HeaderValue> {
     HeaderValue::try_from(formatted).ok()
 }
 
+/// `If-Modified-Since` in epoch ms, read as an RFC 2822 date (an IMF-fixdate is one). JS `new Date()` also reads ISO
+/// strings; here those, garbage and non-ASCII values are `None`, so the caller answers 200, the safe direction (KD-84).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v1 entries reads (#143)")
+)]
+pub(crate) fn if_modified_since(value: &HeaderValue) -> Option<EpochMillis> {
+    let ts = DateTimeParser::new()
+        .parse_timestamp(value.as_bytes())
+        .ok()?;
+    Some(EpochMillis::new(ts.as_millisecond()))
+}
+
 #[cfg(test)]
 mod tests {
     use t1scout_core::time::{DocInstant, EpochMillis};
 
-    use super::last_modified;
+    use axum::http::HeaderValue;
+
+    use super::{if_modified_since, last_modified};
 
     fn header(ms: i64) -> Option<String> {
         last_modified(EpochMillis::new(ms))
@@ -96,5 +111,31 @@ mod tests {
     fn extremes_never_panic() {
         assert_eq!(header(i64::MIN), None);
         assert_eq!(header(i64::MAX), None);
+    }
+
+    fn since(value: &str) -> Option<i64> {
+        if_modified_since(&HeaderValue::from_str(value).expect("header")).map(EpochMillis::get)
+    }
+
+    #[test]
+    fn if_modified_since_reads_imf_fixdate() {
+        assert_eq!(
+            since("Thu, 15 Jan 2026 08:00:01 GMT"),
+            Some(1_768_464_001_000)
+        );
+        assert_eq!(since("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+    }
+
+    #[test]
+    fn if_modified_since_round_trips_last_modified() {
+        let sent = header(1_768_464_001_999).expect("header");
+        assert_eq!(since(&sent), Some(1_768_464_001_000));
+    }
+
+    #[test]
+    fn if_modified_since_iso_and_garbage_are_absent() {
+        assert_eq!(since("2026-01-15T08:00:01.000Z"), None);
+        assert_eq!(since("not a date"), None);
+        assert_eq!(since(""), None);
     }
 }
