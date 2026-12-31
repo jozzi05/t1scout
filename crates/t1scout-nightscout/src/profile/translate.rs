@@ -5,13 +5,12 @@
 //! Store- and item-level unknown keys, store `units` text, non-canonical schedule `time` text and posted
 //! string spellings of modelled numbers go to the store and schedule companions. Profile-level unknown keys
 //! go to document `extra`. [`super::document::to_document`] rebuilds the Nightscout object from a stored
-//! profile. The v1 profile POST/PUT route and the import runner do not ship in this slice; import also
-//! needs a write path that keeps source `srvCreated` / `srvModified`.
+//! profile. The v1 POST route (#153) calls [`translate_posted_batch`] without site units (KD-91); the import runner
+//! does not ship yet and also needs a write path that keeps source `srvCreated` / `srvModified`.
 
 use std::collections::HashSet;
 use std::fmt;
 
-use axum::http::StatusCode;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -30,15 +29,16 @@ use crate::doc::NsId;
 use crate::ids::{ns_id_lookup_key, parse_object_id};
 use crate::pipeline::MAX_V1_WRITE_DOCUMENTS;
 use crate::pipeline::caps::{self};
-use crate::pipeline::error::{PipelineError, Reason, V1ErrorBody, cap_text, deserialize_document};
+use crate::pipeline::error::{PipelineError, Reason, cap_text, deserialize_document};
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
 use crate::pipeline::field::{
     V1WriteCtx, cast_value, field_at, field_cast, field_invalid, instant_field, js_falsy,
 };
 use crate::pipeline::sanitise::{MarkupBudget, purify_document};
 
-/// Posted-path error. `InvalidId` has its own v1 body (v1-profile-021).
-#[derive(Debug, thiserror::Error)]
+/// Posted-path error. `InvalidId` has its own v1 body (v1-profile-021, mapped in `v1::profile`); messages never echo
+/// `_id` text (KD-57).
+#[derive(Debug, Clone, thiserror::Error)]
 pub(crate) enum ProfileTranslateError {
     #[error(transparent)]
     Pipeline(#[from] PipelineError),
@@ -46,26 +46,9 @@ pub(crate) enum ProfileTranslateError {
     InvalidId { doc: Option<usize> },
 }
 
-impl ProfileTranslateError {
-    /// v1 JSON body for the later route. Messages never echo `_id` text (KD-57).
-    pub(crate) fn v1_body(&self) -> (StatusCode, V1ErrorBody) {
-        match self {
-            Self::Pipeline(err) => err.v1_body(),
-            Self::InvalidId { .. } => (
-                StatusCode::BAD_REQUEST,
-                V1ErrorBody::Status {
-                    status: StatusCode::BAD_REQUEST.as_u16(),
-                    message: std::borrow::Cow::Borrowed("Invalid _id format"),
-                    description: "Must be 24-character hex string or omit for auto-generation."
-                        .to_owned(),
-                },
-            ),
-        }
-    }
-}
-
 /// One accepted import document. Source stamps stay off `extra` for the runner.
 #[derive(Debug)]
+#[cfg_attr(not(test), expect(dead_code, reason = "import runner (#203)"))]
 pub(crate) struct ImportAccepted {
     pub write: NsProfileWrite,
     pub srv_created: Option<Value>,
@@ -74,6 +57,7 @@ pub(crate) struct ImportAccepted {
 
 /// Why an import document was skipped. Display names the field or reason, never a health value.
 #[derive(Debug)]
+#[cfg_attr(not(test), expect(dead_code, reason = "import runner (#203)"))]
 pub(crate) struct ImportSkip {
     pub id: Option<String>,
     pub index: usize,
@@ -81,6 +65,7 @@ pub(crate) struct ImportSkip {
 }
 
 #[derive(Debug)]
+#[cfg_attr(not(test), expect(dead_code, reason = "import runner (#203)"))]
 pub(crate) enum ImportSkipReason {
     /// mig-id-004: `_id` absent.
     MissingId,
@@ -114,6 +99,7 @@ impl fmt::Display for ImportSkip {
 
 /// Writes and skips of one import batch. Continues after a skip (mig-doc-010).
 #[derive(Debug)]
+#[cfg_attr(not(test), expect(dead_code, reason = "import runner (#203)"))]
 pub(crate) struct ImportBatch {
     pub writes: Vec<ImportAccepted>,
     pub skipped: Vec<ImportSkip>,
@@ -197,14 +183,16 @@ enum UnitsPin {
     Unknown,
 }
 
-/// One posted document. `doc_index` is `Some(i)` in a v1 array body.
+/// One posted document. `doc_index` is `Some(i)` in a v1 array body. `site_units` pins a profile without `units`;
+/// `None` (the server has no site display units yet, KD-91) refuses it with 400 `Missing` on `units`.
 pub(crate) fn translate_posted(
     doc: Value,
-    ctx: &V1WriteCtx,
+    now: DocInstant,
+    site_units: Option<GlucoseUnit>,
     doc_index: Option<usize>,
     budget: &mut MarkupBudget,
 ) -> Result<NsProfileWrite, ProfileTranslateError> {
-    let converted = convert_document(doc, ctx, doc_index, IdMode::Posted(budget))?;
+    let converted = convert_document(doc, now, site_units, doc_index, IdMode::Posted(budget))?;
     Ok(converted.write)
 }
 
@@ -212,12 +200,13 @@ pub(crate) fn translate_posted(
 /// One [`MarkupBudget`] covers the whole body, including the single-object branch.
 pub(crate) fn translate_posted_batch(
     value: Value,
-    ctx: &V1WriteCtx,
+    now: DocInstant,
+    site_units: Option<GlucoseUnit>,
 ) -> Result<Vec<NsProfileWrite>, ProfileTranslateError> {
     let mut budget = MarkupBudget::per_request();
     match value {
         Value::Object(_) => {
-            translate_posted(value, ctx, None, &mut budget).map(|write| vec![write])
+            translate_posted(value, now, site_units, None, &mut budget).map(|write| vec![write])
         }
         Value::Array(docs) => {
             if docs.len() > MAX_V1_WRITE_DOCUMENTS {
@@ -225,7 +214,7 @@ pub(crate) fn translate_posted_batch(
             }
             docs.into_iter()
                 .enumerate()
-                .map(|(i, doc)| translate_posted(doc, ctx, Some(i), &mut budget))
+                .map(|(i, doc)| translate_posted(doc, now, site_units, Some(i), &mut budget))
                 .collect()
         }
         _ => Err(PipelineError::InvalidPayload { what: "profile" }.into()),
@@ -233,6 +222,7 @@ pub(crate) fn translate_posted_batch(
 }
 
 /// One import document. Failures become skips. Only an accepted document inserts into `seen`.
+#[cfg_attr(not(test), expect(dead_code, reason = "import runner (#203)"))]
 pub(crate) fn translate_import(
     doc: Value,
     ctx: &V1WriteCtx,
@@ -258,7 +248,8 @@ pub(crate) fn translate_import(
             if seen.contains(&key) {
                 return Err(skip(ImportSkipReason::DuplicateId));
             }
-            match convert_document(doc, ctx, Some(index), IdMode::Import(ns_id)) {
+            let site_units = Some(ctx.site_units);
+            match convert_document(doc, ctx.now, site_units, Some(index), IdMode::Import(ns_id)) {
                 Ok(converted) => {
                     seen.insert(key);
                     Ok(ImportAccepted {
@@ -279,6 +270,7 @@ pub(crate) fn translate_import(
 }
 
 /// Import batch. `seen` holds lookup keys for the whole import.
+#[cfg_attr(not(test), expect(dead_code, reason = "import runner (#203)"))]
 pub(crate) fn translate_import_batch(
     docs: Vec<Value>,
     ctx: &V1WriteCtx,
@@ -297,18 +289,22 @@ pub(crate) fn translate_import_batch(
 
 enum IdMode<'a> {
     Posted(&'a mut MarkupBudget),
+    #[cfg_attr(not(test), expect(dead_code, reason = "import runner (#203)"))]
     Import(NsId),
 }
 
 struct Converted {
     write: NsProfileWrite,
+    #[cfg_attr(not(test), expect(dead_code, reason = "import runner (#203)"))]
     srv_created: Option<Value>,
+    #[cfg_attr(not(test), expect(dead_code, reason = "import runner (#203)"))]
     srv_modified: Option<Value>,
 }
 
 fn convert_document(
     mut doc: Value,
-    ctx: &V1WriteCtx,
+    now: DocInstant,
+    site_units: Option<GlucoseUnit>,
     doc_index: Option<usize>,
     mut id_mode: IdMode<'_>,
 ) -> Result<Converted, ProfileTranslateError> {
@@ -339,10 +335,10 @@ fn convert_document(
     let srv_modified = dto.extra.shift_remove("srvModified");
     dto.extra.shift_remove("_id");
 
-    let recorded_at = recorded_at(dto.created_at.as_ref(), ctx, doc_index)?;
+    let recorded_at = recorded_at(dto.created_at.as_ref(), now, doc_index)?;
     let valid_from = valid_from(dto.start_date.as_ref(), doc_index)?;
     let validity = validity(dto.is_valid);
-    let (units, units_text) = pin_profile_units(dto.units.as_ref(), ctx, doc_index)?;
+    let (units, units_text) = pin_profile_units(dto.units.as_ref(), site_units, doc_index)?;
     let default_store = dto
         .default_profile
         .map(|text| bounded(text.0, 256, doc_index, "defaultProfile"))
@@ -382,6 +378,7 @@ fn raw_id(doc: &Value) -> Option<&Value> {
     doc.as_object().and_then(|map| map.get("_id"))
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "import runner (#203)"))]
 fn skip_id_text(doc: &Value) -> Option<String> {
     match raw_id(doc) {
         Some(Value::String(text)) => Some(cap_text(text)),
@@ -404,6 +401,7 @@ fn posted_ns_id(
     }
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "import runner (#203)"))]
 fn import_ns_id(id: Option<&Value>) -> Result<NsId, ImportSkipReason> {
     match id {
         None => Err(ImportSkipReason::MissingId),
@@ -423,11 +421,11 @@ fn import_ns_id(id: Option<&Value>) -> Result<NsId, ImportSkipReason> {
 
 fn recorded_at(
     value: Option<&Value>,
-    ctx: &V1WriteCtx,
+    now: DocInstant,
     doc_index: Option<usize>,
 ) -> Result<DocInstant, ProfileTranslateError> {
     if value.is_none_or(js_falsy) {
-        return Ok(ctx.now);
+        return Ok(now);
     }
     instant_field(value, doc_index, "created_at")
         .map(|parsed| parsed.0)
@@ -469,15 +467,23 @@ fn pin_units(value: Option<&Value>) -> UnitsPin {
     }
 }
 
+/// Profile `units` (ADR 0006 §5): a known spelling pins that unit; absent or `""` pins `site_units`, or answers 400
+/// `Missing` on `units` when there are none (KD-91).
 fn pin_profile_units(
     value: Option<&Value>,
-    ctx: &V1WriteCtx,
+    site_units: Option<GlucoseUnit>,
     doc_index: Option<usize>,
 ) -> Result<(GlucoseUnit, Option<BoundedText<1024>>), ProfileTranslateError> {
+    let site = || {
+        site_units.ok_or_else(|| {
+            let field = "units".to_owned();
+            field_at(doc_index, "units", Reason::Missing { field })
+        })
+    };
     match pin_units(value) {
-        UnitsPin::Absent => Ok((ctx.site_units, None)),
+        UnitsPin::Absent => Ok((site()?, None)),
         UnitsPin::Empty => Ok((
-            ctx.site_units,
+            site()?,
             Some(bounded(String::new(), 1024, doc_index, "units")?),
         )),
         UnitsPin::Known { unit, text } => {

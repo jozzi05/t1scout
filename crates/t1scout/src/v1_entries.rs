@@ -109,4 +109,4 @@ async fn delete(
 
 #[cfg(test)]
 #[path = "v1_entries_tests.rs"]
-mod tests;
+pub(crate) mod tests;

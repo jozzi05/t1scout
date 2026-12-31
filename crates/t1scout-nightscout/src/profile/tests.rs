@@ -1656,3 +1656,133 @@ async fn profile_insert_emits_create() {
     assert_eq!(event.srv_modified, Some(row.modified_at));
     fx.close().await;
 }
+
+// ---- v1 POST (#153): write and reload in one transaction ----
+
+impl Fx {
+    async fn write_v1(
+        &self,
+        now: i64,
+        writes: Vec<NsProfileWrite>,
+    ) -> Result<Vec<NsProfile>, NsProfileError> {
+        self.clock.set(EpochMillis::new(now));
+        self.store
+            .write_v1(t1scout_core::audit::test_audit_context(), writes)
+            .await
+    }
+}
+
+async fn profile_audit_rows(pool: &SqlitePool) -> Vec<(String, i64)> {
+    sqlx::query_as("SELECT action, count FROM audit_log WHERE subject = 'profile' ORDER BY id")
+        .fetch_all(pool)
+        .await
+        .expect("audit rows")
+}
+
+#[tokio::test]
+async fn write_v1_returns_the_stored_rows_in_write_order() {
+    let fx = fx().await;
+    let stored = fx
+        .write_v1(
+            T,
+            vec![
+                write_with(Some(oid(BBBB)), Some(T)),
+                write_with(Some(oid(AAAA)), Some(T + DAY_MS)),
+            ],
+        )
+        .await
+        .expect("write_v1");
+    let ids: Vec<CoreId> = stored.iter().map(|profile| profile.core.id).collect();
+    assert_eq!(
+        stored.iter().map(|p| p.ns_id.as_str()).collect::<Vec<_>>(),
+        [BBBB, AAAA]
+    );
+    assert_eq!(stored, fx.store.get_many(&ids).await.expect("get_many"));
+    let first = stored.first().expect("first").core.modified_at;
+    assert_eq!(first, Some(EpochMillis::new(T)));
+    assert_eq!(stored[0].core.server_created_at, first);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn write_v1_empty_runs_no_sql() {
+    let fx = fx().await;
+    let stored = fx.write_v1(T, vec![]).await.expect("empty");
+    assert!(stored.is_empty());
+    assert_eq!(last(fx.pool()).await, 0);
+    assert!(profile_audit_rows(fx.pool()).await.is_empty());
+    fx.close().await;
+}
+
+/// A deferred foreign key fails only at COMMIT, after the reload: the caller gets the error, never the reloaded rows,
+/// and nothing is stored or audited.
+#[tokio::test]
+async fn write_v1_reload_runs_inside_the_write_transaction() {
+    let fx = fx().await;
+    sqlx::raw_sql(
+        "CREATE TABLE fail_at_commit (id BLOB REFERENCES profile(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER fail_at_commit_t AFTER INSERT ON profile BEGIN
+           INSERT INTO fail_at_commit VALUES (x'00');
+         END;",
+    )
+    .execute(fx.pool())
+    .await
+    .expect("fault");
+    let err = fx
+        .write_v1(T, vec![write_with(Some(oid(AAAA)), Some(T))])
+        .await
+        .expect_err("commit fails");
+    assert!(matches!(err, NsProfileError::Db(_)), "{err:?}");
+    assert_eq!(count(fx.pool(), "profile").await, 0);
+    assert_eq!(count(fx.pool(), "ns_profile").await, 0);
+    assert!(profile_audit_rows(fx.pool()).await.is_empty());
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn write_v1_stored_id_writes_nothing() {
+    let fx = fx().await;
+    fx.ok(T, vec![write_with(Some(oid(AAAA)), Some(T))]).await;
+    let err = fx
+        .write_v1(
+            T + 1,
+            vec![
+                write_with(Some(oid(BBBB)), Some(T)),
+                write_with(
+                    Some(NsId::text(AAAA_UPPER.to_owned()).expect("id")),
+                    Some(T),
+                ),
+            ],
+        )
+        .await
+        .expect_err("duplicate");
+    assert!(matches!(err, NsProfileError::DuplicateId), "{err:?}");
+    assert_eq!(count(fx.pool(), "profile").await, 1);
+    assert_eq!(profile_audit_rows(fx.pool()).await.len(), 1);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn post_10000_profiles_runs_constant_bookkeeping_statements() {
+    let fx = fx().await;
+    let writes: Vec<NsProfileWrite> = (0..MAX_WRITE_PROFILES)
+        .map(|_| write_with(None, Some(T)))
+        .collect();
+    let stored = fx.write_v1(T, writes).await.expect("10 000");
+    assert_eq!(stored.len(), MAX_WRITE_PROFILES);
+    let stamps: Vec<i64> = stored
+        .iter()
+        .map(|p| p.core.modified_at.expect("stamp").get())
+        .collect();
+    let first = stamps[0];
+    assert!(
+        stamps.iter().zip(first..).all(|(got, want)| *got == want),
+        "one tick: consecutive stamps"
+    );
+    assert_eq!(last(fx.pool()).await, first + 9_999);
+    assert_eq!(
+        profile_audit_rows(fx.pool()).await,
+        [("write".to_owned(), 10_000)]
+    );
+    fx.close().await;
+}

@@ -21,6 +21,8 @@ pub enum Group {
 pub enum Flag {
     V1EntriesRead,
     V1EntriesWrite,
+    V1ProfileRead,
+    V1ProfileWrite,
     V1Verifyauth,
     V1ExperimentsTest,
     V2AuthorizationRequest,
@@ -107,6 +109,16 @@ pub mod route {
         method: Method::DELETE,
         path: "/api/v1/entries",
     };
+    pub const V1_PROFILE_CURRENT_GET: LegacyRoute = LegacyRoute {
+        flag: Flag::V1ProfileRead,
+        method: Method::GET,
+        path: "/api/v1/profile/current",
+    };
+    pub const V1_PROFILE_POST: LegacyRoute = LegacyRoute {
+        flag: Flag::V1ProfileWrite,
+        method: Method::POST,
+        path: "/api/v1/profile",
+    };
     pub const V1_VERIFYAUTH_GET: LegacyRoute = LegacyRoute {
         flag: Flag::V1Verifyauth,
         method: Method::GET,
@@ -136,6 +148,8 @@ pub mod route {
 
 const V1_ENTRIES_READ_ROUTES: &[LegacyRoute] = &[route::V1_ENTRIES_GET, route::V1_ENTRIES_SPEC_GET];
 const V1_ENTRIES_WRITE_ROUTES: &[LegacyRoute] = &[route::V1_ENTRIES_POST, route::V1_ENTRIES_DELETE];
+const V1_PROFILE_READ_ROUTES: &[LegacyRoute] = &[route::V1_PROFILE_CURRENT_GET];
+const V1_PROFILE_WRITE_ROUTES: &[LegacyRoute] = &[route::V1_PROFILE_POST];
 const V1_VERIFYAUTH_ROUTES: &[LegacyRoute] = &[route::V1_VERIFYAUTH_GET];
 const V1_EXPERIMENTS_TEST_ROUTES: &[LegacyRoute] = &[route::V1_EXPERIMENTS_TEST_GET];
 const V2_AUTHORIZATION_REQUEST_ROUTES: &[LegacyRoute] = &[route::V2_AUTHORIZATION_REQUEST_GET];
@@ -183,6 +197,33 @@ const V1_ENTRIES_WRITE: FlagInfo = FlagInfo {
     ],
     replacement: Replacement::Path("/api/v3/entries"),
     data: &[Data::Entries],
+};
+
+const V1_PROFILE_READ: FlagInfo = FlagInfo {
+    id: "v1.profile.read",
+    group: Group::V1,
+    default: false,
+    routes: V1_PROFILE_READ_ROUTES,
+    clients: &[
+        "loop",
+        "trio",
+        "nightguard",
+        "xdrip4ios",
+        "nsfitbit",
+        "pebble-watchfaces",
+    ],
+    replacement: Replacement::Path("/api/v3/profile"),
+    data: &[Data::Profile],
+};
+
+const V1_PROFILE_WRITE: FlagInfo = FlagInfo {
+    id: "v1.profile.write",
+    group: Group::V1,
+    default: false,
+    routes: V1_PROFILE_WRITE_ROUTES,
+    clients: &["loop", "trio"],
+    replacement: Replacement::Path("/api/v3/profile"),
+    data: &[Data::Profile],
 };
 
 const V1_VERIFYAUTH: FlagInfo = FlagInfo {
@@ -294,9 +335,11 @@ impl Group {
 }
 
 impl Flag {
-    pub const ALL: [Flag; 9] = [
+    pub const ALL: [Flag; 11] = [
         Self::V1EntriesRead,
         Self::V1EntriesWrite,
+        Self::V1ProfileRead,
+        Self::V1ProfileWrite,
         Self::V1Verifyauth,
         Self::V1ExperimentsTest,
         Self::V2AuthorizationRequest,
@@ -310,6 +353,8 @@ impl Flag {
         match self {
             Self::V1EntriesRead => &V1_ENTRIES_READ,
             Self::V1EntriesWrite => &V1_ENTRIES_WRITE,
+            Self::V1ProfileRead => &V1_PROFILE_READ,
+            Self::V1ProfileWrite => &V1_PROFILE_WRITE,
             Self::V1Verifyauth => &V1_VERIFYAUTH,
             Self::V1ExperimentsTest => &V1_EXPERIMENTS_TEST,
             Self::V2AuthorizationRequest => &V2_AUTHORIZATION_REQUEST,
@@ -426,6 +471,8 @@ mod tests {
         assert!(!Group::Watch.default());
         assert!(!Flag::V1EntriesRead.info().default);
         assert!(!Flag::V1EntriesWrite.info().default);
+        assert!(!Flag::V1ProfileRead.info().default);
+        assert!(!Flag::V1ProfileWrite.info().default);
         assert!(!Flag::V1Verifyauth.info().default);
         assert!(!Flag::V1ExperimentsTest.info().default);
         assert!(!Flag::V2AuthorizationRequest.info().default);
