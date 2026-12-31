@@ -1,5 +1,5 @@
-//! `V1Profile` facade tests (#153 PR 1): the POST answer built from the stored rows, the request clock, all-or-nothing
-//! batches, the document cap and the `/profile/current` error body.
+//! `V1Profile` facade tests (#153): the POST answer built from the stored rows, the request clock, all-or-nothing
+//! batches, the document cap, the `/profile/current` error body, and the `/profile` cap, `null` answer and bytes.
 
 use std::sync::Arc;
 
@@ -10,11 +10,16 @@ use sqlx::SqlitePool;
 use t1scout_core::audit::test_audit_context;
 use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
+use t1scout_core::db::WriteTx;
+use t1scout_core::glucose::GlucoseUnit;
+use t1scout_core::id::CoreId;
 use t1scout_core::id::IdSource;
+use t1scout_core::profile::{self as core, ProfileInsert, ProfileValues, Validity};
+use t1scout_core::query::{DEFAULT_STATEMENT_BUDGET, Dir, Filter, Visibility};
 use t1scout_core::test_db::{self, TestDb};
-use t1scout_core::time::EpochMillis;
+use t1scout_core::time::{DocInstant, EpochMillis};
 
-use super::V1Profile;
+use super::{V1Profile, v1_document, write_documents};
 use crate::ids::NsIdSource;
 use crate::profile::NsProfileStore;
 use crate::v1::{V1Error, V1Payload};
@@ -219,4 +224,132 @@ async fn current_read_error_is_500_internal_server_error() {
             json!({"status": 500, "message": "Internal Server Error"})
         )
     );
+}
+
+// ---- GET /profile ----
+
+impl Fx {
+    async fn list(&self, raw_query: &str) -> Value {
+        let payload = self.profile.list(raw_query).await.expect("list");
+        let (status, json) = payload_json(payload).await;
+        assert_eq!(status, 200);
+        json
+    }
+
+    /// `n` Loop-shaped profiles, one minute apart, in one POST.
+    async fn post_many(&self, n: i64) {
+        let docs: Vec<Value> = (0..n)
+            .map(|i| {
+                let mut doc = loop_profile();
+                doc["startDate"] = json!(T - i * 60_000);
+                doc
+            })
+            .collect();
+        self.post(&Value::Array(docs)).await.expect("post");
+    }
+}
+
+#[tokio::test]
+async fn list_read_error_is_200_null() {
+    let fx = open().await;
+    fx.pool().close().await;
+    assert_eq!(fx.list("count=1").await, Value::Null);
+}
+
+#[tokio::test]
+async fn list_core_row_without_ns_profile_is_200_null() {
+    let fx = open().await;
+    fx.post(&loop_profile()).await.expect("post");
+    let mut tx = WriteTx::begin_for_tests(fx.pool(), ChangeFeed::new())
+        .await
+        .expect("begin");
+    let core_only = ProfileInsert {
+        id: CoreId::from_bytes([9; 16]),
+        values: ProfileValues {
+            recorded_at: DocInstant::new(T).expect("instant"),
+            valid_from: DocInstant::new(T).ok(),
+            default_store: None,
+            units: GlucoseUnit::MgDl,
+            stores: Vec::new(),
+        },
+        validity: Validity::Valid,
+    };
+    core::write(
+        &mut tx,
+        EpochMillis::new(NOW),
+        &DriftWarner::new(),
+        &[core_only],
+    )
+    .await
+    .expect("core-only row");
+    tx.commit().await.expect("commit");
+    assert_eq!(fx.list("").await, Value::Null);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn list_answers_at_most_1000() {
+    let fx = open().await;
+    fx.post_many(1_001).await;
+    let docs = fx.list("count=5000").await;
+    assert_eq!(docs.as_array().expect("array").len(), 1_000);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn list_count_zero_with_a_start_date_window_is_1000() {
+    let fx = open().await;
+    fx.post_many(1_001).await;
+    let docs = fx
+        .list("count=0&find[startDate][$gte]=2020-01-01&find[startDate][$lte]=2030-01-01")
+        .await;
+    assert_eq!(docs.as_array().expect("array").len(), 1_000);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn write_documents_equals_serialising_the_values() {
+    let fx = open().await;
+    assert_eq!(write_documents(&[]).expect("empty").as_ref(), b"[]");
+    fx.post_many(3).await;
+    let stored = fx
+        .profile
+        .store
+        .list(
+            Filter::And(Vec::new()),
+            Visibility::Live,
+            Dir::Desc,
+            10,
+            DEFAULT_STATEMENT_BUDGET,
+        )
+        .await
+        .expect("list");
+    assert_eq!(stored.len(), 3);
+    let values = Value::Array(stored.iter().map(v1_document).collect());
+    assert_eq!(
+        write_documents(&stored).expect("bytes").as_ref(),
+        serde_json::to_vec(&values).expect("vec")
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn list_answer_is_the_stored_documents_newest_first() {
+    let fx = open().await;
+    fx.post_many(3).await;
+    let stored = fx
+        .profile
+        .store
+        .list(
+            Filter::And(Vec::new()),
+            Visibility::Live,
+            Dir::Desc,
+            10,
+            DEFAULT_STATEMENT_BUDGET,
+        )
+        .await
+        .expect("list");
+    let values = Value::Array(stored.iter().map(v1_document).collect());
+    assert_eq!(fx.list("").await, values);
+    fx.db.close().await;
 }

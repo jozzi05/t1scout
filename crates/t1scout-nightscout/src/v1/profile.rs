@@ -1,15 +1,17 @@
-//! v1 profile endpoints behind one facade: POST `/api/v1/profile` and GET `/api/v1/profile/current` (#153). The
-//! binary checks the caller and hands over the audit context or the body; storage and translation stay private to
-//! this crate (ADR 0006 §1).
+//! v1 profile endpoints behind one facade: POST `/api/v1/profile`, GET `/api/v1/profile` and GET
+//! `/api/v1/profile/current` (#153). The binary checks the caller and hands over the audit context, the body or the
+//! raw query; storage and translation stay private to this crate (ADR 0006 §1).
 //!
-//! POST never reads the query string, so `count` and `sort` are ignored (v1-query-033). `/profile/current` ignores it
-//! too, as Nightscout does. The server has no site display units yet, so a posted profile without `units` answers 400
-//! (KD-91).
+//! POST never reads the query string, so `count` and `sort` are ignored (v1-query-033). GET `/profile` reads only
+//! `count`; `/profile/current` ignores the query string, as Nightscout does. The server has no site display units
+//! yet, so a posted profile without `units` answers 400 (KD-91).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::http::StatusCode;
+use serde::Serializer;
 use serde_json::{Number, Value};
 use sqlx::SqlitePool;
 use t1scout_core::audit::AuditContext;
@@ -17,18 +19,24 @@ use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::id::IdSource;
 use t1scout_core::profile::ProfileError;
+use t1scout_core::query::{Dir, Filter, InvalidQuery, MAX_LIMIT, QueryError, Visibility};
 use t1scout_core::time::{DocInstant, EpochMillis};
+use tokio::time::Instant;
 
-use super::{V1Error, V1Payload};
+use super::entries::list::{READ_DEADLINE, budget};
+use super::{V1Error, V1Payload, log_pipeline_refusal, query_refused};
 use crate::ids::NsIdSource;
 use crate::pipeline::PipelineError;
 use crate::pipeline::parse::parse_body;
 use crate::profile::document::to_document;
 use crate::profile::translate::{ProfileTranslateError, translate_posted_batch};
 use crate::profile::{NsProfile, NsProfileError, NsProfileStore, NsProfileWrite};
+use crate::v1_query::{COUNT_CLAMP, Count, Method, ParseError, V1Params, resolve_count};
 
 /// Fixed v1-profile-021 description (KD-57: Nightscout's `Got: <value>` is omitted).
 const INVALID_ID_DESCRIPTION: &str = "Must be 24-character hex string or omit for auto-generation.";
+/// v1-profile-001.
+const DEFAULT_COUNT: u32 = 10;
 
 /// The v1 profile endpoints. Cheap to clone; built once at start-up with the store's change feed.
 #[derive(Debug, Clone)]
@@ -73,6 +81,44 @@ impl V1Profile {
         )))
     }
 
+    /// `GET /api/v1/profile` (v1-profile-001, 002): visible profiles, newest `startDate` first and ties by `_id` as
+    /// `/profile/current`, `count` of them (10 by default, at most 1 000: KD-90). `find` and `sort` are ignored, as
+    /// Nightscout does. A bad `count` answers 400; any read failure answers 200 `null`.
+    pub async fn list(&self, raw_query: &str) -> Result<V1Payload, V1Error> {
+        let deadline = Instant::now() + READ_DEADLINE;
+        let params = V1Params::decode(raw_query).map_err(query_refused)?;
+        let count = resolve_count(&params, Method::Read).map_err(query_refused)?;
+        let rows = match count.count {
+            Count::Default => DEFAULT_COUNT,
+            Count::Limit(n) => n,
+            Count::Unlimited => COUNT_CLAMP,
+        }
+        .min(MAX_LIMIT);
+        let read = self
+            .store
+            .list(
+                Filter::And(Vec::new()),
+                Visibility::Live,
+                Dir::Desc,
+                rows,
+                budget(deadline),
+            )
+            .await;
+        let body = match read {
+            // Serialising up to 1 000 documents (~50 ms, 6.5 MB for Loop-sized ones) is CPU work: off the async
+            // workers.
+            Ok(profiles) => {
+                match tokio::task::spawn_blocking(move || write_documents(&profiles)).await {
+                    Ok(Ok(body)) => body,
+                    Ok(Err(_)) => read_failed("Serialize", None),
+                    Err(_) => read_failed("Join", None),
+                }
+            }
+            Err(err) => read_failed(variant(&err), db_code(&err)),
+        };
+        Ok(V1Payload::json_bytes(body).with_count_deprecation(count.deprecation))
+    }
+
     /// `GET /api/v1/profile/current` (v1-profile-003): one object, or `null` without a visible profile. Any read
     /// failure answers 500 `Internal Server Error`.
     pub async fn current(&self) -> Result<V1Payload, V1Error> {
@@ -94,6 +140,32 @@ impl V1Profile {
 fn prepare(body: &[u8], now: DocInstant) -> Result<Vec<NsProfileWrite>, V1Error> {
     let value = parse_body(body).map_err(pipeline_refused)?;
     Ok(translate_posted_batch(value, now, None)?)
+}
+
+/// A JSON array of [`v1_document`]s, written one document at a time, so at most one document's `Value` is alive.
+fn write_documents(profiles: &[NsProfile]) -> Result<Bytes, serde_json::Error> {
+    let mut out = serde_json::Serializer::new(Vec::new());
+    out.collect_seq(profiles.iter().map(v1_document))?;
+    Ok(Bytes::from(out.into_inner()))
+}
+
+/// v1-profile-002: a failed list read answers 200 `null`, logged at `error` with the variant name and SQLite code
+/// only.
+fn read_failed(variant: &'static str, code: Option<Cow<'_, str>>) -> Bytes {
+    tracing::error!(variant, code = code.as_deref(), "v1 profile read failed");
+    Bytes::from_static(b"null")
+}
+
+/// The SQLite error code behind a database failure (BUSY, CORRUPT, IOERR, …), for the operator.
+fn db_code(err: &NsProfileError) -> Option<Cow<'_, str>> {
+    match err {
+        NsProfileError::Db(db)
+        | NsProfileError::Core(ProfileError::Db(db))
+        | NsProfileError::Query(QueryError::Db(db)) => {
+            db.as_database_error().and_then(|e| e.code())
+        }
+        _ => None,
+    }
 }
 
 /// The stored document plus the server stamps Nightscout adds on write (v1-profile-024), as epoch milliseconds.
@@ -131,32 +203,43 @@ fn variant(err: &NsProfileError) -> &'static str {
         NsProfileError::Core(ProfileError::ClockExhausted) => "Core(ClockExhausted)",
         NsProfileError::Core(ProfileError::Db(_)) => "Core(Db)",
         NsProfileError::Db(_) => "Db",
+        NsProfileError::Query(QueryError::Invalid(_)) => "Query(Invalid)",
+        NsProfileError::Query(QueryError::Timeout) => "Query(Timeout)",
+        NsProfileError::Query(QueryError::Db(_)) => "Query(Db)",
+        NsProfileError::Query(QueryError::Cursor) => "Query(Cursor)",
         NsProfileError::MissingNsRow => "MissingNsRow",
         NsProfileError::OrphanCompanion => "OrphanCompanion",
         NsProfileError::CompanionWrite => "CompanionWrite",
     }
 }
 
-/// Every store failure is a 500 `Mongo Error` (v1-profile-023: a stored `_id` is Mongo's duplicate key error), logged
-/// at `error` with the variant name and, for database errors, the SQLite result code; never values.
+/// A query the engine refuses (bind, depth or list caps) is a 400, logged at `warn`. Every other store failure is a
+/// 500 `Mongo Error` (v1-profile-023: a stored `_id` is Mongo's duplicate key error), logged at `error` with the
+/// variant name and, for database errors, the SQLite result code; never values.
 impl From<NsProfileError> for V1Error {
     fn from(err: NsProfileError) -> Self {
-        let code = match &err {
-            NsProfileError::Db(db) | NsProfileError::Core(ProfileError::Db(db)) => {
-                db.as_database_error().and_then(|e| e.code())
+        let code = db_code(&err);
+        match err {
+            // A limit or chunk outside the engine's range can only come from our own clamp: a bug, not a client error.
+            NsProfileError::Query(QueryError::Invalid(
+                InvalidQuery::Limit | InvalidQuery::DeleteRows,
+            )) => {}
+            NsProfileError::Query(QueryError::Invalid(invalid)) => {
+                tracing::warn!(variant = "Query(Invalid)", "v1 query refused");
+                return Self::Query(ParseError::Invalid(invalid));
             }
-            _ => None,
-        };
-        if matches!(err, NsProfileError::DuplicateId) {
-            // A client re-posting a stored `_id` is a client mistake, not a server fault.
-            tracing::warn!(variant = variant(&err), "v1 profile request failed");
-        } else {
-            tracing::error!(
-                variant = variant(&err),
-                code = code.as_deref(),
-                "v1 profile request failed"
-            );
+            NsProfileError::DuplicateId => {
+                // A client re-posting a stored `_id` is a client mistake, not a server fault.
+                tracing::warn!(variant = variant(&err), "v1 profile request failed");
+                return Self::Mongo;
+            }
+            _ => {}
         }
+        tracing::error!(
+            variant = variant(&err),
+            code = code.as_deref(),
+            "v1 profile request failed"
+        );
         Self::Mongo
     }
 }
@@ -168,7 +251,7 @@ impl From<ProfileTranslateError> for V1Error {
         match err {
             ProfileTranslateError::Pipeline(err) => pipeline_refused(err),
             ProfileTranslateError::InvalidId { doc } => {
-                tracing::warn!(variant = "InvalidId", doc, "v1 profile body refused");
+                tracing::warn!(variant = "InvalidId", doc, "v1 body refused");
                 Self::Status {
                     status: StatusCode::BAD_REQUEST,
                     message: "Invalid _id format",
@@ -180,24 +263,7 @@ impl From<ProfileTranslateError> for V1Error {
 }
 
 fn pipeline_refused(err: PipelineError) -> V1Error {
-    const MESSAGE: &str = "v1 profile body refused";
-    match &err {
-        PipelineError::Syntax { line, column } => {
-            tracing::warn!(variant = "Syntax", line, column, "{MESSAGE}");
-        }
-        PipelineError::BodyTooComplex => tracing::warn!(variant = "BodyTooComplex", "{MESSAGE}"),
-        PipelineError::Cap { doc, .. } => tracing::warn!(variant = "Cap", doc, "{MESSAGE}"),
-        PipelineError::Extra { doc, .. } => tracing::warn!(variant = "Extra", doc, "{MESSAGE}"),
-        PipelineError::Field { path, .. } => {
-            tracing::warn!(variant = "Field", path = %path, "{MESSAGE}");
-        }
-        PipelineError::TooManyDocuments { .. } => {
-            tracing::warn!(variant = "TooManyDocuments", "{MESSAGE}");
-        }
-        PipelineError::InvalidPayload { .. } => {
-            tracing::warn!(variant = "InvalidPayload", "{MESSAGE}");
-        }
-    }
+    log_pipeline_refusal(&err);
     V1Error::Pipeline(err)
 }
 

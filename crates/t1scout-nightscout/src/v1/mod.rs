@@ -226,5 +226,35 @@ fn buffer_failure_is_length_limit(rejection: &BytesRejection) -> bool {
     false
 }
 
+/// A refused v1 query string: `warn` with the reason (the request span names the route). `ParseError`'s text is
+/// static by contract (no values, regex source, `token` or `secret`).
+fn query_refused(err: ParseError) -> V1Error {
+    tracing::warn!(variant = "Query", reason = %err, "v1 query refused");
+    V1Error::Query(err)
+}
+
+/// A refused v1 body: `warn` with the variant, the document index and the field path, never values (an uploader
+/// stuck retrying a 400 must be visible to the operator; the request span names the route).
+fn log_pipeline_refusal(err: &PipelineError) {
+    const MESSAGE: &str = "v1 body refused";
+    match err {
+        PipelineError::Syntax { line, column } => {
+            tracing::warn!(variant = "Syntax", line, column, "{MESSAGE}");
+        }
+        PipelineError::BodyTooComplex => tracing::warn!(variant = "BodyTooComplex", "{MESSAGE}"),
+        PipelineError::Cap { doc, .. } => tracing::warn!(variant = "Cap", doc, "{MESSAGE}"),
+        PipelineError::Extra { doc, .. } => tracing::warn!(variant = "Extra", doc, "{MESSAGE}"),
+        PipelineError::Field { path, .. } => {
+            tracing::warn!(variant = "Field", path = %path, "{MESSAGE}");
+        }
+        PipelineError::TooManyDocuments { .. } => {
+            tracing::warn!(variant = "TooManyDocuments", "{MESSAGE}");
+        }
+        PipelineError::InvalidPayload { .. } => {
+            tracing::warn!(variant = "InvalidPayload", "{MESSAGE}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
