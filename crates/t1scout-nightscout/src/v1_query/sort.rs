@@ -25,10 +25,6 @@ impl RawSort {
 }
 
 /// The selection direction of a v1 entries read: newest first unless `sort[date]` asks for ascending.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the v1 entries reads (#143)")
-)]
 pub(crate) fn resolve(params: &V1Params) -> Result<Dir, ParseError> {
     let sort = params.sort();
     let Some((is_date, value)) = &sort.first else {

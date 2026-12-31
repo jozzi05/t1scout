@@ -82,6 +82,42 @@ Fields written by the server on POST (`server/entries:117-163`). Everything else
 | v1-entries-041 | Unknown id → `200 []`. Soft-deleted (`isValid:false`) → `[]`. | `api/entries:403-406`, `server/entries:240` |
 | v1-entries-042 | A UUID or other non-hex string is treated as a **type**, so `/entries/<uuid>` returns `[]` (unless entries have that type). | `api/entries:413-416`, `lib/server/object-id-forms.js:40-44` |
 
+## t1scout notes on reads
+
+GET `/api/v1/entries`, `/entries/current`, `/entries/{id}` and `/entries/{type}` are served behind the
+`v1.entries.read` flag ([legacy-flags.md](../legacy-flags.md)). HEAD answers the same headers without a body.
+
+- The caller needs `api:entries:read`; the check runs before the query string is read, so a missing credential answers
+  401 before any 400.
+- `count`: default 10 (v1-entries-001); an explicit count above 100 000 is clamped (ADR 0006 §7); `count=0` with a
+  two-sided date window reads up to 100 000. The legacy `count` rewrites answer `Deprecation: true` and a `Warning`
+  header (v1-query-034, v1-query-035).
+- `/entries/current` and `/entries/{id}` ignore the query string, as Nightscout does. `/entries/{id}` hides a
+  soft-deleted entry (v1-entries-041).
+- `sort[date]` follows [query.md](query.md#sorting). An ascending sort selects the **oldest** rows, at most 1 000
+  (KD-89), and the answer is still newest first (v1-entries-003).
+- `If-Modified-Since` is read as an RFC 2822 date (an HTTP date is one). Nightscout's `new Date()` also reads ISO
+  strings; t1scout treats those, like any unparsable value, as absent and answers 200, the safe direction. The 304
+  compare is the newest `date` in full milliseconds against the whole-second header, as upstream (`api/entries:173`).
+  An empty result, or a newest `date` outside the HTTP-date range (KD-84), is never 304.
+- No in-memory cache: every read runs on the database. Nightscout's cache shortcut (v1-entries-005) and its early 304
+  from the newest cached sgv (v1-entries-014, second sentence) do not exist; the answer is what the database path of
+  Nightscout answers.
+- Storage failures answer 500 `Mongo Error` with a fixed `description`, like POST.
+
+**Large reads.** A read is done in pages of 1 000 rows on `(date, id)`, newest first. The first page is read before
+the answer starts, so its errors are ordinary 400 or 500 answers and the 304 is decided on it. The other pages are
+streamed (chunked body): each page takes a pooled connection and gives it back before the client reads, and no read
+transaction spans pages. So a reading newer than the paging cursor never appears in the answer, a backfilled older one
+may, and a row that exists for the whole read is neither dropped nor repeated (like a MongoDB cursor without snapshot).
+A request has 30 s (ADR 0006 §7); each statement runs under the time left. A page failure or the deadline after the
+first page ends the body with an error: the client sees an aborted transfer, never a complete-looking array. The server
+logs that once (`warn` for the deadline, `error` for a failure), with rows sent and elapsed time only.
+
+Tests: `crates/t1scout-nightscout/src/v1/entries_list_tests.rs` (count, paging, 304, sort, streaming),
+`crates/t1scout-nightscout/src/entries/render_tests.rs` (stored document), the EXPLAIN tests `explain_v1_*` in
+`crates/t1scout-nightscout/src/entries/query_tests.rs`, and the router tests in `crates/t1scout/src/v1_entries_tests.rs`.
+
 ## POST `/entries`
 
 | ID | Behaviour | Source |

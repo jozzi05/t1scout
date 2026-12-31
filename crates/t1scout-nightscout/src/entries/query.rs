@@ -210,10 +210,6 @@ pub(crate) const ENTRY_FIELDS: FieldMap<EntryField> = FieldMap::new(&[
 ]);
 
 /// v1 list default: newest `date` first. The engine appends `id DESC`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the v1 entries reads (#143)")
-)]
 pub(crate) const V1_DEFAULT_SORT: SortKey<EntryField> = SortKey {
     col: Field::Core(EntryColumn::MeasuredAt),
     dir: Dir::Desc,

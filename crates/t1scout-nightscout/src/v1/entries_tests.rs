@@ -23,12 +23,12 @@ use crate::ids::NsIdSource;
 use crate::pipeline::extra::ExtraError;
 use crate::v1::{V1Error, V1Payload};
 
-const T: i64 = 1_768_464_000_000;
-const HEX: &str = "e1000000120000000000ff01";
+pub(super) const T: i64 = 1_768_464_000_000;
+pub(super) const HEX: &str = "e1000000120000000000ff01";
 
-struct Fx {
-    db: TestDb,
-    entries: V1Entries,
+pub(super) struct Fx {
+    pub(super) db: TestDb,
+    pub(super) entries: V1Entries,
 }
 
 async fn open_with_chunk(chunk: u32) -> Fx {
@@ -49,7 +49,7 @@ async fn open_with_chunk(chunk: u32) -> Fx {
     }
 }
 
-async fn open() -> Fx {
+pub(super) async fn open() -> Fx {
     open_with_chunk(t1scout_core::query::MAX_DELETE_ROWS).await
 }
 
@@ -58,7 +58,7 @@ impl Fx {
         &self.db.pool
     }
 
-    async fn post(&self, body: &Value) -> Value {
+    pub(super) async fn post(&self, body: &Value) -> Value {
         let payload = self
             .entries
             .post(test_audit_context(), Bytes::from(body.to_string()))
@@ -96,7 +96,7 @@ impl Fx {
     }
 
     /// Three `sgv` and one `mbg` at `T`, `T+1m`, `T+2m`, `T+3m`, plus one `sgv` five days earlier.
-    async fn seed(&self) {
+    pub(super) async fn seed(&self) {
         self.post(&json!([
             {"type": "sgv", "sgv": 100, "date": T},
             {"type": "sgv", "sgv": 101, "date": T + 60_000},

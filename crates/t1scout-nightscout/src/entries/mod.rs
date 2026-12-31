@@ -37,8 +37,8 @@ pub(crate) use doc::{NsEntry, V1EntryDoc, WrittenEntry};
 use extra::{EXTRA_GROUP_BYTES, extra_groups, merge_group};
 use plan::plan_v1;
 pub(crate) use query::{
-    ENTRIES, EntryField, NsEntriesExt, NsEntryHit, hinted_count_filter, hinted_delete_filter,
-    hinted_page_query, hinted_search_query, history_query,
+    ENTRIES, EntryField, NsEntriesExt, NsEntryHit, V1_DEFAULT_SORT, hinted_count_filter,
+    hinted_delete_filter, hinted_page_query, hinted_search_query, history_query,
 };
 pub(crate) use v1::{PrepareV1Error, prepare_v1_entries};
 
@@ -231,10 +231,6 @@ impl EntriesStore {
     }
 
     /// v1-entries-040: a 24-hex id in either case matches both id forms; soft-deleted rows are returned.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used by the v1 entries reads (#143)")
-    )]
     pub(crate) async fn get_by_ns_id(&self, id: &str) -> Result<Option<NsEntry>, NsEntriesError> {
         let mut tx = self.pool.begin().await?;
         let Some((entry_id, ns)) = sql::get(&mut tx, &ns_id_lookup_key(id)).await? else {
@@ -358,7 +354,7 @@ impl EntriesStore {
     /// One SELECT, `limit` ≤ [`t1scout_core::query::MAX_LIMIT`]. Applies the kind hint first.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "first used by the v1 entries reads (#143)")
+        expect(dead_code, reason = "first used by the v3 entries routes (history)")
     )]
     pub(crate) async fn search(
         &self,
@@ -371,20 +367,17 @@ impl EntriesStore {
         Ok(rows.into_iter().map(NsEntryHit::from_row).collect())
     }
 
-    /// Keyset page for large v1 reads.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used by the v1 entries reads (#143)")
-    )]
+    /// Keyset page for large v1 reads, one statement under `budget` (the request's remaining read time, at most
+    /// [`DEFAULT_STATEMENT_BUDGET`]). The connection is released before the page is returned.
     pub(crate) async fn search_page(
         &self,
         q: &PageQuery<EntryField>,
         after: Option<&t1scout_core::query::Cursor>,
+        budget: std::time::Duration,
     ) -> Result<Page<NsEntryHit>, NsEntriesError> {
         let q = hinted_page_query(q);
         let mut conn = self.pool.acquire().await?;
-        let page =
-            search_page::<NsEntriesExt>(&mut conn, &q, after, DEFAULT_STATEMENT_BUDGET).await?;
+        let page = search_page::<NsEntriesExt>(&mut conn, &q, after, budget).await?;
         drop(conn);
         Ok(Page {
             rows: page.rows.into_iter().map(NsEntryHit::from_row).collect(),
