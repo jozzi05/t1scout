@@ -11,7 +11,7 @@ use t1scout_core::db::WriteTx;
 use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::{CoreId, IdSource, ids_json};
 use t1scout_core::profile::{
-    self as core, MAX_WRITE_PROFILES, ProfileInsert, ProfileSchedules, ProfileStore, ProfileValues,
+    self as core, MAX_WRITE_PROFILES, ProfileSchedules, ProfileStore, ProfileValues, ProfileWrite,
     SchedulePoint, SecondOfDay, Validity,
 };
 use t1scout_core::test_db::{self, TestDb};
@@ -19,9 +19,9 @@ use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis};
 
 use super::sql::{
-    build_load_query, build_lookup_query, build_schedule_load_query, build_store_load_query,
-    build_tie_rank_query, insert_rows_per_chunk, keys_json, schedule_rows_per_chunk,
-    store_rows_per_chunk,
+    FIND_BY_MATCH_SQL, build_load_query, build_lookup_query, build_schedule_load_query,
+    build_store_load_query, build_tie_rank_query, insert_rows_per_chunk, keys_json,
+    schedule_rows_per_chunk, store_rows_per_chunk,
 };
 use super::*;
 use crate::doc::NsId;
@@ -855,7 +855,7 @@ async fn c19_missing_ns_row() {
         &mut tx,
         EpochMillis::new(T + 1),
         &DriftWarner::new(),
-        &[ProfileInsert {
+        &[ProfileWrite::Insert {
             id: orphan,
             values: values(Some(T), GlucoseUnit::MmolL),
             validity: Validity::Valid,
@@ -1784,5 +1784,271 @@ async fn post_10000_profiles_runs_constant_bookkeeping_statements() {
         profile_audit_rows(fx.pool()).await,
         [("write".to_owned(), 10_000)]
     );
+    fx.close().await;
+}
+
+// ---- v1 PUT (#153): replace by `_id` or insert ----
+
+impl Fx {
+    async fn replace_v1(
+        &self,
+        now: i64,
+        write: NsProfileWrite,
+    ) -> Result<NsProfile, NsProfileError> {
+        self.clock.set(EpochMillis::new(now));
+        self.store
+            .replace_v1(t1scout_core::audit::test_audit_context(), write)
+            .await
+    }
+}
+
+fn with_identifier(mut write: NsProfileWrite, identifier: &str) -> NsProfileWrite {
+    write.identifier = Some(txt(identifier));
+    write
+}
+
+async fn stored_id_kind(pool: &SqlitePool) -> Vec<(String, i64)> {
+    sqlx::query_as("SELECT ns_id, id_kind FROM ns_profile ORDER BY ns_id")
+        .fetch_all(pool)
+        .await
+        .expect("ns ids")
+}
+
+#[tokio::test]
+async fn replace_v1_existing_id_keeps_srv_created_and_identifier() {
+    let fx = fx().await;
+    let posted = fx
+        .ok(
+            T,
+            vec![with_identifier(
+                write_with(Some(oid(AAAA)), Some(T)),
+                "synthetic-id",
+            )],
+        )
+        .await;
+    let stored = fx
+        .replace_v1(T + DAY_MS, write_with(Some(oid(AAAA)), Some(T + DAY_MS)))
+        .await
+        .expect("replace");
+    assert_eq!(stored.core.id, posted[0].id);
+    assert_eq!(stored.ns_id.as_str(), AAAA);
+    assert_eq!(stored.core.server_created_at, Some(EpochMillis::new(T)));
+    assert_eq!(stored.core.modified_at, Some(EpochMillis::new(T + DAY_MS)));
+    assert_eq!(stored.core.values.valid_from, Some(instant(T + DAY_MS)));
+    assert_eq!(stored.identifier.as_deref(), Some("synthetic-id"));
+    assert_eq!(count(fx.pool(), "profile").await, 1);
+    assert_eq!(count(fx.pool(), "ns_profile").await, 1);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn replace_v1_body_identifier_wins() {
+    let fx = fx().await;
+    fx.ok(
+        T,
+        vec![with_identifier(
+            write_with(Some(oid(AAAA)), Some(T)),
+            "old-id",
+        )],
+    )
+    .await;
+    let stored = fx
+        .replace_v1(
+            T + 1,
+            with_identifier(write_with(Some(oid(AAAA)), Some(T)), "new-id"),
+        )
+        .await
+        .expect("replace");
+    assert_eq!(stored.identifier.as_deref(), Some("new-id"));
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn replace_v1_unknown_id_inserts_with_that_id() {
+    let fx = fx().await;
+    fx.ok(T, vec![write_with(Some(oid(AAAA)), Some(T))]).await;
+    let stored = fx
+        .replace_v1(T + 1, write_with(Some(oid(BBBB)), Some(T)))
+        .await
+        .expect("upsert");
+    assert_eq!(stored.ns_id.as_str(), BBBB);
+    assert_eq!(stored.core.server_created_at, stored.core.modified_at);
+    assert_eq!(count(fx.pool(), "profile").await, 2);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn replace_v1_without_id_inserts_a_new_object_id() {
+    let fx = fx().await;
+    let first = fx
+        .replace_v1(T, write_with(None, Some(T)))
+        .await
+        .expect("first");
+    let second = fx
+        .replace_v1(T + 1, write_with(None, Some(T)))
+        .await
+        .expect("second");
+    assert_ne!(first.ns_id, second.ns_id);
+    assert_ne!(first.core.id, second.core.id);
+    assert_eq!(
+        stored_id_kind(fx.pool())
+            .await
+            .iter()
+            .map(|(ns_id, kind)| (ns_id.len(), *kind))
+            .collect::<Vec<_>>(),
+        [(24, 0), (24, 0)]
+    );
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn replace_v1_string_stored_hex_id_becomes_the_object_id_form() {
+    let fx = fx().await;
+    let posted = fx
+        .ok(
+            T,
+            vec![write_with(
+                Some(NsId::text(AAAA_UPPER.to_owned()).expect("id")),
+                Some(T),
+            )],
+        )
+        .await;
+    assert_eq!(
+        stored_id_kind(fx.pool()).await,
+        [(AAAA_UPPER.to_owned(), 1)]
+    );
+    let stored = fx
+        .replace_v1(T + 1, write_with(Some(oid(AAAA)), Some(T)))
+        .await
+        .expect("replace");
+    assert_eq!(stored.core.id, posted[0].id);
+    assert_eq!(stored_id_kind(fx.pool()).await, [(AAAA.to_owned(), 0)]);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn replace_v1_drops_old_companions() {
+    let fx = fx().await;
+    let mut old = write_with(Some(oid(AAAA)), Some(T));
+    old.stores = vec![store_with_basal(
+        Some("0:00"),
+        extra_json(json!({"insulinType": "synthetic"})),
+    )];
+    fx.ok(T, vec![old]).await;
+    assert_eq!(count(fx.pool(), "ns_profile_store").await, 1);
+    assert_eq!(count(fx.pool(), "ns_profile_schedule").await, 1);
+    let mut new = write_with(Some(oid(AAAA)), Some(T));
+    new.stores = vec![store_with_basal(None, extra_empty())];
+    let stored = fx.replace_v1(T + 1, new).await.expect("replace");
+    assert_eq!(stored.stores_ns[0].extra, None);
+    assert_eq!(stored.stores_ns[0].basal, [None]);
+    assert_eq!(count(fx.pool(), "ns_profile_store").await, 0);
+    assert_eq!(count(fx.pool(), "ns_profile_schedule").await, 0);
+    assert_eq!(count(fx.pool(), "profile_schedule").await, 1);
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn replace_v1_rolls_back_on_ns_update_failure() {
+    let fx = fx().await;
+    let mut old = write_with(Some(oid(AAAA)), Some(T));
+    old.stores = vec![store_with_basal(Some("0:00"), extra_empty())];
+    let posted = fx.ok(T, vec![old]).await;
+    let before = fx.store.get_many(&[posted[0].id]).await.expect("before");
+    sqlx::raw_sql(
+        "CREATE TRIGGER fail_ns_update BEFORE UPDATE ON ns_profile BEGIN
+           SELECT RAISE(ABORT, 'synthetic failure');
+         END;",
+    )
+    .execute(fx.pool())
+    .await
+    .expect("fault");
+    let mut rx = fx.feed.subscribe();
+    let err = fx
+        .replace_v1(T + 1, write_with(Some(oid(AAAA)), Some(T + DAY_MS)))
+        .await
+        .expect_err("ns update fails");
+    assert!(matches!(err, NsProfileError::Db(_)), "{err:?}");
+    assert_eq!(
+        fx.store.get_many(&[posted[0].id]).await.expect("after"),
+        before
+    );
+    assert_eq!(last(fx.pool()).await, T);
+    assert_eq!(profile_audit_rows(fx.pool()).await.len(), 1);
+    assert!(rx.try_recv().is_err(), "nothing published on rollback");
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn replace_v1_soft_deleted_target_follows_body_validity() {
+    let fx = fx().await;
+    let mut deleted = write_with(Some(oid(AAAA)), Some(T));
+    deleted.validity = Validity::Deleted;
+    fx.ok(T, vec![deleted]).await;
+    let revived = fx
+        .replace_v1(T + 1, write_with(Some(oid(AAAA)), Some(T)))
+        .await
+        .expect("revive");
+    assert_eq!(revived.core.deleted_at, None);
+    assert_eq!(count(fx.pool(), "profile").await, 1);
+    let mut again = write_with(Some(oid(AAAA)), Some(T));
+    again.validity = Validity::Deleted;
+    let soft = fx.replace_v1(T + 2, again).await.expect("soft delete");
+    assert_eq!(soft.core.deleted_at, Some(EpochMillis::new(T + 2)));
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn replace_v1_records_one_update_event_with_the_new_stamp() {
+    let fx = fx().await;
+    let posted = fx.ok(T, vec![write_with(Some(oid(AAAA)), Some(T))]).await;
+    let mut rx = fx.feed.subscribe();
+    let stored = fx
+        .replace_v1(T + 7, write_with(Some(oid(AAAA)), Some(T)))
+        .await
+        .expect("replace");
+    let batch = rx.try_recv().expect("update batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("event");
+    assert_eq!(event.collection, Collection::Profile);
+    assert_eq!(event.op, Op::Update);
+    assert_eq!(event.id, posted[0].id);
+    assert_eq!(event.srv_modified, stored.core.modified_at);
+    assert_eq!(stored.core.modified_at, Some(EpochMillis::new(T + 7)));
+    assert_eq!(
+        profile_audit_rows(fx.pool()).await,
+        [("write".to_owned(), 1), ("write".to_owned(), 1)]
+    );
+    fx.close().await;
+}
+
+fn assert_find_by_match_plan(plan: &str) {
+    assert!(
+        plan.lines().any(|line| {
+            line.starts_with("SEARCH ns_profile USING")
+                && line.contains("ns_profile_ns_id (ns_id_match=?)")
+        }),
+        "{plan}"
+    );
+    assert!(
+        plan.lines()
+            .all(|line| !line.starts_with("SCAN ns_profile")),
+        "{plan}"
+    );
+}
+
+/// `find_by_match` production text on 2 048 profiles, with and without `ANALYZE`: one unique-index search.
+#[tokio::test]
+async fn find_by_match_plan_searches_ns_profile_ns_id() {
+    let fx = fx().await;
+    seed_explain(&fx).await;
+    let plan = query_plan_bound(fx.pool(), FIND_BY_MATCH_SQL, Some(AAAA)).await;
+    assert_find_by_match_plan(&plan);
+    sqlx::query("ANALYZE")
+        .execute(fx.pool())
+        .await
+        .expect("ANALYZE");
+    let plan = query_plan_bound(fx.pool(), FIND_BY_MATCH_SQL, Some(AAAA)).await;
+    assert_find_by_match_plan(&plan);
     fx.close().await;
 }

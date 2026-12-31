@@ -14,7 +14,7 @@ use crate::devicestatus::{self, DeviceStatusValues, DeviceStatusWrite};
 use crate::entries::{self, Direction, EntryKind, EntryValues, EntryWrite};
 use crate::food::{self, FoodValues, FoodWrite};
 use crate::id::IdSource;
-use crate::profile::{self, ProfileInsert, ProfileValues};
+use crate::profile::{self, ProfileValues, ProfileWrite};
 use crate::row::Validity;
 use crate::test_db;
 use crate::text::BoundedText;
@@ -724,7 +724,7 @@ async fn profile_write_inserts_one_audit_row() {
         &mut tx,
         EpochMillis::new(T),
         &DriftWarner::new(),
-        &[ProfileInsert {
+        &[ProfileWrite::Insert {
             id,
             values: ProfileValues {
                 recorded_at: instant(T),

@@ -46,8 +46,8 @@ Auth details: [auth.md](../auth.md). All responses are JSON regardless of suffix
 ## t1scout notes on POST and `/profile/current`
 
 POST `/api/v1/profile` is served behind the `v1.profile.write` flag, GET `/api/v1/profile/current` behind
-`v1.profile.read` ([legacy-flags.md](../legacy-flags.md)); both also with the `.json` suffix and a trailing slash. The
-other profile routes are not served yet.
+`v1.profile.read` ([legacy-flags.md](../legacy-flags.md)); both also with the `.json` suffix and a trailing slash. PUT
+has its own notes below; the other profile routes are not served yet.
 
 - POST needs `api:profile:create` and `api:profile:read`; `/profile/current` needs `api:profile:read`. The check runs
   before the body is read, so a missing credential answers 401 before any 400 or 413.
@@ -71,6 +71,27 @@ Tests: `crates/t1scout/src/v1_profile_tests.rs` (routes, auth, client shapes) an
 | v1-profile-030 | Body: one object. `_id` 24-hex replaces that profile (`replaceOne` upsert, `srvCreated`/`identifier` carried). A non-hex `_id` → 400 `Invalid _id format`. **No `_id`** → a new ObjectId, i.e. inserts a new profile. | `api/profile:126-148`, `server/profile:94-132` |
 | v1-profile-031 | Missing `created_at` → now; an existing `created_at` is kept as sent. | `server/profile:113-115` |
 | v1-profile-032 | Response **200** with the saved object (not an array). | `api/profile:143` |
+
+## t1scout notes on PUT
+
+PUT `/api/v1/profile` is served behind the `v1.profile.write` flag, also with the `.json` suffix and a trailing slash.
+
+- PUT needs `api:profile:update` and `api:profile:read`, checked before the body is read.
+- The body is one object. An array or any other JSON value answers **400** `Invalid profile payload` (Nightscout
+  answers 500). A non-hex `_id` answers 400 `{"status":400,"message":"Invalid _id format","description":"Must be
+  24-character hex string."}` (KD-57: no `Got: …`). `count` is ignored (v1-query-033).
+- A `_id` that matches a stored profile (either hex case, soft-deleted included) replaces it in place, in one
+  transaction: every field comes from the body, `srvCreated` is kept, `srvModified` is the new write stamp, the
+  stored `identifier` is kept when the body has none, and a stored upper-case string `_id` becomes the ObjectId
+  form, so one document remains, as after Nightscout's replace-then-delete. The body's `isValid` decides whether
+  the profile is visible, also for a soft-deleted target. No `_id`, or an unknown one, inserts a new profile (with
+  that `_id`).
+- The answer is **200** with the stored document as one object, read back inside the write transaction. A missing
+  `created_at` is set to now; a sent one is kept (normalised to UTC ISO). KD-52…58 and KD-91 apply as for POST.
+- One `write` audit row per request.
+
+Tests: `put_*` in `crates/t1scout/src/v1_profile_tests.rs` and `replace_v1_*` in
+`crates/t1scout-nightscout/src/profile/tests.rs`.
 
 ## DELETE
 
@@ -102,7 +123,7 @@ Returns that document as an object (not an array).
 ## Translation (#129)
 
 Store- and item-level unknown keys and Loop L7 / Trio T9 spellings round-trip in storage. KD-50 to KD-58 and KD-91
-(ADR 0006) apply to POST.
+(ADR 0006) apply to POST; KD-52 to KD-58 and KD-91 apply to PUT too.
 
 ## Unknowns
 

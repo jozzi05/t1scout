@@ -1,4 +1,6 @@
-//! SQL for `profile`: chunked INSERT of parents, stores and schedules; SELECT by ids (`json_each` + `unhex`);
+//! SQL for `profile`: chunked INSERT of parents, stores and schedules; chunked replace UPDATE of parents
+//! (`WITH v AS MATERIALIZED (VALUES …) UPDATE … FROM v`, as food); one set-based DELETE of replaced stores; SELECT by
+//! ids (`json_each` + `unhex`);
 //! current visible row; child loads by parent id.
 //!
 //! Column names and bind order come from the column lists, so they can't drift apart. SQL text is built only from
@@ -11,7 +13,7 @@ use std::sync::LazyLock;
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{
-    GlucosePoint, Profile, ProfileInsert, ProfileStore, ProfileValues, SchedulePoint, SecondOfDay,
+    GlucosePoint, Profile, ProfileStore, ProfileValues, ProfileWrite, SchedulePoint, SecondOfDay,
     Validity,
 };
 use crate::db::WRITE_BINDS_PER_STATEMENT;
@@ -66,6 +68,15 @@ fn insert_rows_per_chunk() -> usize {
     WRITE_BINDS_PER_STATEMENT / insert_binds_per_row()
 }
 
+/// Replace row: id, modified_at, the `Deleted` flag, then the value columns.
+fn replace_binds_per_row() -> usize {
+    3 + VALUE_COLUMNS.len()
+}
+
+pub(super) fn replace_rows_per_chunk() -> usize {
+    WRITE_BINDS_PER_STATEMENT / replace_binds_per_row()
+}
+
 pub(super) fn store_binds_per_row() -> usize {
     STORE_COLUMNS.len()
 }
@@ -86,6 +97,23 @@ static INSERT_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
         "INSERT INTO profile (id, modified_at, server_created_at, deleted_at, {}) ",
         VALUE_COLUMNS.join(", ")
+    )
+});
+
+/// `v.column1` id, `column2` stamp, `column3` the `Deleted` flag, `column4…` the value columns. The
+/// `id IN (SELECT column1 FROM v)` pin keeps the plan on the primary key, as food's replace.
+static REPLACE_SET: LazyLock<String> = LazyLock::new(|| {
+    let set: Vec<String> = VALUE_COLUMNS
+        .iter()
+        .enumerate()
+        .map(|(i, name)| format!("{name} = v.column{col}", col = i + 4))
+        .collect();
+    format!(
+        ") UPDATE profile SET {}, modified_at = v.column2, \
+         deleted_at = CASE WHEN v.column3 THEN coalesce(profile.deleted_at, v.column2) ELSE NULL END \
+         FROM v WHERE profile.id = v.column1 AND profile.id IN (SELECT column1 FROM v) \
+         RETURNING id, server_created_at",
+        set.join(", ")
     )
 });
 
@@ -121,6 +149,7 @@ static CURRENT_SELECT: LazyLock<String> = LazyLock::new(|| {
 });
 
 type InsertRow<'a> = (&'a CoreId, &'a ProfileValues, Validity, i64);
+pub(super) type ReplaceRow<'a> = (&'a CoreId, &'a ProfileValues, Validity, i64);
 pub(super) type StoreInsertRow<'a> = (&'a CoreId, i64, &'a ProfileStore);
 pub(super) type ScheduleInsertRow<'a> = (&'a CoreId, i64, &'static str, i64, i64, f64);
 
@@ -162,6 +191,34 @@ pub(super) fn build_insert_query<'a>(chunk: &'a [InsertRow<'a>]) -> QueryBuilder
             push(&mut row, bind);
         }
     });
+    query
+}
+
+/// Builds one replace chunk: CTE + `id IN (SELECT column1 FROM v)`. Production and EXPLAIN tests share this.
+pub(super) fn build_replace_query<'a>(chunk: &'a [ReplaceRow<'a>]) -> QueryBuilder<Sqlite> {
+    if let Some((_, values, _, _)) = chunk.first() {
+        column_names_match(values);
+    }
+    let mut query = QueryBuilder::<Sqlite>::new("WITH v AS MATERIALIZED (");
+    query.push_values(chunk, |mut row, (id, values, validity, stamp)| {
+        row.push_bind(id.as_bytes().to_vec());
+        row.push_bind(*stamp);
+        row.push_bind(*validity == Validity::Deleted);
+        for (_, bind) in value_columns(values) {
+            push(&mut row, bind);
+        }
+    });
+    query.push(REPLACE_SET.as_str());
+    query
+}
+
+/// Builds the store delete of replaced profiles. Production and EXPLAIN tests share this.
+pub(super) fn build_delete_stores_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "DELETE FROM profile_store WHERE profile_id IN (SELECT unhex(value) FROM json_each(",
+    );
+    query.push_bind(ids_json(ids));
+    query.push("))");
     query
 }
 
@@ -264,18 +321,22 @@ pub(super) async fn newest_ids(conn: &mut SqliteConnection) -> Result<Vec<CoreId
         .await
 }
 
-/// Inserts the writes, `stamps[i]` belonging to `writes[i]`.
+/// Inserts the `Insert` writes, `stamps[i]` belonging to `writes[i]`.
 pub(super) async fn insert(
     conn: &mut SqliteConnection,
-    writes: &[ProfileInsert],
+    writes: &[ProfileWrite],
     stamps: &[EpochMillis],
 ) -> Result<(), sqlx::Error> {
     let rows: Vec<InsertRow<'_>> = writes
         .iter()
         .zip(stamps)
-        .map(|write| {
-            let (insert, stamp) = write;
-            (&insert.id, &insert.values, insert.validity, stamp.get())
+        .filter_map(|(write, stamp)| match write {
+            ProfileWrite::Insert {
+                id,
+                values,
+                validity,
+            } => Some((id, values, *validity, stamp.get())),
+            ProfileWrite::Replace { .. } => None,
         })
         .collect();
     for chunk in rows.chunks(insert_rows_per_chunk()) {
@@ -287,11 +348,58 @@ pub(super) async fn insert(
     Ok(())
 }
 
-fn store_rows(writes: &[ProfileInsert]) -> Result<Vec<StoreInsertRow<'_>>, sqlx::Error> {
+/// Applies the `Replace` writes. Returns `(id, server_created_at)` for every RETURNING row.
+pub(super) async fn replace(
+    conn: &mut SqliteConnection,
+    writes: &[ProfileWrite],
+    stamps: &[EpochMillis],
+) -> Result<Vec<(CoreId, Option<EpochMillis>)>, sqlx::Error> {
+    let rows: Vec<ReplaceRow<'_>> = writes
+        .iter()
+        .zip(stamps)
+        .filter_map(|(write, stamp)| match write {
+            ProfileWrite::Replace {
+                id,
+                values,
+                validity,
+            } => Some((id, values, *validity, stamp.get())),
+            ProfileWrite::Insert { .. } => None,
+        })
+        .collect();
+    let mut returned = Vec::with_capacity(rows.len());
+    for chunk in rows.chunks(replace_rows_per_chunk()) {
+        let mut query = build_replace_query(chunk);
+        let fetched = crate::db::build_batch_query_as::<(CoreId, Option<EpochMillis>)>(
+            &mut query,
+            chunk.len(),
+            replace_rows_per_chunk(),
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        returned.extend(fetched);
+    }
+    Ok(returned)
+}
+
+/// Deletes every store of `ids` in one statement; schedules and the Nightscout companions cascade
+/// (`ON DELETE CASCADE`). Empty → no SQL.
+pub(super) async fn delete_stores(
+    conn: &mut SqliteConnection,
+    ids: &[CoreId],
+) -> Result<(), sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut query = build_delete_stores_query(ids);
+    query.build().execute(&mut *conn).await?;
+    Ok(())
+}
+
+fn store_rows(writes: &[ProfileWrite]) -> Result<Vec<StoreInsertRow<'_>>, sqlx::Error> {
     let mut rows = Vec::new();
     for write in writes {
-        for (i, store) in write.values.stores.iter().enumerate() {
-            rows.push((&write.id, position_i64(i)?, store));
+        for (i, store) in write.values().stores.iter().enumerate() {
+            rows.push((write.id(), position_i64(i)?, store));
         }
     }
     Ok(rows)
@@ -317,22 +425,22 @@ fn push_schedule_points<'a>(
     Ok(())
 }
 
-fn schedule_rows(writes: &[ProfileInsert]) -> Result<Vec<ScheduleInsertRow<'_>>, sqlx::Error> {
+fn schedule_rows(writes: &[ProfileWrite]) -> Result<Vec<ScheduleInsertRow<'_>>, sqlx::Error> {
     let mut rows = Vec::new();
     for write in writes {
-        for (i, store) in write.values.stores.iter().enumerate() {
+        for (i, store) in write.values().stores.iter().enumerate() {
             let store_position = position_i64(i)?;
             let schedules = &store.schedules;
             push_schedule_points(
                 &mut rows,
-                &write.id,
+                write.id(),
                 store_position,
                 "basal",
                 schedules.basal.iter().map(|p| (p.seconds, p.value.get())),
             )?;
             push_schedule_points(
                 &mut rows,
-                &write.id,
+                write.id(),
                 store_position,
                 "carbratio",
                 schedules
@@ -342,7 +450,7 @@ fn schedule_rows(writes: &[ProfileInsert]) -> Result<Vec<ScheduleInsertRow<'_>>,
             )?;
             push_schedule_points(
                 &mut rows,
-                &write.id,
+                write.id(),
                 store_position,
                 "sens",
                 schedules
@@ -352,7 +460,7 @@ fn schedule_rows(writes: &[ProfileInsert]) -> Result<Vec<ScheduleInsertRow<'_>>,
             )?;
             push_schedule_points(
                 &mut rows,
-                &write.id,
+                write.id(),
                 store_position,
                 "target_low",
                 schedules
@@ -362,7 +470,7 @@ fn schedule_rows(writes: &[ProfileInsert]) -> Result<Vec<ScheduleInsertRow<'_>>,
             )?;
             push_schedule_points(
                 &mut rows,
-                &write.id,
+                write.id(),
                 store_position,
                 "target_high",
                 schedules
@@ -377,7 +485,7 @@ fn schedule_rows(writes: &[ProfileInsert]) -> Result<Vec<ScheduleInsertRow<'_>>,
 
 pub(super) async fn insert_stores(
     conn: &mut SqliteConnection,
-    writes: &[ProfileInsert],
+    writes: &[ProfileWrite],
 ) -> Result<(), sqlx::Error> {
     let rows = store_rows(writes)?;
     for chunk in rows.chunks(store_rows_per_chunk()) {
@@ -391,7 +499,7 @@ pub(super) async fn insert_stores(
 
 pub(super) async fn insert_schedules(
     conn: &mut SqliteConnection,
-    writes: &[ProfileInsert],
+    writes: &[ProfileWrite],
 ) -> Result<(), sqlx::Error> {
     let rows = schedule_rows(writes)?;
     for chunk in rows.chunks(schedule_rows_per_chunk()) {

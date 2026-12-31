@@ -1,10 +1,10 @@
-//! v1 profile endpoints behind one facade: POST `/api/v1/profile` and GET `/api/v1/profile/current` (#153). The
-//! binary checks the caller and hands over the audit context or the body; storage and translation stay private to
-//! this crate (ADR 0006 §1).
+//! v1 profile endpoints behind one facade: POST and PUT `/api/v1/profile` and GET `/api/v1/profile/current` (#153).
+//! The binary checks the caller and hands over the audit context or the body; storage and translation stay private
+//! to this crate (ADR 0006 §1).
 //!
-//! POST never reads the query string, so `count` and `sort` are ignored (v1-query-033). `/profile/current` ignores it
-//! too, as Nightscout does. The server has no site display units yet, so a posted profile without `units` answers 400
-//! (KD-91).
+//! POST and PUT never read the query string, so `count` and `sort` are ignored (v1-query-033). `/profile/current`
+//! ignores it too, as Nightscout does. The server has no site display units yet, so a posted profile without `units`
+//! answers 400 (KD-91).
 
 use std::sync::Arc;
 
@@ -23,12 +23,15 @@ use super::{V1Error, V1Payload};
 use crate::ids::NsIdSource;
 use crate::pipeline::PipelineError;
 use crate::pipeline::parse::parse_body;
+use crate::pipeline::sanitise::MarkupBudget;
 use crate::profile::document::to_document;
-use crate::profile::translate::{ProfileTranslateError, translate_posted_batch};
+use crate::profile::translate::{ProfileTranslateError, translate_posted, translate_posted_batch};
 use crate::profile::{NsProfile, NsProfileError, NsProfileStore, NsProfileWrite};
 
 /// Fixed v1-profile-021 description (KD-57: Nightscout's `Got: <value>` is omitted).
 const INVALID_ID_DESCRIPTION: &str = "Must be 24-character hex string or omit for auto-generation.";
+/// Fixed v1-profile-030 PUT description (KD-57: `Got: <value>` omitted).
+const PUT_INVALID_ID_DESCRIPTION: &str = "Must be 24-character hex string.";
 
 /// The v1 profile endpoints. Cheap to clone; built once at start-up with the store's change feed.
 #[derive(Debug, Clone)]
@@ -73,6 +76,18 @@ impl V1Profile {
         )))
     }
 
+    /// `PUT /api/v1/profile` (v1-profile-030…032): replace the profile with the body's `_id`, or insert it (no
+    /// `_id`, or an unknown one). One object only; an array or any other JSON value answers 400 (Nightscout 500).
+    /// Answers the stored document as one object.
+    pub async fn put(&self, ctx: AuditContext, body: Bytes) -> Result<V1Payload, V1Error> {
+        let now = DocInstant::new(self.clock.now().get()).map_err(|_| storage_failure("Clock"))?;
+        let write = tokio::task::spawn_blocking(move || prepare_one(&body, now))
+            .await
+            .map_err(|_| storage_failure("Join"))??;
+        let stored = self.store.replace_v1(ctx, write).await?;
+        Ok(V1Payload::json(v1_document(&stored)))
+    }
+
     /// `GET /api/v1/profile/current` (v1-profile-003): one object, or `null` without a visible profile. Any read
     /// failure answers 500 `Internal Server Error`.
     pub async fn current(&self) -> Result<V1Payload, V1Error> {
@@ -94,6 +109,28 @@ impl V1Profile {
 fn prepare(body: &[u8], now: DocInstant) -> Result<Vec<NsProfileWrite>, V1Error> {
     let value = parse_body(body).map_err(pipeline_refused)?;
     Ok(translate_posted_batch(value, now, None)?)
+}
+
+/// The PUT body: one object. A non-hex `_id` answers PUT's own description (v1-profile-030).
+fn prepare_one(body: &[u8], now: DocInstant) -> Result<NsProfileWrite, V1Error> {
+    let value = parse_body(body).map_err(pipeline_refused)?;
+    if !value.is_object() {
+        return Err(pipeline_refused(PipelineError::InvalidPayload {
+            what: "profile",
+        }));
+    }
+    match translate_posted(value, now, None, None, &mut MarkupBudget::per_request()) {
+        Ok(write) => Ok(write),
+        Err(ProfileTranslateError::InvalidId { doc }) => {
+            tracing::warn!(variant = "InvalidId", doc, "v1 profile body refused");
+            Err(V1Error::Status {
+                status: StatusCode::BAD_REQUEST,
+                message: "Invalid _id format",
+                description: Some(PUT_INVALID_ID_DESCRIPTION),
+            })
+        }
+        Err(err) => Err(err.into()),
+    }
 }
 
 /// The stored document plus the server stamps Nightscout adds on write (v1-profile-024), as epoch milliseconds.
@@ -128,6 +165,7 @@ fn variant(err: &NsProfileError) -> &'static str {
         NsProfileError::Core(ProfileError::DuplicateStoreName) => "Core(DuplicateStoreName)",
         NsProfileError::Core(ProfileError::StoreUnitMismatch) => "Core(StoreUnitMismatch)",
         NsProfileError::Core(ProfileError::DuplicateId) => "Core(DuplicateId)",
+        NsProfileError::Core(ProfileError::Missing) => "Core(Missing)",
         NsProfileError::Core(ProfileError::ClockExhausted) => "Core(ClockExhausted)",
         NsProfileError::Core(ProfileError::Db(_)) => "Core(Db)",
         NsProfileError::Db(_) => "Db",

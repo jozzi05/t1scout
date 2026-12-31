@@ -1,12 +1,13 @@
 use sqlx::SqlitePool;
 
 use super::repo::{
-    build_get_many_query, build_load_schedules_query, build_load_stores_query,
-    build_schedule_insert_query, build_store_insert_query, current_sql, newest_ids_sql,
+    build_delete_stores_query, build_get_many_query, build_load_schedules_query,
+    build_load_stores_query, build_replace_query, build_schedule_insert_query,
+    build_store_insert_query, current_sql, newest_ids_sql, replace_rows_per_chunk,
     schedule_rows_per_chunk, store_rows_per_chunk,
 };
 use super::*;
-use crate::change_feed::ChangeFeed;
+use crate::change_feed::{ChangeFeed, Collection, Op};
 use crate::clock::DriftWarner;
 use crate::db::WriteTx;
 use crate::glucose::{Glucose, GlucoseUnit};
@@ -109,16 +110,16 @@ fn with_stores(stores: Vec<ProfileStore>) -> ProfileValues {
     values
 }
 
-fn insert(id: CoreId, values: ProfileValues) -> ProfileInsert {
-    ProfileInsert {
+fn insert(id: CoreId, values: ProfileValues) -> ProfileWrite {
+    ProfileWrite::Insert {
         id,
         values,
         validity: Validity::Valid,
     }
 }
 
-fn insert_deleted(id: CoreId, values: ProfileValues) -> ProfileInsert {
-    ProfileInsert {
+fn insert_deleted(id: CoreId, values: ProfileValues) -> ProfileWrite {
+    ProfileWrite::Insert {
         id,
         values,
         validity: Validity::Deleted,
@@ -128,11 +129,19 @@ fn insert_deleted(id: CoreId, values: ProfileValues) -> ProfileInsert {
 async fn write_at(
     pool: &SqlitePool,
     now: i64,
-    writes: &[ProfileInsert],
+    writes: &[ProfileWrite],
 ) -> Result<Vec<EpochMillis>, ProfileError> {
-    let mut tx = WriteTx::begin_for_tests(pool, ChangeFeed::new())
-        .await
-        .expect("begin");
+    let written = write_on_feed(pool, now, writes, ChangeFeed::new()).await?;
+    Ok(written.iter().map(|row| row.stamp).collect())
+}
+
+async fn write_on_feed(
+    pool: &SqlitePool,
+    now: i64,
+    writes: &[ProfileWrite],
+    feed: ChangeFeed,
+) -> Result<Vec<ProfileWritten>, ProfileError> {
+    let mut tx = WriteTx::begin_for_tests(pool, feed).await.expect("begin");
     let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
     match result {
         Ok(written) => {
@@ -422,7 +431,7 @@ async fn a7_empty_cap_clock() {
     assert_eq!(last(&db.pool).await, 0);
 
     let ids = id_source();
-    let over: Vec<ProfileInsert> = (0..=MAX_WRITE_PROFILES)
+    let over: Vec<ProfileWrite> = (0..=MAX_WRITE_PROFILES)
         .map(|_| insert(ids.next_id(), vals()))
         .collect();
     let result = write_at(&db.pool, T, &over).await;
@@ -449,7 +458,7 @@ async fn a8_chunk() {
     let db = test_db::open().await;
     let ids = id_source();
     let rows: Vec<CoreId> = (0..1_025).map(|_| ids.next_id()).collect();
-    let writes: Vec<ProfileInsert> = rows.iter().map(|id| insert(*id, vals())).collect();
+    let writes: Vec<ProfileWrite> = rows.iter().map(|id| insert(*id, vals())).collect();
     let stamps = write_at(&db.pool, T, &writes).await.expect("write");
     assert_eq!(stamps.len(), 1_025);
     assert_eq!(
@@ -527,7 +536,7 @@ async fn a10_nul() {
 async fn seed_explain_rows(pool: &SqlitePool, n: usize) -> Vec<CoreId> {
     let ids = id_source();
     let rows: Vec<CoreId> = (0..n).map(|_| ids.next_id()).collect();
-    let writes: Vec<ProfileInsert> = rows
+    let writes: Vec<ProfileWrite> = rows
         .iter()
         .enumerate()
         .map(|(i, id)| {
@@ -617,7 +626,7 @@ async fn profile_write_shares_the_callers_warner() {
         .await
         .expect("write");
     tx.commit().await.expect("commit");
-    let last = *stamps.last().expect("stamp");
+    let last = stamps.last().expect("stamp").stamp;
     assert!(DriftWarner::new().maybe_warn(last, now));
     assert!(!warner.maybe_warn(last, now));
     db.close().await;
@@ -880,7 +889,7 @@ async fn b6_chunks() {
     let stores: Vec<ProfileStore> = (0..MAX_STORES_PER_PROFILE)
         .map(|i| empty_store(&format!("S{i:02}"), GlucoseUnit::MmolL))
         .collect();
-    let writes: Vec<ProfileInsert> = profile_ids
+    let writes: Vec<ProfileWrite> = profile_ids
         .iter()
         .map(|id| insert(*id, with_stores(stores.clone())))
         .collect();
@@ -978,7 +987,7 @@ fn assert_child_load_plan(plan: &str, table: &str) {
 async fn seed_child_explain_rows(pool: &SqlitePool, n: usize) -> Vec<CoreId> {
     let ids = id_source();
     let rows: Vec<CoreId> = (0..n).map(|_| ids.next_id()).collect();
-    let writes: Vec<ProfileInsert> = rows
+    let writes: Vec<ProfileWrite> = rows
         .iter()
         .map(|id| insert(*id, with_stores(vec![spec_store()])))
         .collect();
@@ -1286,5 +1295,349 @@ async fn stored_default_store_over_char_cap_is_column_decode() {
         other => panic!("expected ProfileError::Db(ColumnDecode), got {other:?}"),
     }
     drop(conn);
+    db.close().await;
+}
+
+// ---- Replace (#153 PR 3) ----
+
+fn replace(id: CoreId, values: ProfileValues) -> ProfileWrite {
+    ProfileWrite::Replace {
+        id,
+        values,
+        validity: Validity::Valid,
+    }
+}
+
+fn replace_deleted(id: CoreId, values: ProfileValues) -> ProfileWrite {
+    ProfileWrite::Replace {
+        id,
+        values,
+        validity: Validity::Deleted,
+    }
+}
+
+fn named_store(name: &str) -> ProfileStore {
+    let mut store = spec_store();
+    store.name = text256(name);
+    store
+}
+
+#[tokio::test]
+async fn write_replace_keeps_server_created_at() {
+    let db = test_db::open().await;
+    let a = id_source().next_id();
+    write_at(&db.pool, T, &[insert(a, vals())])
+        .await
+        .expect("insert");
+    let mut next = vals();
+    next.default_store = Some(text256("Other"));
+    next.valid_from = Some(instant(T + DAY_MS));
+    let written = write_on_feed(
+        &db.pool,
+        T + DAY_MS,
+        &[replace(a, next.clone())],
+        ChangeFeed::new(),
+    )
+    .await
+    .expect("replace");
+    assert_eq!(
+        written,
+        [ProfileWritten {
+            stamp: EpochMillis::new(T + DAY_MS),
+            server_created_at: Some(EpochMillis::new(T)),
+        }]
+    );
+    let got = get_ids(&db.pool, &[a]).await;
+    assert_eq!(got[0].modified_at, Some(EpochMillis::new(T + DAY_MS)));
+    assert_eq!(got[0].server_created_at, Some(EpochMillis::new(T)));
+    assert_eq!(got[0].values, next);
+    assert_eq!(count(&db.pool).await, 1);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn write_replace_rewrites_stores_and_schedules() {
+    let db = test_db::open().await;
+    let a = id_source().next_id();
+    write_at(
+        &db.pool,
+        T,
+        &[insert(
+            a,
+            with_stores(vec![named_store("A"), named_store("B")]),
+        )],
+    )
+    .await
+    .expect("insert");
+    assert_eq!(child_count(&db.pool, "profile_schedule").await, 10);
+    let mut only = empty_store("C", GlucoseUnit::MgDl);
+    only.schedules.basal = vec![SchedulePoint {
+        seconds: seconds(3_600),
+        value: finite(1.2),
+    }];
+    let next = with_stores(vec![only]);
+    write_at(&db.pool, T + 1, &[replace(a, next.clone())])
+        .await
+        .expect("replace");
+    let got = get_ids(&db.pool, &[a]).await;
+    assert_eq!(got[0].values, next);
+    assert_eq!(child_count(&db.pool, "profile_store").await, 1);
+    assert_eq!(child_count(&db.pool, "profile_schedule").await, 1);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn write_replace_sets_deleted_at_from_validity() {
+    let db = test_db::open().await;
+    let a = id_source().next_id();
+    write_at(&db.pool, T, &[insert(a, vals())])
+        .await
+        .expect("insert");
+    write_at(&db.pool, T + 10, &[replace_deleted(a, vals())])
+        .await
+        .expect("delete by replace");
+    let deleted = get_ids(&db.pool, &[a]).await;
+    assert_eq!(deleted[0].deleted_at, Some(EpochMillis::new(T + 10)));
+    write_at(&db.pool, T + 20, &[replace_deleted(a, vals())])
+        .await
+        .expect("still deleted");
+    let kept = get_ids(&db.pool, &[a]).await;
+    assert_eq!(kept[0].deleted_at, Some(EpochMillis::new(T + 10)));
+    assert_eq!(kept[0].modified_at, Some(EpochMillis::new(T + 20)));
+    write_at(&db.pool, T + 30, &[replace(a, vals())])
+        .await
+        .expect("revive");
+    let revived = get_ids(&db.pool, &[a]).await;
+    assert_eq!(revived[0].deleted_at, None);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn write_replace_missing_id_is_missing_and_rolls_back() {
+    let db = test_db::open().await;
+    let ids = id_source();
+    let (a, gone) = (ids.next_id(), ids.next_id());
+    write_at(&db.pool, T, &[insert(a, with_stores(vec![spec_store()]))])
+        .await
+        .expect("insert");
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let result = write_on_feed(
+        &db.pool,
+        T + 1,
+        &[replace(a, vals()), replace(gone, vals())],
+        feed,
+    )
+    .await;
+    assert!(matches!(result, Err(ProfileError::Missing)), "{result:?}");
+    let got = get_ids(&db.pool, &[a]).await;
+    assert_eq!(got[0].modified_at, Some(EpochMillis::new(T)));
+    assert_eq!(got[0].values, with_stores(vec![spec_store()]));
+    assert_eq!(count(&db.pool).await, 1);
+    assert_eq!(last(&db.pool).await, T);
+    assert!(rx.try_recv().is_err(), "no event on rollback");
+    db.close().await;
+}
+
+#[tokio::test]
+async fn write_replace_records_one_update_event() {
+    let db = test_db::open().await;
+    let a = id_source().next_id();
+    write_at(&db.pool, T, &[insert(a, vals())])
+        .await
+        .expect("insert");
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    write_on_feed(&db.pool, T + 5, &[replace(a, vals())], feed)
+        .await
+        .expect("replace");
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("event");
+    assert_eq!(event.collection, Collection::Profile);
+    assert_eq!(event.op, Op::Update);
+    assert_eq!(event.id, a);
+    assert_eq!(event.srv_modified, Some(EpochMillis::new(T + 5)));
+    db.close().await;
+}
+
+async fn assert_replace_refused(pool: &SqlitePool, id: CoreId, values: ProfileValues) {
+    let before = last(pool).await;
+    let result = write_at(pool, T + DAY_MS, &[replace(id, values)]).await;
+    assert!(
+        matches!(
+            result,
+            Err(ProfileError::TooManyStores
+                | ProfileError::DuplicateStoreName
+                | ProfileError::StoreUnitMismatch)
+        ),
+        "{result:?}"
+    );
+    assert_eq!(last(pool).await, before, "clock not ticked");
+    let got = get_ids(pool, &[id]).await;
+    assert_eq!(got[0].values, with_stores(vec![spec_store()]));
+}
+
+#[tokio::test]
+async fn write_replace_checks_children_before_the_tick() {
+    let db = test_db::open().await;
+    let a = id_source().next_id();
+    write_at(&db.pool, T, &[insert(a, with_stores(vec![spec_store()]))])
+        .await
+        .expect("insert");
+
+    let too_many: Vec<ProfileStore> = (0..=MAX_STORES_PER_PROFILE)
+        .map(|i| empty_store(&format!("S{i}"), GlucoseUnit::MmolL))
+        .collect();
+    assert_replace_refused(&db.pool, a, with_stores(too_many)).await;
+
+    let twice = vec![
+        empty_store("Same", GlucoseUnit::MmolL),
+        empty_store("Same", GlucoseUnit::MmolL),
+    ];
+    assert_replace_refused(&db.pool, a, with_stores(twice)).await;
+
+    let mut mismatch = empty_store("Synthetic", GlucoseUnit::MmolL);
+    mismatch.schedules.target_low = vec![GlucosePoint {
+        seconds: seconds(0),
+        value: glucose(90.0, GlucoseUnit::MgDl),
+    }];
+    assert_replace_refused(&db.pool, a, with_stores(vec![mismatch])).await;
+    db.close().await;
+}
+
+#[tokio::test]
+async fn write_insert_and_replace_share_one_tick() {
+    let db = test_db::open().await;
+    let ids = id_source();
+    let (a, b) = (ids.next_id(), ids.next_id());
+    write_at(&db.pool, T, &[insert(a, vals())])
+        .await
+        .expect("insert");
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let written = write_on_feed(
+        &db.pool,
+        T + 100,
+        &[insert(b, vals()), replace(a, vals())],
+        feed,
+    )
+    .await
+    .expect("mixed");
+    assert_eq!(
+        written,
+        [
+            ProfileWritten {
+                stamp: EpochMillis::new(T + 100),
+                server_created_at: Some(EpochMillis::new(T + 100)),
+            },
+            ProfileWritten {
+                stamp: EpochMillis::new(T + 101),
+                server_created_at: Some(EpochMillis::new(T)),
+            },
+        ]
+    );
+    let batch = rx.try_recv().expect("batch");
+    let ops: Vec<(Op, CoreId)> = batch.iter().map(|event| (event.op, event.id)).collect();
+    assert_eq!(ops, [(Op::Create, b), (Op::Update, a)]);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn write_replace_deletes_stores_of_the_whole_batch() {
+    let db = test_db::open().await;
+    let ids = id_source();
+    let (a, b, c) = (ids.next_id(), ids.next_id(), ids.next_id());
+    let old = with_stores(vec![named_store("Old")]);
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(a, old.clone()),
+            insert(b, old.clone()),
+            insert(c, old.clone()),
+        ],
+    )
+    .await
+    .expect("insert");
+    let new = with_stores(vec![named_store("New")]);
+    write_at(
+        &db.pool,
+        T + 1,
+        &[replace(a, new.clone()), replace(b, new.clone())],
+    )
+    .await
+    .expect("replace two");
+    let got = get_ids(&db.pool, &[a, b, c]).await;
+    assert_eq!(got[0].values, new);
+    assert_eq!(got[1].values, new);
+    assert_eq!(got[2].values, old);
+    assert_eq!(child_count(&db.pool, "profile_store").await, 3);
+    assert_eq!(child_count(&db.pool, "profile_schedule").await, 15);
+    db.close().await;
+}
+
+async fn assert_replace_plans(pool: &SqlitePool, rows: &[CoreId]) {
+    let values = vals();
+    for n in [replace_rows_per_chunk(), 1] {
+        let chunk: Vec<_> = rows
+            .iter()
+            .take(n)
+            .map(|id| (id, &values, Validity::Valid, T))
+            .collect();
+        let plan = query_plan_sql(pool, &plan_sql(&build_replace_query(&chunk))).await;
+        assert!(
+            plan.lines().any(|line| {
+                line.starts_with("SEARCH profile USING INDEX sqlite_autoindex_profile_1 (id=?)")
+            }),
+            "{plan}"
+        );
+        assert!(
+            plan.lines().all(|line| !line.starts_with("SCAN profile")),
+            "{plan}"
+        );
+    }
+}
+
+async fn assert_delete_stores_plans(pool: &SqlitePool, rows: &[CoreId]) {
+    for ids in [&rows[..1_024], &rows[..1]] {
+        let plan = query_plan_bound(
+            pool,
+            &plan_sql(&build_delete_stores_query(ids)),
+            Some(&ids_json(ids)),
+        )
+        .await;
+        assert_child_load_plan(&plan, "profile_store");
+    }
+}
+
+/// `repo::replace` production text, full and 1-row chunk, populated tables, with and without `ANALYZE`: the
+/// UPDATE searches the profile primary key, no `SCAN profile`.
+#[tokio::test]
+async fn replace_plan_searches_profile_pk() {
+    let db = test_db::open().await;
+    let rows = seed_child_explain_rows(&db.pool, 2_048).await;
+    assert!(rows.len() >= replace_rows_per_chunk());
+    assert_replace_plans(&db.pool, &rows).await;
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+    assert_replace_plans(&db.pool, &rows).await;
+    db.close().await;
+}
+
+/// `repo::delete_stores` production text for 1 024 ids and 1 id, populated tables, with and without `ANALYZE`:
+/// `SEARCH profile_store USING PRIMARY KEY (profile_id=?)`, no `SCAN profile_store`.
+#[tokio::test]
+async fn delete_stores_plan_searches_the_store_pk() {
+    let db = test_db::open().await;
+    let rows = seed_child_explain_rows(&db.pool, 2_048).await;
+    assert_delete_stores_plans(&db.pool, &rows).await;
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+    assert_delete_stores_plans(&db.pool, &rows).await;
     db.close().await;
 }
