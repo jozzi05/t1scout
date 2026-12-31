@@ -79,6 +79,7 @@ async fn socketio_request_is_traced_with_route_template() {
         .expect("response");
     assert_eq!(response.status(), axum::http::StatusCode::OK);
     let text = capture.text();
-    assert!(text.contains("path=/socket.io/"), "{text}");
+    // The trailing-slash trim runs before tracing (v1-query-003), so the span shows `/socket.io`.
+    assert!(text.contains("path=/socket.io "), "{text}");
     assert!(!text.contains("SECRETVALUE"), "{text}");
 }

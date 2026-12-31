@@ -19,6 +19,15 @@ All citations are `path:line` in `nightscout/cgm-remote-monitor` at **v15.0.9**
 
 **v1-query-002 differs:** t1scout registers each v1 write route when its legacy flag is served ([legacy-flags.md](../legacy-flags.md)), with or without an API secret. The caller still needs the write and the read permission; an access token works. Test: `writes_are_served_without_an_api_secret` (`crates/t1scout/src/v1_entries_tests.rs`).
 
+**v1-query-003 in t1scout:** a trailing slash is optional, as in Nightscout: trailing slashes are trimmed (tower-http
+`NormalizePath`) before the suffix rewrite and routing, so `/api/v1/entries/` is `/api/v1/entries` and
+`/api/v1/entries/sgv/` is `/api/v1/entries/sgv`. The trim applies to every path, not only `/api`: `/socket.io/` is
+served as `/socket.io`, and a UI file with a trailing slash (`/favicon.svg/`) answers that file. A gated route stays
+unknown with or without the slash. Known difference: paths are **case-sensitive** (`/API/v1/Entries` is 404); no
+surveyed client changes the case. Tests: `trailing_slash_paths_answer_like_the_bare_paths`,
+`trailing_slash_on_a_gated_route_is_still_unknown` (`crates/t1scout/src/v1_entries_tests.rs`),
+`file_with_trailing_slash_is_that_file_not_html` (`crates/t1scout/tests/ui.rs`).
+
 Compatibility cases `v1-query-004-get` and `v1-query-004-options` pin Nightscout's recording. The harness resets only the collections a case seeds or calls, so these cases reset nothing. On t1scout they stay `t1scout.pending` until the compatibility stack can turn on legacy flags (#143). Then they switch to `t1scout.differs` with decision `docs/api/v1/query.md`. t1scout's CORS is proven by the router tests `cors_get_sets_allow_origin` and `cors_options_returns_200_with_three_headers_no_credentials`. Known differences:
 
 | Difference | Nightscout | t1scout |
