@@ -572,3 +572,49 @@ fn repeated_empty_scalar_find_is_present_and_not_object() {
     assert_eq!(params.find(), Err(ParseError::FindNotObject));
     assert!(params.find_present());
 }
+
+// ---- sort (v1 entries reads) ----
+
+fn sort(raw: &str) -> Result<t1scout_core::query::Dir, ParseError> {
+    super::sort::resolve(&decode(raw))
+}
+
+#[test]
+fn sort_absent_is_newest_first() {
+    assert_eq!(sort("count=5"), Ok(t1scout_core::query::Dir::Desc));
+}
+
+#[test]
+fn sort_date_accepts_every_driver_spelling_in_any_case() {
+    use t1scout_core::query::Dir::{Asc, Desc};
+    for (value, dir) in [
+        ("1", Asc),
+        ("asc", Asc),
+        ("ASC", Asc),
+        ("ascending", Asc),
+        ("AscEnding", Asc),
+        ("-1", Desc),
+        ("desc", Desc),
+        ("DESC", Desc),
+        ("descending", Desc),
+        ("Descending", Desc),
+    ] {
+        assert_eq!(sort(&format!("sort[date]={value}")), Ok(dir), "{value}");
+    }
+}
+
+#[test]
+fn sort_refuses_other_directions_fields_and_shapes() {
+    for raw in [
+        "sort[date]=2",
+        "sort[date]=up",
+        "sort[date]=",
+        "sort[sgv]=1",
+        "sort=date",
+        "sort[date][x]=1",
+        "sort[date]=1&sort[sgv]=-1",
+        "sort[date]=1&sort[date]=-1",
+    ] {
+        assert_eq!(sort(raw), Err(ParseError::BadSort), "{raw}");
+    }
+}

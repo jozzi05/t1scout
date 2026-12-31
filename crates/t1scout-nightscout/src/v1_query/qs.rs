@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::error::{CountShape, ParseError};
+use super::sort::RawSort;
 
 /// Most `[…]` groups on one key (qs `depth`).
 pub(crate) const MAX_KEY_DEPTH: usize = 5;
@@ -115,6 +116,7 @@ pub(crate) struct ParsedPairs {
     pub find_error: Option<ParseError>,
     pub count: Result<Option<String>, CountShape>,
     pub find_present: bool,
+    pub sort: RawSort,
 }
 
 /// Decode `find` and `count` from already-flat pairs. Caps apply only to `find` keys.
@@ -132,6 +134,7 @@ pub(crate) fn parse_pairs(pairs: &[(String, String)]) -> Result<ParsedPairs, Par
     let mut find_scalar: Option<String> = None;
     let mut count: Option<String> = None;
     let mut count_shape: Option<CountShape> = None;
+    let mut sort = RawSort::default();
 
     for (key, value) in pairs {
         let Some(segments) = split_key(key) else {
@@ -140,6 +143,10 @@ pub(crate) fn parse_pairs(pairs: &[(String, String)]) -> Result<ParsedPairs, Par
         let Some(head) = segments.first().copied() else {
             continue;
         };
+        if head == "sort" {
+            sort.push(segments.as_slice() == ["sort", "date"], value);
+            continue;
+        }
         if head != "find" && head != "count" {
             continue;
         }
@@ -253,6 +260,7 @@ pub(crate) fn parse_pairs(pairs: &[(String, String)]) -> Result<ParsedPairs, Par
         find_error: find_error.or(cap_error),
         count,
         find_present,
+        sort,
     })
 }
 
