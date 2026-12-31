@@ -502,6 +502,11 @@ async fn delete_storage_failure_is_logged_at_error_once() {
     let text = logs.text();
     assert_eq!(text.matches("ERROR").count(), 1, "{text}");
     assert!(text.contains("delete-by-filter chunk failed"), "{text}");
+    let error_line = text
+        .lines()
+        .find(|line| line.contains("ERROR"))
+        .unwrap_or_default();
+    assert!(error_line.contains("code="), "{text}");
     assert!(text.contains("DEBUG"), "{text}");
     fx.db.close().await;
 }
