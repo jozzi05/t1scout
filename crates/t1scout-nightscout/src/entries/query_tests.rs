@@ -14,7 +14,7 @@ use t1scout_core::query::test_support::{
     explain_count, explain_delete_where, explain_search, explain_search_page,
 };
 use t1scout_core::query::{
-    CmpOp, DEFAULT_STATEMENT_BUDGET, Field, FieldMap, Filter, InvalidQuery, MAX_BINDS,
+    CmpOp, Cursor, DEFAULT_STATEMENT_BUDGET, Field, FieldMap, Filter, InvalidQuery, MAX_BINDS,
     MAX_DELETE_ROWS, MAX_FILTER_LEAVES, MAX_LIMIT, MAX_LIST_ITEMS, PageQuery, Query, QueryError,
     QueryExtension, SortKey, Table, Value, Visibility, search,
 };
@@ -816,7 +816,7 @@ async fn search_page_does_not_drop_or_repeat() {
     loop {
         let page = fx
             .store
-            .search_page(&page_q, after.as_ref())
+            .search_page(&page_q, after.as_ref(), DEFAULT_STATEMENT_BUDGET)
             .await
             .expect("page");
         paged.extend(
@@ -869,7 +869,7 @@ async fn search_page_trio_t1_matches_search() {
     loop {
         let page = fx
             .store
-            .search_page(&page_q, after.as_ref())
+            .search_page(&page_q, after.as_ref(), DEFAULT_STATEMENT_BUDGET)
             .await
             .expect("page");
         paged.extend(page.rows.iter().map(|row| row.core.id));
@@ -1335,7 +1335,11 @@ fn sgv_window_page() -> PageQuery<EntryField> {
 async fn explain_entries_sgv_four_day_window_page_2() {
     let fx = seeded().await;
     let q = sgv_window_page();
-    let page = fx.store.search_page(&q, None).await.expect("page 1");
+    let page = fx
+        .store
+        .search_page(&q, None, DEFAULT_STATEMENT_BUDGET)
+        .await
+        .expect("page 1");
     let cursor = page.next.expect("page 2 exists");
     let hinted = hinted_page_query(&q);
     let mut conn = fx.pool().acquire().await.expect("acquire");
@@ -1458,7 +1462,11 @@ async fn explain_trio_t1_page_1() {
 async fn explain_trio_t1_page_2() {
     let fx = seeded().await;
     let q = trio_t1_page();
-    let page = fx.store.search_page(&q, None).await.expect("page 1");
+    let page = fx
+        .store
+        .search_page(&q, None, DEFAULT_STATEMENT_BUDGET)
+        .await
+        .expect("page 1");
     let cursor = page.next.expect("page 2 exists");
     let hinted = hinted_page_query(&q);
     let mut conn = fx.pool().acquire().await.expect("acquire");
@@ -1729,5 +1737,105 @@ async fn kind_hint_at_cap_still_runs() {
         .await
         .expect("capped search");
     assert!(!rows.is_empty());
+    fx.db.close().await;
+}
+
+// ---- v1 reads (#143 PR 2): the planned queries of `plan_read`/`plan_current`, pages 1 and 2 ----
+
+const MEASURED_AT_INDEX: &str = "SEARCH e USING INDEX entries_measured_at (measured_at>";
+const KIND_INDEX: &str = "SEARCH e USING INDEX entries_kind_measured_at (kind=? AND measured_at>";
+
+fn read_page(raw: &str) -> PageQuery<EntryField> {
+    let now = EpochMillis::new(SERIES_END + 1);
+    let (selection, _) = crate::v1::entries::list::plan_read(raw, None, now).expect("plan");
+    let mut q = selection.query;
+    q.limit = selection.rows.min(MAX_LIMIT);
+    q
+}
+
+async fn assert_page_plan(
+    fx: &Fx,
+    q: &PageQuery<EntryField>,
+    cursor: Option<&Cursor>,
+    index: &str,
+) {
+    let hinted = hinted_page_query(q);
+    let mut conn = fx.pool().acquire().await.expect("acquire");
+    let plan = explain_search_page::<NsEntriesExt>(&mut conn, &hinted, cursor).await;
+    drop(conn);
+    assert!(plan.contains(index), "{plan}");
+    assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+}
+
+/// Page 1 and, when `two_pages`, page 2 at its real cursor; before and after `ANALYZE`.
+async fn assert_read_plans(raw: &str, index: &str, two_pages: bool) {
+    let fx = seeded().await;
+    let q = read_page(raw);
+    let cursor = if two_pages {
+        let page = fx
+            .store
+            .search_page(&q, None, DEFAULT_STATEMENT_BUDGET)
+            .await
+            .expect("page 1");
+        Some(page.next.expect("page 2 exists"))
+    } else {
+        None
+    };
+    for analyzed in [false, true] {
+        if analyzed {
+            analyze(fx.pool()).await;
+        }
+        assert_page_plan(&fx, &q, None, index).await;
+        if let Some(cursor) = &cursor {
+            assert_page_plan(&fx, &q, Some(cursor), index).await;
+        }
+    }
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn explain_v1_untyped_window_pages() {
+    assert_read_plans("count=2880", MEASURED_AT_INDEX, true).await;
+}
+
+#[tokio::test]
+async fn explain_v1_typed_window_pages() {
+    assert_read_plans("count=2880&find[type]=sgv", KIND_INDEX, true).await;
+}
+
+/// The follower shape: `count=2880&find[date][$gt]=<ms>&rr=<ms>`.
+#[tokio::test]
+async fn explain_v1_follower_date_gt_pages() {
+    let raw = format!(
+        "count=2880&find[date][$gt]={}&rr={}",
+        SERIES_END - 2 * FOUR_DAY_MS,
+        SERIES_END
+    );
+    assert_read_plans(&raw, MEASURED_AT_INDEX, true).await;
+}
+
+#[tokio::test]
+async fn explain_v1_partial_page() {
+    assert_read_plans("count=10", MEASURED_AT_INDEX, false).await;
+}
+
+#[tokio::test]
+async fn explain_v1_ascending() {
+    assert_read_plans("count=100&sort[date]=1", MEASURED_AT_INDEX, false).await;
+}
+
+#[tokio::test]
+async fn explain_v1_current() {
+    let fx = seeded().await;
+    let selection =
+        crate::v1::entries::list::plan_current(EpochMillis::new(SERIES_END + 1)).expect("plan");
+    let mut q = selection.query;
+    q.limit = selection.rows;
+    for analyzed in [false, true] {
+        if analyzed {
+            analyze(fx.pool()).await;
+        }
+        assert_page_plan(&fx, &q, None, MEASURED_AT_INDEX).await;
+    }
     fx.db.close().await;
 }

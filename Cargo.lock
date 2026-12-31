@@ -2517,6 +2517,7 @@ dependencies = [
  "ammonia",
  "axum",
  "bson",
+ "futures-util",
  "headers-accept",
  "htmlize",
  "http-body-util",

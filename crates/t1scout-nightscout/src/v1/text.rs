@@ -47,6 +47,12 @@ impl EntriesTextWriter {
         self.rows = self.rows.saturating_add(1);
     }
 
+    /// The bytes written since the last call; the row count stays, so the next row still starts with `\r\n`. A
+    /// streamed read sends one chunk per page.
+    pub fn take_chunk(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.out)
+    }
+
     pub fn finish(self) -> Vec<u8> {
         self.out
     }

@@ -24,11 +24,12 @@ mod tests_dates;
 #[cfg(test)]
 mod tests_window;
 
-pub(crate) use count::resolve as resolve_count;
+pub(crate) use count::{COUNT_CLAMP, resolve as resolve_count};
 pub(crate) use dates::InstantSrc;
 pub(crate) use error::ParseError;
 pub(crate) use find::{V1Collection, build as build_find};
-pub(crate) use qs::RawFind;
+pub(crate) use qs::{RawFind, RawNode};
+pub(crate) use sort::resolve as resolve_sort;
 
 use crate::querystring::{self, QsError};
 
@@ -103,13 +104,6 @@ impl V1Params {
     }
 
     /// Mutable `find` for endpoint injection (`set_top` / `remove_top`). Shape errors surface here.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "first used by DELETE /api/v1/entries/{spec} (#143)"
-        )
-    )]
     pub(crate) fn find_mut(&mut self) -> Result<&mut RawFind, ParseError> {
         if let Some(err) = &self.find_error {
             Err(err.clone())
@@ -133,11 +127,7 @@ impl V1Params {
         self.find_present
     }
 
-    /// The `sort` keys, resolved by [`sort::resolve`].
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used by the v1 entries reads (#143)")
-    )]
+    /// The `sort` keys, resolved by [`resolve_sort`].
     fn sort(&self) -> &RawSort {
         &self.sort
     }

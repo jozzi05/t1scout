@@ -83,10 +83,6 @@ impl RawFind {
     }
 
     /// Insert or replace a top-level `find` field. Used by `/entries/{type}` and `DELETE …/{id}`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used by `/api/v1/entries/{type}` (#143)")
-    )]
     pub(crate) fn set_top(&mut self, field: &str, node: RawNode) {
         self.root.insert(field.to_owned(), node);
     }
