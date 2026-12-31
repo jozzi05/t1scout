@@ -31,11 +31,11 @@ use super::sql::{
     IDENT_BINDS_PER_KEY, NS_BINDS_PER_ROW, V1_DELETE_MATCH_SQL, V1_DELETE_UUID_SQL,
     build_fetch_keys_query, build_identifier_lookup_query, build_insert_query,
     build_object_lookup_query, build_replace_query, fetch_keys, ident_keys_per_chunk,
-    insert_rows_per_chunk, lookup_identifiers, modified_by_query, replace_rows,
+    insert_rows_per_chunk, lookup_identifiers, lookup_object_ids, modified_by_query, replace_rows,
     replace_rows_per_chunk, update_modified_by,
 };
 use super::*;
-use crate::doc::{Sent, V3Delete};
+use crate::doc::{NsId, Sent, V3Delete};
 use crate::ids::{NsIdSource, SentId, V1Id, is_uuid, ns_id_lookup_key};
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
 use t1scout_core::treatments::{KeyHit, TreatmentKey};
@@ -290,8 +290,7 @@ fn key_hit(key: usize, id: CoreId, carbs: Option<f64>, insulin: Option<f64>) -> 
 fn key_ns(id: CoreId, ns_id: &str, identifier: Option<&str>) -> KeyNs {
     KeyNs {
         treatment_id: id,
-        ns_id: ns_id.to_owned(),
-        id_kind: 0,
+        ns_id: NsId::stored(ns_id.to_owned(), 0).expect("object id"),
         identifier: identifier.map(str::to_owned),
         sync_identifier: None,
         client_id: None,
@@ -311,8 +310,7 @@ fn ident_hit(
     IdentHit {
         ident_index: index,
         treatment_id: id,
-        ns_id: ns_id.to_owned(),
-        id_kind: kind,
+        ns_id: NsId::stored(ns_id.to_owned(), kind).expect("stored ns id"),
         identifier: identifier.map(str::to_owned),
     }
 }
@@ -320,8 +318,7 @@ fn ident_hit(
 fn object_hit(id: CoreId, ns_id: &str, kind: i64, identifier: Option<&str>) -> ObjectHit {
     ObjectHit {
         treatment_id: id,
-        ns_id: ns_id.to_owned(),
-        id_kind: kind,
+        ns_id: NsId::stored(ns_id.to_owned(), kind).expect("stored ns id"),
         identifier: identifier.map(str::to_owned),
     }
 }
@@ -798,6 +795,116 @@ async fn lookup_identifiers_empty_runs_no_statement() {
         assert!(err.to_string().contains("ns_treatments"), "{err}");
     }
     db.close().await;
+}
+
+#[tokio::test]
+async fn lookup_rows_read_every_column() {
+    let fx = fx().await;
+    let object_id = CoreId::from_bytes([1; 16]);
+    let legacy_id = CoreId::from_bytes([2; 16]);
+    let keys_id = CoreId::from_bytes([3; 16]);
+    const OBJECT_NS: &str = "65a4f00000000000000000c1";
+    const LEGACY_NS: &str = "legacy-ns-row";
+    const KEYS_NS: &str = "65a4f00000000000000000c3";
+    const OBJECT_IDENT: &str = "ident-object";
+    const KEYS_IDENT: &str = "ident-keys";
+    const LEGACY_IDENT: &str = "ident-legacy";
+    const LEGACY_SYNC: &str = "sync-legacy";
+
+    sqlx::query("INSERT INTO treatments (id, occurred_at) VALUES (?1, ?2), (?3, ?4), (?5, ?6)")
+        .bind(object_id.as_bytes().to_vec())
+        .bind(T)
+        .bind(legacy_id.as_bytes().to_vec())
+        .bind(T + 1)
+        .bind(keys_id.as_bytes().to_vec())
+        .bind(T + 2)
+        .execute(fx.pool())
+        .await
+        .expect("core rows");
+    sqlx::query(
+        "INSERT INTO ns_treatments (treatment_id, ns_id, id_kind, identifier, sync_identifier) \
+         VALUES (?1, ?2, 0, ?3, NULL), (?4, ?5, 1, ?6, ?7)",
+    )
+    .bind(object_id.as_bytes().to_vec())
+    .bind(OBJECT_NS)
+    .bind(OBJECT_IDENT)
+    .bind(legacy_id.as_bytes().to_vec())
+    .bind(LEGACY_NS)
+    .bind(LEGACY_IDENT)
+    .bind(LEGACY_SYNC)
+    .execute(fx.pool())
+    .await
+    .expect("ident rows");
+    sqlx::query(
+        "INSERT INTO ns_treatments (treatment_id, ns_id, id_kind, identifier, sync_identifier, \
+         client_id, client_uuid, nsclient_id, client_ids_numeric) \
+         VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )
+    .bind(keys_id.as_bytes().to_vec())
+    .bind(KEYS_NS)
+    .bind(KEYS_IDENT)
+    .bind("sync-keys")
+    .bind("client-keys")
+    .bind("uuid-keys")
+    .bind("nsclient-keys")
+    .bind(15_i64)
+    .execute(fx.pool())
+    .await
+    .expect("keys row");
+
+    let mut conn = fx.pool().acquire().await.expect("acquire");
+    let ident_hits = lookup_identifiers(&mut conn, &[OBJECT_IDENT, LEGACY_NS])
+        .await
+        .expect("ident lookup");
+    let ident_hit_kind0 = IdentHit {
+        ident_index: 0,
+        treatment_id: object_id,
+        ns_id: NsId::stored(OBJECT_NS.to_owned(), 0).expect("object ns id"),
+        identifier: Some(OBJECT_IDENT.to_owned()),
+    };
+    let ident_hit_kind1 = IdentHit {
+        ident_index: 1,
+        treatment_id: legacy_id,
+        ns_id: NsId::stored(LEGACY_NS.to_owned(), 1).expect("legacy ns id"),
+        identifier: Some(LEGACY_IDENT.to_owned()),
+    };
+    assert_eq!(ident_hits.len(), 2);
+    assert!(ident_hits.contains(&ident_hit_kind0), "{ident_hits:?}");
+    assert!(ident_hits.contains(&ident_hit_kind1), "{ident_hits:?}");
+
+    let object_hits = lookup_object_ids(&mut conn, &[OBJECT_NS.to_owned(), LEGACY_NS.to_owned()])
+        .await
+        .expect("object lookup");
+    let object_kind0 = ObjectHit {
+        treatment_id: object_id,
+        ns_id: NsId::stored(OBJECT_NS.to_owned(), 0).expect("object ns id"),
+        identifier: Some(OBJECT_IDENT.to_owned()),
+    };
+    let object_kind1 = ObjectHit {
+        treatment_id: legacy_id,
+        ns_id: NsId::stored(LEGACY_NS.to_owned(), 1).expect("legacy ns id"),
+        identifier: Some(LEGACY_IDENT.to_owned()),
+    };
+    assert_eq!(object_hits.len(), 2);
+    assert!(object_hits.contains(&object_kind0), "{object_hits:?}");
+    assert!(object_hits.contains(&object_kind1), "{object_hits:?}");
+
+    let key_rows = fetch_keys(&mut conn, &[keys_id]).await.expect("fetch keys");
+    assert_eq!(
+        key_rows,
+        vec![KeyNs {
+            treatment_id: keys_id,
+            ns_id: NsId::stored(KEYS_NS.to_owned(), 0).expect("keys ns id"),
+            identifier: Some(KEYS_IDENT.to_owned()),
+            sync_identifier: Some("sync-keys".to_owned()),
+            client_id: Some("client-keys".to_owned()),
+            client_uuid: Some("uuid-keys".to_owned()),
+            nsclient_id: Some("nsclient-keys".to_owned()),
+            client_ids_numeric: 15,
+        }]
+    );
+    drop(conn);
+    fx.db.close().await;
 }
 
 #[tokio::test]

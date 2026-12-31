@@ -21,7 +21,7 @@ use t1scout_core::treatments::{KeyHit, TreatmentValues, TreatmentWrite, Validity
 use super::NsTreatmentsError;
 use super::doc::{Dedup, Rule, V1TreatmentDoc};
 use super::sql::IdentifyingRow;
-use crate::doc::{NsId, Sent};
+use crate::doc::{NsId, Sent, StoredNsId};
 use crate::ids::{NsIdSource, ns_id_lookup_key};
 
 /// First row in `{_id:-1}` order among identifier-less candidates. Empty → `None`.
@@ -41,26 +41,25 @@ pub(super) fn winner(rows: Vec<IdentifyingRow>) -> Option<IdentifyingRow> {
 pub(crate) struct IdentHit {
     pub(crate) ident_index: usize,
     pub(crate) treatment_id: CoreId,
-    pub(crate) ns_id: String,
-    pub(crate) id_kind: i64,
+    pub(crate) ns_id: NsId,
     pub(crate) identifier: Option<String>,
 }
 
 /// One ObjectId-lookup hit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub(crate) struct ObjectHit {
     pub(crate) treatment_id: CoreId,
-    pub(crate) ns_id: String,
-    pub(crate) id_kind: i64,
+    #[sqlx(flatten, try_from = "StoredNsId")]
+    pub(crate) ns_id: NsId,
     pub(crate) identifier: Option<String>,
 }
 
 /// Nightscout columns of one fallback-key hit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub(crate) struct KeyNs {
     pub(crate) treatment_id: CoreId,
-    pub(crate) ns_id: String,
-    pub(crate) id_kind: i64,
+    #[sqlx(flatten, try_from = "StoredNsId")]
+    pub(crate) ns_id: NsId,
     pub(crate) identifier: Option<String>,
     pub(crate) sync_identifier: Option<String>,
     pub(crate) client_id: Option<String>,
@@ -464,11 +463,6 @@ fn validity(doc: &V1TreatmentDoc) -> Validity {
     }
 }
 
-fn decode_stored(ns_id: String, id_kind: i64) -> Result<NsId, NsTreatmentsError> {
-    NsId::stored(ns_id, id_kind)
-        .map_err(|err| NsTreatmentsError::Db(sqlx::Error::Decode(Box::new(err))))
-}
-
 fn match_key(ns_id: &NsId) -> String {
     ns_id_lookup_key(ns_id.as_str()).into_owned()
 }
@@ -781,7 +775,7 @@ pub(crate) fn plan_v1(
         if !seen_ident_hit.insert((hit.ident_index, hit.treatment_id)) {
             continue;
         }
-        let ns_id = decode_stored(hit.ns_id, hit.id_kind)?;
+        let ns_id = hit.ns_id;
         stored.entry(hit.treatment_id).or_insert_with(|| StoredRow {
             ns_id: ns_id.clone(),
             identifier: hit.identifier.clone(),
@@ -800,7 +794,7 @@ pub(crate) fn plan_v1(
     }
 
     for hit in object_hits {
-        let ns_id = decode_stored(hit.ns_id, hit.id_kind)?;
+        let ns_id = hit.ns_id;
         stored.entry(hit.treatment_id).or_insert_with(|| StoredRow {
             ns_id: ns_id.clone(),
             identifier: hit.identifier,
@@ -822,7 +816,7 @@ pub(crate) fn plan_v1(
         let ns = ns_by_id
             .get(&hit.id)
             .ok_or(NsTreatmentsError::MissingNsRow)?;
-        let ns_id = decode_stored(ns.ns_id.clone(), ns.id_kind)?;
+        let ns_id = ns.ns_id.clone();
         stored.entry(hit.id).or_insert_with(|| StoredRow {
             ns_id: ns_id.clone(),
             identifier: ns.identifier.clone(),

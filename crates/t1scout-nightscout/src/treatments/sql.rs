@@ -12,7 +12,7 @@ use serde_json::Value;
 use sqlx::query_builder::Separated;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
-use t1scout_core::db::{WRITE_BINDS_PER_STATEMENT, build_batch_query};
+use t1scout_core::db::{WRITE_BINDS_PER_STATEMENT, build_batch_query, build_batch_query_as};
 use t1scout_core::id::{CoreId, ids_json};
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::EpochMillis;
@@ -417,6 +417,14 @@ pub(super) fn build_replace_query<'a>(chunk: &'a [WriteRow<'a>]) -> QueryBuilder
     query
 }
 
+/// Identifier-lookup row: the bound key plus the stored hit columns.
+#[derive(sqlx::FromRow)]
+struct IdentLookupRow {
+    ident: String,
+    #[sqlx(flatten)]
+    hit: ObjectHit,
+}
+
 /// Identifier lookup. Empty input runs no statement. Returns every stored row with that identifier.
 pub(super) async fn lookup_identifiers(
     conn: &mut SqliteConnection,
@@ -432,9 +440,10 @@ pub(super) async fn lookup_identifiers(
             .map(|ident| ((*ident).to_owned(), ns_id_lookup_key(ident).into_owned()))
             .collect();
         let mut query = build_identifier_lookup_query(&keys);
-        let fetched = build_batch_query(&mut query, keys.len(), ident_keys_per_chunk())
-            .fetch_all(&mut *conn)
-            .await?;
+        let fetched =
+            build_batch_query_as::<IdentLookupRow>(&mut query, keys.len(), ident_keys_per_chunk())
+                .fetch_all(&mut *conn)
+                .await?;
         let offset = chunk_offset
             .checked_mul(ident_keys_per_chunk())
             .ok_or_else(|| {
@@ -446,7 +455,7 @@ pub(super) async fn lookup_identifiers(
             .map(|(i, ident)| (*ident, i))
             .collect();
         for row in fetched {
-            let ident: String = row.try_get("ident")?;
+            let IdentLookupRow { ident, hit } = row;
             let local = *index_of
                 .get(ident.as_str())
                 .ok_or_else(|| sqlx::Error::Protocol("identifier lookup key missing".into()))?;
@@ -455,10 +464,9 @@ pub(super) async fn lookup_identifiers(
                 .ok_or_else(|| sqlx::Error::Protocol("identifier lookup index overflow".into()))?;
             hits.push(IdentHit {
                 ident_index,
-                treatment_id: row.try_get::<CoreId, _>("treatment_id")?,
-                ns_id: row.try_get("ns_id")?,
-                id_kind: row.try_get("id_kind")?,
-                identifier: row.try_get("identifier")?,
+                treatment_id: hit.treatment_id,
+                ns_id: hit.ns_id,
+                identifier: hit.identifier,
             });
         }
     }
@@ -474,22 +482,7 @@ pub(super) async fn fetch_keys(
         return Ok(Vec::new());
     }
     let mut query = build_fetch_keys_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    rows.iter()
-        .map(|row| {
-            Ok(KeyNs {
-                treatment_id: row.try_get::<CoreId, _>("treatment_id")?,
-                ns_id: row.try_get("ns_id")?,
-                id_kind: row.try_get("id_kind")?,
-                identifier: row.try_get("identifier")?,
-                sync_identifier: row.try_get("sync_identifier")?,
-                client_id: row.try_get("client_id")?,
-                client_uuid: row.try_get("client_uuid")?,
-                nsclient_id: row.try_get("nsclient_id")?,
-                client_ids_numeric: row.try_get("client_ids_numeric")?,
-            })
-        })
-        .collect()
+    query.build_query_as::<KeyNs>().fetch_all(conn).await
 }
 
 /// ObjectId lookup. Empty input runs no statement.
@@ -501,17 +494,7 @@ pub(super) async fn lookup_object_ids(
         return Ok(Vec::new());
     }
     let mut query = build_object_lookup_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    rows.iter()
-        .map(|row| {
-            Ok(ObjectHit {
-                treatment_id: row.try_get::<CoreId, _>("treatment_id")?,
-                ns_id: row.try_get("ns_id")?,
-                id_kind: row.try_get("id_kind")?,
-                identifier: row.try_get("identifier")?,
-            })
-        })
-        .collect()
+    query.build_query_as::<ObjectHit>().fetch_all(conn).await
 }
 
 fn extra_of(extra: RowExtra, docs: &[V1TreatmentDoc]) -> Option<&str> {
