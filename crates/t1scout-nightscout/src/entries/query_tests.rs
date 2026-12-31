@@ -1560,6 +1560,71 @@ async fn explain_search_ns_id_uses_unique() {
     fx.db.close().await;
 }
 
+/// The filter `DELETE /api/v1/entries.json?<raw>` runs, built like the v1 facade builds it.
+fn v1_delete_filter(raw: &str) -> Filter<EntryField> {
+    let params = crate::v1_query::V1Params::decode(raw).expect("decode");
+    let find = params.find().expect("find");
+    let (filter, _) = crate::v1_query::build_find(
+        find,
+        &ENTRIES,
+        crate::v1_query::Method::Delete,
+        EpochMillis::new(SERIES_END),
+    )
+    .expect("build");
+    hinted_delete_filter(&filter, MAX_DELETE_ROWS)
+}
+
+/// Full and partial delete chunks, before and after ANALYZE, search `entries e` through one of `indexes` (never a scan).
+async fn assert_v1_delete_plans(fx: &Fx, filter: &Filter<EntryField>, indexes: &[&str]) {
+    for analysed in [false, true] {
+        if analysed {
+            analyze(fx.pool()).await;
+        }
+        let mut conn = fx.pool().acquire().await.expect("acquire");
+        for rows in [MAX_DELETE_ROWS, 10] {
+            let plan = explain_delete_where::<NsEntriesExt>(&mut conn, filter, rows).await;
+            assert!(
+                indexes.iter().any(|index| {
+                    plan.contains(&format!("SEARCH e USING COVERING INDEX {index} ("))
+                        || plan.contains(&format!("SEARCH e USING INDEX {index} ("))
+                }),
+                "analysed={analysed} rows={rows}: {plan}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn explain_v1_delete_type_and_window() {
+    let fx = seeded().await;
+    // xDrip4iOS X3: a reading's ± 2.4 min window.
+    let filter = v1_delete_filter(&format!(
+        "find[type]=sgv&find[date][$gte]={}&find[date][$lte]={}",
+        SERIES_END - 144_000,
+        SERIES_END + 144_000
+    ));
+    assert_v1_delete_plans(
+        &fx,
+        &filter,
+        &["entries_kind_measured_at", "entries_measured_at"],
+    )
+    .await;
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn explain_v1_delete_type_and_date_in_list() {
+    let fx = seeded().await;
+    // xDrip4iOS X4: 50 exact readings.
+    let mut raw = "find[type]=sgv".to_owned();
+    for i in 0..50 {
+        raw.push_str(&format!("&find[date][$in][]={}", SERIES_END - i * 300_000));
+    }
+    let filter = v1_delete_filter(&raw);
+    assert_v1_delete_plans(&fx, &filter, &["entries_kind_measured_at"]).await;
+    fx.db.close().await;
+}
+
 #[tokio::test]
 async fn explain_delete_date_range_uses_measured_at() {
     let fx = seeded().await;

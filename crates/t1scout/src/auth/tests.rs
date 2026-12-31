@@ -287,9 +287,14 @@ impl Harness {
             bootstrap_api_secret(&store, &test_mac(1), Some(env_input(S32).await), now)
                 .await
                 .expect("bootstrap S32");
-        let state = AppState::load(store.clone(), test_mac(1), ApiSecretState::none())
-            .await
-            .expect("flags");
+        let state = AppState::load(
+            store.clone(),
+            test_mac(1),
+            ApiSecretState::none(),
+            std::sync::Arc::new(t1scout_core::clock::DriftWarner::new()),
+        )
+        .await
+        .expect("flags");
         let actor = test_audit_context();
         let at = EpochMillis::new(T);
         if flags.group {

@@ -57,7 +57,7 @@ fn probe_json() -> Value {
 
 async fn probe_get(headers: HeaderMap) -> V1Payload {
     match negotiate_entries(headers.get(header::ACCEPT)) {
-        EntriesFormat::Json => V1Payload::NegotiatedJson(probe_json()),
+        EntriesFormat::Json => V1Payload::negotiated_json(probe_json()),
         EntriesFormat::Text(format) => {
             let date_a = serde_json::Number::from(1_768_446_900_000_u64);
             let sgv_a = serde_json::Number::from(106);
@@ -78,16 +78,13 @@ async fn probe_get(headers: HeaderMap) -> V1Payload {
                 TextCell::Text("FortyFiveUp"),
                 TextCell::Text("synthetic-cgm"),
             ]);
-            V1Payload::Text {
-                format,
-                body: Body::from(writer.finish()),
-            }
+            V1Payload::text(format, Body::from(writer.finish()))
         }
     }
 }
 
 async fn probe_json_only() -> V1Payload {
-    V1Payload::Json(probe_json())
+    V1Payload::json(probe_json())
 }
 
 fn probe_app() -> Router {
@@ -128,6 +125,7 @@ async fn production_router() -> (TempDir, Router) {
         store,
         crate::auth::test_mac(1),
         crate::auth::ApiSecretState::none(),
+        std::sync::Arc::new(t1scout_core::clock::DriftWarner::new()),
     )
     .await
     .expect("legacy flags");

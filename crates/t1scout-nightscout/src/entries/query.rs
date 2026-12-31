@@ -6,13 +6,14 @@ use sqlx::sqlite::SqliteRow;
 use t1scout_core::entries::{EntryColumn, EntryKind, EntryTable};
 use t1scout_core::query::{
     CmpOp, Column, ColumnDef, Dir, Field, FieldMap, Filter, InvalidQuery, Join, PageQuery, Query,
-    QueryExtension, Shape, SortKey, Value, ValueType, history_query as core_history_query,
-    validate_delete,
+    QueryExtension, Shape, SortKey, Value, ValueType, Visibility,
+    history_query as core_history_query, validate_delete,
 };
 use t1scout_core::time::EpochMillis;
 
 use super::doc::{NsEntryRow, NsJoinRow};
 use super::sql;
+use crate::v1_query::{InstantSrc, V1Collection};
 
 /// Filterable `ns_entries` columns. Nightscout names live in [`ENTRY_FIELDS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +210,10 @@ pub(crate) const ENTRY_FIELDS: FieldMap<EntryField> = FieldMap::new(&[
 ]);
 
 /// v1 list default: newest `date` first. The engine appends `id DESC`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v1 entries reads (#143)")
+)]
 pub(crate) const V1_DEFAULT_SORT: SortKey<EntryField> = SortKey {
     col: Field::Core(EntryColumn::MeasuredAt),
     dir: Dir::Desc,
@@ -446,3 +451,22 @@ impl NsEntryHit {
         Self { core, ns: join.0 }
     }
 }
+
+/// v1 `find` names → [`EntryField`] and the Instant fields of an entry, for [`crate::v1_query::build_find`].
+pub(crate) const ENTRIES: V1Collection<EntryField> = V1Collection {
+    fields: &ENTRY_FIELDS,
+    slash_regex: &[],
+    default_visibility: Visibility::Live,
+    date_field: "date",
+    date_col: Field::Core(EntryColumn::MeasuredAt),
+    date_string_field: Some("dateString"),
+    id_col: Field::Ext(NsEntriesColumn::NsIdMatch),
+    identifier_col: Some(Field::Ext(NsEntriesColumn::Identifier)),
+    instant_src: &[
+        ("date", InstantSrc::NsNumber),
+        ("dateString", InstantSrc::NsDate),
+        ("sysTime", InstantSrc::NsDate),
+        ("srvModified", InstantSrc::NsNumber),
+        ("srvCreated", InstantSrc::NsNumber),
+    ],
+};

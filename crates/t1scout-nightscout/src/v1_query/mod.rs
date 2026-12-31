@@ -23,7 +23,10 @@ mod tests_dates;
 #[cfg(test)]
 mod tests_window;
 
+pub(crate) use count::resolve as resolve_count;
+pub(crate) use dates::InstantSrc;
 pub(crate) use error::ParseError;
+pub(crate) use find::{V1Collection, build as build_find};
 pub(crate) use qs::RawFind;
 
 use crate::querystring::{self, QsError};
@@ -96,6 +99,13 @@ impl V1Params {
     }
 
     /// Mutable `find` for endpoint injection (`set_top` / `remove_top`). Shape errors surface here.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "first used by DELETE /api/v1/entries/{spec} (#143)"
+        )
+    )]
     pub(crate) fn find_mut(&mut self) -> Result<&mut RawFind, ParseError> {
         if let Some(err) = &self.find_error {
             Err(err.clone())
@@ -111,6 +121,10 @@ impl V1Params {
 
     /// JavaScript truthiness of `find`: a single `find=` is absent; a non-empty scalar, a repeated
     /// scalar (an array upstream), any object, or a mix of scalar `find` and `find[…]` is present.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v1 list routes")
+    )]
     pub(crate) fn find_present(&self) -> bool {
         self.find_present
     }

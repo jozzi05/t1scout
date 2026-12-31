@@ -67,7 +67,12 @@ pub async fn load_state(store: &Store) -> AppState {
     let api_secret = bootstrap_api_secret(store, &mac, None, EpochMillis::new(1_768_464_000_000))
         .await
         .expect("API secret should load");
-    AppState::load(store.clone(), mac, api_secret)
-        .await
-        .expect("legacy flags should load")
+    AppState::load(
+        store.clone(),
+        mac,
+        api_secret,
+        std::sync::Arc::new(t1scout_core::clock::DriftWarner::new()),
+    )
+    .await
+    .expect("legacy flags should load")
 }

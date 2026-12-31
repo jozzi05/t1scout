@@ -11,6 +11,7 @@ mod doc;
 mod extra;
 mod plan;
 mod query;
+pub(crate) mod render;
 mod sql;
 mod v1;
 mod v1_norm;
@@ -36,9 +37,10 @@ pub(crate) use doc::{NsEntry, V1EntryDoc, WrittenEntry};
 use extra::{EXTRA_GROUP_BYTES, extra_groups, merge_group};
 use plan::plan_v1;
 pub(crate) use query::{
-    EntryField, NsEntriesExt, NsEntryHit, hinted_count_filter, hinted_delete_filter,
+    ENTRIES, EntryField, NsEntriesExt, NsEntryHit, hinted_count_filter, hinted_delete_filter,
     hinted_page_query, hinted_search_query, history_query,
 };
+pub(crate) use v1::{PrepareV1Error, prepare_v1_entries};
 
 use crate::doc::V3Delete;
 use crate::ids::{NsIdSource, ns_id_lookup_key};
@@ -48,10 +50,11 @@ use crate::pipeline::extra::ExtraError;
 ///
 /// Logging, done where the route converts this to HTTP: `Extra` and `MissingDate` at `warn` with the variant name and
 /// `doc` only (an uploader stuck retrying a 400 must be visible to the operator); query `Invalid` at `warn` with the
-/// variant only; every other variant at `error` with the variant name only. A delete-by-filter chunk failure is
-/// logged by [`t1scout_core::query::delete_by_filter`] with the collection name, the error variant and
-/// `deleted_so_far` (count only). Begin and commit failures of that loop are `Query(Db)` (still 500). Never values,
-/// ids or health data.
+/// variant only; every other variant at `error` with the variant name (`Core` with the core error's variant), and
+/// `Db`, `Query(Db)` and `Core(Db)` with the SQLite result code too. A delete-by-filter chunk failure is logged at
+/// `error` once, by [`t1scout_core::query::delete_by_filter`], with the collection name, the error variant and
+/// `deleted_so_far` (count only); the route adds only a `debug` line. Begin and commit failures of that loop are
+/// `Query(Db)` (still 500). Never values, ids or health data.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NsEntriesError {
     /// 400. The merged unknown fields of a row exceed a cap; `doc` is the last document folded into the row.
@@ -228,6 +231,10 @@ impl EntriesStore {
     }
 
     /// v1-entries-040: a 24-hex id in either case matches both id forms; soft-deleted rows are returned.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v1 entries reads (#143)")
+    )]
     pub(crate) async fn get_by_ns_id(&self, id: &str) -> Result<Option<NsEntry>, NsEntriesError> {
         let mut tx = self.pool.begin().await?;
         let Some((entry_id, ns)) = sql::get(&mut tx, &ns_id_lookup_key(id)).await? else {
@@ -241,6 +248,10 @@ impl EntriesStore {
     /// v3-common-051: identifier OR `ns_id_match`; Mongo identifier DESC (NULL last), ObjectId before string,
     /// larger `ns_id`. Soft-deleted rows **are returned** (v3-doc-031 needs 410 vs 404). Empty identifier →
     /// `Ok(None)` with no SQL.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v3 entries routes")
+    )]
     pub(crate) async fn get_by_identifier(
         &self,
         identifier: &str,
@@ -265,6 +276,10 @@ impl EntriesStore {
     /// Soft: `core::soft_delete` after sorting every-form ids by `entry_id`, then `modified_by` on those ns
     /// rows when `Some`. Permanent: `core::delete` (`modified_by` ignored). More than `MAX_WRITE_ENTRIES`
     /// matches → `TooMany` before the tick.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v3 entries routes")
+    )]
     pub(crate) async fn delete_v3(
         &self,
         ctx: AuditContext,
@@ -314,6 +329,13 @@ impl EntriesStore {
 
     /// v1-entries-070. One `BEGIN IMMEDIATE`. Matches `ns_id_match` only (no identifier, no read-only check).
     /// Empty id → `Ok(0)` with no SQL. Unknown → `Ok(0)`. Includes already soft-deleted. Cascades.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "first used by DELETE /api/v1/entries/{spec} (#143)"
+        )
+    )]
     pub(crate) async fn delete_v1_by_id(
         &self,
         ctx: AuditContext,
@@ -334,6 +356,10 @@ impl EntriesStore {
     }
 
     /// One SELECT, `limit` ≤ [`t1scout_core::query::MAX_LIMIT`]. Applies the kind hint first.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v1 entries reads (#143)")
+    )]
     pub(crate) async fn search(
         &self,
         q: &Query<EntryField>,
@@ -346,6 +372,10 @@ impl EntriesStore {
     }
 
     /// Keyset page for large v1 reads.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v1 entries reads (#143)")
+    )]
     pub(crate) async fn search_page(
         &self,
         q: &PageQuery<EntryField>,
@@ -363,6 +393,10 @@ impl EntriesStore {
     }
 
     /// Counts rows matching `filter` under `visibility`, after the kind hint.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v3 entries routes")
+    )]
     pub(crate) async fn count(
         &self,
         filter: &Filter<EntryField>,
@@ -399,6 +433,10 @@ impl EntriesStore {
     }
 
     /// v3-history-002…006. Includes soft-deleted. `exclusive`: path form `>`; header form `>=`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v3 entries routes")
+    )]
     pub(crate) async fn history(
         &self,
         since: EpochMillis,
@@ -414,5 +452,7 @@ impl EntriesStore {
 mod query_seed;
 #[cfg(test)]
 mod query_tests;
+#[cfg(test)]
+mod render_tests;
 #[cfg(test)]
 mod tests;
