@@ -209,20 +209,21 @@ async fn api_404s_are_not_swallowed_by_the_ui() {
     }
 }
 
+/// The trailing-slash trim in front of routing (v1-query-003) applies to every path: a file with a trailing slash is
+/// that file, never `index.html`.
 #[tokio::test]
-async fn favicon_with_trailing_slash_is_404_and_not_html() {
-    let response = get("/favicon.svg/").await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    let content_type = header(response.headers(), header::CONTENT_TYPE);
-    assert!(
-        !content_type.is_some_and(|value| value.contains("text/html")),
-        "{content_type:?}"
-    );
-    assert_eq!(
-        header(response.headers(), header::CACHE_CONTROL),
-        Some("no-store")
-    );
-    assert_security_headers(response.headers());
+async fn file_with_trailing_slash_is_that_file_not_html() {
+    for name in ["favicon.svg", "manifest.webmanifest", "sw.js"] {
+        let response = get(&format!("/{name}/")).await;
+        assert_eq!(response.status(), StatusCode::OK, "{name}");
+        let content_type = header(response.headers(), header::CONTENT_TYPE);
+        assert!(
+            !content_type.is_some_and(|value| value.contains("text/html")),
+            "{name}: {content_type:?}"
+        );
+        assert_security_headers(response.headers());
+        assert_eq!(body(response).await, fixture(name), "{name}");
+    }
 }
 
 #[tokio::test]
@@ -262,8 +263,7 @@ async fn reserved_prefixes_and_missing_files_are_404_and_not_stored() {
         "/settings//x",
         "/../index.html",
         "/%2e%2e/index.html",
-        "/manifest.webmanifest/",
-        "/sw.js/",
+        "/missing.js/",
         "/icons/missing.png",
     ] {
         let response = get(path).await;
