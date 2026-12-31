@@ -191,15 +191,6 @@ fn loop_profile(start: &str) -> Value {
     })
 }
 
-/// The answer without the per-request server keys, for comparing a POST answer with a later read.
-fn without_server_keys(mut doc: Value) -> Value {
-    if let Some(map) = doc.as_object_mut() {
-        map.shift_remove("srvModified");
-        map.shift_remove("srvCreated");
-    }
-    doc
-}
-
 // ---- gate and caller checks ----
 
 #[tokio::test]
@@ -466,7 +457,6 @@ async fn post_answer_equals_current_document() {
     let posted = h.post(&loop_profile("2026-01-15T00:00:00.000Z")).await.body[0].clone();
     let current = h.current("/api/v1/profile/current").await.body;
     assert_eq!(current, posted);
-    assert_eq!(without_server_keys(current), without_server_keys(posted));
 }
 
 // ---- /profile/current ----

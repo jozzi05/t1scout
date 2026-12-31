@@ -147,11 +147,16 @@ impl From<NsProfileError> for V1Error {
             }
             _ => None,
         };
-        tracing::error!(
-            variant = variant(&err),
-            code = code.as_deref(),
-            "v1 profile request failed"
-        );
+        if matches!(err, NsProfileError::DuplicateId) {
+            // A client re-posting a stored `_id` is a client mistake, not a server fault.
+            tracing::warn!(variant = variant(&err), "v1 profile request failed");
+        } else {
+            tracing::error!(
+                variant = variant(&err),
+                code = code.as_deref(),
+                "v1 profile request failed"
+            );
+        }
         Self::Mongo
     }
 }
