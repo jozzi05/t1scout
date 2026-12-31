@@ -21,10 +21,6 @@ pub(crate) mod food;
 mod http_date;
 pub(crate) mod ids;
 pub(crate) mod pipeline;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the profile routes (#129)")
-)]
 pub(crate) mod profile;
 #[cfg_attr(
     not(test),

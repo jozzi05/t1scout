@@ -12,9 +12,9 @@
 //! `ns_profile` row. Nightscout `current` and `get_many` treat a core row without an `ns_profile` row as
 //! [`NsProfileError::MissingNsRow`]. A companion without its core child is [`NsProfileError::OrphanCompanion`].
 
-mod document;
+pub(crate) mod document;
 mod sql;
-mod translate;
+pub(crate) mod translate;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -48,6 +48,7 @@ pub(crate) struct NsItemWrite {
 }
 
 impl NsItemWrite {
+    #[cfg(test)]
     pub(crate) fn empty() -> Self {
         Self {
             time_text: None,
@@ -76,6 +77,7 @@ pub(crate) struct NsStoreWrite {
 }
 
 impl NsStoreWrite {
+    #[cfg(test)]
     pub(crate) fn empty() -> Self {
         Self {
             units_text: None,
@@ -115,6 +117,7 @@ pub(crate) struct NsStorePart {
 
 impl NsStorePart {
     /// Core store with empty Nightscout leftovers. Translation fills leftovers on the write path.
+    #[cfg(test)]
     pub(crate) fn from_core(store: ProfileStore) -> Self {
         Self {
             name: store.name,
@@ -425,6 +428,7 @@ impl NsProfileStore {
     /// Insert profiles. Empty → `Ok(vec![])` with no `BEGIN`. Cap and same-batch duplicate `_id` run in Rust
     /// before any SQL. Duplicate stored `_id` (including soft-deleted) → `DuplicateId` before the tick.
     /// The tick reports clock drift to the store's shared warner.
+    #[cfg_attr(not(test), expect(dead_code, reason = "import runner (#203)"))]
     pub(crate) async fn write(
         &self,
         ctx: AuditContext,
@@ -433,17 +437,44 @@ impl NsProfileStore {
         if writes.is_empty() {
             return Ok(Vec::new());
         }
-        if writes.len() > MAX_WRITE_PROFILES {
-            return Err(NsProfileError::TooMany);
-        }
-        if same_batch_duplicate(&writes) {
-            return Err(NsProfileError::DuplicateId);
-        }
-
+        check_batch(&writes)?;
         let at = self.clock.now();
         let mut tx = WriteTx::begin(&self.pool, self.feed.clone(), ctx, at).await?;
+        let written = self.insert_in(&mut tx, at, writes).await?;
+        tx.commit().await?;
+        Ok(written)
+    }
+
+    /// v1 POST (v1-profile-020…024): [`Self::write`], then the stored profiles reloaded inside the same write
+    /// transaction, in write order, so the answer is what a later read returns. Empty → `Ok(vec![])`, no `BEGIN`.
+    pub(crate) async fn write_v1(
+        &self,
+        ctx: AuditContext,
+        writes: Vec<NsProfileWrite>,
+    ) -> Result<Vec<NsProfile>, NsProfileError> {
+        if writes.is_empty() {
+            return Ok(Vec::new());
+        }
+        check_batch(&writes)?;
+        let at = self.clock.now();
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone(), ctx, at).await?;
+        let written = self.insert_in(&mut tx, at, writes).await?;
+        let ids: Vec<CoreId> = written.iter().map(|row| row.id).collect();
+        let stored = get_many_on(&mut tx, &ids).await?;
+        tx.commit().await?;
+        Ok(stored)
+    }
+
+    /// The body of a write in the caller's open transaction (never commits): `_id` lookup, one tick, core rows,
+    /// `ns_profile` rows and companions. [`check_batch`] has run.
+    async fn insert_in(
+        &self,
+        tx: &mut WriteTx,
+        at: EpochMillis,
+        writes: Vec<NsProfileWrite>,
+    ) -> Result<Vec<NsProfileWritten>, NsProfileError> {
         let keys = lookup_keys(&writes);
-        if sql::id_taken(&mut tx, &keys).await? {
+        if sql::id_taken(tx, &keys).await? {
             return Err(NsProfileError::DuplicateId);
         }
 
@@ -504,7 +535,7 @@ impl NsProfileStore {
             });
         }
 
-        let stamps = core::write(&mut tx, at, &self.warner, &inserts).await?;
+        let stamps = core::write(tx, at, &self.warner, &inserts).await?;
         let ns_rows: Vec<sql::NsInsert<'_>> = assigned
             .iter()
             .map(|row| sql::NsInsert {
@@ -521,10 +552,10 @@ impl NsProfileStore {
                 extra: row.extra.as_text(),
             })
             .collect();
-        sql::insert_rows(&mut tx, &ns_rows).await?;
+        sql::insert_rows(tx, &ns_rows).await?;
         let (store_rows, schedule_rows) = companion_inserts(&assigned)?;
-        sql::insert_store_rows(&mut tx, &store_rows).await?;
-        sql::insert_schedule_rows(&mut tx, &schedule_rows).await?;
+        sql::insert_store_rows(tx, &store_rows).await?;
+        sql::insert_schedule_rows(tx, &schedule_rows).await?;
 
         let written = assigned
             .into_iter()
@@ -535,7 +566,6 @@ impl NsProfileStore {
                 modified_at: stamp,
             })
             .collect();
-        tx.commit().await?;
         Ok(written)
     }
 
@@ -549,12 +579,14 @@ impl NsProfileStore {
 
     /// Rows by core id, first-seen order, soft-deleted included; unknown ids skipped. A found core row without
     /// its `ns_profile` row is [`NsProfileError::MissingNsRow`]. Empty → no SQL.
+    #[cfg(test)]
     pub(crate) async fn get_many(&self, ids: &[CoreId]) -> Result<Vec<NsProfile>, NsProfileError> {
         let mut conn = self.pool.acquire().await?;
         get_many_on(&mut conn, ids).await
     }
 }
 
+#[cfg(test)]
 fn with_empty<P>(points: Vec<P>) -> Vec<(P, NsItemWrite)> {
     points
         .into_iter()
@@ -570,6 +602,17 @@ fn split_points<P>(pairs: Vec<(P, NsItemWrite)>) -> (Vec<P>, Vec<NsItemWrite>) {
         items.push(item);
     }
     (points, items)
+}
+
+/// Batch cap and same-batch duplicate `_id`, in Rust before any SQL.
+fn check_batch(writes: &[NsProfileWrite]) -> Result<(), NsProfileError> {
+    if writes.len() > MAX_WRITE_PROFILES {
+        return Err(NsProfileError::TooMany);
+    }
+    if same_batch_duplicate(writes) {
+        return Err(NsProfileError::DuplicateId);
+    }
+    Ok(())
 }
 
 fn same_batch_duplicate(writes: &[NsProfileWrite]) -> bool {

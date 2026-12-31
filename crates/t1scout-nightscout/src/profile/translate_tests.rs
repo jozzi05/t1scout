@@ -26,8 +26,11 @@ use crate::pipeline::error::{FieldPath, MAX_ERROR_TEXT, PipelineError, Reason, c
 use crate::pipeline::extra::{EXTRA_LIMITS, ExtraError};
 use crate::pipeline::field::V1WriteCtx;
 use crate::pipeline::sanitise::MarkupBudget;
+use crate::v1::V1Error;
 
 const T: i64 = 1_768_464_000_000;
+/// Site display units for the posted-path tests; the v1 route passes `None` (KD-91).
+const SITE: Option<GlucoseUnit> = Some(GlucoseUnit::MmolL);
 const AAAA: &str = "aaaaaaaaaaaaaaaaaaaaaaaa";
 const BBBB: &str = "bbbbbbbbbbbbbbbbbbbbbbbb";
 const CCCC: &str = "cccccccccccccccccccccccc";
@@ -79,12 +82,25 @@ fn with_basal(item: Value) -> Value {
 }
 
 fn posted(doc: Value) -> NsProfileWrite {
-    translate_posted(doc, &ctx(), None, &mut MarkupBudget::per_request()).expect("translate")
+    translate_posted(
+        doc,
+        instant(T),
+        SITE,
+        None,
+        &mut MarkupBudget::per_request(),
+    )
+    .expect("translate")
 }
 
 fn posted_err(doc: Value) -> ProfileTranslateError {
-    translate_posted(doc, &ctx(), None, &mut MarkupBudget::per_request())
-        .expect_err("translate error")
+    translate_posted(
+        doc,
+        instant(T),
+        SITE,
+        None,
+        &mut MarkupBudget::per_request(),
+    )
+    .expect_err("translate error")
 }
 
 fn field_at(err: &ProfileTranslateError) -> &str {
@@ -104,15 +120,18 @@ fn field_reason(err: &ProfileTranslateError) -> &Reason {
     }
 }
 
+fn v1_json(err: &ProfileTranslateError) -> (u16, Value) {
+    V1Error::from(err.clone()).status_and_body()
+}
+
 fn v1_status_desc(err: &ProfileTranslateError) -> (u16, String) {
-    let (status, body) = err.v1_body();
-    let value = serde_json::to_value(body).expect("json");
+    let (status, value) = v1_json(err);
     let desc = value
         .get("description")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    (status.as_u16(), desc)
+    (status, desc)
 }
 
 fn basal_seconds(write: &NsProfileWrite) -> u32 {
@@ -691,17 +710,16 @@ fn t5_profile_extra_unknown_keys() {
 #[test]
 fn t6_too_many_documents() {
     let docs: Vec<Value> = (0..10_001).map(|_| profile_p()).collect();
-    let err = translate_posted_batch(Value::Array(docs), &ctx()).expect_err("too many");
+    let err = translate_posted_batch(Value::Array(docs), instant(T), SITE).expect_err("too many");
     assert!(matches!(
         err,
         ProfileTranslateError::Pipeline(PipelineError::TooManyDocuments { what: "profiles" })
     ));
-    let (status, body) = err.v1_body();
-    assert_eq!(status.as_u16(), 400);
-    let value = serde_json::to_value(body).expect("json");
+    let (status, value) = v1_json(&err);
+    assert_eq!(status, 400);
     assert_eq!(value["message"], "Too many profiles");
     let ok: Vec<Value> = (0..10_000).map(|_| profile_p()).collect();
-    let writes = translate_posted_batch(Value::Array(ok), &ctx()).expect("10000");
+    let writes = translate_posted_batch(Value::Array(ok), instant(T), SITE).expect("10000");
     assert_eq!(writes.len(), 10_000);
 }
 
@@ -711,7 +729,7 @@ async fn t7_same_batch_duplicate_id_is_store_error() {
     a["_id"] = json!(AAAA);
     let mut b = profile_p();
     b["_id"] = json!(AAAA);
-    let writes = translate_posted_batch(json!([a, b]), &ctx()).expect("translate");
+    let writes = translate_posted_batch(json!([a, b]), instant(T), SITE).expect("translate");
     let fx = fx().await;
     let err = fx
         .store
@@ -832,7 +850,7 @@ fn t13_error_mapping_every_variant() {
         match err {
             ProfileTranslateError::Pipeline(_) | ProfileTranslateError::InvalidId { .. } => {}
         }
-        let text = format!("{err} {:?}", err.v1_body().1);
+        let text = format!("{err} {:?}", v1_json(err).1);
         assert!(!text.contains("foo"), "{text}");
         assert!(!text.contains("profile-z"), "{text}");
         assert!(!text.contains("0.8"), "{text}");
@@ -841,14 +859,14 @@ fn t13_error_mapping_every_variant() {
 
 #[test]
 fn t14_batch_shapes() {
-    let one = translate_posted_batch(profile_p(), &ctx()).expect("object");
+    let one = translate_posted_batch(profile_p(), instant(T), SITE).expect("object");
     assert_eq!(one.len(), 1);
-    let arr = translate_posted_batch(json!([profile_p()]), &ctx()).expect("array");
+    let arr = translate_posted_batch(json!([profile_p()]), instant(T), SITE).expect("array");
     assert_eq!(arr.len(), 1);
-    let empty = translate_posted_batch(json!([]), &ctx()).expect("empty");
+    let empty = translate_posted_batch(json!([]), instant(T), SITE).expect("empty");
     assert!(empty.is_empty());
-    let err = translate_posted_batch(json!([5]), &ctx()).expect_err("scalar element");
-    assert_eq!(err.v1_body().0.as_u16(), 400);
+    let err = translate_posted_batch(json!([5]), instant(T), SITE).expect_err("scalar element");
+    assert_eq!(v1_json(&err).0, 400);
 }
 
 #[test]
@@ -928,7 +946,8 @@ fn t18_batch_field_path_has_index() {
         {"time": "00:00", "value": 0.8, "timeAsSeconds": 0},
         {"time": "01:00", "value": "x"}
     ]);
-    let err = translate_posted_batch(json!([profile_p(), second]), &ctx()).expect_err("field");
+    let err =
+        translate_posted_batch(json!([profile_p(), second]), instant(T), SITE).expect_err("field");
     assert_eq!(field_at(&err), "[1].store.Synthetic.basal[1].value");
     let (_, desc) = v1_status_desc(&err);
     assert!(!desc.contains("\"x\""), "{desc}");
@@ -950,7 +969,7 @@ fn t19_posted_id_never_echoed() {
         doc["_id"] = id.clone();
         let err = posted_err(doc);
         assert!(matches!(err, ProfileTranslateError::InvalidId { .. }));
-        let text = format!("{err} {:?}", err.v1_body().1);
+        let text = format!("{err} {:?}", v1_json(&err).1);
         let id_text = id.to_string();
         assert!(!text.contains(&id_text), "{text}");
         assert!(!text.contains(AAAA), "{text}");
@@ -1036,12 +1055,12 @@ fn t21_units_case_and_whitespace() {
 fn t22_extra_over_limit() {
     let mut doc = profile_p();
     doc["customFlag"] = json!("x".repeat(EXTRA_LIMITS.level_bytes + 1));
-    let err = translate_posted_batch(json!([doc]), &ctx()).expect_err("extra");
+    let err = translate_posted_batch(json!([doc]), instant(T), SITE).expect_err("extra");
     assert!(matches!(
         err,
         ProfileTranslateError::Pipeline(PipelineError::Extra { doc: Some(0), .. })
     ));
-    assert_eq!(err.v1_body().0.as_u16(), 400);
+    assert_eq!(v1_json(&err).0, 400);
 }
 
 #[test]
@@ -1456,7 +1475,7 @@ async fn d18_time_text() {
 #[tokio::test]
 async fn d19_loop_l7() {
     let input = loop_l7();
-    let writes = translate_posted_batch(input.clone(), &ctx()).expect("translate");
+    let writes = translate_posted_batch(input.clone(), instant(T), SITE).expect("translate");
     let fx = fx().await;
     let written = fx.write(writes).await;
     let stored = load_one(&fx, written[0].id).await;
@@ -1634,7 +1653,7 @@ fn profile_batch_markup_budget_is_per_request() {
     first["note"] = json!(note);
     let mut second = profile_p();
     second["note"] = json!(note);
-    let err = translate_posted_batch(json!([first, second]), &ctx()).expect_err("budget");
+    let err = translate_posted_batch(json!([first, second]), instant(T), SITE).expect_err("budget");
     match err {
         ProfileTranslateError::Pipeline(PipelineError::Cap {
             doc: Some(1),
@@ -1642,4 +1661,36 @@ fn profile_batch_markup_budget_is_per_request() {
         }) => {}
         other => panic!("expected markup cap on document 1, got {other:?}"),
     }
+}
+
+// ---- KD-91: the v1 route has no site display units ----
+
+#[test]
+fn kd91_posted_without_units_and_without_site_units_is_400_missing_units() {
+    let mut doc = profile_p();
+    doc.as_object_mut().expect("object").shift_remove("units");
+    let err = translate_posted_batch(json!([doc]), instant(T), None).expect_err("no units");
+    assert_eq!(field_at(&err), "[0].units");
+    assert!(
+        matches!(field_reason(&err), Reason::Missing { field } if field == "units"),
+        "{err:?}"
+    );
+    assert_eq!(v1_status_desc(&err).0, 400);
+}
+
+#[test]
+fn kd91_posted_empty_units_without_site_units_is_400_missing_units() {
+    let mut doc = profile_p();
+    doc["units"] = json!("");
+    let err = translate_posted_batch(doc, instant(T), None).expect_err("empty units");
+    assert!(
+        matches!(field_reason(&err), Reason::Missing { field } if field == "units"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn kd91_posted_known_units_need_no_site_units() {
+    let writes = translate_posted_batch(profile_p(), instant(T), None).expect("units sent");
+    assert_eq!(writes[0].units, GlucoseUnit::MmolL);
 }

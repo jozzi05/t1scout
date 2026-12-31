@@ -1,0 +1,201 @@
+//! v1 profile endpoints behind one facade: POST `/api/v1/profile` and GET `/api/v1/profile/current` (#153). The
+//! binary checks the caller and hands over the audit context or the body; storage and translation stay private to
+//! this crate (ADR 0006 §1).
+//!
+//! POST never reads the query string, so `count` and `sort` are ignored (v1-query-033). `/profile/current` ignores it
+//! too, as Nightscout does. The server has no site display units yet, so a posted profile without `units` answers 400
+//! (KD-91).
+
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::http::StatusCode;
+use serde_json::{Number, Value};
+use sqlx::SqlitePool;
+use t1scout_core::audit::AuditContext;
+use t1scout_core::change_feed::ChangeFeed;
+use t1scout_core::clock::{Clock, DriftWarner};
+use t1scout_core::id::IdSource;
+use t1scout_core::profile::ProfileError;
+use t1scout_core::time::{DocInstant, EpochMillis};
+
+use super::{V1Error, V1Payload};
+use crate::ids::NsIdSource;
+use crate::pipeline::PipelineError;
+use crate::pipeline::parse::parse_body;
+use crate::profile::document::to_document;
+use crate::profile::translate::{ProfileTranslateError, translate_posted_batch};
+use crate::profile::{NsProfile, NsProfileError, NsProfileStore, NsProfileWrite};
+
+/// Fixed v1-profile-021 description (KD-57: Nightscout's `Got: <value>` is omitted).
+const INVALID_ID_DESCRIPTION: &str = "Must be 24-character hex string or omit for auto-generation.";
+
+/// The v1 profile endpoints. Cheap to clone; built once at start-up with the store's change feed.
+#[derive(Debug, Clone)]
+pub struct V1Profile {
+    store: NsProfileStore,
+    clock: Clock,
+}
+
+impl V1Profile {
+    /// Production facade: system clock and ids, the store's change feed and the process's drift warner.
+    pub fn new(pool: SqlitePool, feed: ChangeFeed, drift: Arc<DriftWarner>) -> Self {
+        Self {
+            store: NsProfileStore::new(
+                pool,
+                Clock::System,
+                drift,
+                IdSource::System,
+                NsIdSource::System,
+                feed,
+            ),
+            clock: Clock::System,
+        }
+    }
+
+    /// Tests: the store's fixed clock and sequence ids, and the same clock for `now`.
+    #[cfg(test)]
+    pub(crate) fn with_store(store: NsProfileStore, clock: Clock) -> Self {
+        Self { store, clock }
+    }
+
+    /// `POST /api/v1/profile` (v1-profile-020…024): the stored documents in request order, as a later read returns
+    /// them. One object or an array; the first refused document fails the batch (KD-51).
+    pub async fn post(&self, ctx: AuditContext, body: Bytes) -> Result<V1Payload, V1Error> {
+        let now = DocInstant::new(self.clock.now().get()).map_err(|_| storage_failure("Clock"))?;
+        // Parsing and translating a body of up to 16 MiB is CPU work: off the async workers.
+        let writes = tokio::task::spawn_blocking(move || prepare(&body, now))
+            .await
+            .map_err(|_| storage_failure("Join"))??;
+        let stored = self.store.write_v1(ctx, writes).await?;
+        Ok(V1Payload::json(Value::Array(
+            stored.iter().map(v1_document).collect(),
+        )))
+    }
+
+    /// `GET /api/v1/profile/current` (v1-profile-003): one object, or `null` without a visible profile. Any read
+    /// failure answers 500 `Internal Server Error`.
+    pub async fn current(&self) -> Result<V1Payload, V1Error> {
+        match self.store.current().await {
+            Ok(Some(profile)) => Ok(V1Payload::json(v1_document(&profile))),
+            Ok(None) => Ok(V1Payload::json(Value::Null)),
+            Err(err) => {
+                tracing::error!(variant = variant(&err), "v1 profile read failed");
+                Err(V1Error::Status {
+                    status: StatusCode::INTERNAL_SERVER_ERROR,
+                    message: "Internal Server Error",
+                    description: None,
+                })
+            }
+        }
+    }
+}
+
+fn prepare(body: &[u8], now: DocInstant) -> Result<Vec<NsProfileWrite>, V1Error> {
+    let value = parse_body(body).map_err(pipeline_refused)?;
+    Ok(translate_posted_batch(value, now, None)?)
+}
+
+/// The stored document plus the server stamps Nightscout adds on write (v1-profile-024), as epoch milliseconds.
+fn v1_document(profile: &NsProfile) -> Value {
+    let mut doc = to_document(profile);
+    if let Value::Object(map) = &mut doc {
+        for (key, stamp) in [
+            ("srvModified", profile.core.modified_at),
+            ("srvCreated", profile.core.server_created_at),
+        ] {
+            if let Some(ms) = stamp.map(EpochMillis::get) {
+                map.insert(key.to_owned(), Value::Number(Number::from(ms)));
+            }
+        }
+    }
+    doc
+}
+
+/// Logs a 500 once, with the error variant only (never values, ids or health data), and answers `Mongo Error`.
+fn storage_failure(variant: &'static str) -> V1Error {
+    tracing::error!(variant, "v1 profile request failed");
+    V1Error::Mongo
+}
+
+fn variant(err: &NsProfileError) -> &'static str {
+    match err {
+        NsProfileError::DuplicateId => "DuplicateId",
+        NsProfileError::TooMany => "TooMany",
+        NsProfileError::Core(ProfileError::TooMany) => "Core(TooMany)",
+        NsProfileError::Core(ProfileError::TooManyStores) => "Core(TooManyStores)",
+        NsProfileError::Core(ProfileError::TooManyScheduleItems) => "Core(TooManyScheduleItems)",
+        NsProfileError::Core(ProfileError::DuplicateStoreName) => "Core(DuplicateStoreName)",
+        NsProfileError::Core(ProfileError::StoreUnitMismatch) => "Core(StoreUnitMismatch)",
+        NsProfileError::Core(ProfileError::DuplicateId) => "Core(DuplicateId)",
+        NsProfileError::Core(ProfileError::ClockExhausted) => "Core(ClockExhausted)",
+        NsProfileError::Core(ProfileError::Db(_)) => "Core(Db)",
+        NsProfileError::Db(_) => "Db",
+        NsProfileError::MissingNsRow => "MissingNsRow",
+        NsProfileError::OrphanCompanion => "OrphanCompanion",
+        NsProfileError::CompanionWrite => "CompanionWrite",
+    }
+}
+
+/// Every store failure is a 500 `Mongo Error` (v1-profile-023: a stored `_id` is Mongo's duplicate key error), logged
+/// at `error` with the variant name and, for database errors, the SQLite result code; never values.
+impl From<NsProfileError> for V1Error {
+    fn from(err: NsProfileError) -> Self {
+        let code = match &err {
+            NsProfileError::Db(db) | NsProfileError::Core(ProfileError::Db(db)) => {
+                db.as_database_error().and_then(|e| e.code())
+            }
+            _ => None,
+        };
+        tracing::error!(
+            variant = variant(&err),
+            code = code.as_deref(),
+            "v1 profile request failed"
+        );
+        Self::Mongo
+    }
+}
+
+/// Translation 400s, logged at `warn` with the variant and document index or field path, never values (an uploader
+/// stuck retrying a 400 must be visible to the operator).
+impl From<ProfileTranslateError> for V1Error {
+    fn from(err: ProfileTranslateError) -> Self {
+        match err {
+            ProfileTranslateError::Pipeline(err) => pipeline_refused(err),
+            ProfileTranslateError::InvalidId { doc } => {
+                tracing::warn!(variant = "InvalidId", doc, "v1 profile body refused");
+                Self::Status {
+                    status: StatusCode::BAD_REQUEST,
+                    message: "Invalid _id format",
+                    description: Some(INVALID_ID_DESCRIPTION),
+                }
+            }
+        }
+    }
+}
+
+fn pipeline_refused(err: PipelineError) -> V1Error {
+    const MESSAGE: &str = "v1 profile body refused";
+    match &err {
+        PipelineError::Syntax { line, column } => {
+            tracing::warn!(variant = "Syntax", line, column, "{MESSAGE}");
+        }
+        PipelineError::BodyTooComplex => tracing::warn!(variant = "BodyTooComplex", "{MESSAGE}"),
+        PipelineError::Cap { doc, .. } => tracing::warn!(variant = "Cap", doc, "{MESSAGE}"),
+        PipelineError::Extra { doc, .. } => tracing::warn!(variant = "Extra", doc, "{MESSAGE}"),
+        PipelineError::Field { path, .. } => {
+            tracing::warn!(variant = "Field", path = %path, "{MESSAGE}");
+        }
+        PipelineError::TooManyDocuments { .. } => {
+            tracing::warn!(variant = "TooManyDocuments", "{MESSAGE}");
+        }
+        PipelineError::InvalidPayload { .. } => {
+            tracing::warn!(variant = "InvalidPayload", "{MESSAGE}");
+        }
+    }
+    V1Error::Pipeline(err)
+}
+
+#[cfg(test)]
+#[path = "profile_tests.rs"]
+mod tests;

@@ -43,6 +43,27 @@ Auth details: [auth.md](../auth.md). All responses are JSON regardless of suffix
 | v1-profile-023 | **Plain insert, no dedup**: re-posting a document with an `_id` that exists fails the request with **500** `Mongo Error` (duplicate key); without `_id` every POST adds a new profile document. Storage (#129) rejects a duplicate `_id` (including a soft-deleted row, and 24-hex of either case) before the clock tick. | `server/profile:67-79` (`insertMany`) |
 | v1-profile-024 | Response **200**: JSON array of the inserted documents with `_id`, `created_at`, `srvModified`, `srvCreated`. | `server/profile:73-80`, `api/profile:113-122` |
 
+## t1scout notes on POST and `/profile/current`
+
+POST `/api/v1/profile` is served behind the `v1.profile.write` flag, GET `/api/v1/profile/current` behind
+`v1.profile.read` ([legacy-flags.md](../legacy-flags.md)); both also with the `.json` suffix and a trailing slash. The
+other profile routes are not served yet.
+
+- POST needs `api:profile:create` and `api:profile:read`; `/profile/current` needs `api:profile:read`. The check runs
+  before the body is read, so a missing credential answers 401 before any 400 or 413.
+- POST answers **200** with the stored documents in request order (`application/json; charset=utf-8`, Trio T9), read
+  back inside the write transaction: the answer equals what `/profile/current` later returns, with `startDate` and
+  `created_at` normalised to UTC ISO and `srvModified` = `srvCreated` = the write stamp (epoch ms). `count` and `sort`
+  are ignored (v1-query-033). `[]` stores nothing and writes no audit row.
+- A batch is stored all or nothing (KD-51); a profile `units` that is absent or `""` answers 400 on `units` (KD-91).
+- A stored `_id` (either hex case, soft-deleted included) answers 500 `Mongo Error` with a fixed `description`
+  (v1-profile-023).
+- `/profile/current` ignores the query string. A read error answers 500 `{"status":500,"message":"Internal Server
+  Error"}`.
+
+Tests: `crates/t1scout/src/v1_profile_tests.rs` (routes, auth, client shapes) and
+`crates/t1scout-nightscout/src/v1/profile_tests.rs` (answer, clock, batch, error bodies).
+
 ## PUT `/profile`
 
 | ID | Behaviour | Source |
@@ -80,7 +101,8 @@ Returns that document as an object (not an array).
 
 ## Translation (#129)
 
-Store- and item-level unknown keys and Loop L7 / Trio T9 spellings round-trip in storage. When the v1 profile write route ships, KD-50 to KD-58 (ADR 0006) apply; the HTTP rows above are unchanged until then.
+Store- and item-level unknown keys and Loop L7 / Trio T9 spellings round-trip in storage. KD-50 to KD-58 and KD-91
+(ADR 0006) apply to POST.
 
 ## Unknowns
 

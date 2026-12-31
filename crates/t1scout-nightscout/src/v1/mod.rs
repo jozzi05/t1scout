@@ -7,6 +7,7 @@
 pub mod entries;
 mod format;
 mod payload;
+pub mod profile;
 mod suffix;
 mod text;
 
@@ -77,6 +78,14 @@ pub enum V1Error {
     /// (v1-entries-056) with a fixed `description`. The conversion that produced it logged the cause.
     #[error("storage error")]
     Mongo,
+    /// Nightscout `sendJSONStatus` with a fixed text: `{"status":…,"message":…[,"description":…]}` (v1 profile
+    /// `Invalid _id format` 400, `/profile/current` 500 `Internal Server Error`).
+    #[error("{message}")]
+    Status {
+        status: StatusCode,
+        message: &'static str,
+        description: Option<&'static str>,
+    },
     /// Unhandled failure. The client body never includes the cause.
     #[error("internal server error")]
     Internal(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -91,6 +100,7 @@ impl V1Error {
             Self::Pipeline(error) => error.v1_body().0,
             Self::CorruptBody => StatusCode::BAD_REQUEST,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::Status { status, .. } => *status,
             Self::Mongo | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -118,6 +128,15 @@ impl V1Error {
                 message: "Mongo Error".to_owned(),
                 description: Some(MONGO_ERROR_DESCRIPTION.to_owned()),
             }),
+            Self::Status {
+                status,
+                message,
+                description,
+            } => V1JsonBody::Query(ErrorBody {
+                status: status.as_u16(),
+                message: (*message).to_owned(),
+                description: description.map(str::to_owned),
+            }),
             Self::Internal(_) => V1JsonBody::Plain {
                 error: ParserErrorBody {
                     message: "Internal Server Error",
@@ -125,6 +144,15 @@ impl V1Error {
                 },
             },
         }
+    }
+}
+
+impl V1Error {
+    /// Tests: the status and the JSON body this error answers with.
+    #[cfg(test)]
+    pub(crate) fn status_and_body(&self) -> (u16, serde_json::Value) {
+        let body = serde_json::to_value(self.json_body()).unwrap_or_default();
+        (self.status().as_u16(), body)
     }
 }
 
