@@ -1,0 +1,642 @@
+{
+  "id": "v1-profile-041",
+  "title": "DELETE /profile?keep=10 keeps the newest 10 and deletes the rest and those without startDate",
+  "spec": "docs/api/v1/profile.md",
+  "setup": {
+    "profile": [
+      {
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-01T00:00:00.000Z",
+        "units": "mmol",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "store": {
+          "Synthetic": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        },
+        "_id": "65a4f00000000000000003c0"
+      },
+      {
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-02T00:00:00.000Z",
+        "units": "mmol",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-02T00:00:00.000Z",
+        "store": {
+          "Synthetic": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        },
+        "_id": "65a4f00000000000000003c1"
+      },
+      {
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-03T00:00:00.000Z",
+        "units": "mmol",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-03T00:00:00.000Z",
+        "store": {
+          "Synthetic": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        },
+        "_id": "65a4f00000000000000003c2"
+      },
+      {
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-04T00:00:00.000Z",
+        "units": "mmol",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-04T00:00:00.000Z",
+        "store": {
+          "Synthetic": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        },
+        "_id": "65a4f00000000000000003c3"
+      },
+      {
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-05T00:00:00.000Z",
+        "units": "mmol",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-05T00:00:00.000Z",
+        "store": {
+          "Synthetic": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        },
+        "_id": "65a4f00000000000000003c4"
+      },
+      {
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-06T00:00:00.000Z",
+        "units": "mmol",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-06T00:00:00.000Z",
+        "store": {
+          "Synthetic": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        },
+        "_id": "65a4f00000000000000003c5"
+      },
+      {
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-07T00:00:00.000Z",
+        "units": "mmol",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-07T00:00:00.000Z",
+        "store": {
+          "Synthetic": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        },
+        "_id": "65a4f00000000000000003c6"
+      },
+      {
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-08T00:00:00.000Z",
+        "units": "mmol",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-08T00:00:00.000Z",
+        "store": {
+          "Synthetic": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        },
+        "_id": "65a4f00000000000000003c7"
+      },
+      {
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-09T00:00:00.000Z",
+        "units": "mmol",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-09T00:00:00.000Z",
+        "store": {
+          "Synthetic": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        },
+        "_id": "65a4f00000000000000003c8"
+      },
+      {
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-10T00:00:00.000Z",
+        "units": "mmol",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-10T00:00:00.000Z",
+        "store": {
+          "Synthetic": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        },
+        "_id": "65a4f00000000000000003c9"
+      },
+      {
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-11T00:00:00.000Z",
+        "units": "mmol",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-11T00:00:00.000Z",
+        "store": {
+          "Synthetic": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        },
+        "_id": "65a4f00000000000000003ca"
+      },
+      {
+        "defaultProfile": "Synthetic",
+        "units": "mmol",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-15T00:00:00.000Z",
+        "store": {
+          "Synthetic": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        },
+        "_id": "65a4f00000000000000003cf"
+      }
+    ]
+  },
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/profile?keep=10"
+  },
+  "expect": {
+    "status": 200
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

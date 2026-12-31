@@ -94,7 +94,7 @@ test('setupDocs combines generated and inline documents per collection', () => {
   assert.deepEqual(docs.treatments, [{ x: 1 }]);
   assert.deepEqual(docs.devicestatus, []);
   assert.deepEqual(docs.activity, []);
-  assert.deepEqual(setupDocs(), { entries: [], treatments: [], devicestatus: [], activity: [] });
+  assert.deepEqual(setupDocs(), { entries: [], treatments: [], devicestatus: [], profile: [], activity: [] });
 });
 
 test('setupDocs returns literal activity documents and never generates them', () => {
@@ -214,6 +214,22 @@ test('activity cases load with unique ids, matching file names, pending markers,
     const spec = readFileSync(join(compat, '..', c.spec), 'utf8');
     assert.ok(spec.includes(`| ${CASE_ID.exec(c.id)[1]} |`), `${c.id}: not in ${c.spec}`);
     assert.ok(existsSync(join(compat, 'recorded', 'nightscout-15.0.9', `${c.id}.json`)), c.id);
+  }
+});
+
+test('profile cases are pending, in the spec, recorded, and never seed a soft-deleted profile', () => {
+  const profile = cases.filter((c) => c.id.startsWith('v1-profile-'));
+  assert.ok(profile.length > 0);
+  const ids = profile.map((c) => c.id);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const c of profile) {
+    assert.deepEqual(validateCase(c, `${c.id}.json`), [], c.id);
+    assert.equal(c.t1scout?.pending, true, c.id);
+    const spec = readFileSync(join(compat, '..', c.spec), 'utf8');
+    assert.ok(spec.includes(`| ${CASE_ID.exec(c.id)[1]} |`), `${c.id}: not in ${c.spec}`);
+    assert.ok(existsSync(join(compat, 'recorded', 'nightscout-15.0.9', `${c.id}.json`)), c.id);
+    // The reset lists /profile, which hides isValid:false, so such a profile would survive into the next case.
+    assert.equal((c.setup?.profile ?? []).some((d) => d.isValid === false), false, c.id);
   }
 });
 

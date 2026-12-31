@@ -1,0 +1,62 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": [
+    {
+      "defaultProfile": "Synthetic",
+      "startDate": "2026-01-15T08:00:00.000Z",
+      "units": "mmol",
+      "enteredBy": "synthetic-tester",
+      "created_at": "2026-01-15T08:00:00.000Z",
+      "store": {
+        "Synthetic": {
+          "dia": 6,
+          "carbs_hr": "0",
+          "delay": "0",
+          "timezone": "UTC",
+          "units": "mmol",
+          "target_low": [
+            {
+              "time": "00:00",
+              "value": 5,
+              "timeAsSeconds": 0
+            }
+          ],
+          "target_high": [
+            {
+              "time": "00:00",
+              "value": 7,
+              "timeAsSeconds": 0
+            }
+          ],
+          "sens": [
+            {
+              "time": "00:00",
+              "value": 2.5,
+              "timeAsSeconds": 0
+            }
+          ],
+          "basal": [
+            {
+              "time": "00:00",
+              "value": 0.8,
+              "timeAsSeconds": 0
+            }
+          ],
+          "carbratio": [
+            {
+              "time": "00:00",
+              "value": 10,
+              "timeAsSeconds": 0
+            }
+          ]
+        }
+      },
+      "srvModified": "<server-time>",
+      "srvCreated": "<server-time>",
+      "_id": "<id:1>"
+    }
+  ]
+}

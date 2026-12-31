@@ -1,0 +1,15 @@
+{
+  "id": "v1-profile-040-unknown",
+  "title": "DELETE /profile/{id} of an unknown id answers {}",
+  "spec": "docs/api/v1/profile.md",
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/profile/65a4f00000000000000003b1"
+  },
+  "expect": {
+    "status": 200
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

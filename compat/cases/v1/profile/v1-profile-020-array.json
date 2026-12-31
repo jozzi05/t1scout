@@ -1,0 +1,152 @@
+{
+  "id": "v1-profile-020-array",
+  "title": "Loop L7 array POST stores and answers every profile set in order",
+  "spec": "docs/api/v1/profile.md",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/profile",
+    "body": [
+      {
+        "defaultProfile": "Default",
+        "startDate": "2026-01-15T08:00:00.000Z",
+        "mills": "1768464000000",
+        "units": "mmol",
+        "enteredBy": "Loop",
+        "loopSettings": {
+          "dosingEnabled": true,
+          "overridePresets": [],
+          "minimumBGGuard": 4.4,
+          "preMealTargetRange": [
+            4.4,
+            5
+          ],
+          "maximumBasalRatePerHour": 2,
+          "maximumBolus": 5,
+          "deviceToken": "synthetic-device",
+          "dosingStrategy": "automaticBolus",
+          "bundleIdentifier": "org.example.synthetic.loop"
+        },
+        "store": {
+          "Default": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        }
+      },
+      {
+        "defaultProfile": "Default",
+        "startDate": "2026-01-15T09:00:00.000Z",
+        "mills": "1768467600000",
+        "units": "mmol",
+        "enteredBy": "Loop",
+        "loopSettings": {
+          "dosingEnabled": true,
+          "overridePresets": [],
+          "minimumBGGuard": 4.4,
+          "preMealTargetRange": [
+            4.4,
+            5
+          ],
+          "maximumBasalRatePerHour": 2,
+          "maximumBolus": 5,
+          "deviceToken": "synthetic-device",
+          "dosingStrategy": "automaticBolus",
+          "bundleIdentifier": "org.example.synthetic.loop"
+        },
+        "store": {
+          "Default": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "expect": {
+    "status": 200
+  },
+  "normalise": {
+    "ignoreKeys": [
+      "created_at"
+    ]
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

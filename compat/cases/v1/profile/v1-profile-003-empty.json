@@ -1,0 +1,15 @@
+{
+  "id": "v1-profile-003-empty",
+  "title": "Current profile is null without profiles",
+  "spec": "docs/api/v1/profile.md",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/profile/current"
+  },
+  "expect": {
+    "status": 200
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

@@ -51,7 +51,7 @@ One JSON file per case under `cases/<api>/<resource>/`, named after its `id`.
 |---|---|
 | `id` | Spec behaviour ID, optionally with a `-slug` when one behaviour needs several cases (`v1-entries-020-default-accept`). |
 | `title`, `spec` | What is checked, and the spec file that defines the ID. |
-| `setup` | Data inserted before the request (entries, treatments and devicestatus are emptied first). `generated: {seed, readings, collections}` uses the generator; `entries`/`treatments`/`devicestatus`/`activity` arrays add literal documents. The generator never fills `activity`. |
+| `setup` | Data inserted before the request (entries, treatments and devicestatus are emptied first). `generated: {seed, readings, collections}` uses the generator; `entries`/`treatments`/`devicestatus`/`activity`/`profile` arrays add literal documents. The generator never fills `activity` or `profile`. |
 | `request` | `method`, `path` (with query string), optional `headers`, `body` (sent as JSON), `auth` (default `true`). |
 | `expect.status` | Status the case must answer; a live run that gets another status fails. |
 | `compareHeaders` | Response headers compared (default `["content-type"]`). |
@@ -79,6 +79,13 @@ The other collections use a filtered DELETE per collection. Activity cases store
 or omit it so Nightscout stamps now. A numeric or otherwise non-string `created_at` is not used.
 A case stays `pending` until those writes succeed. Against t1scout, an activity case that throws in
 activity reset or seed is `pend` while the case is `t1scout.pending`.
+Profiles have no filtered DELETE either. A case touches profile when it sets `setup.profile` or its
+`request.path` starts with `/api/v1/profile` or `/api/v1/profiles` (not `/api/v3/profile`). The runner then lists
+`GET /api/v1/profile.json?count=1000`, sends `DELETE /api/v1/profile/<_id>` for each returned 24-hex `_id`, checks
+that the list is `[]`, and posts `setup.profile` as one array to `POST /api/v1/profile`. `/profile` hides
+soft-deleted profiles (`isValid: false`), so no case seeds one: the reset could not remove it.
+Every `v1-profile-*` case is `t1scout.pending`: the compat stack starts t1scout without the legacy flags that
+serve the profile routes, and t1scout does not yet serve the list and delete routes the reset needs.
 
 Generated data starts at `2026-01-15T00:00:00Z`, so cases set explicit date bounds: Nightscout only looks at the
 last 4 days otherwise (`v1-query-060`). Only generated data may be recorded; never point the recorder at a real site.
