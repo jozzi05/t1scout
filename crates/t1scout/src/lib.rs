@@ -14,12 +14,12 @@ use std::future::Future;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::from_fn;
-use axum::routing::any;
+use axum::routing::{any, get};
 use axum::{Json, Router};
 use serde::Serialize;
 use t1scout_core::id::CoreId;
 use t1scout_nightscout::legacy::{
-    Flag, LegacyFlags, LegacyFlagsError, LegacyRouteError, LegacyRoutes,
+    Flag, LegacyFlags, LegacyFlagsError, LegacyRouteError, LegacyRoutes, route,
 };
 use t1scout_nightscout::v1::{MAX_BODY_BYTES, strip_suffix};
 use tokio::net::TcpListener;
@@ -237,9 +237,10 @@ pub fn with_outer_layers(inner: Router, client_ip_source: ClientIpSource) -> Rou
         ))
 }
 
-/// Production bindings. Empty in this PR. Later tickets add `handle(route::…, handler)?` here.
+/// Production bindings: each `handle(route::…, handler)?` binds one catalogue route behind its flag.
 fn legacy_routes(r: LegacyRoutes<AppState>) -> Result<LegacyRoutes<AppState>, LegacyRouteError> {
-    Ok(r)
+    r.handle(route::V1_VERIFYAUTH_GET, get(auth::verifyauth))?
+        .handle(route::V1_EXPERIMENTS_TEST_GET, get(auth::experiments_test))
 }
 
 /// The HTTP router with `ui` as the fallback for every path no route matches. Routes are registered

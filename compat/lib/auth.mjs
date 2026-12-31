@@ -1,4 +1,5 @@
-// API v2 auth bootstrap for realtime cases (docs/api/auth.md): a throwaway subject, its access token and a JWT.
+// API v2 auth bootstrap for realtime and HTTP cases (docs/api/auth.md): a throwaway subject, its access
+// token and a JWT.
 // The values only go to the socket subscribe and the case request. Errors name the step and status, never a
 // response body, a URL with a token in it, or a library error message.
 const SUBJECTS = '/api/v2/authorization/subjects';
@@ -49,18 +50,34 @@ export async function bootstrapAuth(request, { subject, roles }) {
   return { accessToken, jwt: res.body.token };
 }
 
+const ACCESS_TOKEN = '${accessToken}';
+
+/** `path` with a `token=${accessToken}` query pair set to the token (the case validation allows no other place). */
+function withQueryToken(path, accessToken) {
+  const at = path.indexOf('?');
+  if (at < 0) return path;
+  const pairs = path.slice(at + 1).split('&')
+    .map((pair) => (pair === `token=${ACCESS_TOKEN}` ? `token=${encodeURIComponent(accessToken)}` : pair));
+  return `${path.slice(0, at)}?${pairs.join('&')}`;
+}
+
 /**
  * The case's socket options and request with the credentials filled in. The case object is not changed.
- * The subscribe payload gets `accessToken` (auth-ws-010); `Bearer ${jwt}` headers get the JWT, and the
- * api-secret header is left off because API v3 reads only `Authorization` (auth-v3-002).
+ * The subscribe payload gets `accessToken` (auth-ws-010); `Bearer ${jwt}` headers get the JWT; a whole
+ * `${accessToken}` api-secret header or `?token=` value gets the access token. The request is always sent
+ * without the harness's own api-secret (`auth: false`): API v3 reads only `Authorization` (auth-v3-002), and a
+ * v1 check must see only the case's credential.
  */
 export function withCredentials(c, { accessToken, jwt }) {
-  const { subscribe } = c.socket;
+  const subscribe = c.socket?.subscribe;
   const socket = subscribe
     ? { ...c.socket, subscribe: { ...subscribe, payload: { ...subscribe.payload, accessToken } } }
     : c.socket;
   if (!c.request) return { socket, request: c.request };
-  const headers = Object.fromEntries(Object.entries(c.request.headers ?? {})
-    .map(([k, v]) => [k, v === 'Bearer ${jwt}' ? `Bearer ${jwt}` : v]));
-  return { socket, request: { ...c.request, headers, auth: false } };
+  const headers = Object.fromEntries(Object.entries(c.request.headers ?? {}).map(([k, v]) => {
+    if (v === 'Bearer ${jwt}') return [k, `Bearer ${jwt}`];
+    if (v === ACCESS_TOKEN) return [k, accessToken];
+    return [k, v];
+  }));
+  return { socket, request: { ...c.request, path: withQueryToken(c.request.path, accessToken), headers, auth: false } };
 }

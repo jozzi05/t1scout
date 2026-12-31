@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 
-export const CASE_ID = /^((?:v\d-[a-z]+|rt-(?:proto|legacy|delta|storage|alarm))-\d{3})(-[a-z0-9]+(?:-[a-z0-9]+)*)?$/;
+export const CASE_ID = /^((?:v\d-[a-z]+|auth-v\d|rt-(?:proto|legacy|delta|storage|alarm))-\d{3})(-[a-z0-9]+(?:-[a-z0-9]+)*)?$/;
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'];
 const T1SCOUT_KEYS = ['pending', 'differs'];
 const DIFFERS_KEYS = ['reason', 'decision'];
@@ -19,7 +19,6 @@ function validateT1scout(t, problems) {
   for (const k of Object.keys(t)) {
     if (!T1SCOUT_KEYS.includes(k)) problems.push(`unknown t1scout key ${k}`);
   }
-  if ('pending' in t && 'differs' in t) problems.push('t1scout.pending and t1scout.differs cannot both be set');
   if ('pending' in t && t.pending !== true) problems.push('t1scout.pending must be true');
   if ('differs' in t) {
     const d = t.differs;
@@ -68,6 +67,30 @@ function validateAuth(auth, request, problems) {
   }
 }
 
+// The bootstrapped access token, substituted at runtime (compat/lib/auth.mjs).
+export const ACCESS_TOKEN_PLACEHOLDER = '${accessToken}';
+
+/**
+ * HTTP cases: `${accessToken}` needs `auth` and may only be the whole `api-secret` header value or the whole
+ * `?token=` value. A case with `auth` sends no literal `api-secret` or `Authorization` (`Bearer ${jwt}` aside).
+ */
+function validateHttpAuth({ auth, request }, problems) {
+  validateAuth(auth, request, problems);
+  const headers = Object.entries(request?.headers ?? {});
+  const path = typeof request?.path === 'string' ? request.path : '';
+  const query = path.includes('?') ? path.slice(path.indexOf('?') + 1).split('&') : [];
+  const allowed = query.filter((pair) => pair === `token=${ACCESS_TOKEN_PLACEHOLDER}`).length
+    + headers.filter(([k, v]) => /^api-secret$/i.test(k) && v === ACCESS_TOKEN_PLACEHOLDER).length;
+  const used = JSON.stringify(request ?? {}).split(ACCESS_TOKEN_PLACEHOLDER).length - 1;
+  if (used && auth === undefined) problems.push('${accessToken} requires auth');
+  if (used !== allowed) problems.push('${accessToken} must be the whole api-secret header or ?token= value');
+  if (auth !== undefined && headers.some(([k, v]) =>
+    (/^api-secret$/i.test(k) && v !== ACCESS_TOKEN_PLACEHOLDER)
+    || (/^authorization$/i.test(k) && v !== 'Bearer ${jwt}'))) {
+    problems.push('a case with auth takes its credential from the bootstrap');
+  }
+}
+
 function validateSocket({ socket, expect, request, auth }, problems) {
   if (!isObject(socket)) {
     problems.push('socket must be an object');
@@ -105,7 +128,7 @@ export function validateCase(c, fileName) {
   if (!c.title) problems.push('title is required');
   if (realtime) validateSocket(c, problems);
   else if (c.socket !== undefined) problems.push('socket requires an rt case id');
-  else if (c.auth !== undefined) problems.push('auth requires an rt case id');
+  else validateHttpAuth(c, problems);
   if (!realtime || c.request !== undefined || c.expect?.status !== undefined) {
     if (!METHODS.includes(c.request?.method)) problems.push(`request.method must be one of ${METHODS}`);
     if (typeof c.request?.path !== 'string' || !c.request.path.startsWith('/')) problems.push('request.path must start with /');

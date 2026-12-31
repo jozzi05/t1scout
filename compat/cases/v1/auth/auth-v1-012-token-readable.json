@@ -1,0 +1,9 @@
+{
+  "id": "auth-v1-012-token-readable",
+  "title": "verifyauth with a readable access token in ?token=: canRead, OK, FOUND, ROLE",
+  "spec": "docs/api/auth.md",
+  "auth": { "subject": "compat-verify", "roles": ["readable"] },
+  "request": { "method": "GET", "path": "/api/v1/verifyauth?token=${accessToken}" },
+  "expect": { "status": 200 },
+  "t1scout": { "pending": true }
+}
