@@ -332,3 +332,24 @@ async fn write_documents_equals_serialising_the_values() {
     );
     fx.db.close().await;
 }
+
+#[tokio::test]
+async fn list_answer_is_the_stored_documents_newest_first() {
+    let fx = open().await;
+    fx.post_many(3).await;
+    let stored = fx
+        .profile
+        .store
+        .list(
+            Filter::And(Vec::new()),
+            Visibility::Live,
+            Dir::Desc,
+            10,
+            DEFAULT_STATEMENT_BUDGET,
+        )
+        .await
+        .expect("list");
+    let values = Value::Array(stored.iter().map(v1_document).collect());
+    assert_eq!(fx.list("").await, values);
+    fx.db.close().await;
+}

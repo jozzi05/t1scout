@@ -142,7 +142,7 @@ impl From<NsEntriesError> for V1Error {
                 InvalidQuery::Limit | InvalidQuery::DeleteRows,
             )) => storage_failure("Query(Invalid)"),
             NsEntriesError::Query(QueryError::Invalid(invalid)) => {
-                tracing::warn!(variant = "Query(Invalid)", "v1 entries query refused");
+                tracing::warn!(variant = "Query(Invalid)", "v1 query refused");
                 Self::Query(ParseError::Invalid(invalid))
             }
             NsEntriesError::Query(QueryError::Timeout) => storage_failure("Query(Timeout)"),

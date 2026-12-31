@@ -6,6 +6,7 @@
 //! `count`; `/profile/current` ignores the query string, as Nightscout does. The server has no site display units
 //! yet, so a posted profile without `units` answers 400 (KD-91).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -103,10 +104,17 @@ impl V1Profile {
                 budget(deadline),
             )
             .await;
-        let body = match read.map(|profiles| write_documents(&profiles)) {
-            Ok(Ok(body)) => body,
-            Ok(Err(_)) => read_failed("Serialize"),
-            Err(err) => read_failed(variant(&err)),
+        let body = match read {
+            // Serialising up to 1 000 documents (~50 ms, 6.5 MB for Loop-sized ones) is CPU work: off the async
+            // workers.
+            Ok(profiles) => {
+                match tokio::task::spawn_blocking(move || write_documents(&profiles)).await {
+                    Ok(Ok(body)) => body,
+                    Ok(Err(_)) => read_failed("Serialize", None),
+                    Err(_) => read_failed("Join", None),
+                }
+            }
+            Err(err) => read_failed(variant(&err), db_code(&err)),
         };
         Ok(V1Payload::json_bytes(body).with_count_deprecation(count.deprecation))
     }
@@ -141,10 +149,23 @@ fn write_documents(profiles: &[NsProfile]) -> Result<Bytes, serde_json::Error> {
     Ok(Bytes::from(out.into_inner()))
 }
 
-/// v1-profile-002: a failed list read answers 200 `null`, logged at `error` with the variant name only.
-fn read_failed(variant: &'static str) -> Bytes {
-    tracing::error!(variant, "v1 profile read failed");
+/// v1-profile-002: a failed list read answers 200 `null`, logged at `error` with the variant name and SQLite code
+/// only.
+fn read_failed(variant: &'static str, code: Option<Cow<'_, str>>) -> Bytes {
+    tracing::error!(variant, code = code.as_deref(), "v1 profile read failed");
     Bytes::from_static(b"null")
+}
+
+/// The SQLite error code behind a database failure (BUSY, CORRUPT, IOERR, …), for the operator.
+fn db_code(err: &NsProfileError) -> Option<Cow<'_, str>> {
+    match err {
+        NsProfileError::Db(db)
+        | NsProfileError::Core(ProfileError::Db(db))
+        | NsProfileError::Query(QueryError::Db(db)) => {
+            db.as_database_error().and_then(|e| e.code())
+        }
+        _ => None,
+    }
 }
 
 /// The stored document plus the server stamps Nightscout adds on write (v1-profile-024), as epoch milliseconds.
@@ -197,21 +218,14 @@ fn variant(err: &NsProfileError) -> &'static str {
 /// variant name and, for database errors, the SQLite result code; never values.
 impl From<NsProfileError> for V1Error {
     fn from(err: NsProfileError) -> Self {
-        let code = match &err {
-            NsProfileError::Db(db)
-            | NsProfileError::Core(ProfileError::Db(db))
-            | NsProfileError::Query(QueryError::Db(db)) => {
-                db.as_database_error().and_then(|e| e.code())
-            }
-            _ => None,
-        };
+        let code = db_code(&err);
         match err {
             // A limit or chunk outside the engine's range can only come from our own clamp: a bug, not a client error.
             NsProfileError::Query(QueryError::Invalid(
                 InvalidQuery::Limit | InvalidQuery::DeleteRows,
             )) => {}
             NsProfileError::Query(QueryError::Invalid(invalid)) => {
-                tracing::warn!(variant = "Query(Invalid)", "v1 profile query refused");
+                tracing::warn!(variant = "Query(Invalid)", "v1 query refused");
                 return Self::Query(ParseError::Invalid(invalid));
             }
             NsProfileError::DuplicateId => {
@@ -237,7 +251,7 @@ impl From<ProfileTranslateError> for V1Error {
         match err {
             ProfileTranslateError::Pipeline(err) => pipeline_refused(err),
             ProfileTranslateError::InvalidId { doc } => {
-                tracing::warn!(variant = "InvalidId", doc, "v1 profile body refused");
+                tracing::warn!(variant = "InvalidId", doc, "v1 body refused");
                 Self::Status {
                     status: StatusCode::BAD_REQUEST,
                     message: "Invalid _id format",
