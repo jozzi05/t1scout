@@ -1,0 +1,222 @@
+//! `V1Profile` facade tests (#153 PR 1): the POST answer built from the stored rows, the request clock, all-or-nothing
+//! batches, the document cap and the `/profile/current` error body.
+
+use std::sync::Arc;
+
+use axum::body::{Bytes, to_bytes};
+use axum::response::IntoResponse;
+use serde_json::{Value, json};
+use sqlx::SqlitePool;
+use t1scout_core::audit::test_audit_context;
+use t1scout_core::change_feed::ChangeFeed;
+use t1scout_core::clock::{Clock, DriftWarner};
+use t1scout_core::id::IdSource;
+use t1scout_core::test_db::{self, TestDb};
+use t1scout_core::time::EpochMillis;
+
+use super::V1Profile;
+use crate::ids::NsIdSource;
+use crate::profile::NsProfileStore;
+use crate::v1::{V1Error, V1Payload};
+
+/// 2026-01-15T08:00:00.000Z.
+const T: i64 = 1_768_464_000_000;
+const NOW: i64 = T + 1_000;
+
+struct Fx {
+    db: TestDb,
+    profile: V1Profile,
+}
+
+async fn open() -> Fx {
+    let db = test_db::open().await;
+    let clock = Clock::fixed(EpochMillis::new(NOW));
+    let store = NsProfileStore::new(
+        db.pool.clone(),
+        clock.clone(),
+        Arc::new(DriftWarner::new()),
+        IdSource::sequence(T as u64, 1),
+        NsIdSource::sequence(1_768_464_000, 1),
+        ChangeFeed::new(),
+    );
+    Fx {
+        db,
+        profile: V1Profile::with_store(store, clock),
+    }
+}
+
+impl Fx {
+    fn pool(&self) -> &SqlitePool {
+        &self.db.pool
+    }
+
+    async fn post(&self, body: &Value) -> Result<Value, V1Error> {
+        let payload = self
+            .profile
+            .post(test_audit_context(), Bytes::from(body.to_string()))
+            .await?;
+        let (status, json) = payload_json(payload).await;
+        assert_eq!(status, 200);
+        Ok(json)
+    }
+
+    async fn rows(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM profile")
+            .fetch_one(self.pool())
+            .await
+            .expect("count")
+    }
+
+    async fn audit_rows(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE subject = 'profile'")
+            .fetch_one(self.pool())
+            .await
+            .expect("audit")
+    }
+}
+
+async fn payload_json(payload: V1Payload) -> (u16, Value) {
+    let response = payload.into_response();
+    let status = response.status().as_u16();
+    let bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    (status, serde_json::from_slice(&bytes).expect("json"))
+}
+
+/// A Loop L7-shaped profile (generated values): string spellings, `loopSettings`, one store.
+fn loop_profile() -> Value {
+    json!({
+        "defaultProfile": "Default",
+        "startDate": "2026-01-15T07:00:00Z",
+        "created_at": "2026-01-15T07:00:00.000Z",
+        "units": "mg/dL",
+        "enteredBy": "Loop",
+        "loopSettings": {"dosingEnabled": true, "maximumBolus": 5},
+        "store": {
+            "Default": {
+                "dia": 6,
+                "carbs_hr": "0",
+                "delay": "0",
+                "timezone": "ETC/GMT+0",
+                "units": "mg/dL",
+                "basal": [{"time": "00:00", "value": 0.8, "timeAsSeconds": 0}],
+                "carbratio": [{"time": "00:00", "value": 10, "timeAsSeconds": 0}],
+                "sens": [{"time": "00:00", "value": 45, "timeAsSeconds": 0}],
+                "target_low": [{"time": "00:00", "value": 100, "timeAsSeconds": 0}],
+                "target_high": [{"time": "00:00", "value": 110, "timeAsSeconds": 0}]
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn post_answers_the_stored_documents_with_server_stamps() {
+    let fx = open().await;
+    let answer = fx.post(&loop_profile()).await.expect("post");
+    let id = answer[0]["_id"].as_str().expect("_id").to_owned();
+    assert_eq!(id.len(), 24);
+    let expected = json!([{
+        "_id": id,
+        "defaultProfile": "Default",
+        "startDate": "2026-01-15T07:00:00.000Z",
+        "created_at": "2026-01-15T07:00:00.000Z",
+        "units": "mg/dL",
+        "enteredBy": "Loop",
+        "loopSettings": {"dosingEnabled": true, "maximumBolus": 5},
+        "srvModified": NOW,
+        "srvCreated": NOW,
+        "store": {
+            "Default": {
+                "dia": 6,
+                "carbs_hr": "0",
+                "delay": "0",
+                "timezone": "ETC/GMT+0",
+                "units": "mg/dL",
+                "basal": [{"time": "00:00", "value": 0.8, "timeAsSeconds": 0}],
+                "carbratio": [{"time": "00:00", "value": 10, "timeAsSeconds": 0}],
+                "sens": [{"time": "00:00", "value": 45, "timeAsSeconds": 0}],
+                "target_low": [{"time": "00:00", "value": 100, "timeAsSeconds": 0}],
+                "target_high": [{"time": "00:00", "value": 110, "timeAsSeconds": 0}]
+            }
+        }
+    }]);
+    assert_eq!(answer, expected);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn post_missing_created_at_is_the_request_clock() {
+    let fx = open().await;
+    let mut absent = loop_profile();
+    absent
+        .as_object_mut()
+        .expect("object")
+        .shift_remove("created_at");
+    let mut falsy = loop_profile();
+    falsy["created_at"] = json!("");
+    let answer = fx.post(&json!([absent, falsy])).await.expect("post");
+    assert_eq!(answer[0]["created_at"], "2026-01-15T08:00:01.000Z");
+    assert_eq!(answer[1]["created_at"], "2026-01-15T08:00:01.000Z");
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn post_batch_is_all_or_nothing() {
+    let fx = open().await;
+    let mut bad = loop_profile();
+    bad["startDate"] = json!(true);
+    let err = fx
+        .post(&json!([loop_profile(), bad]))
+        .await
+        .expect_err("400");
+    let (status, body) = err.status_and_body();
+    assert_eq!(status, 400);
+    assert!(
+        body.to_string().contains("startDate"),
+        "names the field: {body}"
+    );
+    assert_eq!(fx.rows().await, 0);
+    assert_eq!(fx.audit_rows().await, 0);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn post_over_10000_documents_is_400_too_many_profiles() {
+    let fx = open().await;
+    let docs = Value::Array(vec![json!({}); 10_001]);
+    let err = fx.post(&docs).await.expect_err("too many");
+    let (status, body) = err.status_and_body();
+    assert_eq!(status, 400);
+    assert_eq!(body["message"], "Too many profiles");
+    assert_eq!(fx.rows().await, 0);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn post_stored_id_is_500_mongo_error() {
+    let fx = open().await;
+    let answer = fx.post(&loop_profile()).await.expect("post");
+    let mut again = loop_profile();
+    again["_id"] = json!(answer[0]["_id"].as_str().expect("_id").to_uppercase());
+    let err = fx.post(&again).await.expect_err("duplicate");
+    let (status, body) = err.status_and_body();
+    assert_eq!(status, 500);
+    assert_eq!(body["message"], "Mongo Error");
+    assert_eq!(fx.rows().await, 1);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn current_read_error_is_500_internal_server_error() {
+    let fx = open().await;
+    fx.pool().close().await;
+    let err = fx.profile.current().await.err().expect("closed pool");
+    assert_eq!(
+        err.status_and_body(),
+        (
+            500,
+            json!({"status": 500, "message": "Internal Server Error"})
+        )
+    );
+}

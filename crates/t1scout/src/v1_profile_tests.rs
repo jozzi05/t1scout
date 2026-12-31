@@ -1,0 +1,499 @@
+//! Router tests for the v1 profile POST and `/profile/current` on the production builder: flag gate, caller checks
+//! before parsing, and the uploader and follower request shapes from docs/api/clients (Loop L7/L8, Trio T9).
+#![allow(
+    clippy::expect_used,
+    reason = "helpers outside #[test] fns; a failed expectation fails the test"
+)]
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use serde_json::{Value, json};
+use t1scout_core::audit::test_audit_context;
+use t1scout_core::auth::{Permission, PermissionSet};
+use t1scout_core::clock::DriftWarner;
+use t1scout_core::id::{CoreId, IdSource};
+use t1scout_core::time::EpochMillis;
+use t1scout_nightscout::legacy::{Flag, Group, Switch};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+use crate::auth::{ApiSecretState, CredentialResolver, StubTable, test_mac};
+use crate::config::DATABASE_FILE_NAME;
+use crate::store::Store;
+use crate::v1_entries::tests::{Answer, answer, raw_parts, send, token_with, unauthorized};
+use crate::{AppState, ClientIpSource};
+
+const FULL: &str = "stub-full";
+const READ: &str = "stub-read";
+const CREATE: &str = "stub-create";
+const JSON_UTF8: &str = "application/json; charset=utf-8";
+const T: i64 = 1_768_464_000_000;
+
+struct Harness {
+    _dir: TempDir,
+    store: Store,
+    state: AppState,
+    tokens: HashMap<String, CoreId>,
+}
+
+impl Harness {
+    /// No API secret configured. `served` turns on the `v1` group, `v1.profile.read` and `v1.profile.write`.
+    async fn open(served: bool) -> Self {
+        let dir = TempDir::new().expect("temp dir");
+        let store = Store::open(&dir.path().join(DATABASE_FILE_NAME))
+            .await
+            .expect("store");
+        let ids = IdSource::sequence(T as u64, 1);
+        let read = PermissionSet::empty().with(Permission::ProfileRead);
+        let mut tokens = HashMap::new();
+        for (name, permissions) in [
+            (FULL, read.with(Permission::ProfileCreate)),
+            (READ, read),
+            (
+                CREATE,
+                PermissionSet::empty().with(Permission::ProfileCreate),
+            ),
+        ] {
+            let id = token_with(&store, &ids, name, permissions).await;
+            tokens.insert(name.to_owned(), id);
+        }
+        let state = AppState::load(
+            store.clone(),
+            test_mac(1),
+            ApiSecretState::none(),
+            Arc::new(DriftWarner::new()),
+        )
+        .await
+        .expect("flags")
+        .with_auth(
+            CredentialResolver::with_stubs(
+                test_mac(1),
+                ApiSecretState::none(),
+                StubTable::new(tokens.clone(), HashMap::new()),
+            ),
+            None,
+        );
+        if served {
+            for switch in [
+                Switch::Group(Group::V1),
+                Switch::Flag(Flag::V1ProfileRead),
+                Switch::Flag(Flag::V1ProfileWrite),
+            ] {
+                state
+                    .legacy_flags()
+                    .set(switch, true, test_audit_context(), EpochMillis::new(T))
+                    .await
+                    .expect("flag");
+            }
+        }
+        Self {
+            _dir: dir,
+            store,
+            state,
+            tokens,
+        }
+    }
+
+    fn app(&self) -> Router {
+        crate::try_router_with(
+            self.state.clone(),
+            Router::new(),
+            ClientIpSource::ConnectInfo,
+            crate::legacy_routes,
+        )
+        .expect("router")
+    }
+
+    fn unregistered(&self) -> Router {
+        crate::try_router_with(
+            self.state.clone(),
+            Router::new(),
+            ClientIpSource::ConnectInfo,
+            Ok,
+        )
+        .expect("router")
+    }
+
+    async fn send(&self, method: Method, uri: &str, body: Option<&Value>) -> Answer {
+        answer(send(self.app(), method, uri, body).await).await
+    }
+
+    async fn post(&self, body: &Value) -> Answer {
+        self.post_as(FULL, body).await
+    }
+
+    async fn post_as(&self, token: &str, body: &Value) -> Answer {
+        let uri = format!("/api/v1/profile?token={token}");
+        self.send(Method::POST, &uri, Some(body)).await
+    }
+
+    async fn current(&self, path: &str) -> Answer {
+        let uri = format!("{path}?token={READ}");
+        self.send(Method::GET, &uri, None).await
+    }
+
+    async fn rows(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM profile")
+            .fetch_one(self.store.pool())
+            .await
+            .expect("count")
+    }
+
+    /// Profile audit rows only: the flag switches above record `legacy_flags` rows.
+    async fn audit(&self) -> Vec<(String, i64, String, Option<Vec<u8>>)> {
+        sqlx::query_as(
+            "SELECT action, count, actor_kind, actor_id FROM audit_log WHERE subject = 'profile' ORDER BY id",
+        )
+        .fetch_all(self.store.pool())
+        .await
+        .expect("audit")
+    }
+}
+
+fn items(value: f64) -> Value {
+    json!([{"time": "00:00", "value": value, "timeAsSeconds": 0}])
+}
+
+/// Trio T9 body (generated values): one profile-set object, mmol/L.
+fn trio_profile(start: &str) -> Value {
+    json!({
+        "defaultProfile": "default",
+        "startDate": start,
+        "units": "mmol/L",
+        "enteredBy": "Trio",
+        "store": {"default": {
+            "dia": 6, "carbs_hr": 0, "delay": 0, "timezone": "UTC", "units": "mmol/L",
+            "basal": items(0.8), "carbratio": items(10.0), "sens": items(2.5),
+            "target_low": items(5.5), "target_high": items(6.5)
+        }}
+    })
+}
+
+/// Loop L7 body (generated values): `loopSettings`, a string `mills`, `carbs_hr`/`delay` as `"0"`, mg/dL.
+fn loop_profile(start: &str) -> Value {
+    json!({
+        "defaultProfile": "Default",
+        "startDate": start,
+        "mills": "1768460400000",
+        "units": "mg/dL",
+        "enteredBy": "Loop",
+        "loopSettings": {"dosingEnabled": true, "maximumBolus": 5, "preMealTargetRange": [80, 90]},
+        "store": {"Default": {
+            "dia": 6, "carbs_hr": "0", "delay": "0", "timezone": "ETC/GMT+0", "units": "mg/dL",
+            "basal": items(0.8), "carbratio": items(10.0), "sens": items(45.0),
+            "target_low": items(100.0), "target_high": items(110.0)
+        }}
+    })
+}
+
+// ---- gate and caller checks ----
+
+#[tokio::test]
+async fn profile_flags_off_answer_like_an_unknown_route() {
+    let h = Harness::open(false).await;
+    let body = trio_profile("2026-01-15T00:00:00.000Z");
+    for (method, uri) in [
+        (Method::POST, "/api/v1/profile"),
+        (Method::POST, "/api/v1/profile.json"),
+        (Method::GET, "/api/v1/profile/current"),
+        (Method::GET, "/api/v1/profile/current.json"),
+        (Method::HEAD, "/api/v1/profile/current"),
+        (Method::PUT, "/api/v1/profile/current"),
+    ] {
+        let gated = raw_parts(send(h.app(), method.clone(), uri, Some(&body)).await).await;
+        let unknown =
+            raw_parts(send(h.unregistered(), method.clone(), uri, Some(&body)).await).await;
+        assert_eq!(gated, unknown, "{method} {uri}");
+    }
+    assert_eq!(h.rows().await, 0);
+}
+
+#[tokio::test]
+async fn current_without_credential_is_401() {
+    let h = Harness::open(true).await;
+    let a = h.send(Method::GET, "/api/v1/profile/current", None).await;
+    assert_eq!(a.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(a.body, unauthorized());
+}
+
+#[tokio::test]
+async fn post_needs_create_and_read() {
+    let h = Harness::open(true).await;
+    let body = trio_profile("2026-01-15T00:00:00.000Z");
+    let read_only = h.post_as(READ, &body).await;
+    assert_eq!(read_only.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(read_only.body, unauthorized());
+    let create_only = h.post_as(CREATE, &body).await;
+    assert_eq!(create_only.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(h.rows().await, 0);
+    assert_eq!(h.post_as(FULL, &body).await.status, StatusCode::OK);
+    assert_eq!(h.rows().await, 1);
+}
+
+/// A chunked body has no Content-Length, so only reading it can hit the cap. The answer is 401 (not 413) and the
+/// stream is never polled: an anonymous POST is refused before its body is buffered.
+#[tokio::test]
+async fn anonymous_post_over_the_body_cap_is_401_not_413() {
+    let h = Harness::open(true).await;
+    let polled = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&polled);
+    let chunk = axum::body::Bytes::from(vec![b' '; 1024 * 1024]);
+    let chunks = t1scout_nightscout::v1::MAX_BODY_BYTES / chunk.len() + 1;
+    let stream = futures_util::stream::iter(std::iter::repeat_n(chunk, chunks).map(move |c| {
+        seen.store(true, Ordering::SeqCst);
+        Ok::<_, std::convert::Infallible>(c)
+    }));
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/profile")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from_stream(stream))
+        .expect("request");
+    let a = answer(h.app().oneshot(request).await.expect("respond")).await;
+    assert_eq!(a.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(a.body, unauthorized());
+    assert!(!polled.load(Ordering::SeqCst), "the body was read");
+}
+
+// ---- POST ----
+
+#[tokio::test]
+async fn trio_t9_single_object_post_answers_exactly_200_json_array() {
+    let h = Harness::open(true).await;
+    let uri = format!("/api/v1/profile.json?token={FULL}");
+    let a = h
+        .send(
+            Method::POST,
+            &uri,
+            Some(&trio_profile("2026-01-15T00:00:00.000Z")),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.content_type, JSON_UTF8);
+    let docs = a.body.as_array().expect("array");
+    assert_eq!(docs.len(), 1);
+    let doc = &docs[0];
+    let id = doc["_id"].as_str().expect("_id");
+    assert!(
+        id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{id}"
+    );
+    assert!(doc["created_at"].is_string(), "{doc}");
+    assert!(doc["srvModified"].is_i64(), "{doc}");
+    assert_eq!(doc["srvCreated"], doc["srvModified"]);
+}
+
+#[tokio::test]
+async fn loop_l7_array_post_stores_every_profile() {
+    let h = Harness::open(true).await;
+    let body = json!([
+        loop_profile("2026-01-14T00:00:00.000Z"),
+        loop_profile("2026-01-15T00:00:00.000Z")
+    ]);
+    let a = h.post(&body).await;
+    assert_eq!(a.status, StatusCode::OK);
+    let docs = a.body.as_array().expect("array");
+    assert_eq!(docs.len(), 2);
+    assert_eq!(docs[0]["startDate"], "2026-01-14T00:00:00.000Z");
+    assert_eq!(docs[1]["startDate"], "2026-01-15T00:00:00.000Z");
+    let current = h.current("/api/v1/profile/current").await.body;
+    assert_eq!(current["_id"], docs[1]["_id"]);
+    assert_eq!(current["loopSettings"], body[1]["loopSettings"]);
+    assert_eq!(current["mills"], "1768460400000");
+    assert_eq!(current["store"]["Default"]["carbs_hr"], "0");
+    assert_eq!(current["store"]["Default"]["delay"], "0");
+    assert_eq!(h.rows().await, 2);
+}
+
+#[tokio::test]
+async fn post_without_id_inserts_every_time() {
+    let h = Harness::open(true).await;
+    let body = trio_profile("2026-01-15T00:00:00.000Z");
+    let first = h.post(&body).await.body;
+    let second = h.post(&body).await.body;
+    assert_ne!(first[0]["_id"], second[0]["_id"]);
+    assert_eq!(h.rows().await, 2);
+}
+
+#[tokio::test]
+async fn post_with_a_stored_id_is_500_and_writes_nothing() {
+    let h = Harness::open(true).await;
+    let first = h.post(&trio_profile("2026-01-15T00:00:00.000Z")).await;
+    let mut again = trio_profile("2026-01-16T00:00:00.000Z");
+    again["_id"] = json!(first.body[0]["_id"].as_str().expect("_id").to_uppercase());
+    let a = h.post(&again).await;
+    assert_eq!(a.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(a.body["status"], 500);
+    assert_eq!(a.body["message"], "Mongo Error");
+    assert_eq!(h.rows().await, 1);
+    assert_eq!(h.audit().await.len(), 1);
+}
+
+#[tokio::test]
+async fn post_non_hex_id_is_400_invalid_id_format() {
+    let h = Harness::open(true).await;
+    let mut body = trio_profile("2026-01-15T00:00:00.000Z");
+    body["_id"] = json!("abc");
+    let a = h.post(&body).await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(
+        a.body,
+        json!({
+            "status": 400,
+            "message": "Invalid _id format",
+            "description": "Must be 24-character hex string or omit for auto-generation."
+        })
+    );
+    assert_eq!(h.rows().await, 0);
+}
+
+#[tokio::test]
+async fn post_bad_start_date_is_400() {
+    let h = Harness::open(true).await;
+    let mut body = trio_profile("2026-01-15T00:00:00.000Z");
+    body["startDate"] = json!(true);
+    let a = h.post(&body).await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert!(a.body.to_string().contains("startDate"), "{}", a.body);
+    assert_eq!(h.rows().await, 0);
+}
+
+/// KD-91: no site display units on the server yet.
+#[tokio::test]
+async fn post_without_units_is_400() {
+    let h = Harness::open(true).await;
+    let mut body = trio_profile("2026-01-15T00:00:00.000Z");
+    body.as_object_mut().expect("object").shift_remove("units");
+    body["store"]["default"]
+        .as_object_mut()
+        .expect("store")
+        .shift_remove("units");
+    let a = h.post(&body).await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert!(a.body.to_string().contains("units"), "{}", a.body);
+    assert_eq!(h.rows().await, 0);
+}
+
+/// KD-91 edge: a store `units` does not stand in for the profile's.
+#[tokio::test]
+async fn post_profile_level_units_absent_store_units_present_is_400() {
+    let h = Harness::open(true).await;
+    let mut body = trio_profile("2026-01-15T00:00:00.000Z");
+    body.as_object_mut().expect("object").shift_remove("units");
+    let a = h.post(&body).await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert!(a.body.to_string().contains("units"), "{}", a.body);
+    assert_eq!(h.rows().await, 0);
+}
+
+/// Store glucose points take the store's units (ADR 0006 §5), so profile and store units may differ; the write
+/// never reaches a 500 from a database CHECK.
+#[tokio::test]
+async fn post_store_units_other_than_profile_units_is_stored_not_500() {
+    let h = Harness::open(true).await;
+    let mut body = trio_profile("2026-01-15T00:00:00.000Z");
+    body["units"] = json!("mg/dl");
+    let a = h.post(&body).await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+    assert_eq!(a.body[0]["units"], "mg/dl");
+    assert_eq!(a.body[0]["store"]["default"]["units"], "mmol/L");
+    assert_eq!(a.body[0]["store"]["default"]["sens"][0]["value"], 2.5);
+}
+
+#[tokio::test]
+async fn post_empty_array_answers_empty_array_without_audit() {
+    let h = Harness::open(true).await;
+    let a = h.post(&json!([])).await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.body, json!([]));
+    assert!(h.audit().await.is_empty());
+}
+
+#[tokio::test]
+async fn post_ignores_count_and_sort() {
+    let h = Harness::open(true).await;
+    let uri = format!("/api/v1/profile.json?count=abc&sort[x]=1&token={FULL}");
+    let body = trio_profile("2026-01-15T00:00:00.000Z");
+    let a = h.send(Method::POST, &uri, Some(&body)).await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.body.as_array().expect("array").len(), 1);
+}
+
+#[tokio::test]
+async fn post_writes_one_write_audit_row() {
+    let h = Harness::open(true).await;
+    let body = json!([
+        trio_profile("2026-01-13T00:00:00.000Z"),
+        trio_profile("2026-01-14T00:00:00.000Z"),
+        trio_profile("2026-01-15T00:00:00.000Z")
+    ]);
+    assert_eq!(h.post(&body).await.status, StatusCode::OK);
+    let token = h.tokens[FULL].as_bytes().to_vec();
+    assert_eq!(
+        h.audit().await,
+        [("write".to_owned(), 3, "token".to_owned(), Some(token))]
+    );
+}
+
+#[tokio::test]
+async fn post_trailing_slash_is_served() {
+    let h = Harness::open(true).await;
+    let uri = format!("/api/v1/profile/?token={FULL}");
+    let body = trio_profile("2026-01-15T00:00:00.000Z");
+    let a = h.send(Method::POST, &uri, Some(&body)).await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(h.rows().await, 1);
+}
+
+#[tokio::test]
+async fn post_answer_equals_current_document() {
+    let h = Harness::open(true).await;
+    let posted = h.post(&loop_profile("2026-01-15T00:00:00.000Z")).await.body[0].clone();
+    let current = h.current("/api/v1/profile/current").await.body;
+    assert_eq!(current, posted);
+}
+
+// ---- /profile/current ----
+
+#[tokio::test]
+async fn current_is_one_object_newest_start_date() {
+    let h = Harness::open(true).await;
+    let posted = h
+        .post(&json!([
+            trio_profile("2026-01-15T00:00:00.000Z"),
+            trio_profile("2026-01-14T00:00:00.000Z")
+        ]))
+        .await
+        .body;
+    let a = h.current("/api/v1/profile/current").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert!(a.body.is_object(), "{}", a.body);
+    assert_eq!(a.body["_id"], posted[0]["_id"]);
+    assert_eq!(a.body["startDate"], "2026-01-15T00:00:00.000Z");
+}
+
+#[tokio::test]
+async fn current_is_null_without_profiles() {
+    let h = Harness::open(true).await;
+    let a = h.current("/api/v1/profile/current").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(a.body, Value::Null);
+}
+
+#[tokio::test]
+async fn current_suffix_and_trailing_slash() {
+    let h = Harness::open(true).await;
+    h.post(&trio_profile("2026-01-15T00:00:00.000Z")).await;
+    let bare = h.current("/api/v1/profile/current").await.body;
+    assert!(bare.is_object(), "{bare}");
+    assert_eq!(h.current("/api/v1/profile/current.json").await.body, bare);
+    assert_eq!(h.current("/api/v1/profile/current/").await.body, bare);
+}

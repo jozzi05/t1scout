@@ -91,6 +91,7 @@ impl Extra {
     }
 
     /// No unknown keys. Empty profile companions use this when a store or item has no Nightscout leftovers.
+    #[cfg(test)]
     pub(crate) fn none() -> Self {
         Self(None)
     }

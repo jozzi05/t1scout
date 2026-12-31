@@ -46,13 +46,13 @@ struct Harness {
     state: AppState,
 }
 
-struct Answer {
-    status: StatusCode,
-    content_type: String,
-    body: Value,
+pub(crate) struct Answer {
+    pub(crate) status: StatusCode,
+    pub(crate) content_type: String,
+    pub(crate) body: Value,
 }
 
-async fn token_with(
+pub(crate) async fn token_with(
     store: &Store,
     ids: &IdSource,
     name: &str,
@@ -213,7 +213,7 @@ impl Harness {
     }
 }
 
-async fn send(
+pub(crate) async fn send(
     app: Router,
     method: Method,
     uri: &str,
@@ -230,7 +230,7 @@ async fn send(
     app.oneshot(request).await.expect("router should respond")
 }
 
-async fn raw_parts(response: axum::response::Response) -> (StatusCode, String, Vec<u8>) {
+pub(crate) async fn raw_parts(response: axum::response::Response) -> (StatusCode, String, Vec<u8>) {
     let status = response.status();
     let content_type = response
         .headers()
@@ -248,7 +248,7 @@ async fn raw_parts(response: axum::response::Response) -> (StatusCode, String, V
     (status, content_type, bytes)
 }
 
-async fn answer(response: axum::response::Response) -> Answer {
+pub(crate) async fn answer(response: axum::response::Response) -> Answer {
     let (status, content_type, bytes) = raw_parts(response).await;
     let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     Answer {
@@ -265,7 +265,7 @@ fn now_ms() -> i64 {
     i64::try_from(since.as_millis()).expect("ms fit")
 }
 
-fn unauthorized() -> Value {
+pub(crate) fn unauthorized() -> Value {
     json!({"status": 401, "message": "Unauthorized", "description": "Invalid/Missing"})
 }
 
