@@ -107,6 +107,11 @@ pub mod route {
         method: Method::DELETE,
         path: "/api/v1/entries",
     };
+    pub const V1_PROFILE_GET: LegacyRoute = LegacyRoute {
+        flag: Flag::V1ProfileRead,
+        method: Method::GET,
+        path: "/api/v1/profile",
+    };
     pub const V1_PROFILE_CURRENT_GET: LegacyRoute = LegacyRoute {
         flag: Flag::V1ProfileRead,
         method: Method::GET,
@@ -136,7 +141,8 @@ pub mod route {
 
 const V1_ENTRIES_READ_ROUTES: &[LegacyRoute] = &[route::V1_ENTRIES_GET, route::V1_ENTRIES_SPEC_GET];
 const V1_ENTRIES_WRITE_ROUTES: &[LegacyRoute] = &[route::V1_ENTRIES_POST, route::V1_ENTRIES_DELETE];
-const V1_PROFILE_READ_ROUTES: &[LegacyRoute] = &[route::V1_PROFILE_CURRENT_GET];
+const V1_PROFILE_READ_ROUTES: &[LegacyRoute] =
+    &[route::V1_PROFILE_GET, route::V1_PROFILE_CURRENT_GET];
 const V1_PROFILE_WRITE_ROUTES: &[LegacyRoute] = &[route::V1_PROFILE_POST];
 const V2_AUTHORIZATION_REQUEST_ROUTES: &[LegacyRoute] = &[route::V2_AUTHORIZATION_REQUEST_GET];
 const V2_PROPERTIES_ROUTES: &[LegacyRoute] = &[route::V2_PROPERTIES_GET];

@@ -472,6 +472,10 @@ touches.
   is sent, so it is bounded by one page; newest-first reads stream any `count` up to 100 000. Covered by
   `ascending_is_one_page_at_most` (`crates/t1scout-nightscout/src/v1/entries_list_tests.rs`) and
   [query.md](../api/v1/query.md#sorting).
+- **KD-90** A v1 profile read (`/profile`) answers at most 1 000 documents (one engine search). Nightscout answers any
+  `count`. Nightguard N16 asks for exactly 1 000; Trio, nsfitbit and xDrip4iOS ask for 1 or 10. Profiles are
+  multi-row documents, so the answer is built in memory, and one search bounds it. Covered by
+  `list_answers_at_most_1000` (`crates/t1scout-nightscout/src/v1/profile_tests.rs`).
 - **KD-91** (interim) A v1 profile POST whose profile `units` is absent or `""` answers 400 on `units`, because the
   server has no site display-units setting yet. Nightscout stores it and shows it in `DISPLAY_UNITS`. Loop L7 and
   Trio T9 always send `units`; a store `units` does not stand in for the profile's. Removed by #173 (site settings,

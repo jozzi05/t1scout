@@ -1,13 +1,19 @@
 //! Handler return value. `IntoResponse` writes Content-Type and, on negotiated answers, `Vary: Accept`, then the
 //! status and the extra headers the endpoint set.
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 
 use super::JSON_CONTENT_TYPE;
 use super::TextFormat;
+use crate::v1_query::Deprecation;
+
+const LEADING_NUMBER_WARNING: &str = "299 - \"a count followed by other text is deprecated \
+     (API_V1_COUNT_LEADING_NUMBER) and may be refused by a future major release; send count as a whole number only\"";
+const COUNT_ZERO_WARNING: &str = "299 - \"count=0 is deprecated (API_V1_COUNT_ZERO_WINDOW) and may be refused by a \
+     future major release; send a whole number of documents, 1 or greater\"";
 
 /// One v1 answer: status (200 unless set), extra headers, and the body. Documents are passed once.
 pub struct V1Payload {
@@ -22,6 +28,8 @@ enum PayloadBody {
     NegotiatedJson(Value),
     /// JSON already serialised (a v1 entries read, possibly streamed page by page) plus `Vary: Accept`.
     JsonStream(Body),
+    /// JSON already serialised, no `Vary`.
+    JsonBytes(Bytes),
     Text {
         format: TextFormat,
         body: Body,
@@ -49,6 +57,28 @@ impl V1Payload {
     /// Serialised JSON chosen by `Accept` (a streamed v1 entries read): JSON Content-Type and `Vary: Accept`.
     pub fn json_stream(body: Body) -> Self {
         Self::with_body(PayloadBody::JsonStream(body))
+    }
+
+    /// JSON-only answer already serialised (a v1 profile read): JSON Content-Type, no `Vary`.
+    pub fn json_bytes(body: Bytes) -> Self {
+        Self::with_body(PayloadBody::JsonBytes(body))
+    }
+
+    /// `Deprecation` and `Warning` headers when a legacy `count` rewrite fired (v1-query-034/035). Nightscout sets
+    /// both rewrites' headers in turn, so `count=0?…` answers the `count=0` warning.
+    pub(crate) fn with_count_deprecation(self, deprecation: Deprecation) -> Self {
+        let warning = if deprecation.count_zero {
+            COUNT_ZERO_WARNING
+        } else if deprecation.leading_number {
+            LEADING_NUMBER_WARNING
+        } else {
+            return self;
+        };
+        self.with_header(
+            HeaderName::from_static("deprecation"),
+            HeaderValue::from_static("true"),
+        )
+        .with_header(header::WARNING, HeaderValue::from_static(warning))
     }
 
     /// 304 Not Modified (v1-entries-014): empty body.
@@ -85,6 +115,14 @@ impl IntoResponse for V1Payload {
             PayloadBody::Json(value) => json_response(value, false),
             PayloadBody::NegotiatedJson(value) => json_response(value, true),
             PayloadBody::JsonStream(body) => negotiated(body, Some(JSON_CONTENT_TYPE)),
+            PayloadBody::JsonBytes(body) => (
+                [(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static(JSON_CONTENT_TYPE),
+                )],
+                body,
+            )
+                .into_response(),
             PayloadBody::Text { format, body } => negotiated(body, Some(format.content_type())),
             PayloadBody::NotModified => negotiated(Body::empty(), None),
         };

@@ -43,14 +43,20 @@ Auth details: [auth.md](../auth.md). All responses are JSON regardless of suffix
 | v1-profile-023 | **Plain insert, no dedup**: re-posting a document with an `_id` that exists fails the request with **500** `Mongo Error` (duplicate key); without `_id` every POST adds a new profile document. Storage (#129) rejects a duplicate `_id` (including a soft-deleted row, and 24-hex of either case) before the clock tick. | `server/profile:67-79` (`insertMany`) |
 | v1-profile-024 | Response **200**: JSON array of the inserted documents with `_id`, `created_at`, `srvModified`, `srvCreated`. | `server/profile:73-80`, `api/profile:113-122` |
 
-## t1scout notes on POST and `/profile/current`
+## t1scout notes on POST, `/profile` and `/profile/current`
 
-POST `/api/v1/profile` is served behind the `v1.profile.write` flag, GET `/api/v1/profile/current` behind
-`v1.profile.read` ([legacy-flags.md](../legacy-flags.md)); both also with the `.json` suffix and a trailing slash. The
-other profile routes are not served yet.
+POST `/api/v1/profile` is served behind the `v1.profile.write` flag, GET `/api/v1/profile` and
+`/api/v1/profile/current` behind `v1.profile.read` ([legacy-flags.md](../legacy-flags.md)); all also with the `.json`
+suffix and a trailing slash. The other profile routes are not served yet.
 
-- POST needs `api:profile:create` and `api:profile:read`; `/profile/current` needs `api:profile:read`. The check runs
+- POST needs `api:profile:create` and `api:profile:read`; the reads need `api:profile:read`. The check runs
   before the body is read, so a missing credential answers 401 before any 400 or 413.
+- `/profile` answers visible profiles newest `startDate` first (missing `startDate` last), ties in `/profile/current`
+  order (ObjectIds before string `_id`s, then `_id` desc), so `/profile?count=1` equals `/profile/current`
+  (v1-profile-001, 008). It reads `count` only: `find` and `sort` are ignored, as upstream (Nightguard N16 sends
+  both). A bad `count` answers 400 (v1-query-031); `count=0` answers 10 with the deprecation headers
+  (v1-query-034/035). At most 1 000 documents (KD-90). JSON without `Vary`, with or without the suffix (Trio T11,
+  xDrip4iOS X12). Any read error answers 200 `null` (v1-profile-002).
 - POST answers **200** with the stored documents in request order (`application/json; charset=utf-8`, Trio T9), read
   back inside the write transaction: the answer equals what `/profile/current` later returns, with `startDate` and
   `created_at` normalised to UTC ISO and `srvModified` = `srvCreated` = the write stamp (epoch ms). `count` and `sort`
@@ -61,8 +67,9 @@ other profile routes are not served yet.
 - `/profile/current` ignores the query string. A read error answers 500 `{"status":500,"message":"Internal Server
   Error"}`.
 
-Tests: `crates/t1scout/src/v1_profile_tests.rs` (routes, auth, client shapes) and
-`crates/t1scout-nightscout/src/v1/profile_tests.rs` (answer, clock, batch, error bodies).
+Tests: `crates/t1scout/src/v1_profile_tests.rs` (routes, auth, client shapes),
+`crates/t1scout-nightscout/src/v1/profile_tests.rs` (answer, clock, batch, error bodies, the `/profile` cap) and
+`crates/t1scout-nightscout/src/profile/query_tests.rs` (`/profile` tie order and query plans).
 
 ## PUT `/profile`
 

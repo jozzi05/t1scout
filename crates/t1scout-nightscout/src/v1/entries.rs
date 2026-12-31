@@ -18,7 +18,7 @@ use t1scout_core::entries::EntriesError;
 use t1scout_core::id::IdSource;
 use t1scout_core::query::{InvalidQuery, QueryError};
 
-use super::{V1Error, V1Payload};
+use super::{V1Error, V1Payload, log_pipeline_refusal, query_refused};
 use crate::entries::render::from_written;
 use crate::entries::{ENTRIES, EntriesStore, NsEntriesError, PrepareV1Error, prepare_v1_entries};
 use crate::ids::NsIdSource;
@@ -103,13 +103,6 @@ fn db_failure(variant: &'static str, err: &sqlx::Error) -> V1Error {
     V1Error::Mongo
 }
 
-/// A refused query string (GET or DELETE): `warn` with the reason. `ParseError`'s text is static by contract (no values,
-/// regex source, `token` or `secret`); the query carries no field path beyond what that text names.
-fn query_refused(err: ParseError) -> V1Error {
-    tracing::warn!(variant = "Query", reason = %err, "v1 entries query refused");
-    V1Error::Query(err)
-}
-
 /// Delete storage failures were already logged at `error` by [`t1scout_core::query::delete_by_filter`] (collection,
 /// variant, `deleted_so_far`), so the facade adds only a `debug` line for them; every other error maps as usual.
 fn delete_failure(err: NsEntriesError) -> V1Error {
@@ -181,27 +174,6 @@ impl From<PrepareV1Error> for V1Error {
             }
             PrepareV1Error::Join(_) => storage_failure("Join"),
             PrepareV1Error::Clock => storage_failure("Clock"),
-        }
-    }
-}
-
-fn log_pipeline_refusal(err: &PipelineError) {
-    const MESSAGE: &str = "v1 entries body refused";
-    match err {
-        PipelineError::Syntax { line, column } => {
-            tracing::warn!(variant = "Syntax", line, column, "{MESSAGE}");
-        }
-        PipelineError::BodyTooComplex => tracing::warn!(variant = "BodyTooComplex", "{MESSAGE}"),
-        PipelineError::Cap { doc, .. } => tracing::warn!(variant = "Cap", doc, "{MESSAGE}"),
-        PipelineError::Extra { doc, .. } => tracing::warn!(variant = "Extra", doc, "{MESSAGE}"),
-        PipelineError::Field { path, .. } => {
-            tracing::warn!(variant = "Field", path = %path, "{MESSAGE}");
-        }
-        PipelineError::TooManyDocuments { .. } => {
-            tracing::warn!(variant = "TooManyDocuments", "{MESSAGE}");
-        }
-        PipelineError::InvalidPayload { .. } => {
-            tracing::warn!(variant = "InvalidPayload", "{MESSAGE}");
         }
     }
 }

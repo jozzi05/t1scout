@@ -13,11 +13,13 @@
 //! [`NsProfileError::MissingNsRow`]. A companion without its core child is [`NsProfileError::OrphanCompanion`].
 
 pub(crate) mod document;
+mod query;
 mod sql;
 pub(crate) mod translate;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use sqlx::{Connection, SqliteConnection, SqlitePool};
 use t1scout_core::audit::AuditContext;
@@ -28,15 +30,19 @@ use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::number::FiniteF64;
 use t1scout_core::profile::{
-    self as core, GlucosePoint, MAX_WRITE_PROFILES, Profile, ProfileError, ProfileInsert,
-    ProfileSchedules, ProfileStore, ProfileValues, SchedulePoint, Validity,
+    self as core, GlucosePoint, MAX_WRITE_PROFILES, Profile, ProfileColumn, ProfileError,
+    ProfileInsert, ProfileSchedules, ProfileStore, ProfileValues, SchedulePoint, Validity,
+};
+use t1scout_core::query::{
+    CmpOp, Dir, Field, Filter, MAX_LIMIT, Query, QueryError, SortKey, Value, Visibility, search,
 };
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis};
 
-use crate::doc::NsId;
+use crate::doc::{NsId, StoredNsId};
 use crate::ids::{NsIdSource, ns_id_lookup_key};
 use crate::pipeline::extra::Extra;
+use query::{NsProfileExt, NsProfileJoinRow, ProfileField};
 
 /// Nightscout leftovers of one schedule item. Empty (all `None`) writes no companion row.
 #[derive(Debug)]
@@ -232,10 +238,12 @@ pub(crate) struct NsProfileWritten {
     pub modified_at: EpochMillis,
 }
 
-/// Nightscout columns of one stored profile, without the core row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Nightscout columns of one stored profile, without the core row. Decoded from the unprefixed `ns_profile` column
+/// names of the load by core ids and of the [`query::NsProfileExt`] search.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub(crate) struct NsProfileRow {
     pub profile_id: CoreId,
+    #[sqlx(flatten, try_from = "StoredNsId")]
     pub ns_id: NsId,
     pub identifier: Option<String>,
     pub subject: Option<String>,
@@ -323,6 +331,9 @@ pub(crate) enum NsProfileError {
     /// `ns_id_match` stays `Db`; `DuplicateId` comes only from the pre-tick lookup.
     #[error("profile storage failed")]
     Db(#[source] sqlx::Error),
+    /// A list search failed: an engine cap (`Invalid`), the statement deadline or the database.
+    #[error(transparent)]
+    Query(#[from] QueryError),
     /// A core profile row without its `ns_profile` row. An invariant bug.
     #[error("an ns profile row is missing")]
     MissingNsRow,
@@ -577,6 +588,45 @@ impl NsProfileStore {
         current_on(&mut conn).await
     }
 
+    /// Nightscout list order (v1-profile-001): `startDate` in `dir` order, ties by `_id` as [`Self::current`], at
+    /// most `rows` (`1..=MAX_LIMIT`). The search runs in core order (`valid_from`, core id), which the
+    /// `profile_visible_valid_from` index serves. Only the last `valid_from` of a full page can be cut in the wrong
+    /// place, so a second search reads that whole tie set and [`rank`] orders both before the cut. A tie set over
+    /// `MAX_LIMIT` rows on one `startDate` is ranked on its first `MAX_LIMIT` rows in core order. One read
+    /// transaction: 1 or 2 searches, then 4 child and companion loads. A row without `ns_profile` is `MissingNsRow`.
+    pub(crate) async fn list(
+        &self,
+        filter: Filter<ProfileField>,
+        visibility: Visibility,
+        dir: Dir,
+        rows: u32,
+        budget: Duration,
+    ) -> Result<Vec<NsProfile>, NsProfileError> {
+        let mut conn = self.pool.acquire().await?;
+        let mut tx = conn.begin().await?;
+        let page = list_page_query(filter, visibility, dir, rows);
+        let mut found = search::<NsProfileExt>(&mut tx, &page, budget).await?;
+        let full = usize::try_from(rows).is_ok_and(|rows| found.len() == rows);
+        if let Some((last, _)) = found.last().filter(|_| full) {
+            let tie = list_tie_query(page, last.values.valid_from);
+            found.extend(search::<NsProfileExt>(&mut tx, &tie, budget).await?);
+        }
+        let mut ranked = found
+            .into_iter()
+            .map(|(core, NsProfileJoinRow(ns))| ns.map(|ns| (core, ns)))
+            .collect::<Option<Vec<_>>>()
+            .ok_or(NsProfileError::MissingNsRow)?;
+        rank(&mut ranked, dir);
+        ranked.truncate(usize::try_from(rows).unwrap_or(usize::MAX));
+        let (cores, ns_rows): (Vec<Profile>, Vec<NsProfileRow>) = ranked.into_iter().unzip();
+        let cores = core::load_children(&mut tx, cores).await?;
+        let ids: Vec<CoreId> = cores.iter().map(|row| row.id).collect();
+        let store_rows = sql::load_store_companions(&mut tx, &ids).await?;
+        let schedule_rows = sql::load_schedule_companions(&mut tx, &ids).await?;
+        tx.commit().await?;
+        join_ns(cores, ns_rows, store_rows, schedule_rows)
+    }
+
     /// Rows by core id, first-seen order, soft-deleted included; unknown ids skipped. A found core row without
     /// its `ns_profile` row is [`NsProfileError::MissingNsRow`]. Empty → no SQL.
     #[cfg(test)]
@@ -696,6 +746,68 @@ fn push_item_inserts<'a>(
         });
     }
     Ok(())
+}
+
+/// The page search of [`NsProfileStore::list`]: core order on `valid_from` (the engine appends the core id).
+/// Production and EXPLAIN tests share this function.
+fn list_page_query(
+    filter: Filter<ProfileField>,
+    visibility: Visibility,
+    dir: Dir,
+    rows: u32,
+) -> Query<ProfileField> {
+    Query {
+        filter,
+        visibility,
+        sort: vec![SortKey {
+            col: Field::Core(ProfileColumn::ValidFrom),
+            dir,
+        }],
+        limit: rows,
+        skip: 0,
+    }
+}
+
+/// The tie-set search of [`NsProfileStore::list`]: the page's filter narrowed to one `valid_from` (`IS NULL` for
+/// none), up to [`MAX_LIMIT`] rows. Production and EXPLAIN tests share this function.
+fn list_tie_query(
+    page: Query<ProfileField>,
+    valid_from: Option<DocInstant>,
+) -> Query<ProfileField> {
+    let col = Field::Core(ProfileColumn::ValidFrom);
+    let tie = match valid_from {
+        Some(at) => Filter::Cmp {
+            col,
+            op: CmpOp::Eq,
+            value: Value::Instant(at.get()),
+        },
+        None => Filter::Exists { col, exists: false },
+    };
+    Query {
+        filter: Filter::And(vec![page.filter, tie]),
+        limit: MAX_LIMIT,
+        ..page
+    }
+}
+
+/// Nightscout order of list rows, merged from both searches of [`NsProfileStore::list`]: newest `valid_from` first
+/// (NULLs last), then `id_kind` ASC (ObjectIds before strings), `ns_id` DESC, core id DESC, the rule of `current`.
+/// `Asc` is the exact reverse. A row found by both searches is kept once.
+fn rank(rows: &mut Vec<(Profile, NsProfileRow)>, dir: Dir) {
+    rows.sort_by(|(a, a_ns), (b, b_ns)| {
+        let newest_first = b
+            .values
+            .valid_from
+            .cmp(&a.values.valid_from)
+            .then_with(|| a_ns.ns_id.id_kind().cmp(&b_ns.ns_id.id_kind()))
+            .then_with(|| b_ns.ns_id.as_str().cmp(a_ns.ns_id.as_str()))
+            .then_with(|| b.id.cmp(&a.id));
+        match dir {
+            Dir::Desc => newest_first,
+            Dir::Asc => newest_first.reverse(),
+        }
+    });
+    rows.dedup_by_key(|(core, _)| core.id);
 }
 
 fn attach(core: Profile, ns: NsProfileRow) -> NsProfile {
@@ -853,6 +965,8 @@ pub(super) async fn get_many_on(
     Ok(joined)
 }
 
+#[cfg(test)]
+mod query_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
