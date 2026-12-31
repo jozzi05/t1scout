@@ -57,6 +57,14 @@ pub(crate) enum ParseError {
     BadDate,
     #[error("invalid or unsupported regular expression")]
     BadRegex,
+    #[error(
+        "sort supports only one sort[date] key, with 1, -1, asc, desc, ascending or descending"
+    )]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v1 entries reads (#143)")
+    )]
+    BadSort,
     #[error(transparent)]
     Invalid(#[from] InvalidQuery),
 }

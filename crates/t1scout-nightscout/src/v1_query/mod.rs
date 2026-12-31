@@ -12,6 +12,7 @@ pub(crate) mod error;
 mod find;
 mod id;
 mod qs;
+mod sort;
 mod window;
 
 #[cfg(test)]
@@ -32,6 +33,7 @@ pub(crate) use qs::RawFind;
 use crate::querystring::{self, QsError};
 
 use error::CountShape;
+use sort::RawSort;
 
 /// HTTP method class for `count` rules. Writes never call this parser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +74,7 @@ pub(crate) struct V1Params {
     find_error: Option<ParseError>,
     count: Result<Option<String>, CountShape>,
     find_present: bool,
+    sort: RawSort,
 }
 
 impl V1Params {
@@ -86,6 +89,7 @@ impl V1Params {
             find_error: parsed.find_error,
             count: parsed.count,
             find_present: parsed.find_present,
+            sort: parsed.sort,
         })
     }
 
@@ -127,6 +131,15 @@ impl V1Params {
     )]
     pub(crate) fn find_present(&self) -> bool {
         self.find_present
+    }
+
+    /// The `sort` keys, resolved by [`sort::resolve`].
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v1 entries reads (#143)")
+    )]
+    fn sort(&self) -> &RawSort {
+        &self.sort
     }
 
     fn count_raw(&self) -> Result<Option<&str>, CountShape> {
