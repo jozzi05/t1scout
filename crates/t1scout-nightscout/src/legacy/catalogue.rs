@@ -21,6 +21,8 @@ pub enum Group {
 pub enum Flag {
     V1EntriesRead,
     V1EntriesWrite,
+    V1Verifyauth,
+    V1ExperimentsTest,
     V2AuthorizationRequest,
     V2Properties,
     ApiSecretHeader,
@@ -105,6 +107,16 @@ pub mod route {
         method: Method::DELETE,
         path: "/api/v1/entries",
     };
+    pub const V1_VERIFYAUTH_GET: LegacyRoute = LegacyRoute {
+        flag: Flag::V1Verifyauth,
+        method: Method::GET,
+        path: "/api/v1/verifyauth",
+    };
+    pub const V1_EXPERIMENTS_TEST_GET: LegacyRoute = LegacyRoute {
+        flag: Flag::V1ExperimentsTest,
+        method: Method::GET,
+        path: "/api/v1/experiments/test",
+    };
     pub const V2_AUTHORIZATION_REQUEST_GET: LegacyRoute = LegacyRoute {
         flag: Flag::V2AuthorizationRequest,
         method: Method::GET,
@@ -124,6 +136,8 @@ pub mod route {
 
 const V1_ENTRIES_READ_ROUTES: &[LegacyRoute] = &[route::V1_ENTRIES_GET, route::V1_ENTRIES_SPEC_GET];
 const V1_ENTRIES_WRITE_ROUTES: &[LegacyRoute] = &[route::V1_ENTRIES_POST, route::V1_ENTRIES_DELETE];
+const V1_VERIFYAUTH_ROUTES: &[LegacyRoute] = &[route::V1_VERIFYAUTH_GET];
+const V1_EXPERIMENTS_TEST_ROUTES: &[LegacyRoute] = &[route::V1_EXPERIMENTS_TEST_GET];
 const V2_AUTHORIZATION_REQUEST_ROUTES: &[LegacyRoute] = &[route::V2_AUTHORIZATION_REQUEST_GET];
 const V2_PROPERTIES_ROUTES: &[LegacyRoute] = &[route::V2_PROPERTIES_GET];
 const WATCH_PEBBLE_ROUTES: &[LegacyRoute] = &[route::WATCH_PEBBLE_GET];
@@ -169,6 +183,26 @@ const V1_ENTRIES_WRITE: FlagInfo = FlagInfo {
     ],
     replacement: Replacement::Path("/api/v3/entries"),
     data: &[Data::Entries],
+};
+
+const V1_VERIFYAUTH: FlagInfo = FlagInfo {
+    id: "v1.verifyauth",
+    group: Group::V1,
+    default: false,
+    routes: V1_VERIFYAUTH_ROUTES,
+    clients: &["gluroo"],
+    replacement: Replacement::NotYet,
+    data: &[Data::Credentials],
+};
+
+const V1_EXPERIMENTS_TEST: FlagInfo = FlagInfo {
+    id: "v1.experiments.test",
+    group: Group::V1,
+    default: false,
+    routes: V1_EXPERIMENTS_TEST_ROUTES,
+    clients: &["loop", "xdrip4ios", "gluroo"],
+    replacement: Replacement::NotYet,
+    data: &[Data::Credentials],
 };
 
 const V2_AUTHORIZATION_REQUEST: FlagInfo = FlagInfo {
@@ -260,9 +294,11 @@ impl Group {
 }
 
 impl Flag {
-    pub const ALL: [Flag; 7] = [
+    pub const ALL: [Flag; 9] = [
         Self::V1EntriesRead,
         Self::V1EntriesWrite,
+        Self::V1Verifyauth,
+        Self::V1ExperimentsTest,
         Self::V2AuthorizationRequest,
         Self::V2Properties,
         Self::ApiSecretHeader,
@@ -274,6 +310,8 @@ impl Flag {
         match self {
             Self::V1EntriesRead => &V1_ENTRIES_READ,
             Self::V1EntriesWrite => &V1_ENTRIES_WRITE,
+            Self::V1Verifyauth => &V1_VERIFYAUTH,
+            Self::V1ExperimentsTest => &V1_EXPERIMENTS_TEST,
             Self::V2AuthorizationRequest => &V2_AUTHORIZATION_REQUEST,
             Self::V2Properties => &V2_PROPERTIES,
             Self::ApiSecretHeader => &API_SECRET_HEADER,
@@ -388,6 +426,8 @@ mod tests {
         assert!(!Group::Watch.default());
         assert!(!Flag::V1EntriesRead.info().default);
         assert!(!Flag::V1EntriesWrite.info().default);
+        assert!(!Flag::V1Verifyauth.info().default);
+        assert!(!Flag::V1ExperimentsTest.info().default);
         assert!(!Flag::V2AuthorizationRequest.info().default);
         assert!(!Flag::V2Properties.info().default);
         assert!(!Flag::ApiSecretHeader.info().default);
@@ -434,6 +474,35 @@ mod tests {
                 .flat_map(|flag| flag.info().routes)
                 .all(|route| !route.path.ends_with(".json")),
             "the v1 suffix rewrite strips .json before routing: bind unsuffixed paths"
+        );
+    }
+
+    #[test]
+    fn credential_check_flags_are_v1_get_routes() {
+        for (flag, id, route) in [
+            (
+                Flag::V1Verifyauth,
+                "v1.verifyauth",
+                route::V1_VERIFYAUTH_GET,
+            ),
+            (
+                Flag::V1ExperimentsTest,
+                "v1.experiments.test",
+                route::V1_EXPERIMENTS_TEST_GET,
+            ),
+        ] {
+            let info = flag.info();
+            assert_eq!(info.id, id);
+            assert_eq!(info.group, Group::V1);
+            assert_eq!(info.routes, std::slice::from_ref(&route));
+            assert_eq!(route.method, Method::GET);
+            assert_eq!(info.data, &[Data::Credentials]);
+            assert!(Group::V1.flags().any(|f| f == flag), "{id} in group v1");
+        }
+        assert_eq!(route::V1_VERIFYAUTH_GET.path, "/api/v1/verifyauth");
+        assert_eq!(
+            route::V1_EXPERIMENTS_TEST_GET.path,
+            "/api/v1/experiments/test"
         );
     }
 

@@ -9,6 +9,7 @@ mod format;
 mod payload;
 mod suffix;
 mod text;
+pub mod verifyauth;
 
 use axum::body::Bytes;
 use axum::extract::FromRequest;
@@ -30,7 +31,7 @@ pub use text::{EntriesTextWriter, TextCell};
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 /// Nightscout JSON responses, including v1 errors.
-pub(crate) const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
+pub const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
 
 const INTERNAL_ERROR_JSON: &str = r#"{"error":{"message":"Internal Server Error","status":500}}"#;
 

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CASE_ID, loadCases, validateCase } from '../lib/cases.mjs';
 import { assertThrowawayTarget, setupDocs } from '../lib/runner.mjs';
+import { outcome } from '../lib/outcome.mjs';
 
 const compat = join(dirname(fileURLToPath(import.meta.url)), '..');
 const cases = loadCases(join(compat, 'cases'));
@@ -47,8 +48,8 @@ test('validateCase checks the runtime auth subject and where it may be used', ()
     ['auth must be {subject, roles}']);
   assert.deepEqual(validateCase({
     id: 'v1-entries-001', title: 'x', request: { method: 'GET', path: '/' }, expect: { status: 200 },
-    auth: { subject: 'compat-phone', roles: ['admin'] },
-  }), ['auth requires an rt case id']);
+    auth: { subject: 'compat-phone', roles: [] },
+  }), ['auth.roles must be a non-empty array of role names']);
 });
 
 test('validateCase rejects socket.namespace that is not /, /storage, or /alarm', () => {
@@ -80,7 +81,7 @@ test('every case maps to a behaviour ID in the API spec and names unknowns that 
     if (c.id.startsWith('rt-')) assert.equal(c.spec, 'docs/api/realtime.md');
     const spec = readFileSync(join(compat, '..', c.spec), 'utf8');
     assert.ok(spec.includes(`| ${CASE_ID.exec(c.id)[1]} |`), `${c.id}: not in ${c.spec}`);
-    for (const u of c.unknowns ?? []) assert.ok(/U-[a-z]+-\d+/.test(u), `${c.id}: bad unknown ${u}`);
+    for (const u of c.unknowns ?? []) assert.ok(/^U-[a-z0-9]+-\d+$/.test(u), `${c.id}: bad unknown ${u}`);
   }
 });
 
@@ -187,14 +188,11 @@ test('loadCases accepts a differs case when the decision file is not on disk', (
   }
 });
 
-test('t1scout.pending and t1scout.differs together are rejected', () => {
-  assert.deepEqual(validateCase({
-    ...valid,
-    t1scout: {
-      pending: true,
-      differs: { reason: 'why', decision: 'docs/adr/0003-auth-and-audit.md' },
-    },
-  }, 'v1-entries-001.json'), ['t1scout.pending and t1scout.differs cannot both be set']);
+test('t1scout.pending with t1scout.differs is valid: pending now, an intended difference once un-pended', () => {
+  const markers = { pending: true, differs: { reason: 'why', decision: 'docs/adr/0003-auth-and-audit.md' } };
+  assert.deepEqual(validateCase({ ...valid, t1scout: markers }, 'v1-entries-001.json'), []);
+  assert.equal(outcome(markers, { differences: ['status: 401 ≠ 200'], status: 200 }), 'pending');
+  assert.equal(outcome(markers, { error: 'auth: list subjects answered 404' }), 'pending');
 });
 
 test('unknown keys under t1scout are rejected', () => {

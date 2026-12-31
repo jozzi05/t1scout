@@ -87,7 +87,7 @@ token is set (see [nightguard.md](nightguard.md#choosing-v3-or-v1)).
 | `POST /api/v1/profile` | | | W (array, no `_id`, `loopSettings`) | W (`profile.json`, single object; needs **200**) | | plain insert each time (`v1-profile-023`) |
 | `GET /api/v1/profile/current` | | | R (onboarding import) | | | one object |
 | `GET /api/v1/profile.json` | | | | R (`count=1`, onboarding import; needs `application/json`) | R (report: `count=1000`, `find[startDate][$lt]`) | `/profile` ignores `find` (`v1-profile-001`) |
-| `GET /api/v1/experiments/test` | | | R (credential check; 401 = wrong secret) | | | not in the v1 spec yet |
+| `GET /api/v1/experiments/test` | | | R (credential check; 401 = wrong secret) | | | [auth-v1-020](../auth.md#get-apiv1experimentstest) |
 | `POST /api/v1/activity` | W (engineering mode only) | | | | | not in the v1 spec yet |
 
 AAPS uses no v1 endpoint.
@@ -115,7 +115,7 @@ API v1, clients from issue #13. `x4i` = xDrip4iOS, `GDH` = GlucoDataHandler, `NR
 | `GET /api/v1/profile` (no suffix) | R (no `count`, first used) | | | | | |
 | `GET /api/v1/profile.json` | | | R (`count` 1 000 000 down to 10) | | | |
 | `GET /api/v1/activity.json` | | | R (day) | | | not in the v1 spec yet |
-| `GET /api/v1/experiments/test` | R (credential check; raw token in `api-secret` possible) | | | | | not in the v1 spec yet |
+| `GET /api/v1/experiments/test` | R (credential check; raw token in `api-secret` possible) | | | | | [auth-v1-020](../auth.md#get-apiv1experimentstest) |
 
 Outside `/api`: **`GET /pebble`** is GlucoDataHandler's main read (current reading, `iob`, `cob`), served by pinned
 Nightscout in `lib/server/pebble.js`. No spec covers it yet (U-gdh-1).
@@ -188,7 +188,7 @@ the clients from issue #13 or the watch clients from issue #67.
 1. **v1 core is needed by xDrip+, Juggluco, Loop and Trio:** entries POST/GET, treatments POST/PUT/GET/DELETE,
    devicestatus POST/GET, `status.json`, `api-secret` SHA-1 auth. Loop and Trio add profile writes and reads
    (`profile`, `profile/current`, `profile.json`). Trio adds **DELETE by `find` query** on treatments and entries.
-   Loop adds `GET /api/v1/experiments/test`, which the v1 spec doesn't cover yet.
+   Loop adds `GET /api/v1/experiments/test` ([auth-v1-020](../auth.md#get-apiv1experimentstest)).
 2. **v3 + v2 token exchange + socket.io are needed by AAPS.** AAPS no longer speaks v1. The v3 surface it uses is
    wide (six collections, search, `history` with weak `ETag`, PATCH, settings upsert), so v3 cannot be skipped.
    Nightguard also prefers v3 (`version`, `entries`/`treatments` search and POST), but falls back to v1.
@@ -215,8 +215,8 @@ the clients from issue #13 or the watch clients from issue #67.
 8. **Added by the issue #13 clients** (xDrip4iOS, GlucoDataHandler, Nightscout Reporter, nightscout-librelink-up,
    Home Assistant; Gluroo adds nothing of its own):
    - **`GET /pebble`** (GlucoDataHandler), outside `/api` and in no spec yet.
-   - **`GET /api/v1/activity.json`** (Reporter) and `GET /api/v1/experiments/test` (xDrip4iOS too); both still
-     outside the v1 spec.
+   - **`GET /api/v1/activity.json`** (Reporter) and `GET /api/v1/experiments/test` (xDrip4iOS too;
+     [auth-v1-020](../auth.md#get-apiv1experimentstest)).
    - **CORS** for browser clients (Reporter), as in `v1-query-004`, with `?token=` auth on GETs.
    - **No-suffix GETs negotiated by `Accept`:** `/api/v1/profile`, `/devicestatus`, `/treatments` (xDrip4iOS) and
      `/entries` (xDrip4iOS watch, nightscout-librelink-up).

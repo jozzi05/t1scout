@@ -36,9 +36,9 @@ When the pin moves, every citation must be re-checked.
 | [v1/activity.md](v1/activity.md) | `/api/v1/activity` |
 | [v1/status.md](v1/status.md) | `/api/v1/status` (`.json` `.txt` `.html` `.js` `.svg` `.png`) and the settings it exposes |
 
-Not covered here: `/api/v1/verifyauth`, `/notifications`, `/adminnotifies`, `/experiments`,
-`/alexa`, `/googlehome` (scope decided by the client survey), and authentication itself, which is specified in
-[auth.md](auth.md) (issue #51). Each endpoint lists only the permission string it checks.
+Not covered here: `/notifications`, `/adminnotifies`, `/alexa`, `/googlehome` (scope decided by the client
+survey), and authentication itself, which is specified in [auth.md](auth.md) (issue #51). The credential checks
+`/api/v1/verifyauth` and `/api/v1/experiments/test` are specified there too (auth-v1-010…013, auth-v1-020). Each endpoint lists only the permission string it checks.
 
 ### Compatibility case IDs
 

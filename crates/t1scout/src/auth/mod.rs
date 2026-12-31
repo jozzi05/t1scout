@@ -10,6 +10,7 @@ mod secret;
 mod sources;
 #[cfg(test)]
 mod tests;
+mod verify;
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -33,6 +34,7 @@ pub use secret::{
 pub(crate) use secret::{test_mac, test_values};
 #[cfg(test)]
 pub(crate) use tests::env_input;
+pub(crate) use verify::{experiments_test, verifyauth};
 
 /// Who the request is, after credential resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
