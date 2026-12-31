@@ -1,0 +1,15 @@
+{
+  "id": "v1-profile-006",
+  "title": "/profiles with a refused operator is 400",
+  "spec": "docs/api/v1/profile.md",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/profiles.json?find[startDate][$nor]=2026-01-01"
+  },
+  "expect": {
+    "status": 400
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

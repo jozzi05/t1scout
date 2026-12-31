@@ -1,0 +1,11 @@
+{
+  "status": 400,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "status": 400,
+    "message": "Invalid keep count",
+    "description": "Must be a whole number between 10 and 10000."
+  }
+}
