@@ -112,7 +112,7 @@ static REPLACE_SET: LazyLock<String> = LazyLock::new(|| {
         ") UPDATE profile SET {}, modified_at = v.column2, \
          deleted_at = CASE WHEN v.column3 THEN coalesce(profile.deleted_at, v.column2) ELSE NULL END \
          FROM v WHERE profile.id = v.column1 AND profile.id IN (SELECT column1 FROM v) \
-         RETURNING id, server_created_at",
+         RETURNING id",
         set.join(", ")
     )
 });
@@ -348,12 +348,12 @@ pub(super) async fn insert(
     Ok(())
 }
 
-/// Applies the `Replace` writes. Returns `(id, server_created_at)` for every RETURNING row.
+/// Applies the `Replace` writes. Returns the number of rows updated (counted from `RETURNING id`).
 pub(super) async fn replace(
     conn: &mut SqliteConnection,
     writes: &[ProfileWrite],
     stamps: &[EpochMillis],
-) -> Result<Vec<(CoreId, Option<EpochMillis>)>, sqlx::Error> {
+) -> Result<usize, sqlx::Error> {
     let rows: Vec<ReplaceRow<'_>> = writes
         .iter()
         .zip(stamps)
@@ -366,17 +366,17 @@ pub(super) async fn replace(
             ProfileWrite::Insert { .. } => None,
         })
         .collect();
-    let mut returned = Vec::with_capacity(rows.len());
+    let mut returned = 0;
     for chunk in rows.chunks(replace_rows_per_chunk()) {
         let mut query = build_replace_query(chunk);
-        let fetched = crate::db::build_batch_query_as::<(CoreId, Option<EpochMillis>)>(
+        let fetched = crate::db::build_batch_query_as::<(CoreId,)>(
             &mut query,
             chunk.len(),
             replace_rows_per_chunk(),
         )
         .fetch_all(&mut *conn)
         .await?;
-        returned.extend(fetched);
+        returned += fetched.len();
     }
     Ok(returned)
 }

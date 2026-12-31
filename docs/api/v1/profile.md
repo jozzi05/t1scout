@@ -77,9 +77,12 @@ Tests: `crates/t1scout/src/v1_profile_tests.rs` (routes, auth, client shapes) an
 PUT `/api/v1/profile` is served behind the `v1.profile.write` flag, also with the `.json` suffix and a trailing slash.
 
 - PUT needs `api:profile:update` and `api:profile:read`, checked before the body is read.
-- The body is one object. An array or any other JSON value answers **400** `Invalid profile payload` (Nightscout
-  answers 500). A non-hex `_id` answers 400 `{"status":400,"message":"Invalid _id format","description":"Must be
-  24-character hex string."}` (KD-57: no `Got: …`). `count` is ignored (v1-query-033).
+- The body is one object. An array answers **400**
+  `{"status":400,"message":"Invalid profile payload","description":"Expected an object"}` (Nightscout answers 500;
+  POST's description, `Expected an object or array of objects`, would ask for a shape PUT refuses). A scalar body
+  is malformed JSON, as for every v1 write ([query.md](query.md)). A non-hex `_id` answers 400
+  `{"status":400,"message":"Invalid _id format","description":"Must be 24-character hex string."}` (KD-57: no
+  `Got: …`). `count` is ignored (v1-query-033).
 - A `_id` that matches a stored profile (either hex case, soft-deleted included) replaces it in place, in one
   transaction: every field comes from the body, `srvCreated` is kept, `srvModified` is the new write stamp, the
   stored `identifier` is kept when the body has none, and a stored upper-case string `_id` becomes the ObjectId

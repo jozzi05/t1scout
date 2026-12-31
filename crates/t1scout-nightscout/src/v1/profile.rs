@@ -32,6 +32,9 @@ use crate::profile::{NsProfile, NsProfileError, NsProfileStore, NsProfileWrite};
 const INVALID_ID_DESCRIPTION: &str = "Must be 24-character hex string or omit for auto-generation.";
 /// Fixed v1-profile-030 PUT description (KD-57: `Got: <value>` omitted).
 const PUT_INVALID_ID_DESCRIPTION: &str = "Must be 24-character hex string.";
+/// Fixed PUT description for an array body (a scalar is already malformed JSON in `parse_body`). PUT takes one
+/// object only, so the shared POST text ("Expected an object or array of objects") would ask for a shape PUT refuses.
+const PUT_NOT_OBJECT_DESCRIPTION: &str = "Expected an object";
 
 /// The v1 profile endpoints. Cheap to clone; built once at start-up with the store's change feed.
 #[derive(Debug, Clone)]
@@ -111,13 +114,16 @@ fn prepare(body: &[u8], now: DocInstant) -> Result<Vec<NsProfileWrite>, V1Error>
     Ok(translate_posted_batch(value, now, None)?)
 }
 
-/// The PUT body: one object. A non-hex `_id` answers PUT's own description (v1-profile-030).
+/// The PUT body: one object. A non-object body and a non-hex `_id` answer PUT's own descriptions (v1-profile-030).
 fn prepare_one(body: &[u8], now: DocInstant) -> Result<NsProfileWrite, V1Error> {
     let value = parse_body(body).map_err(pipeline_refused)?;
     if !value.is_object() {
-        return Err(pipeline_refused(PipelineError::InvalidPayload {
-            what: "profile",
-        }));
+        tracing::warn!(variant = "InvalidPayload", "v1 profile body refused");
+        return Err(V1Error::Status {
+            status: StatusCode::BAD_REQUEST,
+            message: "Invalid profile payload",
+            description: Some(PUT_NOT_OBJECT_DESCRIPTION),
+        });
     }
     match translate_posted(value, now, None, None, &mut MarkupBudget::per_request()) {
         Ok(write) => Ok(write),

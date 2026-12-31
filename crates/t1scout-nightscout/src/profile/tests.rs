@@ -1874,6 +1874,7 @@ async fn replace_v1_unknown_id_inserts_with_that_id() {
     assert_eq!(stored.ns_id.as_str(), BBBB);
     assert_eq!(stored.core.server_created_at, stored.core.modified_at);
     assert_eq!(count(fx.pool(), "profile").await, 2);
+    assert_eq!(count(fx.pool(), "ns_profile").await, 2);
     fx.close().await;
 }
 

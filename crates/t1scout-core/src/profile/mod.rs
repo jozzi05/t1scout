@@ -10,7 +10,7 @@
 
 mod repo;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use sqlx::Connection;
 use sqlx::SqliteConnection;
@@ -155,14 +155,6 @@ impl ProfileWrite {
     }
 }
 
-/// Per written row, in slice order. Inserts: `server_created_at = Some(stamp)`. Replaces: the stored value (NULL
-/// stays NULL). Mapped from `RETURNING id, server_created_at` by id: RETURNING order is unspecified.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProfileWritten {
-    pub stamp: EpochMillis,
-    pub server_created_at: Option<EpochMillis>,
-}
-
 /// A stored profile, with stores and schedules.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Profile {
@@ -278,7 +270,7 @@ fn insert_error(err: sqlx::Error) -> ProfileError {
 /// and Replace, before the tick. After the tick: inserted parents, replaced parents (a lost target →
 /// [`ProfileError::Missing`]), one set-based delete of the replaced rows' stores (schedules and companions cascade),
 /// then stores and schedules of every write.
-/// Returns one [`ProfileWritten`] per write, in slice order. A UNIQUE failure on store names is
+/// Returns the stamp of every write, in slice order. A UNIQUE failure on store names is
 /// [`ProfileError::Db`], never `DuplicateId`. Records one Create (Insert) or Update (Replace) event per parent row
 /// after children are written. `warner` gets the drift check of the tick; pass the process-wide one.
 pub async fn write(
@@ -286,7 +278,7 @@ pub async fn write(
     now: EpochMillis,
     warner: &DriftWarner,
     writes: &[ProfileWrite],
-) -> Result<Vec<ProfileWritten>, ProfileError> {
+) -> Result<Vec<EpochMillis>, ProfileError> {
     if writes.is_empty() {
         return Ok(Vec::new());
     }
@@ -317,7 +309,7 @@ pub async fn write(
     let returned = repo::replace(tx, writes, &stamps)
         .await
         .map_err(ProfileError::Db)?;
-    if returned.len() != replaced.len() {
+    if returned != replaced.len() {
         return Err(ProfileError::Missing);
     }
     repo::delete_stores(tx, &replaced)
@@ -329,19 +321,11 @@ pub async fn write(
     repo::insert_schedules(tx, writes)
         .await
         .map_err(ProfileError::Db)?;
-    let created: HashMap<CoreId, Option<EpochMillis>> = returned.into_iter().collect();
-    let mut written = Vec::with_capacity(writes.len());
     for (write, stamp) in writes.iter().zip(&stamps) {
-        let (op, server_created_at) = match write {
-            ProfileWrite::Insert { .. } => (Op::Create, Some(*stamp)),
-            ProfileWrite::Replace { id, .. } => {
-                (Op::Update, *created.get(id).ok_or(ProfileError::Missing)?)
-            }
+        let op = match write {
+            ProfileWrite::Insert { .. } => Op::Create,
+            ProfileWrite::Replace { .. } => Op::Update,
         };
-        written.push(ProfileWritten {
-            stamp: *stamp,
-            server_created_at,
-        });
         tx.record(ChangeEvent {
             collection: Collection::Profile,
             op,
@@ -349,7 +333,7 @@ pub async fn write(
             srv_modified: Some(*stamp),
         });
     }
-    Ok(written)
+    Ok(stamps)
 }
 
 /// Rows by core id, in `ids` order of first appearance, soft-deleted included; unknown ids skipped.

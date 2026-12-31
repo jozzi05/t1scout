@@ -131,8 +131,7 @@ async fn write_at(
     now: i64,
     writes: &[ProfileWrite],
 ) -> Result<Vec<EpochMillis>, ProfileError> {
-    let written = write_on_feed(pool, now, writes, ChangeFeed::new()).await?;
-    Ok(written.iter().map(|row| row.stamp).collect())
+    write_on_feed(pool, now, writes, ChangeFeed::new()).await
 }
 
 async fn write_on_feed(
@@ -140,7 +139,7 @@ async fn write_on_feed(
     now: i64,
     writes: &[ProfileWrite],
     feed: ChangeFeed,
-) -> Result<Vec<ProfileWritten>, ProfileError> {
+) -> Result<Vec<EpochMillis>, ProfileError> {
     let mut tx = WriteTx::begin_for_tests(pool, feed).await.expect("begin");
     let result = write(&mut tx, EpochMillis::new(now), &DriftWarner::new(), writes).await;
     match result {
@@ -626,7 +625,7 @@ async fn profile_write_shares_the_callers_warner() {
         .await
         .expect("write");
     tx.commit().await.expect("commit");
-    let last = stamps.last().expect("stamp").stamp;
+    let last = *stamps.last().expect("stamp");
     assert!(DriftWarner::new().maybe_warn(last, now));
     assert!(!warner.maybe_warn(last, now));
     db.close().await;
@@ -1332,21 +1331,10 @@ async fn write_replace_keeps_server_created_at() {
     let mut next = vals();
     next.default_store = Some(text256("Other"));
     next.valid_from = Some(instant(T + DAY_MS));
-    let written = write_on_feed(
-        &db.pool,
-        T + DAY_MS,
-        &[replace(a, next.clone())],
-        ChangeFeed::new(),
-    )
-    .await
-    .expect("replace");
-    assert_eq!(
-        written,
-        [ProfileWritten {
-            stamp: EpochMillis::new(T + DAY_MS),
-            server_created_at: Some(EpochMillis::new(T)),
-        }]
-    );
+    let stamps = write_at(&db.pool, T + DAY_MS, &[replace(a, next.clone())])
+        .await
+        .expect("replace");
+    assert_eq!(stamps, [EpochMillis::new(T + DAY_MS)]);
     let got = get_ids(&db.pool, &[a]).await;
     assert_eq!(got[0].modified_at, Some(EpochMillis::new(T + DAY_MS)));
     assert_eq!(got[0].server_created_at, Some(EpochMillis::new(T)));
@@ -1516,7 +1504,7 @@ async fn write_insert_and_replace_share_one_tick() {
         .expect("insert");
     let feed = ChangeFeed::new();
     let mut rx = feed.subscribe();
-    let written = write_on_feed(
+    let stamps = write_on_feed(
         &db.pool,
         T + 100,
         &[insert(b, vals()), replace(a, vals())],
@@ -1525,16 +1513,28 @@ async fn write_insert_and_replace_share_one_tick() {
     .await
     .expect("mixed");
     assert_eq!(
-        written,
+        stamps,
+        [EpochMillis::new(T + 100), EpochMillis::new(T + 101)]
+    );
+    let stored: Vec<(CoreId, Option<EpochMillis>, Option<EpochMillis>)> =
+        get_ids(&db.pool, &[b, a])
+            .await
+            .iter()
+            .map(|row| (row.id, row.modified_at, row.server_created_at))
+            .collect();
+    assert_eq!(
+        stored,
         [
-            ProfileWritten {
-                stamp: EpochMillis::new(T + 100),
-                server_created_at: Some(EpochMillis::new(T + 100)),
-            },
-            ProfileWritten {
-                stamp: EpochMillis::new(T + 101),
-                server_created_at: Some(EpochMillis::new(T)),
-            },
+            (
+                b,
+                Some(EpochMillis::new(T + 100)),
+                Some(EpochMillis::new(T + 100))
+            ),
+            (
+                a,
+                Some(EpochMillis::new(T + 101)),
+                Some(EpochMillis::new(T))
+            ),
         ]
     );
     let batch = rx.try_recv().expect("batch");

@@ -579,7 +579,8 @@ async fn put_non_hex_id_is_400() {
     assert_eq!(h.rows().await, 0);
 }
 
-/// Nightscout answers 500 for a non-object PUT body; t1scout answers 400 (docs/api/v1/profile.md).
+/// Nightscout answers 500 for an array PUT body; t1scout answers 400 with PUT's own description
+/// (docs/api/v1/profile.md).
 #[tokio::test]
 async fn put_array_body_is_400() {
     let h = Harness::open(true).await;
@@ -587,8 +588,15 @@ async fn put_array_body_is_400() {
         .put(&json!([trio_profile("2026-01-15T00:00:00.000Z")]))
         .await;
     assert_eq!(a.status, StatusCode::BAD_REQUEST);
-    assert_eq!(a.body["status"], 400);
-    assert_eq!(a.body["message"], "Invalid profile payload");
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(
+        a.body,
+        json!({
+            "status": 400,
+            "message": "Invalid profile payload",
+            "description": "Expected an object"
+        })
+    );
     assert_eq!(h.rows().await, 0);
     assert!(h.audit().await.is_empty());
 }

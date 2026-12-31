@@ -189,6 +189,9 @@ struct StoreAssigned {
 #[derive(Debug, Clone, Copy)]
 enum WriteKind {
     Insert,
+    /// An insert whose `_id` the caller already looked up in this write transaction and found free (v1 PUT), so
+    /// [`sql::id_taken`] does not look it up again.
+    InsertChecked,
     Replace(CoreId),
 }
 
@@ -516,7 +519,8 @@ impl NsProfileStore {
             Some(ns_id) => sql::find_by_match(&mut tx, &ns_id_lookup_key(ns_id.as_str())).await?,
             None => None,
         };
-        let kind = target.map_or(WriteKind::Insert, WriteKind::Replace);
+        // No `_id`: a generated one, never looked up. An unknown `_id` was just looked up by `find_by_match`.
+        let kind = target.map_or(WriteKind::InsertChecked, WriteKind::Replace);
         let written = self.insert_in(&mut tx, at, vec![(kind, write)]).await?;
         let ids: Vec<CoreId> = written.iter().map(|row| row.id).collect();
         let stored = get_many_on(&mut tx, &ids).await?;
@@ -578,7 +582,7 @@ impl NsProfileStore {
                 stores: core_stores,
             };
             let (id, core_write) = match kind {
-                WriteKind::Insert => {
+                WriteKind::Insert | WriteKind::InsertChecked => {
                     let id = self.ids.next_id();
                     let write = ProfileWrite::Insert {
                         id,
@@ -632,10 +636,10 @@ impl NsProfileStore {
         let written = assigned
             .into_iter()
             .zip(written)
-            .map(|(row, written)| NsProfileWritten {
+            .map(|(row, stamp)| NsProfileWritten {
                 id: row.id,
                 ns_id: row.ns_id,
-                modified_at: written.stamp,
+                modified_at: stamp,
             })
             .collect();
         Ok(written)
@@ -697,7 +701,8 @@ fn same_batch_duplicate(writes: &[NsProfileWrite]) -> bool {
     })
 }
 
-/// Lookup keys of the Insert rows that bring their own `_id`. A Replace row keeps its stored `_id`.
+/// Lookup keys of the Insert rows that bring their own `_id`. A Replace row keeps its stored `_id`; an
+/// `InsertChecked` row was looked up by the caller.
 fn lookup_keys(writes: &[(WriteKind, NsProfileWrite)]) -> Vec<String> {
     let mut seen = HashSet::new();
     writes
