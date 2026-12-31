@@ -1,9 +1,10 @@
 //! HTTP rejection bodies for authentication and permission checks.
 
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+use t1scout_nightscout::v1::JSON_CONTENT_TYPE;
 
 use super::ApiSurface;
 use super::resolve::{ResolveError, StorageKind};
@@ -60,8 +61,13 @@ struct V1InternalBody {
 impl IntoResponse for AuthRejection {
     fn into_response(self) -> Response {
         match self {
+            // Nightscout's `res.status(401).json` sends `application/json; charset=utf-8` (auth-v1-005).
             Self::UnauthorizedV1 => (
                 StatusCode::UNAUTHORIZED,
+                [(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static(JSON_CONTENT_TYPE),
+                )],
                 Json(V1Unauthorized {
                     status: 401,
                     message: "Unauthorized",

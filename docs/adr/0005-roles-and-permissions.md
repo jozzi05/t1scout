@@ -237,8 +237,8 @@ same permissions. The output is the same for every role with the same permission
 - v1 keeps "a write also needs read" (`v1-query` auth note), so behaviour there is never looser than Nightscout's.
 - **Comma checks across roles.** Nightscout builds one trie per role and `checkMultiple` ORs whole `check()`
   results, so a comma check whose expansions sit on two roles fails. t1scout presents the caller's union as one
-  list, so that check passes. This affects `GET /api/v2/authorization/debug/check/{permission}` only; endpoint
-  authorization uses explicit permissions.
+  list, so that check passes. This affects `GET /api/v2/authorization/debug/check/{permission}` and the `*:*:`
+  checks of `GET /api/v1/verifyauth` only; endpoint authorization uses explicit permissions.
 
 ### 7. What the UI shows
 

@@ -34,6 +34,14 @@ never renamed.
 |---|---|---|---|---|---|
 | `v1.entries.read` | GET `/api/v1/entries`, `/api/v1/entries.json`, `/api/v1/entries/{spec}` | [xdrip](clients/xdrip.md), [nightguard](clients/nightguard.md), [trio](clients/trio.md), [xdrip4ios](clients/xdrip4ios.md), [glucodatahandler](clients/glucodatahandler.md), [nightscout-reporter](clients/nightscout-reporter.md), [nightscout-librelink-up](clients/nightscout-librelink-up.md), [home-assistant](clients/home-assistant.md), [nsfitbit](clients/nsfitbit.md), [pebble-watchfaces](clients/pebble-watchfaces.md), [nightwear](clients/nightwear.md), [garmin-xdrip-watchface](clients/garmin-xdrip-watchface.md), [zightscout](clients/zightscout.md) | entries | `/api/v3/entries` | off |
 | `v1.entries.write` | POST `/api/v1/entries`, `/api/v1/entries.json` | [xdrip](clients/xdrip.md), [juggluco](clients/juggluco.md), [loop](clients/loop.md), [trio](clients/trio.md), [xdrip4ios](clients/xdrip4ios.md), [glucodatahandler](clients/glucodatahandler.md), [nightscout-reporter](clients/nightscout-reporter.md), [nightscout-librelink-up](clients/nightscout-librelink-up.md) | entries | `/api/v3/entries` | off |
+| `v1.verifyauth` | GET `/api/v1/verifyauth` | [gluroo](clients/gluroo.md) | credentials | none yet | off |
+| `v1.experiments.test` | GET `/api/v1/experiments/test` | [loop](clients/loop.md), [xdrip4ios](clients/xdrip4ios.md), [gluroo](clients/gluroo.md) | credentials | none yet | off |
+
+The credential checks only report on a credential the server can read. Loop and xDrip4iOS send the API
+secret, and xDrip4iOS also a raw access token, in the `api-secret` header: with `v1.experiments.test` they also need
+group `api-secret` and `api-secret.header`. Gluroo sends `?secret=`: it needs `api-secret.query`. A credential from a
+source that is off counts as a bad one (`verifyauth` all false, `experiments/test` 401). See
+[auth.md](auth.md#get-apiv1verifyauth).
 
 The `.json` paths in the catalogue are the client-facing contract. A recognised suffix on the last
 path segment under `/api/v1` is stripped and turned into `Accept` before routing, so handlers
