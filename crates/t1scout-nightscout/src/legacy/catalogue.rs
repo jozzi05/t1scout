@@ -81,9 +81,8 @@ pub struct FlagInfo {
 
 /// Catalogue route constants. Endpoint tickets bind handlers to these.
 ///
-/// Paths that end in `.json` are the client-facing contract. The v1 suffix rewrite strips a
-/// recognised suffix and sets `Accept` before routing, so handlers register the unsuffixed path
-/// only.
+/// Paths are unsuffixed: the v1 suffix rewrite strips a recognised suffix (`.json`, `.csv`, …) and sets
+/// `Accept` before routing, so `/api/v1/entries.json` reaches the `/api/v1/entries` route.
 pub mod route {
     use super::{Flag, LegacyRoute};
     use axum::http::Method;
@@ -92,11 +91,6 @@ pub mod route {
         flag: Flag::V1EntriesRead,
         method: Method::GET,
         path: "/api/v1/entries",
-    };
-    pub const V1_ENTRIES_JSON_GET: LegacyRoute = LegacyRoute {
-        flag: Flag::V1EntriesRead,
-        method: Method::GET,
-        path: "/api/v1/entries.json",
     };
     pub const V1_ENTRIES_SPEC_GET: LegacyRoute = LegacyRoute {
         flag: Flag::V1EntriesRead,
@@ -108,10 +102,10 @@ pub mod route {
         method: Method::POST,
         path: "/api/v1/entries",
     };
-    pub const V1_ENTRIES_JSON_POST: LegacyRoute = LegacyRoute {
+    pub const V1_ENTRIES_DELETE: LegacyRoute = LegacyRoute {
         flag: Flag::V1EntriesWrite,
-        method: Method::POST,
-        path: "/api/v1/entries.json",
+        method: Method::DELETE,
+        path: "/api/v1/entries",
     };
     pub const V1_VERIFYAUTH_GET: LegacyRoute = LegacyRoute {
         flag: Flag::V1Verifyauth,
@@ -140,13 +134,8 @@ pub mod route {
     };
 }
 
-const V1_ENTRIES_READ_ROUTES: &[LegacyRoute] = &[
-    route::V1_ENTRIES_GET,
-    route::V1_ENTRIES_JSON_GET,
-    route::V1_ENTRIES_SPEC_GET,
-];
-const V1_ENTRIES_WRITE_ROUTES: &[LegacyRoute] =
-    &[route::V1_ENTRIES_POST, route::V1_ENTRIES_JSON_POST];
+const V1_ENTRIES_READ_ROUTES: &[LegacyRoute] = &[route::V1_ENTRIES_GET, route::V1_ENTRIES_SPEC_GET];
+const V1_ENTRIES_WRITE_ROUTES: &[LegacyRoute] = &[route::V1_ENTRIES_POST, route::V1_ENTRIES_DELETE];
 const V1_VERIFYAUTH_ROUTES: &[LegacyRoute] = &[route::V1_VERIFYAUTH_GET];
 const V1_EXPERIMENTS_TEST_ROUTES: &[LegacyRoute] = &[route::V1_EXPERIMENTS_TEST_GET];
 const V2_AUTHORIZATION_REQUEST_ROUTES: &[LegacyRoute] = &[route::V2_AUTHORIZATION_REQUEST_GET];
@@ -478,13 +467,13 @@ mod tests {
         }
         assert_eq!(route::V1_ENTRIES_GET.path, route::V1_ENTRIES_POST.path);
         assert_ne!(route::V1_ENTRIES_GET.method, route::V1_ENTRIES_POST.method);
-        assert_eq!(
-            route::V1_ENTRIES_JSON_GET.path,
-            route::V1_ENTRIES_JSON_POST.path
-        );
-        assert_ne!(
-            route::V1_ENTRIES_JSON_GET.method,
-            route::V1_ENTRIES_JSON_POST.method
+        assert_eq!(route::V1_ENTRIES_GET.path, route::V1_ENTRIES_DELETE.path);
+        assert!(
+            Flag::ALL
+                .iter()
+                .flat_map(|flag| flag.info().routes)
+                .all(|route| !route.path.ends_with(".json")),
+            "the v1 suffix rewrite strips .json before routing: bind unsuffixed paths"
         );
     }
 

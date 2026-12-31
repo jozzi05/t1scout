@@ -24,7 +24,7 @@ test('runRealtimeCase records REST body, ack, and create payload', async (t) => 
     ...c, request: { method: 'POST', path: '/api/v3/entries', body: { identifier: 'synthetic' } },
     expect: { status: 201, events: [{ name: 'create' }] },
   }, url);
-  assert.deepEqual(order, ['DELETE', 'DELETE', 'DELETE', 'subscribe', 'POST']);
+  assert.deepEqual(order, ['DELETE', 'subscribe', 'POST'], 'only entries is reset');
   assert.deepEqual(result, {
     problems: [],
     response: {

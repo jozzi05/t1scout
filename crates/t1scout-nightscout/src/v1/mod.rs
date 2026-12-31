@@ -4,6 +4,7 @@
 //! Handlers return [`V1Error`] or [`V1Payload`]. Conversion to HTTP happens here, in one place.
 //! The 16 MiB cap is [`MAX_BODY_BYTES`] after decompression (ADR 0006 §7).
 
+pub mod entries;
 mod format;
 mod payload;
 mod suffix;
@@ -33,6 +34,9 @@ pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
 
 const INTERNAL_ERROR_JSON: &str = r#"{"error":{"message":"Internal Server Error","status":500}}"#;
+
+/// Fixed `description` of [`V1Error::Mongo`]. Nightscout puts the serialised driver error there (U-query-3).
+const MONGO_ERROR_DESCRIPTION: &str = "storage error";
 
 /// Parser-shaped v1 error (`error.message` / `error.status`).
 #[derive(serde::Serialize)]
@@ -70,6 +74,10 @@ pub enum V1Error {
     /// not distinguished. A wire-limit trip is `PayloadTooLarge`, chunked or not.
     #[error("invalid request body")]
     CorruptBody,
+    /// Storage or server failure of a collection endpoint: Nightscout's `{"status":500,"message":"Mongo Error",…}`
+    /// (v1-entries-056) with a fixed `description`. The conversion that produced it logged the cause.
+    #[error("storage error")]
+    Mongo,
     /// Unhandled failure. The client body never includes the cause.
     #[error("internal server error")]
     Internal(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -84,7 +92,7 @@ impl V1Error {
             Self::Pipeline(error) => error.v1_body().0,
             Self::CorruptBody => StatusCode::BAD_REQUEST,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Mongo | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -106,6 +114,11 @@ impl V1Error {
                     status: StatusCode::BAD_REQUEST.as_u16(),
                 },
             },
+            Self::Mongo => V1JsonBody::Query(ErrorBody {
+                status: StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
+                message: "Mongo Error".to_owned(),
+                description: Some(MONGO_ERROR_DESCRIPTION.to_owned()),
+            }),
             Self::Internal(_) => V1JsonBody::Plain {
                 error: ParserErrorBody {
                     message: "Internal Server Error",

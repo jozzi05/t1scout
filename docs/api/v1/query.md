@@ -17,7 +17,9 @@ All citations are `path:line` in `nightscout/cgm-remote-monitor` at **v15.0.9**
 | v1-query-003 | Path matching is express default: case-insensitive, trailing slash optional (`/entries` = `/entries/`). | express 4.22.2 defaults (`package.json`); routes such as `lib/api/entries/index.js:864` |
 | v1-query-004 | When the `cors` feature is enabled, every response gets `Access-Control-Allow-Origin` (default `*`), `-Methods: GET,PUT,POST,DELETE,OPTIONS`, `-Headers: Content-Type, Authorization, Content-Length, X-Requested-With`; `OPTIONS` answers 200 immediately. | `lib/server/app.js:210-223` |
 
-Compatibility cases `v1-query-004-get` and `v1-query-004-options` pin Nightscout's recording. On t1scout they stay `t1scout.pending` until t1scout serves the v1 DELETE routes the harness resets with (entries, treatments, devicestatus). Then they switch to `t1scout.differs` with decision `docs/api/v1/query.md`. t1scout's CORS is proven by the router tests `cors_get_sets_allow_origin` and `cors_options_returns_200_with_three_headers_no_credentials`. Known differences:
+**v1-query-002 differs:** t1scout registers each v1 write route when its legacy flag is served ([legacy-flags.md](../legacy-flags.md)), with or without an API secret. The caller still needs the write and the read permission; an access token works. Test: `writes_are_served_without_an_api_secret` (`crates/t1scout/src/v1_entries_tests.rs`).
+
+Compatibility cases `v1-query-004-get` and `v1-query-004-options` pin Nightscout's recording. The harness resets only the collections a case seeds or calls, so these cases reset nothing. On t1scout they stay `t1scout.pending` until the compatibility stack can turn on legacy flags (#143). Then they switch to `t1scout.differs` with decision `docs/api/v1/query.md`. t1scout's CORS is proven by the router tests `cors_get_sets_allow_origin` and `cors_options_returns_200_with_three_headers_no_credentials`. Known differences:
 
 | Difference | Nightscout | t1scout |
 |---|---|---|
@@ -110,6 +112,9 @@ using `lib/server/count.js`.
 |---|---|---|
 | v1-query-080 | `sort[<field>]=<dir>` is passed to MongoDB `.sort()` as a string for entries, treatments and devicestatus; only `/profiles` maps `'1'` → 1 and anything else → −1. Defaults: entries `{date:-1}`, treatments/devicestatus `{created_at:-1}`, profiles `{startDate:-1,_id:-1}`. | `lib/server/entries.js:32-34`, `lib/server/treatments.js:282`, `lib/server/devicestatus.js:203-205`, `lib/server/profile.js:166,179-193` |
 | v1-query-081 | Entries re-sort the result newest-first in the API layer, so `sort` only changes which documents a `count` selects, not the output order. | `lib/api/entries/index.js:150-159` |
+
+t1scout: POST and DELETE ignore `sort` (Nightscout's insert and `deleteMany` take none). Tests: `delete_ignores_sort`,
+`post_ignores_count_and_sort`.
 
 ## Soft-deleted records
 

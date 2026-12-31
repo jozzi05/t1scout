@@ -68,12 +68,15 @@ headers and body. Before recording or comparing, responses are normalised:
 - `srvModified` / `srvCreated` / `lastModified` become `<server-time>`;
 - JSON bodies are compared structurally (key order does not matter), text bodies line by line.
 
-Each case empties the target first, so the runner only accepts loopback or Docker service names (no dots).
-Reset and setup use the public v1 `DELETE` and `POST` routes, the same as Nightscout. Cases that touch
+Each case empties the collections it uses first, so the runner only accepts loopback or Docker service names
+(no dots). Reset and setup use the public v1 `DELETE` and `POST` routes, the same as Nightscout. Entries,
+treatments and device status are reset only when the case seeds them or its `request.path` starts with
+`/api/v1/<collection>` or `/api/v3/<collection>` (`touchedCollections`), so a case never needs a DELETE route of
+a collection it does not use; a CORS probe resets nothing. Cases that touch
 activity (`setup.activity` present, or `request.path` starts with `/api/v1/activity`) then empty that
 collection with one `GET /api/v1/activity.json?find[created_at][$gte]=1970-01-01T00:00:00.000Z&count=100000`,
 `DELETE /api/v1/activity/<_id>` for each returned 24-hex `_id`, and a verify GET that must answer `[]`.
-Other collections keep the existing filtered DELETE. Activity cases store `created_at` as an ISO string,
+The other collections use a filtered DELETE per collection. Activity cases store `created_at` as an ISO string,
 or omit it so Nightscout stamps now. A numeric or otherwise non-string `created_at` is not used.
 A case stays `pending` until those writes succeed. Against t1scout, an activity case that throws in
 activity reset or seed is `pend` while the case is `t1scout.pending`.

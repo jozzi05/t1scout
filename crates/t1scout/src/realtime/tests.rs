@@ -93,9 +93,14 @@ impl Harness {
             .expect("assign");
         tx.commit().await.expect("commit");
 
-        let state = AppState::load(store.clone(), test_mac(1), ApiSecretState::none())
-            .await
-            .expect("flags");
+        let state = AppState::load(
+            store.clone(),
+            test_mac(1),
+            ApiSecretState::none(),
+            std::sync::Arc::new(t1scout_core::clock::DriftWarner::new()),
+        )
+        .await
+        .expect("flags");
         if header || query {
             let actor = test_audit_context();
             let at = EpochMillis::new(T);

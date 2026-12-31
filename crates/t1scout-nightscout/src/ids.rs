@@ -13,10 +13,18 @@ use uuid::Uuid;
 use crate::doc::Sent;
 
 /// Namespace of v3 computed identifiers: the 16 ASCII bytes "NightscoutRocks!" (v3-common-052).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v3 entries routes")
+)]
 pub(crate) const NIGHTSCOUT_NAMESPACE: Uuid = Uuid::from_bytes(*b"NightscoutRocks!");
 
 /// `device` as JavaScript string concatenation renders it: a missing field is "undefined", null is "null".
 /// Non-string, non-null devices (numbers, objects) are rejected by the write DTO.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v3 entries routes")
+)]
 pub(crate) enum JsDevice<'a> {
     Undefined,
     Null,
@@ -29,6 +37,7 @@ pub(crate) enum NsIdSource {
     /// `ObjectId::new()`.
     System,
     /// Tests: timestamp `seconds`, counter in the low 3 bytes. The counter wraps at 2^24.
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests build sequence ids"))]
     Sequence {
         seconds: u32,
         counter: Arc<AtomicU32>,
@@ -38,6 +47,7 @@ pub(crate) enum NsIdSource {
 impl NsIdSource {
     /// Deterministic ids for tests: timestamp `seconds`, counter starting at `start`. The counter is 3 bytes in an
     /// ObjectId, so it wraps at 2^24 (`fetch_add` wrapping, low 3 bytes taken).
+    #[cfg_attr(not(test), expect(dead_code, reason = "tests build sequence ids"))]
     pub(crate) fn sequence(seconds: u32, start: u32) -> Self {
         Self::Sequence {
             seconds,
@@ -144,6 +154,10 @@ fn identifier_is_falsy(identifier: &Sent<BoundedText<1024>>) -> bool {
     }
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v3 entries routes")
+)]
 /// UUID v5 of "<device>_<date>" plus "_<eventType>" when eventType is truthy, i.e. non-empty.
 /// `date` is the normalised `date` (after the write purifier and date normalisation).
 pub(crate) fn v3_identifier(

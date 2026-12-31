@@ -857,9 +857,14 @@ async fn startup_hints_at_the_flags_when_a_secret_is_set_and_none_is_on() {
         .await
         .expect("bootstrap");
     let (buf, guard) = capture_logs_with(EnvFilter::new("trace"));
-    crate::AppState::load(db.store.clone(), mac, state)
-        .await
-        .expect("load");
+    crate::AppState::load(
+        db.store.clone(),
+        mac,
+        state,
+        std::sync::Arc::new(t1scout_core::clock::DriftWarner::new()),
+    )
+    .await
+    .expect("load");
     drop(guard);
     let text = buf.text();
     assert!(logged(&text, "INFO", NO_REQUEST_HINT), "{text}");
@@ -872,9 +877,14 @@ async fn startup_gives_no_hint_when_the_header_flag_is_on() {
 
     let db = open_db().await;
     let mac = test_mac(1);
-    let flags = crate::AppState::load(db.store.clone(), test_mac(1), ApiSecretState::none())
-        .await
-        .expect("load");
+    let flags = crate::AppState::load(
+        db.store.clone(),
+        test_mac(1),
+        ApiSecretState::none(),
+        std::sync::Arc::new(t1scout_core::clock::DriftWarner::new()),
+    )
+    .await
+    .expect("load");
     let actor = test_audit_context();
     for switch in [
         Switch::Group(Group::ApiSecret),
@@ -890,9 +900,14 @@ async fn startup_gives_no_hint_when_the_header_flag_is_on() {
         .await
         .expect("bootstrap");
     let (buf, guard) = capture_logs_with(EnvFilter::new("trace"));
-    crate::AppState::load(db.store.clone(), mac, state)
-        .await
-        .expect("load");
+    crate::AppState::load(
+        db.store.clone(),
+        mac,
+        state,
+        std::sync::Arc::new(t1scout_core::clock::DriftWarner::new()),
+    )
+    .await
+    .expect("load");
     drop(guard);
     let text = buf.text();
     assert!(!text.contains(NO_REQUEST_HINT), "{text}");

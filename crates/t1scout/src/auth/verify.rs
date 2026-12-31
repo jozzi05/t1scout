@@ -23,7 +23,7 @@ pub(crate) async fn verifyauth(V1Caller(caller): V1Caller) -> V1Payload {
         Identity::ApiSecret => CredentialOutcome::ApiSecret,
         Identity::Token(_) => CredentialOutcome::Token,
     };
-    V1Payload::Json(verifyauth_body(caller.permissions, outcome))
+    V1Payload::json(verifyauth_body(caller.permissions, outcome))
 }
 
 /// `{"status":"ok"}` for any resolved credential, also a token without roles. Nightscout requires

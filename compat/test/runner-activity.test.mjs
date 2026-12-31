@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { prepare, runCase, touchesActivity } from '../lib/runner.mjs';
+import { prepare, runCase, touchedCollections, touchesActivity } from '../lib/runner.mjs';
 
 const ACTIVITY_LIST =
   '/api/v1/activity.json?find[created_at][$gte]=1970-01-01T00:00:00.000Z&count=100000';
 const RESET = [
-  '/api/v1/entries/*?find[date][$gte]=0',
+  '/api/v1/entries?find[date][$gte]=0',
   '/api/v1/treatments/*?find[created_at][$gte]=1970',
   '/api/v1/devicestatus/*?find[created_at][$gte]=1970',
 ];
@@ -89,9 +89,6 @@ test('runCase for an activity case resets activity, seeds setup, then issues the
 
   await runCase(request, c);
   assert.deepEqual(request.calls.map(({ method, path }) => `${method} ${path}`), [
-    `DELETE ${RESET[0]}`,
-    `DELETE ${RESET[1]}`,
-    `DELETE ${RESET[2]}`,
     `GET ${ACTIVITY_LIST}`,
     `DELETE /api/v1/activity/${LEFTOVER}`,
     `GET ${ACTIVITY_LIST}`,
@@ -114,13 +111,54 @@ test('an entries-only case makes no /api/v1/activity call', async () => {
   assert.equal(request.calls.some((c) => c.path.startsWith('/api/v1/activity')), false);
 });
 
-test('an rt case with no request and no setup.activity makes no activity call', async () => {
+test('an rt case with no request and no setup makes no call', async () => {
+  const request = fakeRequest(() => ok({}));
+  await prepare(request, { id: 'rt-storage-000', socket: { namespace: '/storage' } });
+  assert.deepEqual(request.calls, []);
+});
+
+test('touchedCollections follows the request path and the seeded collections', () => {
+  assert.deepEqual(touchedCollections({ request: { path: '/api/v1/entries.json?count=1' } }), ['entries']);
+  assert.deepEqual(touchedCollections({ request: { path: '/api/v1/entries/sgv' } }), ['entries']);
+  assert.deepEqual(touchedCollections({ request: { path: '/api/v3/entries' } }), ['entries']);
+  assert.deepEqual(touchedCollections({ request: { path: '/api/v1/treatments' } }), ['treatments']);
+  assert.deepEqual(touchedCollections({ request: { path: '/api/v1/entriesx' } }), []);
+  assert.deepEqual(touchedCollections({ request: { path: '/api/v1/compat-cors-probe' } }), []);
+  assert.deepEqual(touchedCollections(activityCase()), []);
+  assert.deepEqual(touchedCollections({
+    setup: { devicestatus: [{ created_at: '2026-01-15T08:00:00.000Z' }] },
+    request: { path: '/api/v1/entries' },
+  }), ['entries', 'devicestatus']);
+});
+
+test('an entries-only case resets only entries', async () => {
   const request = fakeRequest((req) => {
-    if (req.path.startsWith('/api/v1/activity')) throw new Error(`activity call ${req.path}`);
+    if (req.method === 'DELETE' && req.path === RESET[0]) return ok({});
+    if (req.method === 'GET') return ok([]);
+    throw new Error(`unexpected ${req.method} ${req.path}`);
+  });
+  await runCase(request, {
+    id: 'v1-entries-001',
+    request: { method: 'GET', path: '/api/v1/entries.json' },
+    expect: { status: 200 },
+  });
+  assert.deepEqual(request.calls.map(({ method, path }) => `${method} ${path}`), [
+    `DELETE ${RESET[0]}`,
+    'GET /api/v1/entries.json',
+  ]);
+});
+
+test('a case without collection data resets nothing', async () => {
+  const request = fakeRequest((req) => {
+    if (req.method === 'DELETE') throw new Error(`reset ${req.path}`);
     return ok({});
   });
-  await prepare(request, { id: 'rt-storage-010', socket: { namespace: '/storage' } });
-  assert.deepEqual(request.calls.map((c) => c.path), RESET);
+  await runCase(request, {
+    id: 'v1-query-004-get',
+    request: { method: 'GET', path: '/api/v1/compat-cors-probe' },
+    expect: { status: 200 },
+  });
+  assert.deepEqual(request.calls.map(({ path }) => path), ['/api/v1/compat-cors-probe']);
 });
 
 test('activity reset GET non-200 names the path and status and omits the body', async () => {

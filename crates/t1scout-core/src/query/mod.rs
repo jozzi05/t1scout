@@ -263,9 +263,14 @@ pub async fn delete_by_filter<X: QueryExtension>(
                 tokio::time::sleep(CHUNK_PAUSE).await;
             }
             Err(err) => {
+                let code = match &err {
+                    QueryError::Db(db) => db.as_database_error().and_then(|e| e.code()),
+                    _ => None,
+                };
                 tracing::error!(
                     collection = <X::Base as Table>::TABLE,
                     variant = delete_failure_variant(&err),
+                    code = code.as_deref(),
                     deleted_so_far,
                     "delete-by-filter chunk failed"
                 );

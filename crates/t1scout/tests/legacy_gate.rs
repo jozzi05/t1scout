@@ -105,7 +105,6 @@ fn bind_none(routes: LegacyRoutes<AppState>) -> Result<LegacyRoutes<AppState>, L
 fn bind_stubs(routes: LegacyRoutes<AppState>) -> Result<LegacyRoutes<AppState>, LegacyRouteError> {
     routes
         .handle(route::V1_ENTRIES_GET, stub_ok)?
-        .handle(route::V1_ENTRIES_JSON_GET, stub_ok)?
         .handle(route::V1_ENTRIES_SPEC_GET, stub_ok)?
         .handle(route::V1_ENTRIES_POST, stub_ok)?
         .handle(route::V2_AUTHORIZATION_REQUEST_GET, stub_ok)?

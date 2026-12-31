@@ -98,6 +98,9 @@ Fields written by the server on POST (`server/entries:117-163`). Everything else
 
 t1scout notes on POST (ADR 0006 §8):
 
+- POST never reads the query string: `count` (v1-query-033) and `sort` are ignored. The answer is always JSON.
+- A storage failure answers 500 `{"status":500,"message":"Mongo Error","description":"storage error"}`: the
+  `description` is fixed text, never the database error (U-query-3). The log line names the error variant only.
 - **KD-17** a batch is stored all or nothing: when one entry fails, none of the request is stored (500). Nightscout's
   ordered `bulkWrite` keeps the entries before the failing one.
 - **KD-18** `sysTime` is compared as an instant, not as text (v1 always writes the normalised UTC form, so this differs
@@ -138,6 +141,13 @@ These notes apply once POST `/api/v1/entries` is served by t1scout:
 | v1-entries-073 | Response `200 {"acknowledged":true,"deletedCount":N,"n":N}`. Refused query → 400. | `api/entries:563-571`, `lib/api/shared/delete-status.js:3-18` |
 
 t1scout notes on DELETE by `_id`: a 24-hex id in either case matches the stored ObjectId or string form (one id, ADR 0006 §2). The delete does not match by `identifier`, does not check read-only flags, and includes already soft-deleted rows. An unknown id still answers `deletedCount` 0.
+
+t1scout notes on `DELETE /entries?find`: the caller needs `entries` delete **and** read (401 before any 400). `count` is
+validated (`count=0` → 400, v1-query-032) but never limits the delete; `sort` is ignored. `DELETE /entries/{spec}`
+(v1-entries-070, 071) is not served yet; it follows in its own change (#143). A delete runs in chunks of at most
+5 000 rows, each its own transaction with one audit entry and one change-feed batch; when a later chunk fails the
+committed ones stay deleted and the answer is 500 `Mongo Error` (Nightscout's `deleteMany` is not atomic either).
+Tests: `crates/t1scout-nightscout/src/v1/entries_tests.rs`, `crates/t1scout/src/v1_entries_tests.rs`.
 
 ## Auxiliary read endpoints
 

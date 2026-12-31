@@ -105,17 +105,22 @@ impl Env {
         )
         .await
         .expect("bootstrap secret");
-        let state = AppState::load(store.clone(), test_mac(1), ApiSecretState::none())
-            .await
-            .expect("flags")
-            .with_auth(
-                CredentialResolver::with_stubs(
-                    test_mac(1),
-                    api_secret,
-                    StubTable::new(access, HashMap::new()),
-                ),
-                start.public_read.then_some(r_reads),
-            );
+        let state = AppState::load(
+            store.clone(),
+            test_mac(1),
+            ApiSecretState::none(),
+            std::sync::Arc::new(t1scout_core::clock::DriftWarner::new()),
+        )
+        .await
+        .expect("flags")
+        .with_auth(
+            CredentialResolver::with_stubs(
+                test_mac(1),
+                api_secret,
+                StubTable::new(access, HashMap::new()),
+            ),
+            start.public_read.then_some(r_reads),
+        );
         let env = Self {
             _dir: dir,
             store,

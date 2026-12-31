@@ -4,7 +4,9 @@ use axum::response::IntoResponse;
 use serde_json::Number;
 
 use super::suffix::{Suffix, rewrite_uri, rewrite_v1_suffix};
-use super::{EntriesFormat, EntriesTextWriter, TextCell, TextFormat, V1Error, negotiate_entries};
+use super::{
+    EntriesFormat, EntriesTextWriter, TextCell, TextFormat, V1Error, V1Payload, negotiate_entries,
+};
 use crate::pipeline::PipelineError;
 use crate::v1_query::ParseError;
 use crate::v1_query::error::OperatorWhere;
@@ -356,4 +358,55 @@ async fn error_500_hides_internals() {
     assert!(!text.contains("sqlite"));
     assert!(!text.contains("token"));
     assert!(!text.contains("secret"));
+}
+
+#[tokio::test]
+async fn error_mongo_shape() {
+    let (status, content_type, body) = json_of(V1Error::Mongo).await;
+    assert_eq!(status, 500);
+    assert!(
+        content_type.starts_with("application/json"),
+        "{content_type}"
+    );
+    assert_eq!(
+        body,
+        serde_json::json!({"status": 500, "message": "Mongo Error", "description": "storage error"})
+    );
+}
+
+#[tokio::test]
+async fn payload_defaults_to_200_json_without_vary() {
+    let response = V1Payload::json(serde_json::json!([])).into_response();
+    assert_eq!(response.status().as_u16(), 200);
+    assert!(response.headers().get(header::VARY).is_none());
+    let content_type = response.headers().get(header::CONTENT_TYPE).expect("type");
+    assert!(
+        content_type
+            .to_str()
+            .expect("ascii")
+            .starts_with("application/json")
+    );
+}
+
+#[tokio::test]
+async fn payload_status_and_headers_are_applied() {
+    let response = V1Payload::negotiated_json(serde_json::json!({}))
+        .with_status(axum::http::StatusCode::NOT_MODIFIED)
+        .with_header(
+            header::LAST_MODIFIED,
+            accept("Thu, 15 Jan 2026 08:00:00 GMT"),
+        )
+        .with_header(header::VARY, accept("Accept, Origin"))
+        .into_response();
+    assert_eq!(response.status().as_u16(), 304);
+    assert_eq!(
+        response.headers().get(header::LAST_MODIFIED),
+        Some(&accept("Thu, 15 Jan 2026 08:00:00 GMT"))
+    );
+    let vary: Vec<_> = response.headers().get_all(header::VARY).iter().collect();
+    assert_eq!(
+        vary,
+        [&accept("Accept, Origin")],
+        "a set header replaces the body kind's"
+    );
 }
