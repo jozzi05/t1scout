@@ -541,6 +541,24 @@ async fn delete_by_date_counts_and_records_one_audit_row() {
     assert_eq!(h.entries_audit_rows().await - before, 1);
 }
 
+/// `find[isValid]=false` on DELETE removes only the soft-deleted entry (v1-entries-072, v1-query-091).
+#[tokio::test]
+async fn delete_by_is_valid_false_removes_only_soft_deleted() {
+    let h = Harness::open(true).await;
+    let (live, _) = seed_live_and_deleted(&h).await;
+    let before = h.entries_audit_rows().await;
+    let a = h.delete("/api/v1/entries.json?find[isValid]=false").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.body, deleted(1));
+    let listed = get_json(&h, "/api/v1/entries.json").await;
+    assert_eq!(listed.status, StatusCode::OK);
+    assert_eq!(ids(&listed.body), [live.as_str()]);
+    let gone = get_json(&h, "/api/v1/entries.json?find[isValid]=false").await;
+    assert_eq!(gone.status, StatusCode::OK);
+    assert_eq!(gone.body, json!([]));
+    assert_eq!(h.entries_audit_rows().await - before, 1);
+}
+
 #[tokio::test]
 async fn delete_refused_operator_and_bad_count_are_400() {
     let h = Harness::open(true).await;
@@ -588,6 +606,36 @@ fn ids(docs: &Value) -> Vec<&str> {
         .iter()
         .map(|doc| doc["_id"].as_str().expect("_id"))
         .collect()
+}
+
+/// Posts one live entry and one entry with `isValid: false`, both inside the default read window, and answers
+/// their `_id`s (live, deleted). The live entry is newer, so a default list that returned both would put it first.
+async fn seed_live_and_deleted(h: &Harness) -> (String, String) {
+    let now = now_ms();
+    let live = h
+        .post(
+            FULL,
+            &json!([{"type": "sgv", "sgv": 120, "date": now, "device": "synthetic-cgm"}]),
+        )
+        .await;
+    assert_eq!(live.status, StatusCode::OK);
+    let deleted = h
+        .post(
+            FULL,
+            &json!([{
+                "type": "sgv",
+                "sgv": 121,
+                "date": now - 300_000,
+                "device": "synthetic-cgm",
+                "isValid": false
+            }]),
+        )
+        .await;
+    assert_eq!(deleted.status, StatusCode::OK);
+    (
+        ids(&live.body)[0].to_owned(),
+        ids(&deleted.body)[0].to_owned(),
+    )
 }
 
 /// Text rows split into cells (v1-entries-021: `\r\n` between rows, no trailing newline).
@@ -821,6 +869,67 @@ async fn head_answers_the_headers_without_a_body() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(content_type, "application/json; charset=utf-8");
     assert!(body.is_empty());
+}
+
+/// A default list hides the soft-deleted entry (v1-query-090).
+#[tokio::test]
+async fn entries_hide_soft_deleted() {
+    let h = Harness::open(true).await;
+    let (live, _) = seed_live_and_deleted(&h).await;
+    let a = get_json(&h, "/api/v1/entries.json").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(ids(&a.body), [live.as_str()]);
+}
+
+/// Naming `isValid` turns off the default hiding: `false` lists the soft-deleted entry only (v1-query-090).
+#[tokio::test]
+async fn entries_is_valid_false_lists_soft_deleted() {
+    let h = Harness::open(true).await;
+    let (_, gone) = seed_live_and_deleted(&h).await;
+    let a = get_json(&h, "/api/v1/entries.json?find[isValid]=false").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(ids(&a.body), [gone.as_str()]);
+    assert_eq!(a.body[0]["isValid"], json!(false));
+}
+
+/// `find[isValid]=true` lists the live entry only (query.md K2).
+#[tokio::test]
+async fn entries_is_valid_true_lists_live_only() {
+    let h = Harness::open(true).await;
+    let (live, _) = seed_live_and_deleted(&h).await;
+    let a = get_json(&h, "/api/v1/entries.json?find[isValid]=true").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(ids(&a.body), [live.as_str()]);
+}
+
+/// `find[isValid][$ne]=false` lists the live entry only.
+#[tokio::test]
+async fn entries_is_valid_ne_false_lists_live_only() {
+    let h = Harness::open(true).await;
+    let (live, _) = seed_live_and_deleted(&h).await;
+    let a = get_json(&h, "/api/v1/entries.json?find[isValid][$ne]=false").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(ids(&a.body), [live.as_str()]);
+}
+
+/// `find[isValid][$exists]=true` lists every row (query.md K2).
+#[tokio::test]
+async fn entries_is_valid_exists_lists_every_row() {
+    let h = Harness::open(true).await;
+    let (live, gone) = seed_live_and_deleted(&h).await;
+    let a = get_json(&h, "/api/v1/entries.json?find[isValid][$exists]=true").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(ids(&a.body), [live.as_str(), gone.as_str()]);
+}
+
+/// `find[isValid][$exists]=false` lists no rows (query.md K2).
+#[tokio::test]
+async fn entries_is_valid_exists_false_lists_none() {
+    let h = Harness::open(true).await;
+    seed_live_and_deleted(&h).await;
+    let a = get_json(&h, "/api/v1/entries.json?find[isValid][$exists]=false").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.body, json!([]));
 }
 
 // ---- trailing slash (v1-query-003) ----

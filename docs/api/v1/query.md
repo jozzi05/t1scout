@@ -260,7 +260,7 @@ Known differences:
 | UUID `_id` `$eq` becomes `Or[identifier Eq, _id Eq]`, including the operator form `find[_id][$eq]=<uuid>` (Nightscout widens only the bare string). A user top-level `$or` is ANDed with that rewrite. | C28, F6 |
 | 24-hex `_id` is compared on the case-folded lookup key. | C27, F6 |
 | Empty value on a typed non-date field (`find[sgv]=`, `find[is_cal]=`) answers 400 `BadValue`. | K1 |
-| `isValid: true` means live rows. `find[isValid][$exists]=true` lists every row (`Visibility::All`). | K2 |
+| `isValid: true` means live rows. `find[isValid][$exists]=true` lists every row (`Visibility::All`). `find[isValid][$exists]=false` lists no rows: the live expression is never missing. Nightscout treats a missing `isValid` as not existing, so `$exists=false` matches live documents. | K2 |
 | Treatments slash-regex under `$eq` / `$ne` becomes `Regex` / `Not(Regex)`. Flags other than `i` answer 400. | K3 |
 | JavaScript-operator refusal walks `$eq` / `$ne` / `$in` / `$nin` values. | K4 |
 | A predicate object with only plain keys (`find[a][b]=1`) answers 400 `UnknownField`. | K5 |

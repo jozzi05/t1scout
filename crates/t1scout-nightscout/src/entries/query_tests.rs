@@ -216,7 +216,6 @@ fn unknown_field_is_rejected() {
         "glucose",
         "mills",
         "created_at",
-        "isValid",
         "xDrip",
         "$where",
         "json_extract(extra,'$.a')",
