@@ -176,6 +176,7 @@ impl<'r> FromRow<'r, SqliteRow> for NsJoinRow {
 pub(crate) type EntryField = Field<EntryColumn, NsEntriesColumn>;
 
 /// Nightscout API names → [`EntryField`]. Exact, case-sensitive. Unknown → [`InvalidQuery::UnknownField`].
+/// `isValid` maps to the live expression; naming it also turns off the default hiding of soft-deleted rows.
 pub(crate) const ENTRY_FIELDS: FieldMap<EntryField> = FieldMap::new(&[
     ("date", Field::Core(EntryColumn::MeasuredAt)),
     ("dateString", Field::Ext(NsEntriesColumn::DateStringAt)),
@@ -198,6 +199,7 @@ pub(crate) const ENTRY_FIELDS: FieldMap<EntryField> = FieldMap::new(&[
     ("intercept", Field::Core(EntryColumn::CalIntercept)),
     ("scale", Field::Core(EntryColumn::CalScale)),
     ("isCalibration", Field::Core(EntryColumn::IsCalibration)),
+    ("isValid", Field::Core(EntryColumn::IsLive)),
     ("identifier", Field::Ext(NsEntriesColumn::Identifier)),
     ("_id", Field::Ext(NsEntriesColumn::NsIdMatch)),
     ("id", Field::Ext(NsEntriesColumn::ClientId)),

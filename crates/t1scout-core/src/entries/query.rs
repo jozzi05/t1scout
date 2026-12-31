@@ -35,6 +35,8 @@ pub enum EntryColumn {
     CalIntercept,
     CalScale,
     IsCalibration,
+    /// Fixed expression: true while the entry is not soft-deleted.
+    IsLive,
 }
 
 impl Column for EntryColumn {
@@ -166,6 +168,12 @@ impl Column for EntryColumn {
                 nullable: true,
                 shape: Shape::Plain,
             },
+            Self::IsLive => ColumnDef {
+                sql: "(e.deleted_at IS NULL)",
+                ty: ValueType::Bool,
+                nullable: false,
+                shape: Shape::Plain,
+            },
         }
     }
 }
@@ -180,7 +188,7 @@ static SELECT: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-static COLUMNS: [EntryColumn; 21] = [
+static COLUMNS: [EntryColumn; 22] = [
     EntryColumn::ModifiedAt,
     EntryColumn::ServerCreatedAt,
     EntryColumn::DeletedAt,
@@ -202,6 +210,7 @@ static COLUMNS: [EntryColumn; 21] = [
     EntryColumn::CalIntercept,
     EntryColumn::CalScale,
     EntryColumn::IsCalibration,
+    EntryColumn::IsLive,
 ];
 
 impl Table for EntryTable {

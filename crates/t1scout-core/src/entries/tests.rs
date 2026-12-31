@@ -1044,6 +1044,7 @@ const CORE_FIELD_NAMES: &[(&str, EntryColumn)] = &[
     ("cal_intercept", EntryColumn::CalIntercept),
     ("cal_scale", EntryColumn::CalScale),
     ("is_calibration", EntryColumn::IsCalibration),
+    ("is_live", EntryColumn::IsLive),
 ];
 
 const CORE_FIELDS: FieldMap<EntryColumn> = FieldMap::new(CORE_FIELD_NAMES);

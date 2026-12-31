@@ -103,6 +103,13 @@ GET `/api/v1/entries`, `/entries/current`, `/entries/{id}` and `/entries/{type}`
 - No in-memory cache: every read runs on the database. Nightscout's cache shortcut (v1-entries-005) and its early 304
   from the newest cached sgv (v1-entries-014, second sentence) do not exist; the answer is what the database path of
   Nightscout answers.
+- Default reads hide soft-deleted entries (v1-query-090). Top-level `find[isValid]` filters on whether the entry is
+  live and turns off that hiding: `find[isValid]=false` lists soft-deleted entries, `find[isValid]=true` and
+  `find[isValid][$ne]=false` list live ones, `find[isValid][$exists]=true` lists every row, and
+  `find[isValid][$exists]=false` lists none ([query.md](query.md) K2). Nested `isValid` (inside `$and` / `$or`) does
+  not switch visibility. Tests: `entries_hide_soft_deleted`, `entries_is_valid_false_lists_soft_deleted`,
+  `entries_is_valid_true_lists_live_only`, `entries_is_valid_ne_false_lists_live_only`,
+  `entries_is_valid_exists_lists_every_row`, `entries_is_valid_exists_false_lists_none`.
 - Storage failures answer 500 `Mongo Error` with a fixed `description`, like POST.
 
 **Large reads.** A read is done in pages of 1 000 rows on `(date, id)`, newest first. The first page is read before
@@ -183,6 +190,8 @@ validated (`count=0` → 400, v1-query-032) but never limits the delete; `sort` 
 (v1-entries-070, 071) is not served yet; it follows in its own change (#143). A delete runs in chunks of at most
 5 000 rows, each its own transaction with one audit entry and one change-feed batch; when a later chunk fails the
 committed ones stay deleted and the answer is 500 `Mongo Error` (Nightscout's `deleteMany` is not atomic either).
+`DELETE /entries?find[isValid]=false` removes only the matching soft-deleted rows (v1-entries-072, v1-query-091).
+Test: `delete_by_is_valid_false_removes_only_soft_deleted`.
 Tests: `crates/t1scout-nightscout/src/v1/entries_tests.rs`, `crates/t1scout/src/v1_entries_tests.rs`.
 
 ## Auxiliary read endpoints
