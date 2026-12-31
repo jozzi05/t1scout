@@ -28,14 +28,14 @@ use crate::doc::NsId;
 use crate::ids::NsIdSource;
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
 
-const T: i64 = 1_768_464_000_000;
+pub(super) const T: i64 = 1_768_464_000_000;
 const DAY_MS: i64 = 86_400_000;
-const AAAA: &str = "aaaaaaaaaaaaaaaaaaaaaaaa";
-const BBBB: &str = "bbbbbbbbbbbbbbbbbbbbbbbb";
-const CCCC: &str = "cccccccccccccccccccccccc";
+pub(super) const AAAA: &str = "aaaaaaaaaaaaaaaaaaaaaaaa";
+pub(super) const BBBB: &str = "bbbbbbbbbbbbbbbbbbbbbbbb";
+pub(super) const CCCC: &str = "cccccccccccccccccccccccc";
 const AAAA_UPPER: &str = "AAAAAAAAAAAAAAAAAAAAAAAA";
 
-fn instant(ms: i64) -> DocInstant {
+pub(super) fn instant(ms: i64) -> DocInstant {
     DocInstant::new(ms).expect("instant in range")
 }
 
@@ -43,7 +43,7 @@ fn txt<const MAX: usize>(s: &str) -> BoundedText<MAX> {
     BoundedText::new(s.to_owned()).expect("short text")
 }
 
-fn oid(hex: &str) -> NsId {
+pub(super) fn oid(hex: &str) -> NsId {
     NsId::object(ObjectId::parse_str(hex).expect("24 hex"))
 }
 
@@ -63,7 +63,7 @@ fn extra_json(value: serde_json::Value) -> Extra {
     Extra::check(map, "", &mut ExtraBudget::new(&EXTRA_LIMITS)).expect("within caps")
 }
 
-fn values(valid_from: Option<i64>, units: GlucoseUnit) -> ProfileValues {
+pub(super) fn values(valid_from: Option<i64>, units: GlucoseUnit) -> ProfileValues {
     ProfileValues {
         recorded_at: instant(T),
         valid_from: valid_from.map(instant),
@@ -73,7 +73,7 @@ fn values(valid_from: Option<i64>, units: GlucoseUnit) -> ProfileValues {
     }
 }
 
-fn write_with(ns_id: Option<NsId>, valid_from: Option<i64>) -> NsProfileWrite {
+pub(super) fn write_with(ns_id: Option<NsId>, valid_from: Option<i64>) -> NsProfileWrite {
     NsProfileWrite {
         recorded_at: instant(T),
         valid_from: valid_from.map(instant),
@@ -113,14 +113,14 @@ fn basal_point(seconds: u32, value: f64) -> SchedulePoint {
     }
 }
 
-struct Fx {
-    db: TestDb,
-    store: NsProfileStore,
+pub(super) struct Fx {
+    pub(super) db: TestDb,
+    pub(super) store: NsProfileStore,
     clock: Clock,
     feed: ChangeFeed,
 }
 
-async fn fx() -> Fx {
+pub(super) async fn fx() -> Fx {
     let db = test_db::open().await;
     let clock = Clock::fixed(EpochMillis::new(T));
     let feed = ChangeFeed::new();
@@ -141,7 +141,7 @@ async fn fx() -> Fx {
 }
 
 impl Fx {
-    fn pool(&self) -> &SqlitePool {
+    pub(super) fn pool(&self) -> &SqlitePool {
         &self.db.pool
     }
 
@@ -156,11 +156,11 @@ impl Fx {
             .await
     }
 
-    async fn ok(&self, now: i64, writes: Vec<NsProfileWrite>) -> Vec<NsProfileWritten> {
+    pub(super) async fn ok(&self, now: i64, writes: Vec<NsProfileWrite>) -> Vec<NsProfileWritten> {
         self.write(now, writes).await.expect("write")
     }
 
-    async fn close(self) {
+    pub(super) async fn close(self) {
         self.db.close().await;
     }
 }
