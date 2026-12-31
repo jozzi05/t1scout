@@ -133,7 +133,22 @@ function result(c, knownIds, res, realtime = {}, secrets = []) {
 
 export async function runCase(request, c) {
   const knownIds = await prepare(request, c);
-  return result(c, knownIds, await request(c.request));
+  if (!c.auth) return result(c, knownIds, await request(c.request));
+  try {
+    const credentials = await bootstrapAuth(request, c.auth);
+    const { request: act } = withCredentials(c, credentials);
+    let res;
+    try {
+      res = await request(act);
+    } catch {
+      // The library message can hold the URL, and with it a `?token=` value.
+      throw new Error('auth: the case request failed');
+    }
+    return result(c, knownIds, res, {}, Object.values(credentials));
+  } finally {
+    // Also after a failed bootstrap, which may have created the subject before failing.
+    await removeSubject(request, c.auth.subject).catch(() => {});
+  }
 }
 
 export async function runRealtimeCase(request, c, baseUrl) {

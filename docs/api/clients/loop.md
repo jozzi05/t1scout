@@ -75,7 +75,10 @@ requests send `Content-Type: application/json` and `Accept: application/json` (`
 | L8 | GET | `/api/v1/profile/current` | none | one profile-set object | optional: during onboarding, to import therapy settings | `NK:166-182`, `NSV:421-440`, LoopOnboarding `LoopOnboardingKitUI/View Controllers/OnboardingUICoordinator.swift:324-325` |
 
 L1 needs the `authorization:debug:test` permission in pinned Nightscout (`lib/api/experiments/index.js:11-13`,
-mounted at `lib/api/index.js:38`). The v1 spec doesn't cover `/experiments` yet.
+mounted at `lib/api/index.js:38`), specified as [auth-v1-020](../auth.md#get-apiv1experimentstest). t1scout lets any valid
+credential pass ([ADR 0005](../../adr/0005-roles-and-permissions.md) §6) behind the legacy flag `v1.experiments.test`;
+Loop sends the credential in `api-secret`, so the server also needs group `api-secret` and `api-secret.header`
+([legacy-flags.md](../legacy-flags.md)).
 
 ### POST responses must match the request
 
@@ -187,6 +190,6 @@ response" (`NK:174-177`).
 |---|---|---|
 | U-loop-1 | Which NightscoutService/NightscoutKit commits does the current LoopWorkspace release pin? This survey read the plugin branch heads. | Released Loop builds may behave like an older commit. |
 | U-loop-2 | With `UUID_HANDLING` off, what does pinned Nightscout store for an override posted with a UUID `_id`, and can `DELETE /treatments/<uuid>` remove it? | Decides whether t1scout can treat UUID handling as always on. |
-| U-loop-3 | Does pinned Nightscout answer `GET /api/v1/experiments/test` with **401** (not 403) for a wrong `api-secret`? Loop shows "unauthorized" only for 401. | Affects the setup screen message. |
+| U-loop-3 | Does pinned Nightscout answer `GET /api/v1/experiments/test` with **401** (not 403) for a wrong `api-secret`? Loop shows "unauthorized" only for 401. **Settled: 401** with the v1 body (case `auth-v1-020-bad-secret`). | Affects the setup screen message. |
 | U-loop-4 | Is the plain insert on every changed profile (L7, no `_id`) a problem for `/profile/current` ordering when two profiles share a `startDate`? | Remote commands and the L8 import read the newest profile. |
 | U-loop-5 | Does any Loop setup send a sub-path URL (Nightscout behind a reverse-proxy path)? Loop drops the path, so such setups can't work today. | Confirms that t1scout doesn't need sub-path support for Loop. |

@@ -1,0 +1,8 @@
+{
+  "id": "auth-v1-012-anonymous",
+  "title": "verifyauth without a credential (default roles denied): all false, UNAUTHORIZED, NOTFOUND, DEFAULT",
+  "spec": "docs/api/auth.md",
+  "request": { "method": "GET", "path": "/api/v1/verifyauth", "auth": false },
+  "expect": { "status": 200 },
+  "t1scout": { "pending": true }
+}

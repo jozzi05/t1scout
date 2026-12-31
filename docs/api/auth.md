@@ -154,7 +154,7 @@ The v1 app is also mounted under `/api/v2` (`lib/api2/index.js:12`), so everythi
 | auth-v1-002 | Token sources, in order: `Authorization` header split on one space into exactly `Bearer` (case-sensitive) and a value; else query `token`; else body `token` (deleted from the body). A query/body token is passed through `authorize`, so it may be an access token or a JWT. | `auth:26-63` |
 | auth-v1-003 | `Authorization: Bearer <value>` must carry a **JWT**: a raw access token there does not resolve. A present Bearer header stops the query/body token from being read. | `auth:32-39,189-205` |
 | auth-v1-004 | An empty Bearer (`Bearer `) gives an empty token, so the query/body token is read instead; with none, the caller is anonymous (default roles). | `auth:32-39` |
-| auth-v1-005 | Denied → **401** `{"status":401,"message":"Unauthorized","description":"Invalid/Missing"}` for both "bad credential" and "valid credential without the permission". v1 never answers 403 for auth. | `auth:286-295` |
+| auth-v1-005 | Denied → **401** `{"status":401,"message":"Unauthorized","description":"Invalid/Missing"}` for both "bad credential" and "valid credential without the permission". v1 never answers 403 for auth. Sent with `res.status(401).json`, so `Content-Type: application/json; charset=utf-8`. | `auth:286-295` |
 | auth-v1-006 | Each `isPermitted` call registers its permission in `seenPermissions`, listed by `/api/v2/authorization/permissions`. `/debug/check/{permission}` registers any caller-chosen string. | `auth:98,276`, `auth/endpoints:41-47,122-126` |
 
 ### `GET /api/v1/verifyauth`
@@ -165,6 +165,24 @@ The v1 app is also mounted under `/api/v2` (`lib/api2/index.js:12`), so everythi
 | auth-v1-011 | `canRead`/`canWrite`/`isAdmin` check `*:*:read`/`*:*:write`/`*:*:admin` (auth-perm-003). `message` is `OK` only when `canRead` and the caller presented a credential that resolved. | `lib/api/verifyauth.js:12-18,24` |
 | auth-v1-012 | Results by caller: API secret → all true, `OK`, `NOTFOUND`, `ROLE`. Token with `readable` → `canRead` true, `OK`, `FOUND`, `ROLE`. No credential on `readable` default → `canRead` true, `UNAUTHORIZED`, `DEFAULT`. Bad credential → all false, `UNAUTHORIZED`, `NOTFOUND`, `ROLE`. | `lib/api/verifyauth.js:10-27`, `auth:166-185,225-226` |
 | auth-v1-013 | Uses `resolveWithRequest`, so it is throttled like any other check (auth-throttle-001). | `auth:106-113` |
+
+t1scout serves it behind the legacy flag `v1.verifyauth` ([legacy-flags.md](legacy-flags.md)). Public read is off by
+default, so a caller without a credential gets all false with `DEFAULT`; with a public-read role the checks run on that
+role. A credential from a disabled source (`api-secret.header`, `api-secret.query`) counts as a bad credential
+(`ROLE`, all false). The `*:*:` checks run on the caller's permissions written as Nightscout strings
+([ADR 0005](../adr/0005-roles-and-permissions.md) §5), so `*` (API secret, `legacy-admin`) gives all true and holding
+every read gives `canRead`. Throttling (auth-v1-013) is whatever rate limit credential resolution gets (issue #163);
+there is none yet. `/api/v1/verifyauth.json` answers the same, as in Nightscout.
+
+### `GET /api/v1/experiments/test`
+
+| ID | Behaviour | Source |
+|---|---|---|
+| auth-v1-020 | Runs `isPermitted('authorization:debug:test')`, which only `*` grants (the API secret, or a token with the `admin` role). Permitted → **200** `{"status":"ok"}`; otherwise the v1 401 (auth-v1-005), also for a valid token with `readable`, in `?token=` or as a raw token in `api-secret`. | `lib/api/experiments/index.js:9-15`, `lib/api/index.js:37-40` |
+
+t1scout serves it behind the legacy flag `v1.experiments.test` and lets any credential that resolves pass, also a token
+without roles (see [Compatibility vs. our defaults](#compatibility-vs-our-defaults)). Through the v1 suffix rewrite t1scout
+also answers `/api/v1/experiments/test.json`, which Nightscout doesn't serve; no client calls it.
 
 ## API v2 authorization endpoints
 
@@ -265,7 +283,7 @@ the [decisions](#decisions) below.
 | Access tokens derived from `API_SECRET` + subject `_id`; not stored; change when the secret changes; served by `GET /subjects` | auth-token-002…005, auth-v2-003 | **Change:** new tokens are random, stored as keyed hashes, individually revocable (ADR). Token format `<name>-<16+ hex>` kept so clients that parse or validate it keep working. Existing tokens are re-derived at import and kept as legacy (D2). `GET /subjects` serves `accessToken` only for migrated tokens and tokens created through the v2 API (D3). | None on migration; legacy tokens expire after 90 days (D1). |
 | Tokens also get the default roles | auth-token-007, auth-v3-006 | **Change:** t1scout has no default roles; a credential has exactly its roles. Migration adds the source site's default roles to every migrated subject explicitly (D4). | None on migration (D4). |
 | Roles and Shiro permission strings, built-in roles | auth-role-001…002, auth-perm-001…003,005 | **Keep at the edge only:** the v2 admin API and migration accept and return these strings with their matching semantics (including comma = all, `*` per part), translated to and from t1scout's explicit permission model and never stored ([ADR 0005](../adr/0005-roles-and-permissions.md)). | None. |
-| Comma check whose expansions sit on two roles | auth-perm-005 | **Change:** t1scout presents the caller's union as one list, so the check passes. Nightscout ORs per-role `check()` results, so the check fails. | `GET /api/v2/authorization/debug/check/{permission}` only. Endpoint authorization uses explicit permissions. |
+| Comma check whose expansions sit on two roles | auth-perm-005 | **Change:** t1scout presents the caller's union as one list, so the check passes. Nightscout ORs per-role `check()` results, so the check fails. | `GET /api/v2/authorization/debug/check/{permission}` and the `*:*:` checks of `GET /api/v1/verifyauth` (every read spread over two roles gives `canRead`) only. Endpoint authorization uses explicit permissions. |
 | `AUTH_DEFAULT_ROLES=readable` (world-readable) | auth-role-003…005, auth-perm-004 | **Change:** default is `denied`; public read is opt-in (ADR). | xDrip+ followers without a secret, Nightscout web viewers and other anonymous readers get 401 until the user enables public read or gives them a token. |
 | `TREATMENTS_AUTH=off` adds `careportal` | auth-role-004 | **Change:** not supported; anonymous writes are never possible. | None surveyed. |
 | Bad credential → no permissions (not defaults) | auth-perm-004 | **Keep**. | None. |
@@ -275,6 +293,7 @@ the [decisions](#decisions) below.
 | JWT: HS256, `{accessToken}`, 8 h, exchange endpoint unthrottled, JWT re-exchangeable | auth-jwt-001…007 | **Keep** response shape, `exp`/`iat` in seconds and 8 h lifetime. **Change:** signing key set per installation by the operator (`T1SCOUT_JWT_KEY`), outside the database (D2; not shared per image); exchange endpoint rate-limited; JWTs carry the token's id so revoking a token invalidates its JWTs. | None, as long as a refused exchange answers 401. |
 | `API3_SECURITY_ENABLE=false` | auth-v3-009 | **Change:** not supported. | None surveyed. |
 | `verifyauth` reports `*:*:` checks, always 200 | auth-v1-010…013 | **Keep** shape and semantics. | None. |
+| `experiments/test` needs `authorization:debug:test`, which only `*` grants | auth-v1-020 | **Change:** any credential that resolves passes, also a token without roles ([ADR 0005](../adr/0005-roles-and-permissions.md) §6). No credential or a bad one still gets the v1 401. | Loop and xDrip4iOS can check a scoped device token, not only the API secret. |
 | `/debug/check/{permission}` registers arbitrary strings in `seenPermissions` | auth-v1-006, auth-v2-002 | **Keep** the answer; **Change:** do not grow a list from caller input. | None. |
 | socket `/` `authorize`, `/storage` and `/alarm` `subscribe` | auth-ws-* | **Keep** message and ack shapes. **Change:** `/storage` and `/alarm` token checks go through the same rate limit as REST; `/alarm` connect-time admission follows the t1scout default (none unless public read). | Anonymous `/alarm` listeners need public read, like REST. |
 | Throttling: 5 s cumulative delay per failure, before checking, keyed by IP and credential; IP spoofable without `TRUST_PROXY` | auth-throttle-001…005 | **Change:** rate limiting on every auth path (ADR) without delaying successful requests by a different credential; trusted-proxy setting required to key on IP. Exact algorithm is an implementation issue. | AAPS retries once after 401/403 and then backs off; must not be locked out by a single failed refresh. |

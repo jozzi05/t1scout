@@ -57,6 +57,10 @@ This independently confirms the surface the open-source clients need (v1 core, `
 Nothing beyond what the relayed apps already need (see their surveys), provided the proxy relays requests
 unchanged. Gluroo does not write its own data into t1scout.
 
+The credential checks `verifyauth` and `experiments/test` sit behind the legacy flags `v1.verifyauth` and
+`v1.experiments.test` ([auth.md](../auth.md#get-apiv1verifyauth)). A secret sent as `?secret=` is read only with group
+`api-secret` and `api-secret.query` on ([legacy-flags.md](../legacy-flags.md)); otherwise it counts as a bad credential.
+
 ## Unknowns
 
 | ID | Question | Why it matters |

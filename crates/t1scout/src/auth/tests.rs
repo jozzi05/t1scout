@@ -41,12 +41,13 @@ use crate::config::DATABASE_FILE_NAME;
 use crate::keys::KeyInput;
 use crate::store::Store;
 
-const V1_401: &str = r#"{"status":401,"message":"Unauthorized","description":"Invalid/Missing"}"#;
+pub(super) const V1_401: &str =
+    r#"{"status":401,"message":"Unauthorized","description":"Invalid/Missing"}"#;
 const V3_MISSING: &str = r#"{"status":401,"message":"Missing or bad access token or JWT"}"#;
 const V3_BAD: &str = r#"{"status":401,"message":"Bad access token or JWT"}"#;
-const V1_500: &str = r#"{"error":{"message":"Internal Server Error","status":500}}"#;
+pub(super) const V1_500: &str = r#"{"error":{"message":"Internal Server Error","status":500}}"#;
 const V3_500: &str = r#"{"status":500,"message":"Internal Server Error"}"#;
-const T: i64 = 1_768_464_000_000;
+pub(super) const T: i64 = 1_768_464_000_000;
 
 const ENTRIES_READ: DataPermission = DataPermission::new(Permission::EntriesRead);
 const ENTRIES_CREATE: DataPermission = DataPermission::new(Permission::EntriesCreate);
@@ -87,13 +88,13 @@ struct Limit {
     limit: Option<u32>,
 }
 
-fn perms(list: &[Permission]) -> PermissionSet {
+pub(super) fn perms(list: &[Permission]) -> PermissionSet {
     list.iter()
         .copied()
         .fold(PermissionSet::empty(), PermissionSet::with)
 }
 
-async fn role_with_token(
+pub(super) async fn role_with_token(
     pool: &sqlx::SqlitePool,
     ids: &IdSource,
     name: &str,
