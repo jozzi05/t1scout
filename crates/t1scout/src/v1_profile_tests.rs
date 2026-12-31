@@ -1,5 +1,5 @@
-//! Router tests for the v1 profile POST and `/profile/current` on the production builder: flag gate, caller checks
-//! before parsing, and the uploader and follower request shapes from docs/api/clients (Loop L7/L8, Trio T9).
+//! Router tests for the v1 profile POST, PUT and `/profile/current` on the production builder: flag gate, caller
+//! checks before parsing, and the uploader and follower request shapes from docs/api/clients (Loop L7/L8, Trio T9).
 #![allow(
     clippy::expect_used,
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
@@ -31,6 +31,8 @@ use crate::{AppState, ClientIpSource};
 const FULL: &str = "stub-full";
 const READ: &str = "stub-read";
 const CREATE: &str = "stub-create";
+const UPDATE: &str = "stub-update";
+const POSTER: &str = "stub-poster";
 const JSON_UTF8: &str = "application/json; charset=utf-8";
 const T: i64 = 1_768_464_000_000;
 
@@ -52,8 +54,17 @@ impl Harness {
         let read = PermissionSet::empty().with(Permission::ProfileRead);
         let mut tokens = HashMap::new();
         for (name, permissions) in [
-            (FULL, read.with(Permission::ProfileCreate)),
+            (
+                FULL,
+                read.with(Permission::ProfileCreate)
+                    .with(Permission::ProfileUpdate),
+            ),
             (READ, read),
+            (POSTER, read.with(Permission::ProfileCreate)),
+            (
+                UPDATE,
+                PermissionSet::empty().with(Permission::ProfileUpdate),
+            ),
             (
                 CREATE,
                 PermissionSet::empty().with(Permission::ProfileCreate),
@@ -132,6 +143,15 @@ impl Harness {
         self.send(Method::POST, &uri, Some(body)).await
     }
 
+    async fn put_as(&self, token: &str, query: &str, body: &Value) -> Answer {
+        let uri = format!("/api/v1/profile?{query}token={token}");
+        self.send(Method::PUT, &uri, Some(body)).await
+    }
+
+    async fn put(&self, body: &Value) -> Answer {
+        self.put_as(FULL, "", body).await
+    }
+
     async fn current(&self, path: &str) -> Answer {
         let uri = format!("{path}?token={READ}");
         self.send(Method::GET, &uri, None).await
@@ -203,6 +223,8 @@ async fn profile_flags_off_answer_like_an_unknown_route() {
         (Method::GET, "/api/v1/profile/current"),
         (Method::GET, "/api/v1/profile/current.json"),
         (Method::HEAD, "/api/v1/profile/current"),
+        (Method::PUT, "/api/v1/profile"),
+        (Method::PUT, "/api/v1/profile.json"),
         (Method::PUT, "/api/v1/profile/current"),
     ] {
         let gated = raw_parts(send(h.app(), method.clone(), uri, Some(&body)).await).await;
@@ -496,4 +518,168 @@ async fn current_suffix_and_trailing_slash() {
     assert!(bare.is_object(), "{bare}");
     assert_eq!(h.current("/api/v1/profile/current.json").await.body, bare);
     assert_eq!(h.current("/api/v1/profile/current/").await.body, bare);
+}
+
+// ---- PUT ----
+
+#[tokio::test]
+async fn put_replaces_and_answers_one_object() {
+    let h = Harness::open(true).await;
+    let posted = h.post(&trio_profile("2026-01-15T00:00:00.000Z")).await.body[0].clone();
+    let mut body = trio_profile("2026-01-16T00:00:00.000Z");
+    body["_id"] = posted["_id"].clone();
+    let a = h.put(&body).await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert!(a.body.is_object(), "{}", a.body);
+    assert_eq!(a.body["_id"], posted["_id"]);
+    assert_eq!(a.body["startDate"], "2026-01-16T00:00:00.000Z");
+    assert_eq!(a.body["srvCreated"], posted["srvCreated"]);
+    assert!(
+        a.body["srvModified"].as_i64() > posted["srvModified"].as_i64(),
+        "{}",
+        a.body
+    );
+    assert_eq!(h.rows().await, 1);
+    assert_eq!(h.current("/api/v1/profile/current").await.body, a.body);
+}
+
+#[tokio::test]
+async fn put_without_id_inserts() {
+    let h = Harness::open(true).await;
+    let body = trio_profile("2026-01-15T00:00:00.000Z");
+    let first = h.put(&body).await;
+    assert_eq!(first.status, StatusCode::OK);
+    let id = first.body["_id"].as_str().expect("_id");
+    assert!(
+        id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{id}"
+    );
+    let second = h.put(&body).await;
+    assert_ne!(second.body["_id"], first.body["_id"]);
+    assert_eq!(h.rows().await, 2);
+}
+
+#[tokio::test]
+async fn put_non_hex_id_is_400() {
+    let h = Harness::open(true).await;
+    let mut body = trio_profile("2026-01-15T00:00:00.000Z");
+    body["_id"] = json!("abc");
+    let a = h.put(&body).await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(
+        a.body,
+        json!({
+            "status": 400,
+            "message": "Invalid _id format",
+            "description": "Must be 24-character hex string."
+        })
+    );
+    assert_eq!(h.rows().await, 0);
+}
+
+/// Nightscout answers 500 for an array PUT body; t1scout answers 400 with PUT's own description
+/// (docs/api/v1/profile.md).
+#[tokio::test]
+async fn put_array_body_is_400() {
+    let h = Harness::open(true).await;
+    let a = h
+        .put(&json!([trio_profile("2026-01-15T00:00:00.000Z")]))
+        .await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(
+        a.body,
+        json!({
+            "status": 400,
+            "message": "Invalid profile payload",
+            "description": "Expected an object"
+        })
+    );
+    assert_eq!(h.rows().await, 0);
+    assert!(h.audit().await.is_empty());
+}
+
+#[tokio::test]
+async fn put_keeps_sent_created_at_and_fills_a_missing_one() {
+    let h = Harness::open(true).await;
+    let mut sent = trio_profile("2026-01-15T00:00:00.000Z");
+    sent["created_at"] = json!("2026-01-10T08:00:00.000Z");
+    let kept = h.put(&sent).await;
+    assert_eq!(kept.status, StatusCode::OK);
+    assert_eq!(kept.body["created_at"], "2026-01-10T08:00:00.000Z");
+    let filled = h.put(&trio_profile("2026-01-15T00:00:00.000Z")).await;
+    assert_eq!(filled.status, StatusCode::OK);
+    let created_at = filled.body["created_at"].as_str().expect("created_at");
+    assert!(
+        created_at.ends_with('Z') && created_at.len() == 24,
+        "{created_at}"
+    );
+}
+
+#[tokio::test]
+async fn put_needs_update_and_read() {
+    let h = Harness::open(true).await;
+    let body = trio_profile("2026-01-15T00:00:00.000Z");
+    let anonymous = h.send(Method::PUT, "/api/v1/profile", Some(&body)).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(anonymous.body, unauthorized());
+    for token in [READ, POSTER, UPDATE] {
+        let a = h.put_as(token, "", &body).await;
+        assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{token}");
+        assert_eq!(a.body, unauthorized(), "{token}");
+    }
+    assert_eq!(h.rows().await, 0);
+    assert_eq!(h.put(&body).await.status, StatusCode::OK);
+    assert_eq!(h.rows().await, 1);
+}
+
+#[tokio::test]
+async fn put_writes_one_write_audit_row() {
+    let h = Harness::open(true).await;
+    let posted = h.post(&trio_profile("2026-01-15T00:00:00.000Z")).await.body[0].clone();
+    let mut body = trio_profile("2026-01-16T00:00:00.000Z");
+    body["_id"] = posted["_id"].clone();
+    assert_eq!(h.put(&body).await.status, StatusCode::OK);
+    let token = h.tokens[FULL].as_bytes().to_vec();
+    assert_eq!(
+        h.audit().await,
+        [
+            (
+                "write".to_owned(),
+                1,
+                "token".to_owned(),
+                Some(token.clone())
+            ),
+            ("write".to_owned(), 1, "token".to_owned(), Some(token))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn put_ignores_count() {
+    let h = Harness::open(true).await;
+    let a = h
+        .put_as(
+            FULL,
+            "count=abc&",
+            &trio_profile("2026-01-15T00:00:00.000Z"),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert!(a.body.is_object(), "{}", a.body);
+}
+
+#[tokio::test]
+async fn put_suffix_and_trailing_slash_are_served() {
+    let h = Harness::open(true).await;
+    let body = trio_profile("2026-01-15T00:00:00.000Z");
+    for path in ["/api/v1/profile.json", "/api/v1/profile/"] {
+        let uri = format!("{path}?token={FULL}");
+        let a = h.send(Method::PUT, &uri, Some(&body)).await;
+        assert_eq!(a.status, StatusCode::OK, "{path}");
+        assert!(a.body.is_object(), "{path}");
+    }
+    assert_eq!(h.rows().await, 2);
 }

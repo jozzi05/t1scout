@@ -131,6 +131,56 @@ pub(super) fn build_insert_query<'a>(chunk: &'a [NsInsert<'a>]) -> QueryBuilder<
     query
 }
 
+/// Production and EXPLAIN tests share this statement. Unique index `ns_profile_ns_id`.
+pub(super) const FIND_BY_MATCH_SQL: &str =
+    "SELECT profile_id FROM ns_profile WHERE ns_id_match = ?";
+
+/// The core id of the profile whose `_id` has lookup key `key` (either hex case), soft-deleted included.
+pub(super) async fn find_by_match(
+    conn: &mut SqliteConnection,
+    key: &str,
+) -> Result<Option<CoreId>, sqlx::Error> {
+    sqlx::query_scalar::<_, CoreId>(FIND_BY_MATCH_SQL)
+        .bind(key)
+        .fetch_optional(conn)
+        .await
+}
+
+/// Every Nightscout column of a replaced profile (`replaceOne`: an absent field is stored NULL), except
+/// `identifier`, which keeps the stored value when the body has none (v1-profile-030). The `_id` is rewritten to
+/// the posted ObjectId form, so a stored upper-case string `_id` (`id_kind` 1) becomes the ObjectId.
+const UPDATE_NS_SQL: &str = "UPDATE ns_profile SET ns_id = ?, id_kind = ?, \
+     identifier = coalesce(?, identifier), subject = ?, modified_by = ?, app = ?, is_read_only = ?, \
+     read_only = ?, readonly = ?, units_text = ?, extra = jsonb(?) WHERE profile_id = ?";
+
+/// Updates the `ns_profile` row of `row.id`. No row → [`NsProfileError::MissingNsRow`] (the caller found it in the
+/// same transaction, so an invariant bug).
+pub(super) async fn update_ns_row(
+    conn: &mut SqliteConnection,
+    row: &NsInsert<'_>,
+) -> Result<(), NsProfileError> {
+    let affected = sqlx::query(UPDATE_NS_SQL)
+        .bind(row.ns_id.as_str())
+        .bind(row.ns_id.id_kind())
+        .bind(row.identifier)
+        .bind(row.subject)
+        .bind(row.modified_by)
+        .bind(row.app)
+        .bind(row.is_read_only)
+        .bind(row.read_only)
+        .bind(row.readonly)
+        .bind(row.units_text)
+        .bind(row.extra)
+        .bind(row.id.as_bytes().to_vec())
+        .execute(conn)
+        .await?
+        .rows_affected();
+    if affected != 1 {
+        return Err(NsProfileError::MissingNsRow);
+    }
+    Ok(())
+}
+
 /// `_id` lookup. Empty keys run no statement. Soft-deleted rows occupy `ns_id_match`.
 pub(super) async fn id_taken(
     conn: &mut SqliteConnection,

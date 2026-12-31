@@ -1,11 +1,14 @@
-//! v1 profile (#153): GET `/api/v1/profile/current` behind the `v1.profile.read` flag and POST `/api/v1/profile`
-//! behind `v1.profile.write`. The suffix rewrite has already turned `/api/v1/profile.json` into `/api/v1/profile`.
-//! Each handler checks the caller first, so a missing credential answers 401 before any 400. POST takes the raw
-//! request last and reads the body only after the check, so an unauthorised caller's body is never buffered.
+//! v1 profile (#153): GET `/api/v1/profile/current` behind the `v1.profile.read` flag, POST and PUT
+//! `/api/v1/profile` behind `v1.profile.write`. The suffix rewrite has already turned `/api/v1/profile.json` into
+//! `/api/v1/profile`. Each handler checks the caller first, so a missing credential answers 401 before any 400. POST
+//! and PUT take the raw request last and read the body only after the check, so an unauthorised caller's body is
+//! never buffered.
 
 use axum::Extension;
+use axum::body::Bytes;
 use axum::extract::{FromRequest, Request, State};
 use axum::response::{IntoResponse, Response};
+use t1scout_core::audit::AuditContext;
 use t1scout_core::auth::Permission;
 use t1scout_nightscout::legacy::{LegacyRouteError, LegacyRoutes, route};
 use t1scout_nightscout::v1::V1Body;
@@ -19,7 +22,8 @@ pub(crate) fn bind(
 ) -> Result<LegacyRoutes<AppState>, LegacyRouteError> {
     routes
         .handle(route::V1_PROFILE_CURRENT_GET, current)?
-        .handle(route::V1_PROFILE_POST, post)
+        .handle(route::V1_PROFILE_POST, post)?
+        .handle(route::V1_PROFILE_PUT, put)
 }
 
 /// GET `/api/v1/profile/current` (HEAD too). The query string is ignored, as Nightscout does.
@@ -36,15 +40,42 @@ async fn post(
     ip: Option<Extension<ResolvedClientIp>>,
     req: Request,
 ) -> Response {
-    if let Err(denied) = caller.require_v1_write(Permission::ProfileCreate) {
-        return denied.into_response();
+    match checked_body(caller, &state, ip, req, Permission::ProfileCreate).await {
+        Ok((ctx, body)) => state.v1_profile.post(ctx, body).await.into_response(),
+        Err(refused) => refused,
     }
-    let V1Body(body) = match V1Body::from_request(req, &state).await {
-        Ok(body) => body,
-        Err(err) => return err.into_response(),
-    };
-    let ctx = audit_context_from_caller(caller.0, ip.map(|Extension(ip)| ip));
-    state.v1_profile.post(ctx, body).await.into_response()
+}
+
+async fn put(
+    caller: V1Caller,
+    State(state): State<AppState>,
+    ip: Option<Extension<ResolvedClientIp>>,
+    req: Request,
+) -> Response {
+    match checked_body(caller, &state, ip, req, Permission::ProfileUpdate).await {
+        Ok((ctx, body)) => state.v1_profile.put(ctx, body).await.into_response(),
+        Err(refused) => refused,
+    }
+}
+
+/// The v1 write check (`permission` and `profile:read`), then the buffered body and the audit context.
+async fn checked_body(
+    caller: V1Caller,
+    state: &AppState,
+    ip: Option<Extension<ResolvedClientIp>>,
+    req: Request,
+    permission: Permission,
+) -> Result<(AuditContext, Bytes), Response> {
+    if let Err(denied) = caller.require_v1_write(permission) {
+        return Err(denied.into_response());
+    }
+    let V1Body(body) = V1Body::from_request(req, state)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    Ok((
+        audit_context_from_caller(caller.0, ip.map(|Extension(ip)| ip)),
+        body,
+    ))
 }
 
 #[cfg(test)]

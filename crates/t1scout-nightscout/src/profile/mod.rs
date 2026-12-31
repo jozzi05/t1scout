@@ -28,8 +28,8 @@ use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::{CoreId, IdSource};
 use t1scout_core::number::FiniteF64;
 use t1scout_core::profile::{
-    self as core, GlucosePoint, MAX_WRITE_PROFILES, Profile, ProfileError, ProfileInsert,
-    ProfileSchedules, ProfileStore, ProfileValues, SchedulePoint, Validity,
+    self as core, GlucosePoint, MAX_WRITE_PROFILES, Profile, ProfileError, ProfileSchedules,
+    ProfileStore, ProfileValues, ProfileWrite, SchedulePoint, Validity,
 };
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis};
@@ -184,9 +184,29 @@ struct StoreAssigned {
     items: ScheduleCompanions,
 }
 
-/// Nightscout columns kept after core values move into the insert.
+/// Insert a new row, or replace the stored one with this core id (v1 PUT). Decides the core write and whether the
+/// `ns_profile` row is inserted or updated.
+#[derive(Debug, Clone, Copy)]
+enum WriteKind {
+    Insert,
+    /// An insert whose `_id` the caller already looked up in this write transaction and found free (v1 PUT), so
+    /// [`sql::id_taken`] does not look it up again.
+    InsertChecked,
+    Replace(CoreId),
+}
+
+fn inserts(writes: Vec<NsProfileWrite>) -> Vec<(WriteKind, NsProfileWrite)> {
+    writes
+        .into_iter()
+        .map(|write| (WriteKind::Insert, write))
+        .collect()
+}
+
+/// Nightscout columns kept after core values move into the write.
 struct NsAssigned {
     id: CoreId,
+    /// `ns_profile` row is updated, not inserted.
+    replace: bool,
     ns_id: NsId,
     identifier: Option<BoundedText<1024>>,
     subject: Option<BoundedText<256>>,
@@ -198,6 +218,24 @@ struct NsAssigned {
     units_text: Option<BoundedText<1024>>,
     extra: Extra,
     stores: Vec<StoreAssigned>,
+}
+
+impl NsAssigned {
+    fn ns_row(&self) -> sql::NsInsert<'_> {
+        sql::NsInsert {
+            id: self.id,
+            ns_id: &self.ns_id,
+            identifier: self.identifier.as_ref().map(BoundedText::as_str),
+            subject: self.subject.as_ref().map(BoundedText::as_str),
+            modified_by: self.modified_by.as_ref().map(BoundedText::as_str),
+            app: self.app.as_ref().map(BoundedText::as_str),
+            is_read_only: self.is_read_only,
+            read_only: self.read_only,
+            readonly: self.readonly,
+            units_text: self.units_text.as_ref().map(BoundedText::as_str),
+            extra: self.extra.as_text(),
+        }
+    }
 }
 
 /// Already-pinned write of one profile, built from a Nightscout document.
@@ -440,7 +478,7 @@ impl NsProfileStore {
         check_batch(&writes)?;
         let at = self.clock.now();
         let mut tx = WriteTx::begin(&self.pool, self.feed.clone(), ctx, at).await?;
-        let written = self.insert_in(&mut tx, at, writes).await?;
+        let written = self.insert_in(&mut tx, at, inserts(writes)).await?;
         tx.commit().await?;
         Ok(written)
     }
@@ -458,20 +496,49 @@ impl NsProfileStore {
         check_batch(&writes)?;
         let at = self.clock.now();
         let mut tx = WriteTx::begin(&self.pool, self.feed.clone(), ctx, at).await?;
-        let written = self.insert_in(&mut tx, at, writes).await?;
+        let written = self.insert_in(&mut tx, at, inserts(writes)).await?;
         let ids: Vec<CoreId> = written.iter().map(|row| row.id).collect();
         let stored = get_many_on(&mut tx, &ids).await?;
         tx.commit().await?;
         Ok(stored)
     }
 
-    /// The body of a write in the caller's open transaction (never commits): `_id` lookup, one tick, core rows,
-    /// `ns_profile` rows and companions. [`check_batch`] has run.
+    /// v1 PUT (v1-profile-030…032), Nightscout's `replaceOne` upsert in one write transaction. No `_id` → insert
+    /// with a generated ObjectId. A `_id` matching a stored profile (either hex case, soft-deleted included) →
+    /// replace it in place: same core id, `server_created_at` kept, stores and companions rewritten, the stored
+    /// `_id` rewritten to the ObjectId form, the stored `identifier` kept when the body has none. An unknown `_id` →
+    /// insert with that `_id`. Answers the stored profile, reloaded inside the transaction.
+    pub(crate) async fn replace_v1(
+        &self,
+        ctx: AuditContext,
+        write: NsProfileWrite,
+    ) -> Result<NsProfile, NsProfileError> {
+        let at = self.clock.now();
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone(), ctx, at).await?;
+        let target = match &write.ns_id {
+            Some(ns_id) => sql::find_by_match(&mut tx, &ns_id_lookup_key(ns_id.as_str())).await?,
+            None => None,
+        };
+        // No `_id`: a generated one, never looked up. An unknown `_id` was just looked up by `find_by_match`.
+        let kind = target.map_or(WriteKind::InsertChecked, WriteKind::Replace);
+        let written = self.insert_in(&mut tx, at, vec![(kind, write)]).await?;
+        let ids: Vec<CoreId> = written.iter().map(|row| row.id).collect();
+        let stored = get_many_on(&mut tx, &ids).await?;
+        tx.commit().await?;
+        stored
+            .into_iter()
+            .next()
+            .ok_or(NsProfileError::MissingNsRow)
+    }
+
+    /// The body of a write in the caller's open transaction (never commits): `_id` lookup of the Insert rows, one
+    /// tick, core rows, `ns_profile` rows (inserted, or updated for Replace rows) and companions. [`check_batch`]
+    /// has run for batches.
     async fn insert_in(
         &self,
         tx: &mut WriteTx,
         at: EpochMillis,
-        writes: Vec<NsProfileWrite>,
+        writes: Vec<(WriteKind, NsProfileWrite)>,
     ) -> Result<Vec<NsProfileWritten>, NsProfileError> {
         let keys = lookup_keys(&writes);
         if sql::id_taken(tx, &keys).await? {
@@ -479,8 +546,8 @@ impl NsProfileStore {
         }
 
         let mut assigned = Vec::with_capacity(writes.len());
-        let mut inserts = Vec::with_capacity(writes.len());
-        for write in writes {
+        let mut core_writes = Vec::with_capacity(writes.len());
+        for (kind, write) in writes {
             let NsProfileWrite {
                 recorded_at,
                 valid_from,
@@ -506,21 +573,37 @@ impl NsProfileStore {
                 core_stores.push(core_store);
                 store_assigned.push(StoreAssigned { ns, items });
             }
-            let id = self.ids.next_id();
             let ns_id = ns_id.unwrap_or_else(|| NsId::object(self.ns_ids.next_object_id()));
-            inserts.push(ProfileInsert {
-                id,
-                values: ProfileValues {
-                    recorded_at,
-                    valid_from,
-                    default_store,
-                    units,
-                    stores: core_stores,
-                },
-                validity,
-            });
+            let values = ProfileValues {
+                recorded_at,
+                valid_from,
+                default_store,
+                units,
+                stores: core_stores,
+            };
+            let (id, core_write) = match kind {
+                WriteKind::Insert | WriteKind::InsertChecked => {
+                    let id = self.ids.next_id();
+                    let write = ProfileWrite::Insert {
+                        id,
+                        values,
+                        validity,
+                    };
+                    (id, write)
+                }
+                WriteKind::Replace(id) => {
+                    let write = ProfileWrite::Replace {
+                        id,
+                        values,
+                        validity,
+                    };
+                    (id, write)
+                }
+            };
+            core_writes.push(core_write);
             assigned.push(NsAssigned {
                 id,
+                replace: matches!(kind, WriteKind::Replace(_)),
                 ns_id,
                 identifier,
                 subject,
@@ -535,31 +618,24 @@ impl NsProfileStore {
             });
         }
 
-        let stamps = core::write(tx, at, &self.warner, &inserts).await?;
+        let written = core::write(tx, at, &self.warner, &core_writes).await?;
         let ns_rows: Vec<sql::NsInsert<'_>> = assigned
             .iter()
-            .map(|row| sql::NsInsert {
-                id: row.id,
-                ns_id: &row.ns_id,
-                identifier: row.identifier.as_ref().map(BoundedText::as_str),
-                subject: row.subject.as_ref().map(BoundedText::as_str),
-                modified_by: row.modified_by.as_ref().map(BoundedText::as_str),
-                app: row.app.as_ref().map(BoundedText::as_str),
-                is_read_only: row.is_read_only,
-                read_only: row.read_only,
-                readonly: row.readonly,
-                units_text: row.units_text.as_ref().map(BoundedText::as_str),
-                extra: row.extra.as_text(),
-            })
+            .filter(|row| !row.replace)
+            .map(NsAssigned::ns_row)
             .collect();
         sql::insert_rows(tx, &ns_rows).await?;
+        for row in assigned.iter().filter(|row| row.replace) {
+            sql::update_ns_row(tx, &row.ns_row()).await?;
+        }
+        // Replaced rows' old companions went with their core stores (cascade); write every row's new ones.
         let (store_rows, schedule_rows) = companion_inserts(&assigned)?;
         sql::insert_store_rows(tx, &store_rows).await?;
         sql::insert_schedule_rows(tx, &schedule_rows).await?;
 
         let written = assigned
             .into_iter()
-            .zip(stamps)
+            .zip(written)
             .map(|(row, stamp)| NsProfileWritten {
                 id: row.id,
                 ns_id: row.ns_id,
@@ -625,11 +701,14 @@ fn same_batch_duplicate(writes: &[NsProfileWrite]) -> bool {
     })
 }
 
-fn lookup_keys(writes: &[NsProfileWrite]) -> Vec<String> {
+/// Lookup keys of the Insert rows that bring their own `_id`. A Replace row keeps its stored `_id`; an
+/// `InsertChecked` row was looked up by the caller.
+fn lookup_keys(writes: &[(WriteKind, NsProfileWrite)]) -> Vec<String> {
     let mut seen = HashSet::new();
     writes
         .iter()
-        .filter_map(|write| write.ns_id.as_ref())
+        .filter(|(kind, _)| matches!(kind, WriteKind::Insert))
+        .filter_map(|(_, write)| write.ns_id.as_ref())
         .map(|ns_id| ns_id_lookup_key(ns_id.as_str()).into_owned())
         .filter(|key| seen.insert(key.clone()))
         .collect()
