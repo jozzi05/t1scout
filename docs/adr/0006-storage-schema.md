@@ -467,6 +467,11 @@ touches.
 - **KD-84** Last-Modified is omitted when the instant has a negative year or lies after 9999-12-30T22:00:00.999Z
   (the end of jiff's range); Nightscout sends a `toUTCString()` that is not a valid HTTP date there. Extends KD-8;
   covered by the unit tests in `crates/t1scout-nightscout/src/http_date.rs`.
+- **KD-89** A v1 entries read with an ascending `sort[date]` selects at most 1 000 rows (one keyset page), then answers
+  them newest first. Nightscout selects `count` rows in that order. The answer has to be reversed before the first byte
+  is sent, so it is bounded by one page; newest-first reads stream any `count` up to 100 000. Covered by
+  `ascending_is_one_page_at_most` (`crates/t1scout-nightscout/src/v1/entries_list_tests.rs`) and
+  [query.md](../api/v1/query.md#sorting).
 - Dotted filters only for modelled nested fields; JavaScript-only regex syntax answers 400.
 - Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500; the `extra` caps, which
   Nightscout doesn't have, answer 400 too.

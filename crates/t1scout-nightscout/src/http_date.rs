@@ -13,10 +13,6 @@ use t1scout_core::time::EpochMillis;
 /// The range is jiff's [`Timestamp`] range, the same as [`t1scout_core::time::DocInstant`]. Beyond
 /// that range, or when the UTC year is negative, this returns `None` and the caller sends no
 /// `Last-Modified`. For the `If-Modified-Since` / 304 check, `None` means "never 304".
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first caller is the v1 entries endpoint (#143)")
-)]
 pub(crate) fn last_modified(at: EpochMillis) -> Option<HeaderValue> {
     let ts = Timestamp::from_millisecond(at.get()).ok()?;
     let formatted = DateTimePrinter::new()
@@ -27,10 +23,6 @@ pub(crate) fn last_modified(at: EpochMillis) -> Option<HeaderValue> {
 
 /// `If-Modified-Since` in epoch ms, read as an RFC 2822 date (an IMF-fixdate is one). JS `new Date()` also reads ISO
 /// strings; here those, garbage and non-ASCII values are `None`, so the caller answers 200, the safe direction (KD-84).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the v1 entries reads (#143)")
-)]
 pub(crate) fn if_modified_since(value: &HeaderValue) -> Option<EpochMillis> {
     let ts = DateTimeParser::new()
         .parse_timestamp(value.as_bytes())

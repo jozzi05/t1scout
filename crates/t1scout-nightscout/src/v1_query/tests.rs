@@ -576,7 +576,7 @@ fn repeated_empty_scalar_find_is_present_and_not_object() {
 // ---- sort (v1 entries reads) ----
 
 fn sort(raw: &str) -> Result<t1scout_core::query::Dir, ParseError> {
-    super::sort::resolve(&decode(raw))
+    super::resolve_sort(&decode(raw))
 }
 
 #[test]

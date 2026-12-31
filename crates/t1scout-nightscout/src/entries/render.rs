@@ -139,10 +139,6 @@ fn iso(instant: DocInstant) -> Value {
 /// `type` an untyped entry is answered with (v1-entries-011). A core row without its Nightscout companion (never
 /// written through Nightscout) has no `_id`. The row structs are destructured without `..`: a new column is a compile
 /// error here.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the v1 entries reads (#143)")
-)]
 pub(crate) fn from_stored(core: &Entry, ns: Option<&NsEntryRow>, fill: Option<&str>) -> Value {
     let Entry {
         id: _,
@@ -254,30 +250,18 @@ pub(crate) fn from_stored(core: &Entry, ns: Option<&NsEntryRow>, fill: Option<&s
     Value::Object(map)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the v1 entries reads (#143)")
-)]
 fn put_some(map: &mut Map<String, Value>, key: &str, value: Option<Value>) {
     if let Some(value) = value {
         map.insert(key.to_owned(), value);
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the v1 entries reads (#143)")
-)]
 fn at_iso(at: EpochMillis) -> Value {
     Value::String(iso_utc(at.get()))
 }
 
 /// The five text-format cells (`dateString`, `date`, `sgv`, `direction`, `device`, v1-entries-021) of a rendered
 /// document, so text rows carry the same values as the JSON body.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the v1 entries reads (#143)")
-)]
 pub(crate) fn text_cells(doc: &Value) -> [TextCell<'_>; 5] {
     ["dateString", "date", "sgv", "direction", "device"].map(|key| match doc.get(key) {
         None => TextCell::Missing,
