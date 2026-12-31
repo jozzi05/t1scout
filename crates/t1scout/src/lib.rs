@@ -30,6 +30,7 @@ use tokio::net::TcpListener;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::decompression::RequestDecompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::normalize_path::NormalizePathLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
@@ -204,6 +205,17 @@ pub(crate) fn with_v1_suffix(inner: Router) -> Router {
         .layer(from_fn(strip_suffix))
 }
 
+/// Trims trailing slashes before anything else sees the path (v1-query-003: `/api/v1/entries/` is `/api/v1/entries`),
+/// so the suffix rewrite and routing see the trimmed path. Every path is trimmed (`/socket.io/` too, which Socket.IO
+/// still serves; UI files such as `/favicon.svg/` answer the file), `/` stays `/`, and leading `//` collapse. Wrapped
+/// like [`with_v1_suffix`] because a router layer runs after routing. Trimming `/api` paths only would need `tower`'s
+/// `Service` in this crate (a dependency change) or a hand-written trim.
+pub(crate) fn with_trailing_slash_trim(inner: Router) -> Router {
+    Router::new()
+        .fallback_service(inner)
+        .layer(NormalizePathLayer::trim_trailing_slash())
+}
+
 /// `/api`, `/api/` and `/api/{*rest}` answer with [`api_not_found`]. Shared by [`unrouted`] and
 /// [`try_router_with`] so the unknown-route reference and production stay the same.
 fn with_api_catch_alls<S>(router: Router<S>) -> Router<S>
@@ -253,8 +265,9 @@ fn legacy_routes(r: LegacyRoutes<AppState>) -> Result<LegacyRoutes<AppState>, Le
 
 /// The HTTP router with `ui` as the fallback for every path no route matches. Routes are registered
 /// here, before the fallback; layers go on with `Router::layer` after them, so the trace span sees
-/// `MatchedPath`. [`with_v1_suffix`] wraps everything, so `/api/v1/….<suffix>` is rewritten before
-/// routing and before the outer layers.
+/// `MatchedPath`. [`with_trailing_slash_trim`] wraps everything, then [`with_v1_suffix`]: trailing
+/// slashes are trimmed first (on every path, UI files included), then `/api/v1/….<suffix>` is
+/// rewritten, both before routing and before the outer layers.
 pub fn try_router_with_ui(
     state: AppState,
     ui: Router,
@@ -302,7 +315,10 @@ pub(crate) fn build_router(
     )
     .with_state(state)
     .fallback_service(ui);
-    Ok(with_v1_suffix(with_outer_layers(inner, client_ip_source)))
+    Ok(with_trailing_slash_trim(with_v1_suffix(with_outer_layers(
+        inner,
+        client_ip_source,
+    ))))
 }
 
 /// Run the HTTP server on `listener` until `shutdown` resolves, with [`HEADER_READ_TIMEOUT`] and
