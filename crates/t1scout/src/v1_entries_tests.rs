@@ -822,3 +822,50 @@ async fn head_answers_the_headers_without_a_body() {
     assert_eq!(content_type, "application/json; charset=utf-8");
     assert!(body.is_empty());
 }
+
+// ---- trailing slash (v1-query-003) ----
+
+/// `/api/v1/entries/` is `/api/v1/entries`, for reads in every path form and for uploads.
+#[tokio::test]
+async fn trailing_slash_paths_answer_like_the_bare_paths() {
+    let h = Harness::open(true).await;
+    let a = h
+        .send(
+            Method::POST,
+            &format!("/api/v1/entries/?token={FULL}"),
+            Some(&sgvs(3)),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(h.rows().await, 3);
+    for (bare, slashed) in [
+        ("/api/v1/entries", "/api/v1/entries/"),
+        ("/api/v1/entries.json", "/api/v1/entries.json/"),
+        ("/api/v1/entries/sgv", "/api/v1/entries/sgv/"),
+        (
+            "/api/v1/entries/current.json",
+            "/api/v1/entries/current.json/",
+        ),
+        (
+            "/api/v1/entries.json?count=2",
+            "/api/v1/entries.json/?count=2",
+        ),
+    ] {
+        let want = raw_parts(get(&h, bare, &[]).await).await;
+        let got = raw_parts(get(&h, slashed, &[]).await).await;
+        assert_eq!(want.0, StatusCode::OK, "{bare}");
+        assert_eq!(got, want, "{slashed}");
+    }
+}
+
+/// The trim does not open a gated route: with the flags off, a slashed path still answers like an unknown route.
+#[tokio::test]
+async fn trailing_slash_on_a_gated_route_is_still_unknown() {
+    let h = Harness::open(false).await;
+    for uri in ["/api/v1/entries/", "/api/v1/entries/sgv/"] {
+        let gated = raw_parts(send(h.app(), Method::GET, uri, None).await).await;
+        let unknown = raw_parts(send(h.unregistered(), Method::GET, uri, None).await).await;
+        assert_eq!(gated, unknown, "{uri}");
+        assert_eq!(gated.0, StatusCode::NOT_FOUND, "{uri}");
+    }
+}
