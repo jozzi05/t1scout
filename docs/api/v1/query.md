@@ -116,6 +116,13 @@ using `lib/server/count.js`.
 t1scout: POST and DELETE ignore `sort` (Nightscout's insert and `deleteMany` take none). Tests: `delete_ignores_sort`,
 `post_ignores_count_and_sort`.
 
+t1scout on entries reads: only `sort[date]` is accepted, with the directions the MongoDB driver Nightscout installs
+accepts (mongodb 5.9.2 `src/sort.ts:35-50`): `1`, `asc`, `ascending`, `-1`, `desc`, `descending`, in any case. Any other
+direction answers **400** (Nightscout: 500 from the driver, our "400 not Mongo 500" rule below). Any other `sort` key,
+or a second `sort` key, answers **400** (Nightscout: 200, sorted by that field). Ascending selects at most 1 000 rows
+(KD-89). Tests: `sort_date_accepts_every_driver_spelling_in_any_case`, `sort_refuses_other_directions_fields_and_shapes`,
+`ascending_selects_the_oldest_and_answers_newest_first`, `ascending_is_one_page_at_most`, `bad_sort_is_a_400`.
+
 ## Soft-deleted records
 
 | ID | Behaviour | Source |
@@ -212,7 +219,8 @@ permission as well as the write one** (e.g. `lib/api/entries/index.js:58`).
 
 ## t1scout query language
 
-These notes apply once a v1 list route calls the `find` parser. Nightscout rows above stay the compatibility baseline.
+These notes apply to every v1 route that calls the `find` parser (entries GET and DELETE so far). Nightscout rows above
+stay the compatibility baseline.
 
 - `+` in a query value is decoded as a space (Trio `Temporary+Target`, urchin `Temp+Basal`).
 - A stray `'` in a value is kept. `find[device]=a'` does not match `a`.

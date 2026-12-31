@@ -46,8 +46,12 @@ http-body-util = "0.1"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "derive", "json"] }
 t1scout-core = { path = "../t1scout-core" }
 thiserror = "2"
-# `rt`: `spawn_blocking` for the entries write planner and the `extra` merge (#126).
-tokio = { version = "1", features = ["sync", "rt"] }
+# `Body::from_stream` needs a `Stream`: `stream::try_unfold` yields the v1 entries read pages after the first (#143).
+# Same spec as the `t1scout` dev-dependency; already in the lock through axum.
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+# `rt`: `spawn_blocking` for the entries write planner and the `extra` merge (#126). `time`: the 30 s v1 read
+# deadline (ADR 0006 §7).
+tokio = { version = "1", features = ["sync", "rt", "time"] }
 # `ServiceExt::oneshot` forwards a disabled legacy request to the unmatched-request router.
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tracing = "0.1"
@@ -59,5 +63,6 @@ uuid = { version = "1.29.3", default-features = false, features = ["std", "v5"] 
 t1scout-core = { path = "../t1scout-core", features = ["test-support"] }
 # Temporary directories for migration and benchmark tests. Already in the lockfile through core.
 tempfile = "3.27"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+# `test-util`: `time::pause` for the v1 read deadline test.
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 

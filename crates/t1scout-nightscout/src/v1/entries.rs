@@ -103,7 +103,7 @@ fn db_failure(variant: &'static str, err: &sqlx::Error) -> V1Error {
     V1Error::Mongo
 }
 
-/// A refused DELETE query string: `warn` with the reason. `ParseError`'s text is static by contract (no values,
+/// A refused query string (GET or DELETE): `warn` with the reason. `ParseError`'s text is static by contract (no values,
 /// regex source, `token` or `secret`); the query carries no field path beyond what that text names.
 fn query_refused(err: ParseError) -> V1Error {
     tracing::warn!(variant = "Query", reason = %err, "v1 entries query refused");
@@ -206,6 +206,15 @@ fn log_pipeline_refusal(err: &PipelineError) {
     }
 }
 
+#[path = "entries_list.rs"]
+pub(crate) mod list;
+
+pub use list::ListSpec;
+
 #[cfg(test)]
 #[path = "entries_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "entries_list_tests.rs"]
+mod list_tests;

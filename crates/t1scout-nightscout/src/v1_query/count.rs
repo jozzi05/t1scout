@@ -9,7 +9,7 @@ use super::{Count, CountOutcome, Deprecation, Method, V1Params};
 /// Largest integer JavaScript considers safe (`Number.MAX_SAFE_INTEGER`).
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// ADR 0006 §7: explicit v1 `count` is clamped, not refused.
-const COUNT_CLAMP: u32 = 100_000;
+pub(crate) const COUNT_CLAMP: u32 = 100_000;
 
 const DATE_FIELDS: [&str; 8] = [
     "date",

@@ -1,5 +1,6 @@
-//! Router tests for the v1 entries writes on the production builder: flag gate, caller checks before parsing, and the
-//! uploader request shapes from docs/api/clients (xDrip+ X2, Juggluco J1, Trio T8, xDrip4iOS X3/X4).
+//! Router tests for the v1 entries on the production builder: flag gate, caller checks before parsing, the read formats
+//! and paths, and the uploader and follower request shapes from docs/api/clients (xDrip+ X2 and F2, Juggluco J1, Trio T8,
+//! xDrip4iOS X3/X4, NightWear).
 #![allow(
     clippy::expect_used,
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
@@ -93,7 +94,7 @@ async fn token_with(
 
 impl Harness {
     /// No API secret configured (v1-query-002 differs: write routes exist without one). `served` turns on the `v1`
-    /// group and `v1.entries.write`.
+    /// group, `v1.entries.read` and `v1.entries.write`.
     async fn open(served: bool) -> Self {
         let dir = TempDir::new().expect("temp dir");
         let store = Store::open(&dir.path().join(DATABASE_FILE_NAME))
@@ -138,7 +139,11 @@ impl Harness {
             None,
         );
         if served {
-            for switch in [Switch::Group(Group::V1), Switch::Flag(Flag::V1EntriesWrite)] {
+            for switch in [
+                Switch::Group(Group::V1),
+                Switch::Flag(Flag::V1EntriesRead),
+                Switch::Flag(Flag::V1EntriesWrite),
+            ] {
                 state
                     .legacy_flags()
                     .set(switch, true, test_audit_context(), EpochMillis::new(T))
@@ -286,6 +291,9 @@ async fn flag_off_answers_like_an_unknown_route() {
     for (method, uri) in [
         (Method::POST, "/api/v1/entries"),
         (Method::POST, "/api/v1/entries.json"),
+        (Method::GET, "/api/v1/entries.json"),
+        (Method::GET, "/api/v1/entries/sgv"),
+        (Method::GET, "/api/v1/entries/current.json"),
         (Method::DELETE, "/api/v1/entries.json?find[type]=sgv"),
     ] {
         let body = json!([]);
@@ -545,4 +553,272 @@ async fn delete_refused_operator_and_bad_count_are_400() {
         assert_eq!(a.status, StatusCode::BAD_REQUEST, "{uri}");
     }
     assert_eq!(h.rows().await, 2);
+}
+
+// ---- reads ----
+
+/// GET `uri` as the read-only token, with `headers`.
+async fn get(
+    h: &Harness,
+    uri: &str,
+    headers: &[(header::HeaderName, &str)],
+) -> axum::response::Response {
+    let sep = if uri.contains('?') { '&' } else { '?' };
+    let mut builder = Request::builder()
+        .method(Method::GET)
+        .uri(format!("{uri}{sep}token={READ}"));
+    for (name, value) in headers {
+        builder = builder.header(name, *value);
+    }
+    let request = builder.body(Body::empty()).expect("request");
+    h.app()
+        .oneshot(request)
+        .await
+        .expect("router should respond")
+}
+
+async fn get_json(h: &Harness, uri: &str) -> Answer {
+    answer(get(h, uri, &[]).await).await
+}
+
+/// The `_id`s of a JSON answer, in answer order.
+fn ids(docs: &Value) -> Vec<&str> {
+    docs.as_array()
+        .expect("array")
+        .iter()
+        .map(|doc| doc["_id"].as_str().expect("_id"))
+        .collect()
+}
+
+/// Text rows split into cells (v1-entries-021: `\r\n` between rows, no trailing newline).
+fn rows(body: &[u8], separator: char) -> Vec<Vec<String>> {
+    let text = std::str::from_utf8(body).expect("utf8");
+    text.split("\r\n")
+        .map(|row| row.split(separator).map(str::to_owned).collect())
+        .collect()
+}
+
+#[tokio::test]
+async fn reads_need_the_read_permission_checked_before_the_query() {
+    let h = Harness::open(true).await;
+    h.post(FULL, &sgvs(2)).await;
+    for uri in [
+        "/api/v1/entries.json",
+        "/api/v1/entries.json?count=abc",
+        "/api/v1/entries.json?sort[date]=sideways",
+        "/api/v1/entries/current.json",
+        "/api/v1/entries/sgv",
+    ] {
+        let a = h.send(Method::GET, uri, None).await;
+        assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{uri}");
+        assert_eq!(a.body, unauthorized(), "{uri}");
+    }
+    let a = h
+        .send(
+            Method::GET,
+            &format!("/api/v1/entries.json?token={CREATE}"),
+            None,
+        )
+        .await;
+    assert_eq!(a.body, unauthorized());
+    let a = get_json(&h, "/api/v1/entries.json?count=abc").await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+}
+
+/// v1-entries-020/021: no suffix and no `Accept` answers tab-separated text, newest first, five cells per row.
+#[tokio::test]
+async fn default_read_is_tab_separated_text() {
+    let h = Harness::open(true).await;
+    let mut upload = sgvs(2);
+    for doc in upload.as_array_mut().expect("array") {
+        let date = doc["date"].as_i64().expect("date");
+        let iso = jiff::Timestamp::from_millisecond(date).expect("instant");
+        doc["dateString"] = json!(iso.to_string());
+    }
+    let posted = h.post(FULL, &upload).await.body;
+    let (status, content_type, body) = raw_parts(get(&h, "/api/v1/entries", &[]).await).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(content_type, "text/plain; charset=utf-8");
+    let rows = rows(&body, '\t');
+    assert_eq!(rows.len(), 2);
+    for (row, doc) in rows.iter().zip(posted.as_array().expect("array")) {
+        assert_eq!(row.len(), 5, "{row:?}");
+        assert!(doc["dateString"].is_string(), "{doc}");
+        assert_eq!(row[0], doc["dateString"].to_string());
+        assert_eq!(row[1], doc["date"].to_string());
+        assert_eq!(row[2], doc["sgv"].to_string());
+        assert_eq!(row[4], "\"synthetic-cgm\"");
+    }
+}
+
+/// v1-query-010: the suffix sets `Accept`; `.html` answers JSON like `.json` (v1-entries-020-html-suffix).
+#[tokio::test]
+async fn suffixes_choose_the_format() {
+    let h = Harness::open(true).await;
+    h.post(FULL, &sgvs(2)).await;
+    for suffix in [".json", ".html"] {
+        let a = get_json(&h, &format!("/api/v1/entries{suffix}")).await;
+        assert_eq!(a.status, StatusCode::OK, "{suffix}");
+        assert_eq!(
+            a.content_type, "application/json; charset=utf-8",
+            "{suffix}"
+        );
+        assert_eq!(a.body.as_array().expect("array").len(), 2, "{suffix}");
+    }
+    for (suffix, content_type, separator) in [
+        (".csv", "text/csv; charset=utf-8", ','),
+        (".tsv", "text/tab-separated-values; charset=utf-8", '\t'),
+        (".txt", "text/plain; charset=utf-8", '\t'),
+    ] {
+        let (status, got, body) =
+            raw_parts(get(&h, &format!("/api/v1/entries{suffix}"), &[]).await).await;
+        assert_eq!(status, StatusCode::OK, "{suffix}");
+        assert_eq!(got, content_type, "{suffix}");
+        let rows = rows(&body, separator);
+        assert_eq!(rows.len(), 2, "{suffix}");
+        assert!(rows.iter().all(|row| row.len() == 5), "{suffix}: {rows:?}");
+    }
+}
+
+/// `/entries/{type}` selects that type (v1-entries-002), `/entries/current` the newest of any type (030), and a 24-hex
+/// id in upper case finds the entry (040).
+#[tokio::test]
+async fn type_current_and_id_paths() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    let posted = h
+        .post(
+            FULL,
+            &json!([
+                {"type": "sgv", "sgv": 120, "date": now - 600_000},
+                {"type": "sgv", "sgv": 121, "date": now - 300_000},
+                {"type": "mbg", "mbg": 130, "date": now},
+            ]),
+        )
+        .await
+        .body;
+    let posted = ids(&posted);
+
+    let sgv = get_json(&h, "/api/v1/entries/sgv.json").await;
+    assert_eq!(ids(&sgv.body), [posted[1], posted[0]]);
+    let current = get_json(&h, "/api/v1/entries/current.json").await;
+    assert_eq!(ids(&current.body), [posted[2]]);
+    assert_eq!(current.body[0]["type"], "mbg");
+    let by_id = get_json(
+        &h,
+        &format!("/api/v1/entries/{}.json", posted[0].to_ascii_uppercase()),
+    )
+    .await;
+    assert_eq!(ids(&by_id.body), [posted[0]]);
+    assert_eq!(by_id.body[0]["sgv"], 120);
+}
+
+/// NightWear W2: `GET /api/v1/entries/sgv` without suffix or `Accept` answers ten tab-separated rows.
+#[tokio::test]
+async fn nightwear_sgv_without_suffix_is_ten_text_rows() {
+    let h = Harness::open(true).await;
+    h.post(FULL, &sgvs(12)).await;
+    let (status, content_type, body) = raw_parts(get(&h, "/api/v1/entries/sgv", &[]).await).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(content_type, "text/plain; charset=utf-8");
+    assert_eq!(rows(&body, '\t').len(), 10);
+}
+
+/// xDrip+ X2 upload (sgv, mbg, cal) read back by the follower poll F2, unencoded `$` and the `rr` cache-buster
+/// included: every entry, newest first, with the `_id` the upload answered.
+#[tokio::test]
+async fn xdrip_follower_reads_back_an_x2_upload() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    let posted = h
+        .post(
+            FULL,
+            &json!([
+                {"device": "xDrip-synthetic", "type": "sgv", "date": now, "sgv": 104, "direction": "Flat"},
+                {"device": "xDrip-synthetic", "type": "mbg", "date": now - 1, "mbg": 110},
+                {"device": "xDrip-synthetic", "type": "cal", "date": now - 2, "slope": 1000.5, "intercept": 2.5, "scale": 1},
+            ]),
+        )
+        .await
+        .body;
+    let since = now - 24 * 3_600_000;
+    let a = get_json(
+        &h,
+        &format!("/api/v1/entries.json?count=2880&find[date][$gt]={since}&rr={now}"),
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(ids(&a.body), ids(&posted));
+    assert_eq!(a.body[0]["sgv"], 104);
+    assert_eq!(a.body[2]["slope"], 1000.5);
+}
+
+/// A follower read larger than one page streams through the router as one complete JSON array.
+#[tokio::test]
+async fn follower_read_over_several_pages_is_one_array() {
+    let h = Harness::open(true).await;
+    h.post(FULL, &sgvs(2_500)).await;
+    let a = get_json(&h, "/api/v1/entries.json?count=2880&find[date][$gt]=1").await;
+    assert_eq!(a.status, StatusCode::OK);
+    let dates: Vec<i64> = a
+        .body
+        .as_array()
+        .expect("a complete array")
+        .iter()
+        .map(|doc| doc["date"].as_i64().expect("date"))
+        .collect();
+    assert_eq!(dates.len(), 2_500);
+    assert!(
+        dates.windows(2).all(|w| w[0] > w[1]),
+        "newest first, no repeats"
+    );
+}
+
+/// v1-entries-014 through the router: the `Last-Modified` of one answer sent back as `If-Modified-Since` → 304. The
+/// newest `date` is a whole second: the compare is full ms against the whole-second header, as upstream.
+#[tokio::test]
+async fn if_modified_since_from_last_modified_answers_304() {
+    let h = Harness::open(true).await;
+    let second = now_ms() / 1_000 * 1_000;
+    h.post(FULL, &json!([{"type": "sgv", "sgv": 100, "date": second}]))
+        .await;
+    let first = get(&h, "/api/v1/entries.json", &[]).await;
+    let modified = first
+        .headers()
+        .get(header::LAST_MODIFIED)
+        .and_then(|value| value.to_str().ok())
+        .expect("Last-Modified")
+        .to_owned();
+    let response = get(
+        &h,
+        "/api/v1/entries.json",
+        &[(header::IF_MODIFIED_SINCE, modified.as_str())],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::LAST_MODIFIED)
+            .and_then(|v| v.to_str().ok()),
+        Some(modified.as_str())
+    );
+    let (_, _, body) = raw_parts(response).await;
+    assert!(body.is_empty());
+}
+
+#[tokio::test]
+async fn head_answers_the_headers_without_a_body() {
+    let h = Harness::open(true).await;
+    h.post(FULL, &sgvs(2)).await;
+    let request = Request::builder()
+        .method(Method::HEAD)
+        .uri(format!("/api/v1/entries.json?token={READ}"))
+        .body(Body::empty())
+        .expect("request");
+    let (status, content_type, body) =
+        raw_parts(h.app().oneshot(request).await.expect("respond")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(content_type, "application/json; charset=utf-8");
+    assert!(body.is_empty());
 }
