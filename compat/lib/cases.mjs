@@ -6,8 +6,8 @@ export const CASE_ID = /^((?:v\d-[a-z]+|auth-v\d|rt-(?:proto|legacy|delta|storag
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'];
 const T1SCOUT_KEYS = ['pending', 'differs'];
 const DIFFERS_KEYS = ['reason', 'decision'];
-const SETUP_KEYS = ['generated', 'entries', 'treatments', 'devicestatus', 'activity'];
-// generate.mjs fills only these collections; activity setup is always a literal array.
+const SETUP_KEYS = ['generated', 'entries', 'treatments', 'devicestatus', 'activity', 'profile'];
+// generate.mjs fills only these collections; activity and profile setup are always literal arrays.
 const GENERATED_COLLECTIONS = ['entries', 'treatments', 'devicestatus'];
 
 function validateT1scout(t, problems) {

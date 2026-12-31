@@ -1,0 +1,15 @@
+{
+  "id": "v1-profile-041-bad-keep",
+  "title": "DELETE /profile?keep=5 is 400 Invalid keep count",
+  "spec": "docs/api/v1/profile.md",
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/profile?keep=5"
+  },
+  "expect": {
+    "status": 400
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

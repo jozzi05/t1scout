@@ -1,0 +1,20 @@
+{
+  "id": "v1-profile-040-bad-id",
+  "title": "DELETE /profile/{id} with a non-hex id is 400 Invalid _id format",
+  "spec": "docs/api/v1/profile.md",
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/profile/abc"
+  },
+  "expect": {
+    "status": 400
+  },
+  "normalise": {
+    "ignoreKeys": [
+      "description"
+    ]
+  },
+  "t1scout": {
+    "pending": true
+  }
+}
