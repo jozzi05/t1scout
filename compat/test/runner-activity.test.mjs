@@ -5,7 +5,7 @@ import { prepare, runCase, touchedCollections, touchesActivity } from '../lib/ru
 const ACTIVITY_LIST =
   '/api/v1/activity.json?find[created_at][$gte]=1970-01-01T00:00:00.000Z&count=100000';
 const RESET = [
-  '/api/v1/entries/*?find[date][$gte]=0',
+  '/api/v1/entries?find[date][$gte]=0',
   '/api/v1/treatments/*?find[created_at][$gte]=1970',
   '/api/v1/devicestatus/*?find[created_at][$gte]=1970',
 ];

@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
@@ -327,10 +328,14 @@ async fn read_only_token_is_401() {
 async fn write_without_read_is_401() {
     let h = Harness::open(true).await;
     assert_eq!(h.post(CREATE, &sgvs(1)).await.body, unauthorized());
-    for uri in [format!("/api/v1/entries?find[date][$gte]=0&token={DELETE}")] {
-        let a = h.send(Method::DELETE, &uri, None).await;
-        assert_eq!(a.body, unauthorized(), "{uri}");
-    }
+    let a = h
+        .send(
+            Method::DELETE,
+            &format!("/api/v1/entries?find[date][$gte]=0&token={DELETE}"),
+            None,
+        )
+        .await;
+    assert_eq!(a.body, unauthorized());
     assert_eq!(h.rows().await, 0);
 }
 
@@ -347,10 +352,39 @@ async fn caller_check_runs_before_body_and_query_parsing() {
         .expect("request");
     let a = answer(h.app().oneshot(malformed).await.expect("respond")).await;
     assert_eq!(a.status, StatusCode::UNAUTHORIZED);
-    for uri in ["/api/v1/entries?count=0&find[$where]=1"] {
-        let a = h.send(Method::DELETE, uri, None).await;
-        assert_eq!(a.body, unauthorized(), "{uri}");
-    }
+    let a = h
+        .send(
+            Method::DELETE,
+            "/api/v1/entries?count=0&find[$where]=1",
+            None,
+        )
+        .await;
+    assert_eq!(a.body, unauthorized());
+}
+
+/// A chunked body has no Content-Length, so only reading it can hit the cap. The answer is 401 (not 413) and the
+/// stream is never polled: an anonymous POST is refused before its body is buffered.
+#[tokio::test]
+async fn anonymous_post_over_the_body_cap_is_401_not_413() {
+    let h = Harness::open(true).await;
+    let polled = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&polled);
+    let chunk = axum::body::Bytes::from(vec![b' '; 1024 * 1024]);
+    let chunks = t1scout_nightscout::v1::MAX_BODY_BYTES / chunk.len() + 1;
+    let stream = futures_util::stream::iter(std::iter::repeat_n(chunk, chunks).map(move |c| {
+        seen.store(true, Ordering::SeqCst);
+        Ok::<_, std::convert::Infallible>(c)
+    }));
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/entries")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from_stream(stream))
+        .expect("request");
+    let a = answer(h.app().oneshot(request).await.expect("respond")).await;
+    assert_eq!(a.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(a.body, unauthorized());
+    assert!(!polled.load(Ordering::SeqCst), "the body was read");
 }
 
 /// v1-query-002 differs: Nightscout registers write routes only with an API secret; t1scout serves them to any

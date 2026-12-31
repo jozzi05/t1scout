@@ -202,8 +202,9 @@ pub(crate) fn merge_extra(map: &mut Map<String, Value>, extra: Option<&str>, lev
     }
 }
 
-/// UTC ISO-8601 with millisecond precision. Years outside `0..=9999` use the JS `toISOString`
-/// expanded form (`-009999-…`). [`DocInstant`] is inside jiff's timestamp range (KD-8).
+/// UTC ISO-8601 with millisecond precision, as JS `toISOString`: jiff's printer writes four-digit
+/// years for `0..=9999` and the expanded form (`-009999-…`) for negative ones, and always `Z`.
+/// [`DocInstant`] is inside jiff's timestamp range (KD-8).
 pub(crate) fn iso_utc(ms: i64) -> String {
     let ts = match jiff::Timestamp::from_millisecond(ms) {
         Ok(ts) => ts,
@@ -212,25 +213,7 @@ pub(crate) fn iso_utc(ms: i64) -> String {
             jiff::Timestamp::UNIX_EPOCH
         }
     };
-    let dt = jiff::tz::Offset::UTC.to_datetime(ts);
-    format!(
-        "{}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        iso_year(dt.year()),
-        dt.month(),
-        dt.day(),
-        dt.hour(),
-        dt.minute(),
-        dt.second(),
-        dt.millisecond()
-    )
-}
-
-fn iso_year(year: i16) -> String {
-    if year < 0 {
-        format!("-{:06}", year.unsigned_abs())
-    } else {
-        format!("{year:04}")
-    }
+    format!("{ts:.3}")
 }
 
 #[cfg(test)]
@@ -247,6 +230,17 @@ mod tests {
     #[test]
     fn iso_utc_doc_instant_min_uses_js_expanded_year() {
         assert_eq!(iso_utc(DocInstant::MIN), "-009999-01-02T01:59:59.000Z");
+    }
+
+    #[test]
+    fn iso_utc_year_zero_has_four_digits() {
+        assert_eq!(iso_utc(-62_167_219_200_000), "0000-01-01T00:00:00.000Z");
+    }
+
+    #[test]
+    fn iso_utc_ordinary_date_keeps_milliseconds() {
+        assert_eq!(iso_utc(1_768_464_000_123), "2026-01-15T08:00:00.123Z");
+        assert_eq!(iso_utc(1_768_464_000_000), "2026-01-15T08:00:00.000Z");
     }
 
     #[test]

@@ -14,6 +14,7 @@ use sqlx::SqlitePool;
 use t1scout_core::audit::AuditContext;
 use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
+use t1scout_core::entries::EntriesError;
 use t1scout_core::id::IdSource;
 use t1scout_core::query::{InvalidQuery, QueryError};
 
@@ -66,17 +67,22 @@ impl V1Entries {
     /// `DELETE /api/v1/entries?find…` (v1-entries-072, 073): everything `find` matches, `type` not forced, soft-deleted
     /// rows included; `{"acknowledged":true,"deletedCount":N,"n":N}`. `raw_query` is the query string without `?`.
     pub async fn delete(&self, ctx: AuditContext, raw_query: &str) -> Result<V1Payload, V1Error> {
-        let params = V1Params::decode(raw_query)?;
+        let params = V1Params::decode(raw_query).map_err(query_refused)?;
         // Validation only: a bad `count` wins over `find` and answers 400, a valid one does not limit the delete.
-        resolve_count(&params, Method::Delete)?;
-        let find = params.find()?.clone();
+        resolve_count(&params, Method::Delete).map_err(query_refused)?;
+        let find = params.find().map_err(query_refused)?.clone();
         let now = self.clock.now();
         // `build_find` compiles user regexes (budget charged in the parser), so it runs off the async workers.
         let (filter, _visibility) =
             tokio::task::spawn_blocking(move || build_find(&find, &ENTRIES, Method::Delete, now))
                 .await
-                .map_err(|_| storage_failure("Join"))??;
-        let n = self.store.delete_by_filter(ctx, &filter).await?;
+                .map_err(|_| storage_failure("Join"))?
+                .map_err(query_refused)?;
+        let n = self
+            .store
+            .delete_by_filter(ctx, &filter)
+            .await
+            .map_err(delete_failure)?;
         Ok(V1Payload::json(
             json!({"acknowledged": true, "deletedCount": n, "n": n}),
         ))
@@ -89,8 +95,36 @@ fn storage_failure(variant: &'static str) -> V1Error {
     V1Error::Mongo
 }
 
+/// [`storage_failure`] plus the SQLite result code (`SQLITE_FULL` "13", `SQLITE_BUSY` "5", …), so an operator can
+/// tell a full disk from a busy or corrupt database. The code is never a value; errors without one log none.
+fn db_failure(variant: &'static str, err: &sqlx::Error) -> V1Error {
+    let code = err.as_database_error().and_then(|e| e.code());
+    tracing::error!(variant, code = code.as_deref(), "v1 entries request failed");
+    V1Error::Mongo
+}
+
+/// A refused DELETE query string: `warn` with the reason. `ParseError`'s text is static by contract (no values,
+/// regex source, `token` or `secret`); the query carries no field path beyond what that text names.
+fn query_refused(err: ParseError) -> V1Error {
+    tracing::warn!(variant = "Query", reason = %err, "v1 entries query refused");
+    V1Error::Query(err)
+}
+
+/// Delete storage failures were already logged at `error` by [`t1scout_core::query::delete_by_filter`] (collection,
+/// variant, `deleted_so_far`), so the facade adds only a `debug` line for them; every other error maps as usual.
+fn delete_failure(err: NsEntriesError) -> V1Error {
+    match err {
+        NsEntriesError::Query(QueryError::Timeout | QueryError::Db(_) | QueryError::Cursor) => {
+            tracing::debug!("v1 entries delete failed (logged by delete-by-filter)");
+            V1Error::Mongo
+        }
+        other => other.into(),
+    }
+}
+
 /// Logging per `NsEntriesError`'s contract: `Extra` and `MissingDate` at `warn` with the variant and document index,
-/// query `Invalid` at `warn` with the variant, everything else at `error` with the variant name only.
+/// query `Invalid` at `warn` with the variant, everything else at `error` with the variant name, plus the SQLite
+/// result code for database errors.
 impl From<NsEntriesError> for V1Error {
     fn from(err: NsEntriesError) -> Self {
         match err {
@@ -119,23 +153,55 @@ impl From<NsEntriesError> for V1Error {
                 Self::Query(ParseError::Invalid(invalid))
             }
             NsEntriesError::Query(QueryError::Timeout) => storage_failure("Query(Timeout)"),
-            NsEntriesError::Query(QueryError::Db(_)) => storage_failure("Query(Db)"),
+            NsEntriesError::Query(QueryError::Db(err)) => db_failure("Query(Db)", &err),
             NsEntriesError::Query(QueryError::Cursor) => storage_failure("Query(Cursor)"),
             NsEntriesError::ExtraText => storage_failure("ExtraText"),
             NsEntriesError::DuplicateId => storage_failure("DuplicateId"),
-            NsEntriesError::Core(_) => storage_failure("Core"),
-            NsEntriesError::Db(_) => storage_failure("Db"),
+            NsEntriesError::Core(EntriesError::TooMany) => storage_failure("Core(TooMany)"),
+            NsEntriesError::Core(EntriesError::Missing) => storage_failure("Core(Missing)"),
+            NsEntriesError::Core(EntriesError::ClockExhausted) => {
+                storage_failure("Core(ClockExhausted)")
+            }
+            NsEntriesError::Core(EntriesError::Db(err)) => db_failure("Core(Db)", &err),
+            NsEntriesError::Db(err) => db_failure("Db", &err),
             NsEntriesError::Plan(_) => storage_failure("Plan"),
         }
     }
 }
 
+/// Pipeline 400s are logged at `warn` with the variant, the document index and the field path: never values. An
+/// uploader stuck retrying a 400 must be visible to the operator. Entries paths name modelled fields only (unknown
+/// keys go to `extra`), and every path is capped at `MAX_ERROR_TEXT`.
 impl From<PrepareV1Error> for V1Error {
     fn from(err: PrepareV1Error) -> Self {
         match err {
-            PrepareV1Error::Pipeline(err) => Self::Pipeline(err),
+            PrepareV1Error::Pipeline(err) => {
+                log_pipeline_refusal(&err);
+                Self::Pipeline(err)
+            }
             PrepareV1Error::Join(_) => storage_failure("Join"),
             PrepareV1Error::Clock => storage_failure("Clock"),
+        }
+    }
+}
+
+fn log_pipeline_refusal(err: &PipelineError) {
+    const MESSAGE: &str = "v1 entries body refused";
+    match err {
+        PipelineError::Syntax { line, column } => {
+            tracing::warn!(variant = "Syntax", line, column, "{MESSAGE}");
+        }
+        PipelineError::BodyTooComplex => tracing::warn!(variant = "BodyTooComplex", "{MESSAGE}"),
+        PipelineError::Cap { doc, .. } => tracing::warn!(variant = "Cap", doc, "{MESSAGE}"),
+        PipelineError::Extra { doc, .. } => tracing::warn!(variant = "Extra", doc, "{MESSAGE}"),
+        PipelineError::Field { path, .. } => {
+            tracing::warn!(variant = "Field", path = %path, "{MESSAGE}");
+        }
+        PipelineError::TooManyDocuments { .. } => {
+            tracing::warn!(variant = "TooManyDocuments", "{MESSAGE}");
+        }
+        PipelineError::InvalidPayload { .. } => {
+            tracing::warn!(variant = "InvalidPayload", "{MESSAGE}");
         }
     }
 }

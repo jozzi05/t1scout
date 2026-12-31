@@ -50,10 +50,11 @@ use crate::pipeline::extra::ExtraError;
 ///
 /// Logging, done where the route converts this to HTTP: `Extra` and `MissingDate` at `warn` with the variant name and
 /// `doc` only (an uploader stuck retrying a 400 must be visible to the operator); query `Invalid` at `warn` with the
-/// variant only; every other variant at `error` with the variant name only. A delete-by-filter chunk failure is
-/// logged by [`t1scout_core::query::delete_by_filter`] with the collection name, the error variant and
-/// `deleted_so_far` (count only). Begin and commit failures of that loop are `Query(Db)` (still 500). Never values,
-/// ids or health data.
+/// variant only; every other variant at `error` with the variant name (`Core` with the core error's variant), and
+/// `Db`, `Query(Db)` and `Core(Db)` with the SQLite result code too. A delete-by-filter chunk failure is logged at
+/// `error` once, by [`t1scout_core::query::delete_by_filter`], with the collection name, the error variant and
+/// `deleted_so_far` (count only); the route adds only a `debug` line. Begin and commit failures of that loop are
+/// `Query(Db)` (still 500). Never values, ids or health data.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NsEntriesError {
     /// 400. The merged unknown fields of a row exceed a cap; `doc` is the last document folded into the row.

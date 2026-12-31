@@ -245,7 +245,7 @@ async fn assert_storage_failure(error: impl Into<V1Error>, variant: &str) {
 async fn storage_failures_answer_mongo_error_and_log_at_error() {
     assert_storage_failure(NsEntriesError::ExtraText, "ExtraText").await;
     assert_storage_failure(NsEntriesError::DuplicateId, "DuplicateId").await;
-    assert_storage_failure(NsEntriesError::Core(EntriesError::Missing), "Core").await;
+    assert_storage_failure(NsEntriesError::Core(EntriesError::Missing), "Core(Missing)").await;
     assert_storage_failure(NsEntriesError::Db(sqlx::Error::PoolTimedOut), "Db").await;
     assert_storage_failure(NsEntriesError::Plan(join_error().await), "Plan").await;
     assert_storage_failure(NsEntriesError::Query(QueryError::Timeout), "Query(Timeout)").await;
@@ -400,5 +400,108 @@ async fn delete_records_one_audit_row_per_chunk() {
     let n = fx.delete("find[date][$gte]=0").await.expect("chunked");
     assert_eq!(n, 5);
     assert_eq!(fx.entries_audit_rows().await - before, 3);
+    fx.db.close().await;
+}
+
+// ---- log content: SQLite code, pipeline and query refusals, delete failures ----
+
+/// A real SQLite error (no such table: result code 1), so the log can carry its code.
+async fn sqlite_error(pool: &SqlitePool) -> sqlx::Error {
+    sqlx::query("SELECT * FROM no_such_table")
+        .execute(pool)
+        .await
+        .expect_err("missing table")
+}
+
+#[tokio::test]
+async fn database_failures_log_the_sqlite_code() {
+    let fx = open().await;
+    assert_storage_failure(NsEntriesError::Db(sqlite_error(fx.pool()).await), "Db").await;
+    assert_storage_failure(
+        NsEntriesError::Query(QueryError::Db(sqlite_error(fx.pool()).await)),
+        "Query(Db)",
+    )
+    .await;
+    assert_storage_failure(
+        NsEntriesError::Core(EntriesError::Db(sqlite_error(fx.pool()).await)),
+        "Core(Db)",
+    )
+    .await;
+    let (logs, guard) = capture_logs();
+    let _ = V1Error::from(NsEntriesError::Db(sqlite_error(fx.pool()).await));
+    drop(guard);
+    let text = logs.text();
+    assert!(text.contains("code=\"1\""), "{text}");
+    assert!(!text.contains("no_such_table"), "{text}");
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn pipeline_refusal_logs_variant_and_path_at_warn_without_the_value() {
+    let fx = open().await;
+    let (logs, guard) = capture_logs();
+    let Err(err) = fx
+        .entries
+        .post(
+            test_audit_context(),
+            Bytes::from(json!([{"date": T, "sgv": {"leak": "value-xyz"}}]).to_string()),
+        )
+        .await
+    else {
+        panic!("an object sgv must be refused");
+    };
+    drop(guard);
+    let (status, _) = error_json(err).await;
+    assert_eq!(status, 400);
+    let text = logs.text();
+    assert!(text.contains("WARN"), "{text}");
+    assert!(text.contains("variant=\"Field\""), "{text}");
+    assert!(text.contains("[0].sgv"), "{text}");
+    assert!(
+        !text.contains("value-xyz") && !text.contains("leak"),
+        "{text}"
+    );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn delete_query_refusal_logs_at_warn() {
+    let fx = open().await;
+    let (logs, guard) = capture_logs();
+    let err = fx
+        .delete("find[sgv][$regex]=(&find[date][$gte]=0")
+        .await
+        .expect_err("bad regex");
+    drop(guard);
+    assert_eq!(error_json(err).await.0, 400);
+    let text = logs.text();
+    assert!(text.contains("WARN"), "{text}");
+    assert!(!text.contains("ERROR"), "{text}");
+    assert!(text.contains("variant=\"Query\""), "{text}");
+    assert!(!text.contains("$regex=("), "{text}");
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn delete_storage_failure_is_logged_at_error_once() {
+    let fx = open().await;
+    fx.seed().await;
+    sqlx::query(
+        "CREATE TRIGGER fail_delete BEFORE DELETE ON entries BEGIN SELECT RAISE(ABORT, 't'); END",
+    )
+    .execute(fx.pool())
+    .await
+    .expect("trigger");
+    let (logs, guard) = capture_logs();
+    let err = fx
+        .delete("find[date][$gte]=0")
+        .await
+        .expect_err("trigger aborts");
+    drop(guard);
+    assert_eq!(error_json(err).await, (500, mongo_body()));
+    let text = logs.text();
+    assert_eq!(text.matches("ERROR").count(), 1, "{text}");
+    assert!(text.contains("delete-by-filter chunk failed"), "{text}");
+    assert!(text.contains("DEBUG"), "{text}");
     fx.db.close().await;
 }

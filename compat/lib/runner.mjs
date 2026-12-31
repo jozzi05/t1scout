@@ -7,8 +7,9 @@ import { bootstrapAuth, removeSubject, withCredentials } from './auth.mjs';
 
 const COLLECTIONS = ['entries', 'treatments', 'devicestatus'];
 // Deletes every document of one collection; explicit date bounds skip the 4-day default window (v1-query-060).
+// Entries use the filtered DELETE without a spec: upstream it runs the same delete as `/entries/*` (no type forced).
 const RESET = {
-  entries: '/api/v1/entries/*?find[date][$gte]=0',
+  entries: '/api/v1/entries?find[date][$gte]=0',
   treatments: '/api/v1/treatments/*?find[created_at][$gte]=1970',
   devicestatus: '/api/v1/devicestatus/*?find[created_at][$gte]=1970',
 };
@@ -26,6 +27,8 @@ export function touchesActivity(c) {
 /**
  * The collections a case seeds or calls (`/api/v1/<collection>`, `/api/v3/<collection>`, any suffix). Only these are
  * reset, so a case needs no DELETE route of a collection it never uses (a CORS probe resets nothing).
+ * Caveat: a case that reads a collection through another path (`/api/v2/properties`, `/pebble`) without seeding it
+ * is not reset and would see leftovers; seed that collection in its `setup`.
  */
 export function touchedCollections(c, docs = setupDocs(c.setup)) {
   const path = c.request?.path ?? '';
