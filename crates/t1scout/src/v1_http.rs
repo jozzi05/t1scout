@@ -126,6 +126,8 @@ async fn production_router() -> (TempDir, Router) {
         crate::auth::test_mac(1),
         crate::auth::ApiSecretState::none(),
         std::sync::Arc::new(t1scout_core::clock::DriftWarner::new()),
+        None,
+        t1scout_core::time::EpochMillis::new(1_768_464_000_000),
     )
     .await
     .expect("legacy flags");

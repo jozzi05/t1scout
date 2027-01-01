@@ -64,6 +64,9 @@ authentication is not written on the request path; aggregation is a later change
 Storing the secret on first start writes one `secret_enable` row with actor `system` and no subject
 or target; if the audit write fails startup stops with nothing stored and a restart retries.
 
+Legacy switches set from `T1SCOUT_LEGACY_FLAGS` at startup go through the same write: one
+`legacy_flag` row per changed switch, actor `system`, no client IP; an unchanged switch leaves no row.
+
 Writes that need several audited changes in one transaction (token + roles in one step,
 migration import) must choose between one composite entry or several rows in one multi-row
 insert when they are designed.

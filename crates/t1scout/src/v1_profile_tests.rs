@@ -79,6 +79,8 @@ impl Harness {
             test_mac(1),
             ApiSecretState::none(),
             Arc::new(DriftWarner::new()),
+            None,
+            t1scout_core::time::EpochMillis::new(1_768_464_000_000),
         )
         .await
         .expect("flags")

@@ -862,6 +862,8 @@ async fn startup_hints_at_the_flags_when_a_secret_is_set_and_none_is_on() {
         mac,
         state,
         std::sync::Arc::new(t1scout_core::clock::DriftWarner::new()),
+        None,
+        t1scout_core::time::EpochMillis::new(1_768_464_000_000),
     )
     .await
     .expect("load");
@@ -882,6 +884,8 @@ async fn startup_gives_no_hint_when_the_header_flag_is_on() {
         test_mac(1),
         ApiSecretState::none(),
         std::sync::Arc::new(t1scout_core::clock::DriftWarner::new()),
+        None,
+        t1scout_core::time::EpochMillis::new(1_768_464_000_000),
     )
     .await
     .expect("load");
@@ -905,6 +909,8 @@ async fn startup_gives_no_hint_when_the_header_flag_is_on() {
         mac,
         state,
         std::sync::Arc::new(t1scout_core::clock::DriftWarner::new()),
+        None,
+        t1scout_core::time::EpochMillis::new(1_768_464_000_000),
     )
     .await
     .expect("load");

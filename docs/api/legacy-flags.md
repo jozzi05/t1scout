@@ -86,11 +86,54 @@ only through the catalogue route constants, inside `legacy_routes` in `crates/t1
 path is added to the known-legacy-path list used by the all-flags-off probe and to the catalogue in
 the same PR.
 
+## Setting switches at startup
+
+Until the settings screen exists, operators turn legacy endpoints on with the `T1SCOUT_LEGACY_FLAGS`
+environment variable (or `--legacy-flags`): a comma-separated list of **endpoint flag ids** from the
+tables above. For xDrip+ uploading and reading glucose:
+
+```sh
+T1SCOUT_LEGACY_FLAGS=v1.entries.read,v1.entries.write,api-secret.header
+```
+
+- **Endpoint ids only; the group follows.** Listing an endpoint id turns on that flag and its group.
+  Group ids (`v1`, `v2`, `api-secret`, `watch`) are refused: a group alone serves nothing.
+- **Applied at every start.** The server compares the list with the stored switches and changes only
+  those that differ. Each change is stored in `ns_legacy_flags` and recorded in the audit log as
+  actor `system` with no client IP. A restart with the same list writes nothing.
+- **The list is the whole list.** While the variable is set, listed flags (and their groups) are on
+  and every other switch goes back to its default. Removing an id turns that flag off at the next
+  start; removing a group's last flag turns the group off, and its other flags go back to their
+  defaults too (unlike the group switch in the settings screen, which keeps them). Changes that
+  close access are applied before changes that open it.
+- **Only on, beyond the defaults.** The list can turn switches on; everything unlisted goes back to
+  its catalogue default. A switch that is on by default cannot be turned off from the variable.
+  "Back to the default" is stored as a row holding the current default value, so if a later release
+  changes that default, the row keeps the old value once the variable is unset.
+- **Unset keeps the stored state.** Starting without the variable changes nothing.
+- **Empty resets.** `T1SCOUT_LEGACY_FLAGS=` (set but empty) turns every switch back to its default:
+  the way to turn all legacy access off from the environment. Empty items are skipped, so a trailing
+  comma is fine.
+- **An unknown or group id stops startup** (exit code 2, before the database is opened). The error
+  names the variable, the bad value and the valid ids. Spaces are not trimmed:
+  `v1.entries.read, v1.entries.write` is refused because of `" v1.entries.write"`.
+- **A failed write stops startup** before the server listens. Changes already made stay stored and
+  audited; the next start applies the rest.
+- **`api-secret.query` puts the secret in URLs.** Clients send the hash of the API secret as
+  `?secret=`, so it ends up in reverse-proxy and access logs. List it only for a client that needs it
+  (Gluroo); prefer `api-secret.header`.
+
+The startup log has one line with the ids served once the variable is applied.
+
 ## Operators
 
-Flag changes made outside the server (`sqlite3`, swapping or restoring the database file under a
-running server) take effect at the next restart or the next change of that switch. The startup log
-lists the served flag ids.
+Turn switches on and off with `T1SCOUT_LEGACY_FLAGS` ([above](#setting-switches-at-startup)). Flag
+changes made outside the server (`sqlite3`, swapping or restoring the database file under a running
+server) take effect at the next restart or the next change of that switch. While
+`T1SCOUT_LEGACY_FLAGS` is set, such changes are **reverted** at the next restart (and audited as
+`system`), because the variable wins. For switches that are on by default, see "Only on, beyond the
+defaults" under [Setting switches at startup](#setting-switches-at-startup). The startup log lists
+the served flag ids.
 
 ## Known difference from Nightscout
 

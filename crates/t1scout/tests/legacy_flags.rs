@@ -4,19 +4,27 @@
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
 )]
 
-use std::path::Path;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Request, StatusCode};
 
 use sqlx::Connection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+use tempfile::TempDir;
+use tower::ServiceExt;
 
 use t1scout::config::DATABASE_FILE_NAME;
-use t1scout::legacy::{Flag, Group, Switch};
+use t1scout::legacy::{Flag, Group, LegacyFlags, Switch};
 use t1scout::store::Store;
+use t1scout::{AppState, ClientIpSource};
 use t1scout_core::audit::{Actor, AuditContext, test_audit_context};
 use t1scout_core::id::CoreId;
 use t1scout_core::time::EpochMillis;
 
-use crate::common::TestEnv;
+use crate::common::{STARTUP_AT, TestEnv};
 
 mod common;
 
@@ -434,4 +442,267 @@ async fn table_constraints() {
     assert!(empty_actor.is_err(), "empty changed_by should be rejected");
 
     conn.close().await.expect("connection should close");
+}
+
+// ---- Startup list (`T1SCOUT_LEGACY_FLAGS`) -------------------------------------------------------
+
+const READ: Flag = Flag::V1EntriesRead;
+const WRITE: Flag = Flag::V1EntriesWrite;
+const RESTART_AT: EpochMillis = EpochMillis::new(1_768_464_060_000);
+
+/// A started server: its data dir, store and state. The store stays open until [`Started::restart`].
+struct Started {
+    dir: TempDir,
+    store: Store,
+    state: AppState,
+}
+
+impl Started {
+    async fn fresh(listed: Option<&[Flag]>) -> Self {
+        let dir = TempDir::new().expect("temp dir should be created");
+        let store = Store::open(&dir.path().join(DATABASE_FILE_NAME))
+            .await
+            .expect("store should open");
+        let state = common::load_state_with_flags(&store, listed, STARTUP_AT).await;
+        Self { dir, store, state }
+    }
+
+    async fn restart(self, listed: Option<&[Flag]>) -> Self {
+        self.store.close().await;
+        let store = Store::open(&self.path())
+            .await
+            .expect("store should reopen");
+        let state = common::load_state_with_flags(&store, listed, RESTART_AT).await;
+        Self {
+            dir: self.dir,
+            store,
+            state,
+        }
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.path().join(DATABASE_FILE_NAME)
+    }
+
+    fn flags(&self) -> &LegacyFlags {
+        self.state.legacy_flags()
+    }
+}
+
+/// `ns_legacy_flags` rows `(id, enabled, changed_at, changed_by)`, by id.
+async fn flag_rows(path: &Path) -> Vec<(String, i64, i64, String)> {
+    let mut conn = raw_connection(path).await;
+    let rows = sqlx::query_as(
+        "SELECT id, enabled, changed_at, changed_by FROM ns_legacy_flags ORDER BY id",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .expect("flag rows");
+    conn.close().await.expect("connection should close");
+    rows
+}
+
+/// One `audit_log` row as the startup list writes it.
+#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
+struct AuditRow {
+    action: String,
+    subject: Option<String>,
+    actor_kind: String,
+    actor_id: Option<Vec<u8>>,
+    client_ip: Option<String>,
+    at: i64,
+    target: Option<String>,
+}
+
+/// Every `audit_log` row, in insertion (id) order.
+async fn audit_rows(path: &Path) -> Vec<AuditRow> {
+    let mut conn = raw_connection(path).await;
+    let rows = sqlx::query_as(
+        "SELECT action, subject, actor_kind, actor_id, client_ip, at, target FROM audit_log ORDER BY id",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .expect("audit rows");
+    conn.close().await.expect("connection should close");
+    rows
+}
+
+fn system_row(target: &str, at: EpochMillis) -> AuditRow {
+    AuditRow {
+        action: "legacy_flag".to_owned(),
+        subject: Some("legacy_flags".to_owned()),
+        actor_kind: "system".to_owned(),
+        actor_id: None,
+        client_ip: None,
+        at: at.get(),
+        target: Some(target.to_owned()),
+    }
+}
+
+/// Audit rows written after the first `skip`.
+async fn new_audit_rows(path: &Path, skip: usize) -> Vec<AuditRow> {
+    audit_rows(path).await.into_iter().skip(skip).collect()
+}
+
+#[tokio::test]
+async fn startup_list_turns_on_listed_flags_and_their_group() {
+    let started = Started::fresh(Some(&[READ, WRITE])).await;
+    assert!(started.flags().is_served(READ));
+    assert!(started.flags().is_served(WRITE));
+    let rows = flag_rows(&started.path()).await;
+    let expected: Vec<(String, i64, i64, String)> = ["v1", "v1.entries.read", "v1.entries.write"]
+        .into_iter()
+        .map(|id| (id.to_owned(), 1, STARTUP_AT.get(), "system".to_owned()))
+        .collect();
+    assert_eq!(rows, expected);
+    assert_eq!(
+        audit_rows(&started.path()).await,
+        vec![
+            system_row("v1", STARTUP_AT),
+            system_row("v1.entries.read", STARTUP_AT),
+            system_row("v1.entries.write", STARTUP_AT),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn same_list_on_restart_writes_nothing() {
+    let started = Started::fresh(Some(&[READ, WRITE])).await;
+    let rows = flag_rows(&started.path()).await;
+    let audit = audit_rows(&started.path()).await;
+    let restarted = started.restart(Some(&[READ, WRITE])).await;
+    assert_eq!(flag_rows(&restarted.path()).await, rows);
+    assert_eq!(audit_rows(&restarted.path()).await, audit);
+    assert!(restarted.flags().is_served(READ));
+    assert!(restarted.flags().is_served(WRITE));
+}
+
+#[tokio::test]
+async fn id_removed_from_list_is_turned_off_at_next_start() {
+    let started = Started::fresh(Some(&[READ, WRITE])).await;
+    let before = audit_rows(&started.path()).await.len();
+    let restarted = started.restart(Some(&[READ])).await;
+    let rows = flag_rows(&restarted.path()).await;
+    assert!(
+        rows.contains(&(
+            "v1.entries.write".to_owned(),
+            0,
+            RESTART_AT.get(),
+            "system".to_owned()
+        )),
+        "{rows:?}"
+    );
+    assert!(!restarted.flags().is_served(WRITE));
+    assert!(restarted.flags().is_served(READ));
+    assert_eq!(
+        new_audit_rows(&restarted.path(), before).await,
+        vec![system_row("v1.entries.write", RESTART_AT)]
+    );
+}
+
+#[tokio::test]
+async fn last_flag_of_a_group_removed_turns_the_group_off() {
+    let started = Started::fresh(Some(&[READ])).await;
+    let before = audit_rows(&started.path()).await.len();
+    let restarted = started.restart(Some(&[Flag::ApiSecretHeader])).await;
+    let flags = restarted.flags();
+    assert!(!flags.is_enabled(Switch::Group(Group::V1)));
+    assert!(!flags.is_enabled(Switch::Flag(READ)));
+    assert!(flags.is_enabled(Switch::Group(Group::ApiSecret)));
+    assert!(flags.is_served(Flag::ApiSecretHeader));
+    assert_eq!(new_audit_rows(&restarted.path(), before).await.len(), 4);
+}
+
+#[tokio::test]
+async fn closing_changes_are_applied_before_opening_changes() {
+    let started = Started::fresh(Some(&[WRITE])).await;
+    let before = audit_rows(&started.path()).await.len();
+    let restarted = started.restart(Some(&[READ])).await;
+    assert_eq!(
+        new_audit_rows(&restarted.path(), before).await,
+        vec![
+            system_row("v1.entries.write", RESTART_AT),
+            system_row("v1.entries.read", RESTART_AT),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn unset_list_keeps_stored_state() {
+    let started = Started::fresh(Some(&[READ])).await;
+    let before = audit_rows(&started.path()).await.len();
+    let restarted = started.restart(None).await;
+    assert!(restarted.flags().is_served(READ));
+    assert_eq!(audit_rows(&restarted.path()).await.len(), before);
+}
+
+#[tokio::test]
+async fn empty_list_returns_every_switch_to_default() {
+    let started = Started::fresh(Some(&[READ])).await;
+    let before = audit_rows(&started.path()).await.len();
+    let restarted = started.restart(Some(&[])).await;
+    for switch in Switch::all() {
+        assert_eq!(
+            restarted.flags().is_enabled(switch),
+            switch.default(),
+            "{}",
+            switch.id()
+        );
+    }
+    assert!(restarted.flags().served_ids().is_empty());
+    assert_eq!(
+        new_audit_rows(&restarted.path(), before).await,
+        vec![
+            system_row("v1", RESTART_AT),
+            system_row("v1.entries.read", RESTART_AT),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn startup_list_overrides_a_stored_change() {
+    let started = Started::fresh(Some(&[READ])).await;
+    // Stands in for a later writer (admin API or settings screen).
+    started
+        .flags()
+        .set(Switch::Flag(Flag::V1ProfileRead), true, actor(), AT)
+        .await
+        .expect("set should succeed");
+    let before = audit_rows(&started.path()).await.len();
+    let restarted = started.restart(Some(&[READ])).await;
+    assert!(
+        !restarted
+            .flags()
+            .is_enabled(Switch::Flag(Flag::V1ProfileRead))
+    );
+    assert_eq!(
+        new_audit_rows(&restarted.path(), before).await,
+        vec![system_row("v1.profile.read", RESTART_AT)]
+    );
+}
+
+async fn entries_status(state: AppState) -> StatusCode {
+    let app = t1scout::try_router(state, ClientIpSource::ConnectInfo).expect("router should build");
+    let mut request = Request::builder()
+        .uri("/api/v1/entries")
+        .body(Body::empty())
+        .expect("request");
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_000))));
+    app.oneshot(request).await.expect("response").status()
+}
+
+#[tokio::test]
+async fn listed_flag_is_routed() {
+    let listed = Started::fresh(Some(&[READ])).await;
+    assert_eq!(
+        entries_status(listed.state.clone()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let unset = Started::fresh(None).await;
+    assert_eq!(
+        entries_status(unset.state.clone()).await,
+        StatusCode::NOT_FOUND
+    );
 }

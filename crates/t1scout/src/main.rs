@@ -107,13 +107,15 @@ async fn main() -> ExitCode {
         credential_mac,
         api_secret,
         Arc::clone(&drift_warner),
+        config.legacy_flags().as_deref(),
+        now,
     )
     .await
     {
         Ok(state) => state,
         Err(err) => {
             let detail = report(&err);
-            tracing::error!(error = %detail, "failed to load legacy flags");
+            tracing::error!(error = %detail, "failed to load or apply the legacy flags");
             eprintln!("{detail}");
             store.close().await;
             return ExitCode::FAILURE;

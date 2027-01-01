@@ -90,6 +90,24 @@ impl Snapshot {
         }
     }
 
+    /// Target state for an operator list: catalogue defaults, then each listed flag and its group on.
+    fn from_listed(listed: &[Flag]) -> Self {
+        let mut snapshot = Self::from_defaults();
+        for flag in listed {
+            snapshot.set_switch(Switch::Group(flag.group()), true);
+            snapshot.set_switch(Switch::Flag(*flag), true);
+        }
+        snapshot
+    }
+
+    fn served_ids(&self) -> Vec<&'static str> {
+        Flag::ALL
+            .into_iter()
+            .filter(|flag| self.is_served(*flag))
+            .map(|flag| flag.info().id)
+            .collect()
+    }
+
     fn is_enabled(&self, switch: Switch) -> bool {
         match switch {
             Switch::Group(group) => group_slot(group).and_then(|i| self.groups.get(i)),
@@ -162,7 +180,8 @@ impl Inner {
 
 impl LegacyFlags {
     /// Load every row of `ns_legacy_flags`. Unknown ids are logged and ignored. A query error fails
-    /// the load; there is no silent fallback to defaults.
+    /// the load; there is no silent fallback to defaults. The caller logs [`Self::served_ids`] once
+    /// the startup changes are applied, so the log names what is actually served.
     pub async fn load(pool: SqlitePool) -> Result<Self, LegacyFlagsError> {
         let rows: Vec<(String, i64)> = sqlx::query_as("SELECT id, enabled FROM ns_legacy_flags")
             .fetch_all(&pool)
@@ -173,12 +192,6 @@ impl LegacyFlags {
         for id in &unknown {
             tracing::warn!(flag_id = ?id, "ignoring unknown legacy flag");
         }
-        let served: Vec<&'static str> = Flag::ALL
-            .into_iter()
-            .filter(|flag| snapshot.is_served(*flag))
-            .map(|flag| flag.info().id)
-            .collect();
-        tracing::info!(served = ?served, "legacy flags loaded");
         Ok(Self(Arc::new(Inner {
             pool,
             feed: ChangeFeed::new(),
@@ -194,6 +207,11 @@ impl LegacyFlags {
         self.0.cache_read().is_enabled(switch)
     }
 
+    /// Ids of the flags served now, in catalogue order, read through one cache guard.
+    pub fn served_ids(&self) -> Vec<&'static str> {
+        self.0.cache_read().served_ids()
+    }
+
     /// Served only when the flag's group and the flag itself are on. Both bits are read through
     /// one cache guard.
     pub fn is_served(&self, flag: Flag) -> bool {
@@ -206,7 +224,7 @@ impl LegacyFlags {
     /// The body runs in a spawned task so caller cancellation cannot separate commit from the
     /// cache update. The task is owned through the awaited [`tokio::task::JoinHandle`] and
     /// detaches only if the caller is cancelled. On runtime shutdown it is dropped together with
-    /// the cache. Not reachable from HTTP until #173.
+    /// the cache. Not reachable from HTTP until #173; at startup [`Self::apply_listed`] calls it.
     pub async fn set(
         &self,
         switch: Switch,
@@ -218,6 +236,38 @@ impl LegacyFlags {
         tokio::spawn(async move { this.set_body(switch, enabled, ctx, at).await })
             .await
             .map_err(LegacyFlagsError::Join)?
+    }
+
+    /// Bring stored state to the operator's list (see `docs/api/legacy-flags.md`, "Setting
+    /// switches at startup"): listed flags and their groups on, every other switch at its default.
+    /// Calls [`Self::set`] for each switch whose cached value differs from the target: one
+    /// transaction and one audit entry per changed switch. Every change to off is applied before
+    /// any change to on, so a failure part-way never stores more access than the old or the new
+    /// list allows. Within each pass the order is `Switch::all()`. Returns the changes made.
+    pub async fn apply_listed(
+        &self,
+        listed: &[Flag],
+        ctx: AuditContext,
+        at: EpochMillis,
+    ) -> Result<Vec<Change>, LegacyFlagsError> {
+        let target = Snapshot::from_listed(listed);
+        let differing: Vec<(Switch, bool)> = {
+            let cache = self.0.cache_read();
+            Switch::all()
+                .map(|switch| (switch, target.is_enabled(switch)))
+                .filter(|(switch, enabled)| cache.is_enabled(*switch) != *enabled)
+                .collect()
+        };
+        let closing = differing.iter().filter(|(_, enabled)| !*enabled);
+        let opening = differing.iter().filter(|(_, enabled)| *enabled);
+        let mut changes = Vec::with_capacity(differing.len());
+        for (switch, enabled) in closing.chain(opening) {
+            let change = self.set(*switch, *enabled, ctx, at).await?;
+            if change.old != change.new {
+                changes.push(change);
+            }
+        }
+        Ok(changes)
     }
 
     async fn set_body(
@@ -394,6 +444,61 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every switch not in `on` is at its catalogue default.
+    fn assert_others_at_default(snapshot: &Snapshot, on: &[Switch]) {
+        for switch in Switch::all().filter(|switch| !on.contains(switch)) {
+            assert_eq!(
+                snapshot.is_enabled(switch),
+                switch.default(),
+                "{} should stay at its default",
+                switch.id()
+            );
+        }
+    }
+
+    #[test]
+    fn listed_flag_turns_its_group_on() {
+        let snapshot = Snapshot::from_listed(&[Flag::V1EntriesRead]);
+        assert!(snapshot.is_enabled(Switch::Group(Group::V1)));
+        assert!(snapshot.is_enabled(Switch::Flag(Flag::V1EntriesRead)));
+        assert!(snapshot.is_served(Flag::V1EntriesRead));
+        assert_others_at_default(
+            &snapshot,
+            &[Switch::Group(Group::V1), Switch::Flag(Flag::V1EntriesRead)],
+        );
+    }
+
+    #[test]
+    fn listed_flags_of_two_groups_turn_both_groups_on() {
+        let snapshot = Snapshot::from_listed(&[Flag::V1EntriesWrite, Flag::ApiSecretHeader]);
+        let on = [
+            Switch::Group(Group::V1),
+            Switch::Group(Group::ApiSecret),
+            Switch::Flag(Flag::V1EntriesWrite),
+            Switch::Flag(Flag::ApiSecretHeader),
+        ];
+        for switch in on {
+            assert!(snapshot.is_enabled(switch), "{} should be on", switch.id());
+        }
+        assert!(snapshot.is_served(Flag::V1EntriesWrite));
+        assert!(snapshot.is_served(Flag::ApiSecretHeader));
+        assert!(!snapshot.is_served(Flag::ApiSecretQuery));
+        assert_others_at_default(&snapshot, &on);
+    }
+
+    #[test]
+    fn empty_list_is_the_defaults() {
+        assert_eq!(Snapshot::from_listed(&[]), Snapshot::from_defaults());
+    }
+
+    #[test]
+    fn duplicate_ids_are_harmless() {
+        assert_eq!(
+            Snapshot::from_listed(&[Flag::V1EntriesRead, Flag::V1EntriesRead]),
+            Snapshot::from_listed(&[Flag::V1EntriesRead])
+        );
     }
 
     mod v1_entries_read {

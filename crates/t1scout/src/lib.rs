@@ -20,8 +20,10 @@ use axum::middleware::from_fn;
 use axum::routing::{any, get};
 use axum::{Json, Router};
 use serde::Serialize;
+use t1scout_core::audit::{Actor, AuditContext};
 use t1scout_core::clock::DriftWarner;
 use t1scout_core::id::CoreId;
+use t1scout_core::time::EpochMillis;
 use t1scout_nightscout::legacy::{
     Flag, LegacyFlags, LegacyFlagsError, LegacyRouteError, LegacyRoutes, route,
 };
@@ -60,13 +62,35 @@ impl AppState {
     /// Load Nightscout-layer state that the HTTP stack needs: the legacy flags, the credential resolver built from
     /// the pepper's MAC and the API secret bootstrapped at startup, and the v1 entries and profile facades on `store`, sharing
     /// the process's clock drift warner.
+    ///
+    /// `listed_flags` is the operator's `T1SCOUT_LEGACY_FLAGS` list: when given, it is applied to the stored
+    /// switches (audited as `system` at `now`) before anything reads them; `None` keeps the stored state.
     pub async fn load(
         store: Store,
         mac: CredentialMac,
         api_secret: ApiSecretState,
         drift: Arc<DriftWarner>,
+        listed_flags: Option<&[Flag]>,
+        now: EpochMillis,
     ) -> Result<Self, LegacyFlagsError> {
         let legacy_flags = LegacyFlags::load(store.pool().clone()).await?;
+        match listed_flags {
+            Some(listed) => {
+                let system = AuditContext {
+                    actor: Actor::System,
+                    client_ip: None,
+                };
+                let changes = legacy_flags.apply_listed(listed, system, now).await?;
+                tracing::info!(
+                    changed = changes.len(),
+                    served = ?legacy_flags.served_ids(),
+                    "legacy flags set from T1SCOUT_LEGACY_FLAGS"
+                );
+            }
+            None => {
+                tracing::info!(served = ?legacy_flags.served_ids(), "legacy flags loaded");
+            }
+        }
         // The flags are not turned on automatically: serving the secret is the operator's choice.
         if api_secret.is_set()
             && !legacy_flags.is_served(Flag::ApiSecretHeader)
@@ -432,6 +456,8 @@ mod legacy_composition {
             crate::auth::test_mac(1),
             crate::auth::ApiSecretState::none(),
             std::sync::Arc::new(t1scout_core::clock::DriftWarner::new()),
+            None,
+            t1scout_core::time::EpochMillis::new(1_768_464_000_000),
         )
         .await
         .expect("legacy flags");

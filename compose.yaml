@@ -12,6 +12,8 @@ services:
       T1SCOUT_PEPPER: ${T1SCOUT_PEPPER:?generate with openssl rand -hex 32}
       T1SCOUT_ENCRYPTION_KEY: ${T1SCOUT_ENCRYPTION_KEY:?generate with openssl rand -hex 32}
       T1SCOUT_JWT_KEY: ${T1SCOUT_JWT_KEY:?generate with openssl rand -hex 32}
+      # Nightscout apps (legacy API), e.g. xDrip+; see docs/api/legacy-flags.md. Off when unset.
+      # T1SCOUT_LEGACY_FLAGS: v1.entries.read,v1.entries.write,api-secret.header
     read_only: true
     tmpfs:
       - /tmp:size=64m,mode=1777,noexec,nosuid
