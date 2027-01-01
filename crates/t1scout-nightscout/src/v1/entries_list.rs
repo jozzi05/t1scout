@@ -116,7 +116,7 @@ impl V1Entries {
                 let (raw, now) = (raw_query.to_owned(), self.clock.now());
                 tokio::task::spawn_blocking(move || plan_read(&raw, path_type, now))
                     .await
-                    .map_err(|_| super::storage_failure("Join"))?
+                    .map_err(|_| super::list_join_failure("Join"))?
                     .map_err(query_refused)?
             }
         };

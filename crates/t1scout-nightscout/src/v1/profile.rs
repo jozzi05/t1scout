@@ -19,21 +19,25 @@ use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::id::IdSource;
 use t1scout_core::profile::ProfileError;
-use t1scout_core::query::{Dir, Filter, InvalidQuery, MAX_LIMIT, QueryError, Visibility};
+use t1scout_core::query::{Dir, Filter, MAX_LIMIT, QueryError, Visibility};
 use t1scout_core::time::{DocInstant, EpochMillis};
 use tokio::time::Instant;
 
+use super::failure::{engine_refusal, log_storage_failure, storage_failure};
 use super::stream::{READ_DEADLINE, budget};
-use super::{V1Error, V1Payload, log_pipeline_refusal, query_refused};
+use super::{V1Error, V1Payload, pipeline_refused, query_refused};
 use crate::ids::NsIdSource;
-use crate::pipeline::PipelineError;
 use crate::pipeline::parse::parse_body;
 use crate::pipeline::sanitise::MarkupBudget;
 use crate::profile::document::to_document;
 use crate::profile::translate::{ProfileTranslateError, translate_posted, translate_posted_batch};
 use crate::profile::{NsProfile, NsProfileError, NsProfileStore, NsProfileWrite};
-use crate::v1_query::{COUNT_CLAMP, Count, Method, ParseError, V1Params, resolve_count};
+use crate::v1_query::{COUNT_CLAMP, Count, Method, V1Params, resolve_count};
 
+/// Storage-failure log message for this facade.
+const FAILED: &str = "v1 profile request failed";
+/// Read-failure log message for GET `/profile` and `/profile/current`.
+const READ_FAILED: &str = "v1 profile read failed";
 /// Fixed v1-profile-021 description (KD-57: Nightscout's `Got: <value>` is omitted).
 const INVALID_ID_DESCRIPTION: &str = "Must be 24-character hex string or omit for auto-generation.";
 /// v1-profile-001.
@@ -76,11 +80,12 @@ impl V1Profile {
     /// `POST /api/v1/profile` (v1-profile-020…024): the stored documents in request order, as a later read returns
     /// them. One object or an array; the first refused document fails the batch (KD-51).
     pub async fn post(&self, ctx: AuditContext, body: Bytes) -> Result<V1Payload, V1Error> {
-        let now = DocInstant::new(self.clock.now().get()).map_err(|_| storage_failure("Clock"))?;
+        let now = DocInstant::new(self.clock.now().get())
+            .map_err(|_| storage_failure!(FAILED, "Clock"))?;
         // Parsing and translating a body of up to 16 MiB is CPU work: off the async workers.
         let writes = tokio::task::spawn_blocking(move || prepare(&body, now))
             .await
-            .map_err(|_| storage_failure("Join"))??;
+            .map_err(|_| storage_failure!(FAILED, "Join"))??;
         let stored = self.store.write_v1(ctx, writes).await?;
         Ok(V1Payload::json(Value::Array(
             stored.iter().map(v1_document).collect(),
@@ -129,10 +134,11 @@ impl V1Profile {
     /// `_id`, or an unknown one). One object only; an array or any other JSON value answers 400 (Nightscout 500).
     /// Answers the stored document as one object.
     pub async fn put(&self, ctx: AuditContext, body: Bytes) -> Result<V1Payload, V1Error> {
-        let now = DocInstant::new(self.clock.now().get()).map_err(|_| storage_failure("Clock"))?;
+        let now = DocInstant::new(self.clock.now().get())
+            .map_err(|_| storage_failure!(FAILED, "Clock"))?;
         let write = tokio::task::spawn_blocking(move || prepare_one(&body, now))
             .await
-            .map_err(|_| storage_failure("Join"))??;
+            .map_err(|_| storage_failure!(FAILED, "Join"))??;
         let stored = self.store.replace_v1(ctx, write).await?;
         Ok(V1Payload::json(v1_document(&stored)))
     }
@@ -144,7 +150,7 @@ impl V1Profile {
             Ok(Some(profile)) => Ok(V1Payload::json(v1_document(&profile))),
             Ok(None) => Ok(V1Payload::json(Value::Null)),
             Err(err) => {
-                tracing::error!(variant = variant(&err), "v1 profile read failed");
+                log_storage_failure!(READ_FAILED, variant(&err), None);
                 Err(V1Error::Status {
                     status: StatusCode::INTERNAL_SERVER_ERROR,
                     message: "Internal Server Error",
@@ -170,7 +176,7 @@ fn write_documents(profiles: &[NsProfile]) -> Result<Bytes, serde_json::Error> {
 /// v1-profile-002: a failed list read answers 200 `null`, logged at `error` with the variant name and SQLite code
 /// only.
 fn read_failed(variant: &'static str, code: Option<Cow<'_, str>>) -> Bytes {
-    tracing::error!(variant, code = code.as_deref(), "v1 profile read failed");
+    log_storage_failure!(READ_FAILED, variant, code);
     Bytes::from_static(b"null")
 }
 
@@ -227,12 +233,6 @@ fn v1_document(profile: &NsProfile) -> Value {
     doc
 }
 
-/// Logs a 500 once, with the error variant only (never values, ids or health data), and answers `Mongo Error`.
-fn storage_failure(variant: &'static str) -> V1Error {
-    tracing::error!(variant, "v1 profile request failed");
-    V1Error::Mongo
-}
-
 fn variant(err: &NsProfileError) -> &'static str {
     match err {
         NsProfileError::DuplicateId => "DuplicateId",
@@ -262,29 +262,17 @@ fn variant(err: &NsProfileError) -> &'static str {
 /// variant name and, for database errors, the SQLite result code; never values.
 impl From<NsProfileError> for V1Error {
     fn from(err: NsProfileError) -> Self {
-        let code = db_code(&err);
         match err {
-            // A limit or chunk outside the engine's range can only come from our own clamp: a bug, not a client error.
-            NsProfileError::Query(QueryError::Invalid(
-                InvalidQuery::Limit | InvalidQuery::DeleteRows,
-            )) => {}
             NsProfileError::Query(QueryError::Invalid(invalid)) => {
-                tracing::warn!(variant = "Query(Invalid)", "v1 query refused");
-                return Self::Query(ParseError::Invalid(invalid));
+                engine_refusal!(invalid, storage_failure!(FAILED, "Query(Invalid)"))
             }
             NsProfileError::DuplicateId => {
                 // A client re-posting a stored `_id` is a client mistake, not a server fault.
                 tracing::warn!(variant = variant(&err), "v1 profile request failed");
-                return Self::Mongo;
+                Self::Mongo
             }
-            _ => {}
+            _ => storage_failure!(FAILED, variant(&err), db_code(&err)),
         }
-        tracing::error!(
-            variant = variant(&err),
-            code = code.as_deref(),
-            "v1 profile request failed"
-        );
-        Self::Mongo
     }
 }
 
@@ -304,11 +292,6 @@ impl From<ProfileTranslateError> for V1Error {
             }
         }
     }
-}
-
-fn pipeline_refused(err: PipelineError) -> V1Error {
-    log_pipeline_refusal(&err);
-    V1Error::Pipeline(err)
 }
 
 #[cfg(test)]
