@@ -22,7 +22,6 @@ use crate::doc::{Sent, V3Delete};
 use crate::entries::{EntriesStore, EntryField, V1EntryDoc};
 use crate::ids::NsIdSource;
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
-use crate::pipeline::field::V1WriteCtx;
 use crate::profile::{NsProfileStore, NsProfileWrite};
 use crate::settings::SettingsStore;
 use crate::treatments::doc::Dedup;
@@ -522,14 +521,9 @@ async fn devicestatus_store_write_inserts_one_audit_row() {
         NsIdSource::sequence(1_768_464_000, 1),
         ChangeFeed::new(),
     );
-    let docs = prepare_v1_devicestatus_post_sync(
-        br#"{"device":"synthetic-uploader"}"#,
-        V1WriteCtx {
-            now: instant(T + 1000),
-            site_units: GlucoseUnit::MgDl,
-        },
-    )
-    .expect("prepare");
+    let docs =
+        prepare_v1_devicestatus_post_sync(br#"{"device":"synthetic-uploader"}"#, instant(T + 1000))
+            .expect("prepare");
     store
         .write_v1(test_audit_context(), docs)
         .await

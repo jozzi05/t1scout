@@ -24,7 +24,7 @@ use crate::write::all_unique;
 use crate::write::{first_seen, tick_count};
 
 pub use crate::row::Validity;
-pub use query::delete_older_than;
+pub use query::{DeviceStatusColumn, DeviceStatusHead, DeviceStatusTable, delete_older_than};
 
 /// Documents per write request (ADR 0006 §7, v1-query-101). Checked here too, so a caller bug can't move the change
 /// clock far ahead. The pipeline answers a larger body with 400 before it gets here.
