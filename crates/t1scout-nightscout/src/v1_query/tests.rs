@@ -618,3 +618,41 @@ fn sort_refuses_other_directions_fields_and_shapes() {
         assert_eq!(sort(raw), Err(ParseError::BadSort), "{raw}");
     }
 }
+
+// ---- sort (v1 /profiles) ----
+
+fn profile_sort(raw: &str) -> Result<t1scout_core::query::Dir, ParseError> {
+    super::resolve_profile_sort(&decode(raw))
+}
+
+/// Nightscout `query_sort`: `== '1'` → ascending, any other value → descending; no `sort` → descending.
+#[test]
+fn profile_sort_reads_start_date_with_any_value() {
+    use t1scout_core::query::Dir::{Asc, Desc};
+    for (raw, dir) in [
+        ("count=5", Desc),
+        ("sort[startDate]=1", Asc),
+        ("sort[startDate]=-1", Desc),
+        ("sort[startDate]=asc", Desc),
+        ("sort[startDate]=x", Desc),
+        ("sort[startDate]=", Desc),
+        ("sort[startDate]=01", Desc),
+    ] {
+        assert_eq!(profile_sort(raw), Ok(dir), "{raw}");
+    }
+}
+
+#[test]
+fn profile_sort_refuses_other_and_nested_keys() {
+    for raw in [
+        "sort[created_at]=1",
+        "sort[date]=1",
+        "sort[startdate]=1",
+        "sort=startDate",
+        "sort[startDate][x]=1",
+        "sort[startDate]=1&sort[created_at]=1",
+        "sort[startDate]=1&sort[startDate]=-1",
+    ] {
+        assert_eq!(profile_sort(raw), Err(ParseError::BadProfileSort), "{raw}");
+    }
+}

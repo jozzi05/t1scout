@@ -42,7 +42,8 @@ use t1scout_core::time::{DocInstant, EpochMillis};
 use crate::doc::{NsId, StoredNsId};
 use crate::ids::{NsIdSource, ns_id_lookup_key};
 use crate::pipeline::extra::Extra;
-use query::{NsProfileExt, NsProfileJoinRow, ProfileField};
+use query::{NsProfileExt, NsProfileJoinRow};
+pub(crate) use query::{PROFILES, ProfileField};
 
 /// Nightscout leftovers of one schedule item. Empty (all `None`) writes no companion row.
 #[derive(Debug)]

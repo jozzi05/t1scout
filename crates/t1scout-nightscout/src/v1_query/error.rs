@@ -61,6 +61,8 @@ pub(crate) enum ParseError {
         "sort supports only one sort[date] key, with 1, -1, asc, desc, ascending or descending"
     )]
     BadSort,
+    #[error("sort supports only one sort[startDate] key")]
+    BadProfileSort,
     #[error(transparent)]
     Invalid(#[from] InvalidQuery),
 }

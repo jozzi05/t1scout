@@ -132,11 +132,18 @@ or a second `sort` key, answers **400** (Nightscout: 200, sorted by that field).
 (KD-89). Tests: `sort_date_accepts_every_driver_spelling_in_any_case`, `sort_refuses_other_directions_fields_and_shapes`,
 `ascending_selects_the_oldest_and_answers_newest_first`, `ascending_is_one_page_at_most`, `bad_sort_is_a_400`.
 
+t1scout on `/profiles`: only `sort[startDate]` is accepted, read as Nightscout's `query_sort` does: exactly `1` is
+ascending, any other value descending (v1-profile-004). Any other `sort` key, a nested key or a second `sort` key
+answers **400** `sort supports only one sort[startDate] key` (Nightscout: 200, sorted by that field). Ascending
+reverses the whole order, ties included ([profile.md](profile.md#t1scout-notes-on-profiles)). Tests:
+`profile_sort_reads_start_date_with_any_value`, `profile_sort_refuses_other_and_nested_keys`,
+`profiles_other_sort_key_is_400`.
+
 ## Soft-deleted records
 
 | ID | Behaviour | Source |
 |---|---|---|
-| v1-query-090 | Reads hide records with `isValid: false` (deleted through API v3 or the websocket) by adding `isValid: {$ne: false}`, unless `find` names `isValid` itself (`find[isValid]=false` lists them). Activity is an exception: the default read includes `isValid: false` ([v1-activity-005](activity.md#get-activity)). On activity, `find[isValid]=false` recorded **200** `[]` ([v1-activity-006](activity.md#get-activity)). | `lib/server/soft-deleted.js:23-43`, `lib/server/activity.js:115-136` |
+| v1-query-090 | Reads hide records with `isValid: false` (deleted through API v3 or the websocket) by adding `isValid: {$ne: false}`, unless `find` names `isValid` itself (`find[isValid]=false` lists them). Activity is an exception: the default read includes `isValid: false` ([v1-activity-005](activity.md#get-activity)). On activity, `find[isValid]=false` recorded **200** `[]` ([v1-activity-006](activity.md#get-activity)). In t1scout both entries and `/profiles` map `isValid`. | `lib/server/soft-deleted.js:23-43`, `lib/server/activity.js:115-136` |
 | v1-query-091 | DELETE is not filtered: it also removes soft-deleted records that match. | `lib/server/soft-deleted.js:20-21`, e.g. `lib/server/entries.js:249-262` |
 
 ## Write payloads
@@ -228,8 +235,8 @@ permission as well as the write one** (e.g. `lib/api/entries/index.js:58`).
 
 ## t1scout query language
 
-These notes apply to every v1 route that calls the `find` parser (entries GET and DELETE so far). Nightscout rows above
-stay the compatibility baseline.
+These notes apply to every v1 route that calls the `find` parser (entries GET and DELETE, GET `/profiles`).
+Nightscout rows above stay the compatibility baseline.
 
 - `+` in a query value is decoded as a space (Trio `Temporary+Target`, urchin `Temp+Basal`).
 - A stray `'` in a value is kept. `find[device]=a'` does not match `a`.
@@ -260,7 +267,7 @@ Known differences:
 | UUID `_id` `$eq` becomes `Or[identifier Eq, _id Eq]`, including the operator form `find[_id][$eq]=<uuid>` (Nightscout widens only the bare string). A user top-level `$or` is ANDed with that rewrite. | C28, F6 |
 | 24-hex `_id` is compared on the case-folded lookup key. | C27, F6 |
 | Empty value on a typed non-date field (`find[sgv]=`, `find[is_cal]=`) answers 400 `BadValue`. | K1 |
-| `isValid: true` means live rows. `find[isValid][$exists]=true` lists every row (`Visibility::All`). `find[isValid][$exists]=false` lists no rows: the live expression is never missing. Nightscout treats a missing `isValid` as not existing, so `$exists=false` matches live documents. | K2 |
+| `isValid: true` means live rows. `find[isValid][$exists]=true` lists every row (`Visibility::All`). `find[isValid][$exists]=false` lists no rows: the live expression is never missing. Nightscout treats a missing `isValid` as not existing, so `$exists=false` matches live documents. Both entries and `/profiles` map `isValid`. | K2 |
 | Treatments slash-regex under `$eq` / `$ne` becomes `Regex` / `Not(Regex)`. Flags other than `i` answer 400. | K3 |
 | JavaScript-operator refusal walks `$eq` / `$ne` / `$in` / `$nin` values. | K4 |
 | A predicate object with only plain keys (`find[a][b]=1`) answers 400 `UnknownField`. | K5 |

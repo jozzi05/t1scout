@@ -1,10 +1,11 @@
-//! v1 profile endpoints behind one facade: POST and PUT `/api/v1/profile`, GET `/api/v1/profile` and GET
-//! `/api/v1/profile/current` (#153). The binary checks the caller and hands over the audit context, the body or the
-//! raw query; storage and translation stay private to this crate (ADR 0006 §1).
+//! v1 profile endpoints behind one facade: POST and PUT `/api/v1/profile`, GET `/api/v1/profile`, GET
+//! `/api/v1/profile/current` and GET `/api/v1/profiles` (#153). The binary checks the caller and hands over the audit
+//! context, the body or the raw query; storage and translation stay private to this crate (ADR 0006 §1).
 //!
 //! POST and PUT never read the query string, so `count` and `sort` are ignored (v1-query-033). GET `/profile` reads
-//! only `count`; `/profile/current` ignores the query string, as Nightscout does. The server has no site display units
-//! yet, so a posted profile without `units` answers 400 (KD-91).
+//! only `count`; `/profile/current` ignores the query string, as Nightscout does; `/profiles` reads `count`,
+//! `sort[startDate]` and `find`. The server has no site display units yet, so a posted profile without `units`
+//! answers 400 (KD-91).
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -31,8 +32,13 @@ use crate::pipeline::parse::parse_body;
 use crate::pipeline::sanitise::MarkupBudget;
 use crate::profile::document::to_document;
 use crate::profile::translate::{ProfileTranslateError, translate_posted, translate_posted_batch};
-use crate::profile::{NsProfile, NsProfileError, NsProfileStore, NsProfileWrite};
-use crate::v1_query::{COUNT_CLAMP, Count, Method, ParseError, V1Params, resolve_count};
+use crate::profile::{
+    NsProfile, NsProfileError, NsProfileStore, NsProfileWrite, PROFILES, ProfileField,
+};
+use crate::v1_query::{
+    COUNT_CLAMP, Count, CountOutcome, Method, ParseError, V1Params, build_find, resolve_count,
+    resolve_profile_sort,
+};
 
 /// Fixed v1-profile-021 description (KD-57: Nightscout's `Got: <value>` is omitted).
 const INVALID_ID_DESCRIPTION: &str = "Must be 24-character hex string or omit for auto-generation.";
@@ -94,19 +100,13 @@ impl V1Profile {
         let deadline = Instant::now() + READ_DEADLINE;
         let params = V1Params::decode(raw_query).map_err(query_refused)?;
         let count = resolve_count(&params, Method::Read).map_err(query_refused)?;
-        let rows = match count.count {
-            Count::Default => DEFAULT_COUNT,
-            Count::Limit(n) => n,
-            Count::Unlimited => COUNT_CLAMP,
-        }
-        .min(MAX_LIMIT);
         let read = self
             .store
             .list(
                 Filter::And(Vec::new()),
                 Visibility::Live,
                 Dir::Desc,
-                rows,
+                rows(count.count),
                 budget(deadline),
             )
             .await;
@@ -137,6 +137,35 @@ impl V1Profile {
         Ok(V1Payload::json(v1_document(&stored)))
     }
 
+    /// `GET /api/v1/profiles` (v1-profile-004…008): `list`'s order and cap over the profiles `find` selects, with the
+    /// 4-day `startDate` window unless `startDate` or `_id` is constrained. `sort[startDate]=1` reverses the order,
+    /// ties included. A refused query answers 400; any read failure answers 500 `Unable to read profiles`.
+    pub async fn list_query(&self, raw_query: &str) -> Result<V1Payload, V1Error> {
+        let deadline = Instant::now() + READ_DEADLINE;
+        let (raw, now) = (raw_query.to_owned(), self.clock.now());
+        // `build_find` compiles user regexes: off the async workers.
+        let plan = tokio::task::spawn_blocking(move || plan_profiles(&raw, now))
+            .await
+            .map_err(|_| profiles_failed("Join", None))?
+            .map_err(query_refused)?;
+        let profiles = self
+            .store
+            .list(
+                plan.filter,
+                plan.visibility,
+                plan.dir,
+                rows(plan.count.count),
+                budget(deadline),
+            )
+            .await
+            .map_err(profiles_read_error)?;
+        let body = tokio::task::spawn_blocking(move || write_documents(&profiles))
+            .await
+            .map_err(|_| profiles_failed("Join", None))?
+            .map_err(|_| profiles_failed("Serialize", None))?;
+        Ok(V1Payload::json_bytes(body).with_count_deprecation(plan.count.deprecation))
+    }
+
     /// `GET /api/v1/profile/current` (v1-profile-003): one object, or `null` without a visible profile. Any read
     /// failure answers 500 `Internal Server Error`.
     pub async fn current(&self) -> Result<V1Payload, V1Error> {
@@ -165,6 +194,62 @@ fn write_documents(profiles: &[NsProfile]) -> Result<Bytes, serde_json::Error> {
     let mut out = serde_json::Serializer::new(Vec::new());
     out.collect_seq(profiles.iter().map(v1_document))?;
     Ok(Bytes::from(out.into_inner()))
+}
+
+/// What a `/profiles` query string selects.
+struct ProfilesPlan {
+    filter: Filter<ProfileField>,
+    visibility: Visibility,
+    dir: Dir,
+    count: CountOutcome,
+}
+
+/// `count` first (a bad count wins, v1-query-031), then `sort`, then `find`. `build_find` compiles user regexes:
+/// call this off the async workers.
+fn plan_profiles(raw_query: &str, now: EpochMillis) -> Result<ProfilesPlan, ParseError> {
+    let params = V1Params::decode(raw_query)?;
+    let count = resolve_count(&params, Method::Read)?;
+    let dir = resolve_profile_sort(&params)?;
+    let (filter, visibility) = build_find(params.find()?, &PROFILES, Method::Read, now)?;
+    Ok(ProfilesPlan {
+        filter,
+        visibility,
+        dir,
+        count,
+    })
+}
+
+/// Rows of a v1 profile read: 10 by default, at most [`MAX_LIMIT`] (KD-90).
+fn rows(count: Count) -> u32 {
+    match count {
+        Count::Default => DEFAULT_COUNT,
+        Count::Limit(n) => n,
+        Count::Unlimited => COUNT_CLAMP,
+    }
+    .min(MAX_LIMIT)
+}
+
+/// A query the engine refuses (bind, depth or list caps) is a 400 through `From`; our own clamp and every other
+/// store failure are [`profiles_failed`].
+fn profiles_read_error(err: NsProfileError) -> V1Error {
+    match err {
+        NsProfileError::Query(QueryError::Invalid(
+            InvalidQuery::Limit | InvalidQuery::DeleteRows,
+        )) => profiles_failed(variant(&err), None),
+        NsProfileError::Query(QueryError::Invalid(_)) => V1Error::from(err),
+        _ => profiles_failed(variant(&err), db_code(&err)),
+    }
+}
+
+/// v1-profile-006: a failed `/profiles` read answers 500 `Unable to read profiles`, logged at `error` with the
+/// variant name and SQLite code only.
+fn profiles_failed(variant: &'static str, code: Option<Cow<'_, str>>) -> V1Error {
+    tracing::error!(variant, code = code.as_deref(), "v1 profile read failed");
+    V1Error::Status {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        message: "Unable to read profiles",
+        description: None,
+    }
 }
 
 /// v1-profile-002: a failed list read answers 200 `null`, logged at `error` with the variant name and SQLite code
