@@ -16,11 +16,12 @@ use t1scout_core::time::EpochMillis;
 use tokio::time::Instant;
 
 use super::V1Entries;
-use super::list::{ListSpec, READ_DEADLINE, budget};
+use super::list::ListSpec;
 use super::tests::{Fx, HEX, T, open};
 use crate::entries::EntriesStore;
 use crate::ids::NsIdSource;
 use crate::v1::V1Error;
+use crate::v1::stream::{READ_DEADLINE, budget};
 
 const MINUTE: i64 = 60_000;
 const BODY_LIMIT: usize = 64 * 1024 * 1024;
@@ -519,9 +520,13 @@ async fn a_failed_page_aborts_the_body_without_the_closing_bracket() {
     assert!(sent.starts_with(b"[") && !sent.ends_with(b"]"));
     let text = logs.text();
     assert!(
-        text.contains("v1 entries read failed after the first page"),
+        text.contains("v1 read failed after the first page"),
         "{text}"
     );
+    assert!(text.contains("collection=\"entries\""), "{text}");
+    // The closed pool fails the connection acquire: a `Db` error that carries no SQLite result code.
+    assert!(text.contains("variant=\"Db\""), "{text}");
+    assert!(!text.contains("code="), "{text}");
     assert!(text.contains("rows_sent=1000"), "{text}");
     fx.db.close().await;
 }
@@ -538,10 +543,12 @@ async fn the_deadline_aborts_the_body() {
     let (logs, _guard) = capture_logs();
     let result = to_bytes(response.into_body(), BODY_LIMIT).await;
     assert!(result.is_err());
+    let text = logs.text();
     assert!(
-        logs.text()
-            .contains("v1 entries read stopped at the 30 s deadline")
+        text.contains("v1 read stopped at the 30 s deadline"),
+        "{text}"
     );
+    assert!(text.contains("collection=\"entries\""), "{text}");
     tokio::time::resume();
     fx.db.close().await;
 }

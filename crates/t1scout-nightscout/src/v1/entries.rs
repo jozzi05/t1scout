@@ -16,15 +16,25 @@ use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::entries::EntriesError;
 use t1scout_core::id::IdSource;
-use t1scout_core::query::{InvalidQuery, QueryError};
+use t1scout_core::query::QueryError;
 
-use super::{V1Error, V1Payload, log_pipeline_refusal, query_refused};
+use super::failure::{engine_refusal, sqlite_code, storage_failure};
+use super::{V1Error, V1Payload, pipeline_refused, query_refused};
 use crate::entries::render::from_written;
 use crate::entries::{ENTRIES, EntriesStore, NsEntriesError, PrepareV1Error, prepare_v1_entries};
 use crate::ids::NsIdSource;
 use crate::pipeline::PipelineError;
 use crate::pipeline::error::{FieldPath, Reason};
-use crate::v1_query::{Method, ParseError, V1Params, build_find, resolve_count};
+use crate::v1_query::{Method, V1Params, build_find, resolve_count};
+
+/// Storage-failure log message for this facade.
+const FAILED: &str = "v1 entries request failed";
+
+/// List-plan `Join` failures call this so the `error` line keeps the entries target (`entries_list` is a child module).
+/// Do not inline it there: the macro would log under `v1::entries::list`.
+fn list_join_failure(variant: &'static str) -> V1Error {
+    storage_failure!(FAILED, variant)
+}
 
 /// The v1 entries endpoints. Cheap to clone; built once at start-up with the store's change feed.
 #[derive(Debug, Clone)]
@@ -76,7 +86,7 @@ impl V1Entries {
         let (filter, _visibility) =
             tokio::task::spawn_blocking(move || build_find(&find, &ENTRIES, Method::Delete, now))
                 .await
-                .map_err(|_| storage_failure("Join"))?
+                .map_err(|_| storage_failure!(FAILED, "Join"))?
                 .map_err(query_refused)?;
         let n = self
             .store
@@ -87,20 +97,6 @@ impl V1Entries {
             json!({"acknowledged": true, "deletedCount": n, "n": n}),
         ))
     }
-}
-
-/// Logs a 500 once, with the error variant only (never values, ids or health data), and answers `Mongo Error`.
-fn storage_failure(variant: &'static str) -> V1Error {
-    tracing::error!(variant, "v1 entries request failed");
-    V1Error::Mongo
-}
-
-/// [`storage_failure`] plus the SQLite result code (`SQLITE_FULL` "13", `SQLITE_BUSY` "5", …), so an operator can
-/// tell a full disk from a busy or corrupt database. The code is never a value; errors without one log none.
-fn db_failure(variant: &'static str, err: &sqlx::Error) -> V1Error {
-    let code = err.as_database_error().and_then(|e| e.code());
-    tracing::error!(variant, code = code.as_deref(), "v1 entries request failed");
-    V1Error::Mongo
 }
 
 /// Delete storage failures were already logged at `error` by [`t1scout_core::query::delete_by_filter`] (collection,
@@ -137,27 +133,32 @@ impl From<NsEntriesError> for V1Error {
                     },
                 })
             }
-            // A limit or chunk outside the engine's range can only come from our own clamp: a bug, not a client error.
-            NsEntriesError::Query(QueryError::Invalid(
-                InvalidQuery::Limit | InvalidQuery::DeleteRows,
-            )) => storage_failure("Query(Invalid)"),
             NsEntriesError::Query(QueryError::Invalid(invalid)) => {
-                tracing::warn!(variant = "Query(Invalid)", "v1 query refused");
-                Self::Query(ParseError::Invalid(invalid))
+                engine_refusal!(invalid, storage_failure!(FAILED, "Query(Invalid)"))
             }
-            NsEntriesError::Query(QueryError::Timeout) => storage_failure("Query(Timeout)"),
-            NsEntriesError::Query(QueryError::Db(err)) => db_failure("Query(Db)", &err),
-            NsEntriesError::Query(QueryError::Cursor) => storage_failure("Query(Cursor)"),
-            NsEntriesError::ExtraText => storage_failure("ExtraText"),
-            NsEntriesError::DuplicateId => storage_failure("DuplicateId"),
-            NsEntriesError::Core(EntriesError::TooMany) => storage_failure("Core(TooMany)"),
-            NsEntriesError::Core(EntriesError::Missing) => storage_failure("Core(Missing)"),
+            NsEntriesError::Query(QueryError::Timeout) => {
+                storage_failure!(FAILED, "Query(Timeout)")
+            }
+            NsEntriesError::Query(QueryError::Db(err)) => {
+                storage_failure!(FAILED, "Query(Db)", sqlite_code(&err))
+            }
+            NsEntriesError::Query(QueryError::Cursor) => storage_failure!(FAILED, "Query(Cursor)"),
+            NsEntriesError::ExtraText => storage_failure!(FAILED, "ExtraText"),
+            NsEntriesError::DuplicateId => storage_failure!(FAILED, "DuplicateId"),
+            NsEntriesError::Core(EntriesError::TooMany) => {
+                storage_failure!(FAILED, "Core(TooMany)")
+            }
+            NsEntriesError::Core(EntriesError::Missing) => {
+                storage_failure!(FAILED, "Core(Missing)")
+            }
             NsEntriesError::Core(EntriesError::ClockExhausted) => {
-                storage_failure("Core(ClockExhausted)")
+                storage_failure!(FAILED, "Core(ClockExhausted)")
             }
-            NsEntriesError::Core(EntriesError::Db(err)) => db_failure("Core(Db)", &err),
-            NsEntriesError::Db(err) => db_failure("Db", &err),
-            NsEntriesError::Plan(_) => storage_failure("Plan"),
+            NsEntriesError::Core(EntriesError::Db(err)) => {
+                storage_failure!(FAILED, "Core(Db)", sqlite_code(&err))
+            }
+            NsEntriesError::Db(err) => storage_failure!(FAILED, "Db", sqlite_code(&err)),
+            NsEntriesError::Plan(_) => storage_failure!(FAILED, "Plan"),
         }
     }
 }
@@ -168,12 +169,9 @@ impl From<NsEntriesError> for V1Error {
 impl From<PrepareV1Error> for V1Error {
     fn from(err: PrepareV1Error) -> Self {
         match err {
-            PrepareV1Error::Pipeline(err) => {
-                log_pipeline_refusal(&err);
-                Self::Pipeline(err)
-            }
-            PrepareV1Error::Join(_) => storage_failure("Join"),
-            PrepareV1Error::Clock => storage_failure("Clock"),
+            PrepareV1Error::Pipeline(err) => pipeline_refused(err),
+            PrepareV1Error::Join(_) => storage_failure!(FAILED, "Join"),
+            PrepareV1Error::Clock => storage_failure!(FAILED, "Clock"),
         }
     }
 }
