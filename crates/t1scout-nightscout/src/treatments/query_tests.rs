@@ -20,7 +20,7 @@ use t1scout_core::time::EpochMillis;
 use t1scout_core::treatments::query_fixture::{FOUR_DAY_MS, SERIES_END, T as FIXTURE_T};
 use t1scout_core::treatments::{TreatmentColumn, TreatmentTable};
 
-use super::query::{NsTreatmentsColumn, TREATMENT_FIELDS, V1_DEFAULT_SORT};
+use super::query::{NsTreatmentsColumn, TREATMENT_FIELDS, TREATMENTS, V1_DEFAULT_SORT};
 use super::query_seed::{
     EVERY_NS_AT, EVERY_NS_ID, EXTRA_JSON_AT, EXTRA_JSON_NS_ID, HEX24_NS_ID, JOIN_MISS_AT,
     UUID_IDENT, seed_every_ns_column, seed_ns,
@@ -247,7 +247,6 @@ fn unknown_field_is_rejected() {
         "amount",
         "mills",
         "endmills",
-        "isValid",
         "extra",
         "glucose_unit",
         "$where",
@@ -259,6 +258,37 @@ fn unknown_field_is_rejected() {
             "{name}"
         );
     }
+}
+
+/// Every Instant field of the allow-list has exactly one `instant_src` entry, and every entry names an Instant field,
+/// so `build_find` never meets an Instant field without a parse rule.
+#[test]
+fn treatments_collection_maps_every_instant_field() {
+    for name in TREATMENTS.fields.names() {
+        let hits = TREATMENTS
+            .instant_src
+            .iter()
+            .filter(|(src, _)| *src == name)
+            .count();
+        let expected = usize::from(field_ty(name) == ValueType::Instant);
+        assert_eq!(hits, expected, "{name}");
+    }
+    for (name, _) in TREATMENTS.instant_src {
+        assert_eq!(field_ty(name), ValueType::Instant, "{name}");
+    }
+}
+
+/// `find[isValid]` (v1-query-090) filters on the live expression, a non-nullable boolean.
+#[test]
+fn is_valid_maps_to_is_live() {
+    assert_eq!(
+        TREATMENT_FIELDS.get("isValid"),
+        Ok(Field::Core(TreatmentColumn::IsLive))
+    );
+    let def = TreatmentColumn::IsLive.def();
+    assert_eq!(def.sql, "(t.deleted_at IS NULL)");
+    assert_eq!(def.ty, ValueType::Bool);
+    assert!(!def.nullable);
 }
 
 #[tokio::test]
@@ -414,7 +444,11 @@ async fn search_page_does_not_drop_or_repeat() {
         limit: 6,
         residual_leading_sort: false,
     };
-    let first = fx.store.search_page(&page_q, None).await.expect("page 1");
+    let first = fx
+        .store
+        .search_page(&page_q, None, DEFAULT_STATEMENT_BUDGET)
+        .await
+        .expect("page 1");
     assert_eq!(first.rows.len(), 6);
     assert_eq!(
         first.rows[5].core.values.occurred_at.get().get(),
@@ -430,7 +464,7 @@ async fn search_page_does_not_drop_or_repeat() {
     while let Some(cursor) = after {
         let page = fx
             .store
-            .search_page(&page_q, Some(&cursor))
+            .search_page(&page_q, Some(&cursor), DEFAULT_STATEMENT_BUDGET)
             .await
             .expect("page");
         paged.extend(

@@ -1410,6 +1410,7 @@ const CORE_FIELD_NAMES: &[(&str, TreatmentColumn)] = &[
     ("target_bottom", TreatmentColumn::TargetBottom),
     ("target_unit", TreatmentColumn::TargetUnit),
     ("profile_name", TreatmentColumn::ProfileName),
+    ("is_live", TreatmentColumn::IsLive),
 ];
 
 const CORE_FIELDS: FieldMap<TreatmentColumn> = FieldMap::new(CORE_FIELD_NAMES);
@@ -1540,7 +1541,7 @@ fn assert_occurred_at_gt(plan: &str) {
     assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
 }
 
-/// Table contract with the native map; select names unique; 24 columns.
+/// Table contract with the native map; select names unique; 25 columns.
 #[tokio::test]
 async fn treatment_table_contract() {
     let db = test_db::open().await;
@@ -1555,7 +1556,7 @@ async fn treatment_table_contract() {
             "{col:?} missing from the native map"
         );
     }
-    assert_eq!(TreatmentTable::columns().len(), 24);
+    assert_eq!(TreatmentTable::columns().len(), 25);
     assert_eq!(TreatmentTable::columns().len(), CORE_FIELD_NAMES.len());
     db.close().await;
 }
