@@ -7,7 +7,9 @@
 use sqlx::sqlite::SqliteRow;
 use sqlx::{FromRow, Row};
 use t1scout_core::profile::{ProfileColumn, ProfileTable};
-use t1scout_core::query::{Column, ColumnDef, Field, Join, QueryExtension, Shape, ValueType};
+use t1scout_core::query::{
+    Column, ColumnDef, Dir, Field, Join, QueryExtension, Shape, SortKey, ValueType,
+};
 
 use super::NsProfileRow;
 
@@ -79,3 +81,21 @@ impl<'r> FromRow<'r, SqliteRow> for NsProfileJoinRow {
 
 /// Core or ns field of a Nightscout profile query.
 pub(crate) type ProfileField = Field<ProfileColumn, NsProfileColumn>;
+
+/// Nightscout's profile order (`startDate` DESC, `_id` DESC) as SQL keys: `valid_from` DESC, `id_kind` ASC
+/// (ObjectIds before strings), `ns_id` DESC; the engine appends the core id DESC. Used where the whole order must
+/// be in SQL (the prune boundary); the list reads search in core order and [`super::rank`] instead.
+pub(crate) const PROFILE_V1_DEFAULT_SORT: [SortKey<ProfileField>; 3] = [
+    SortKey {
+        col: Field::Core(ProfileColumn::ValidFrom),
+        dir: Dir::Desc,
+    },
+    SortKey {
+        col: Field::Ext(NsProfileColumn::IdKind),
+        dir: Dir::Asc,
+    },
+    SortKey {
+        col: Field::Ext(NsProfileColumn::NsId),
+        dir: Dir::Desc,
+    },
+];

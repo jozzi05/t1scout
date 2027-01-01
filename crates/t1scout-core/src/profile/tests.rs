@@ -1,10 +1,10 @@
 use sqlx::SqlitePool;
 
 use super::repo::{
-    build_delete_stores_query, build_get_many_query, build_load_schedules_query,
-    build_load_stores_query, build_replace_query, build_schedule_insert_query,
-    build_store_insert_query, current_sql, newest_ids_sql, replace_rows_per_chunk,
-    schedule_rows_per_chunk, store_rows_per_chunk,
+    build_delete_query, build_delete_stores_query, build_get_many_query,
+    build_load_schedules_query, build_load_stores_query, build_replace_query,
+    build_schedule_insert_query, build_store_insert_query, current_sql, newest_ids_sql,
+    replace_rows_per_chunk, schedule_rows_per_chunk, store_rows_per_chunk,
 };
 use super::*;
 use crate::change_feed::{ChangeFeed, Collection, Op};
@@ -1639,5 +1639,147 @@ async fn delete_stores_plan_searches_the_store_pk() {
         .await
         .expect("ANALYZE");
     assert_delete_stores_plans(&db.pool, &rows).await;
+    db.close().await;
+}
+
+// ---- delete ----
+
+async fn delete_on_feed(pool: &SqlitePool, ids: &[CoreId], feed: ChangeFeed) -> u64 {
+    let mut tx = WriteTx::begin_for_tests(pool, feed).await.expect("begin");
+    let n = delete(&mut tx, ids).await.expect("delete");
+    tx.commit().await.expect("commit");
+    n
+}
+
+#[tokio::test]
+async fn delete_cascades_children_and_ns_rows() {
+    let db = test_db::open().await;
+    let ids = id_source();
+    let (a, b) = (ids.next_id(), ids.next_id());
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(a, with_stores(vec![spec_store()])),
+            insert(b, with_stores(vec![spec_store()])),
+        ],
+    )
+    .await
+    .expect("write");
+    for (id, ns_id) in [
+        (a, "65a00000000000000000000a"),
+        (b, "65a00000000000000000000b"),
+    ] {
+        sqlx::query("INSERT INTO ns_profile (profile_id, ns_id, id_kind) VALUES (?1, ?2, 0)")
+            .bind(id.as_bytes().to_vec())
+            .bind(ns_id)
+            .execute(&db.pool)
+            .await
+            .expect("ns row");
+    }
+    assert_eq!(delete_on_feed(&db.pool, &[a], ChangeFeed::new()).await, 1);
+    assert_eq!(count(&db.pool).await, 1);
+    assert_eq!(get_ids(&db.pool, &[a, b]).await.len(), 1);
+    assert_eq!(child_count(&db.pool, "profile_store").await, 1);
+    assert_eq!(child_count(&db.pool, "profile_schedule").await, 5);
+    assert_eq!(child_count(&db.pool, "ns_profile").await, 1);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn delete_records_hard_delete_events_with_the_last_modified_at() {
+    let db = test_db::open().await;
+    let ids = id_source();
+    let (a, b) = (ids.next_id(), ids.next_id());
+    write_at(&db.pool, T, &[insert(a, vals())])
+        .await
+        .expect("a");
+    write_at(&db.pool, T + 7, &[insert_deleted(b, vals())])
+        .await
+        .expect("b");
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    assert_eq!(delete_on_feed(&db.pool, &[a, b], feed).await, 2);
+    let batch = rx.try_recv().expect("batch");
+    let mut events: Vec<_> = batch
+        .iter()
+        .map(|e| (e.collection, e.op, e.id, e.srv_modified))
+        .collect();
+    events.sort_by_key(|(_, _, id, _)| *id);
+    assert_eq!(
+        events,
+        [
+            (
+                Collection::Profile,
+                Op::Delete,
+                a,
+                Some(EpochMillis::new(T))
+            ),
+            (
+                Collection::Profile,
+                Op::Delete,
+                b,
+                Some(EpochMillis::new(T + 7))
+            ),
+        ]
+    );
+    assert_eq!(count(&db.pool).await, 0);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn delete_unknown_ids_is_zero_without_events() {
+    let db = test_db::open().await;
+    let ids = id_source();
+    let (a, unknown) = (ids.next_id(), ids.next_id());
+    write_at(&db.pool, T, &[insert(a, vals())])
+        .await
+        .expect("a");
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    assert_eq!(delete_on_feed(&db.pool, &[unknown], feed.clone()).await, 0);
+    assert_eq!(delete_on_feed(&db.pool, &[], feed).await, 0);
+    assert!(rx.try_recv().is_err(), "no event");
+    assert_eq!(count(&db.pool).await, 1);
+    db.close().await;
+}
+
+async fn assert_delete_plans(pool: &SqlitePool, rows: &[CoreId]) {
+    for ids in [&rows[..1_024], &rows[..1]] {
+        let plan = query_plan_bound(
+            pool,
+            &plan_sql(&build_delete_query(ids)),
+            Some(&ids_json(ids)),
+        )
+        .await;
+        assert!(
+            plan.lines().any(|line| {
+                line.starts_with("SEARCH profile USING ")
+                    && line.ends_with("INDEX sqlite_autoindex_profile_1 (id=?)")
+            }),
+            "{plan}"
+        );
+        assert!(
+            plan.lines()
+                .all(|line| !line.starts_with("SCAN profile")
+                    && !line.starts_with("SCAN ns_profile")),
+            "{plan}"
+        );
+    }
+}
+
+/// `repo::delete` production text for 1 024 ids and 1 id, populated tables, with and without `ANALYZE`: the
+/// DELETE searches the profile primary key (covering), and the cascades search their keys: no `SCAN profile*` or
+/// `SCAN ns_profile*`.
+#[tokio::test]
+async fn delete_plan_searches_profile_pk() {
+    let db = test_db::open().await;
+    let rows = seed_child_explain_rows(&db.pool, 2_048).await;
+    assert_delete_plans(&db.pool, &rows).await;
+    sqlx::query("ANALYZE")
+        .execute(&db.pool)
+        .await
+        .expect("ANALYZE");
+    assert_delete_plans(&db.pool, &rows).await;
     db.close().await;
 }

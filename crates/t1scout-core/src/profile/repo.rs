@@ -1,6 +1,6 @@
 //! SQL for `profile`: chunked INSERT of parents, stores and schedules; chunked replace UPDATE of parents
 //! (`WITH v AS MATERIALIZED (VALUES …) UPDATE … FROM v`, as food); one set-based DELETE of replaced stores; SELECT by
-//! ids (`json_each` + `unhex`);
+//! ids (`json_each` + `unhex`); hard DELETE of parents by ids (children and Nightscout rows cascade);
 //! current visible row; child loads by parent id.
 //!
 //! Column names and bind order come from the column lists, so they can't drift apart. SQL text is built only from
@@ -223,6 +223,16 @@ pub(super) fn build_delete_stores_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> 
     query
 }
 
+/// Builds the hard delete of parents by ids. Production and EXPLAIN tests share this.
+pub(super) fn build_delete_query(ids: &[CoreId]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "DELETE FROM profile WHERE id IN (SELECT unhex(value) FROM json_each(",
+    );
+    query.push_bind(ids_json(ids));
+    query.push(")) RETURNING id, modified_at");
+    query
+}
+
 /// Builds one store INSERT chunk. Production and EXPLAIN tests share this function.
 pub(super) fn build_store_insert_query<'a>(
     chunk: &'a [StoreInsertRow<'a>],
@@ -394,6 +404,19 @@ pub(super) async fn delete_stores(
     let mut query = build_delete_stores_query(ids);
     query.build().execute(&mut *conn).await?;
     Ok(())
+}
+
+/// Hard-deletes the parents of `ids`; stores, schedules and every `ns_profile*` row cascade. Returns each removed
+/// id with its last `modified_at`.
+pub(super) async fn delete(
+    conn: &mut SqliteConnection,
+    ids: &[CoreId],
+) -> Result<Vec<(CoreId, Option<EpochMillis>)>, sqlx::Error> {
+    let mut query = build_delete_query(ids);
+    query
+        .build_query_as::<(CoreId, Option<EpochMillis>)>()
+        .fetch_all(conn)
+        .await
 }
 
 fn store_rows(writes: &[ProfileWrite]) -> Result<Vec<StoreInsertRow<'_>>, sqlx::Error> {

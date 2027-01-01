@@ -34,7 +34,8 @@ use t1scout_core::profile::{
     ProfileSchedules, ProfileStore, ProfileValues, ProfileWrite, SchedulePoint, Validity,
 };
 use t1scout_core::query::{
-    CmpOp, Dir, Field, Filter, MAX_LIMIT, Query, QueryError, SortKey, Value, Visibility, search,
+    CmpOp, Dir, Field, Filter, MAX_LIMIT, Query, QueryError, SortKey, Value, Visibility,
+    delete_by_filter, search,
 };
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis};
@@ -42,7 +43,14 @@ use t1scout_core::time::{DocInstant, EpochMillis};
 use crate::doc::{NsId, StoredNsId};
 use crate::ids::{NsIdSource, ns_id_lookup_key};
 use crate::pipeline::extra::Extra;
-use query::{NsProfileExt, NsProfileJoinRow, ProfileField};
+use query::{
+    NsProfileColumn, NsProfileExt, NsProfileJoinRow, PROFILE_V1_DEFAULT_SORT, ProfileField,
+};
+
+/// Rows per prune chunk (≤ `MAX_DELETE_ROWS` 5 000). Measured: 1 000 profiles with 24 schedule rows each plus the
+/// cascade take 49–52 ms under the writer lock; 5 000 Loop-sized profiles (~120 child rows) would hold it about a
+/// second.
+const PRUNE_CHUNK_ROWS: u32 = 1_000;
 
 /// Nightscout leftovers of one schedule item. Empty (all `None`) writes no companion row.
 #[derive(Debug)]
@@ -372,6 +380,9 @@ pub(crate) enum NsProfileError {
     /// A list search failed: an engine cap (`Invalid`), the statement deadline or the database.
     #[error(transparent)]
     Query(#[from] QueryError),
+    /// The prune's [`delete_by_filter`] failed. A failed chunk is already logged at `error` there.
+    #[error("profile prune delete failed")]
+    PruneDelete(#[source] QueryError),
     /// A core profile row without its `ns_profile` row. An invariant bug.
     #[error("an ns profile row is missing")]
     MissingNsRow,
@@ -703,6 +714,61 @@ impl NsProfileStore {
         join_ns(cores, ns_rows, store_rows, schedule_rows)
     }
 
+    /// v1 DELETE `/profile/{id}` (v1-profile-040): hard-deletes the profile whose `_id` is `id` (either hex case,
+    /// soft-deleted included, v1-query-091) with its stores, schedules and `ns_profile*` rows, in one write
+    /// transaction (audit `delete`). No match → 0, no audit row.
+    pub(crate) async fn delete_by_ns_id(
+        &self,
+        ctx: AuditContext,
+        id: &str,
+    ) -> Result<u64, NsProfileError> {
+        let at = self.clock.now();
+        let mut tx = WriteTx::begin(&self.pool, self.feed.clone(), ctx, at).await?;
+        let Some(core_id) = sql::find_by_match(&mut tx, &ns_id_lookup_key(id)).await? else {
+            tx.commit().await?;
+            return Ok(0);
+        };
+        let n = core::delete(&mut tx, &[core_id]).await?;
+        tx.commit().await?;
+        Ok(n)
+    }
+
+    /// v1 DELETE `/profile?keep=N` (v1-profile-041), Nightscout's `prune`: the row at position `keep` of the
+    /// Nightscout order over every profile, soft-deleted included, is the boundary; it, every row after it and every
+    /// row without `startDate` are deleted by [`delete_by_filter`] in chunks of [`PRUNE_CHUNK_ROWS`], each chunk
+    /// its own write transaction and audit row. No boundary (total ≤ `keep`) → 0, no write lock, profiles without
+    /// `startDate` kept. The boundary is fixed, so a profile posted during the prune is kept. Partial progress stays
+    /// on a failed chunk, as `deleteMany`.
+    pub(crate) async fn prune(
+        &self,
+        ctx: AuditContext,
+        keep: u32,
+        budget: Duration,
+    ) -> Result<u64, NsProfileError> {
+        let boundary = {
+            let mut conn = self.pool.acquire().await?;
+            search::<NsProfileExt>(&mut conn, &prune_boundary_query(keep), budget)
+                .await?
+                .pop()
+        };
+        let Some((core, NsProfileJoinRow(ns))) = boundary else {
+            return Ok(0);
+        };
+        let ns = ns.ok_or(NsProfileError::MissingNsRow)?;
+        let filter = prune_filter(core.values.valid_from, &ns.ns_id);
+        let at = self.clock.now();
+        delete_by_filter::<NsProfileExt>(
+            &self.pool,
+            self.feed.clone(),
+            ctx,
+            at,
+            &filter,
+            PRUNE_CHUNK_ROWS,
+        )
+        .await
+        .map_err(NsProfileError::PruneDelete)
+    }
+
     /// Rows by core id, first-seen order, soft-deleted included; unknown ids skipped. A found core row without
     /// its `ns_profile` row is [`NsProfileError::MissingNsRow`]. Empty → no SQL.
     #[cfg(test)]
@@ -866,6 +932,68 @@ fn list_tie_query(
         filter: Filter::And(vec![page.filter, tie]),
         limit: MAX_LIMIT,
         ..page
+    }
+}
+
+/// The prune boundary read of [`NsProfileStore::prune`]: Nightscout's `find({}).sort(…).skip(keep).limit(1)`. The
+/// order ends in `ns_profile` columns, so SQLite sorts the whole table: accepted for this rare write (measured
+/// 14 ms at 30 000 profiles). Production and EXPLAIN tests share this function.
+fn prune_boundary_query(keep: u32) -> Query<ProfileField> {
+    Query {
+        filter: Filter::And(Vec::new()),
+        visibility: Visibility::All,
+        sort: PROFILE_V1_DEFAULT_SORT.to_vec(),
+        limit: 1,
+        skip: u64::from(keep),
+    }
+}
+
+/// Nightscout's `pruneFilterForBoundary`: the boundary and every row after it in the Nightscout order (older
+/// `startDate`, or the same one and an `_id` of the boundary's type at or below it), plus every row without
+/// `startDate`.
+/// Production and EXPLAIN tests share this function.
+fn prune_filter(valid_from: Option<DocInstant>, ns_id: &NsId) -> Filter<ProfileField> {
+    let start = Field::Core(ProfileColumn::ValidFrom);
+    let kind = Field::Ext(NsProfileColumn::IdKind);
+    // Nightscout's `_id: {$lte: boundary._id}`. MongoDB compares only `_id`s of the same type, so a tie deletes only
+    // `_id`s of the boundary's kind at or below it and keeps the other kind.
+    let id_at_or_below = Filter::And(vec![
+        Filter::Cmp {
+            col: kind,
+            op: CmpOp::Eq,
+            value: Value::Int(ns_id.id_kind()),
+        },
+        Filter::Cmp {
+            col: Field::Ext(NsProfileColumn::NsId),
+            op: CmpOp::Lte,
+            value: Value::Text(ns_id.as_str().to_owned()),
+        },
+    ]);
+    let no_start = Filter::Exists {
+        col: start,
+        exists: false,
+    };
+    match valid_from {
+        Some(at) => {
+            let at = Value::Instant(at.get());
+            Filter::Or(vec![
+                Filter::Cmp {
+                    col: start,
+                    op: CmpOp::Lt,
+                    value: at.clone(),
+                },
+                Filter::And(vec![
+                    Filter::Cmp {
+                        col: start,
+                        op: CmpOp::Eq,
+                        value: at,
+                    },
+                    id_at_or_below,
+                ]),
+                no_start,
+            ])
+        }
+        None => Filter::And(vec![no_start, id_at_or_below]),
     }
 }
 
@@ -1044,6 +1172,8 @@ pub(super) async fn get_many_on(
     Ok(joined)
 }
 
+#[cfg(test)]
+mod delete_tests;
 #[cfg(test)]
 mod query_tests;
 #[cfg(test)]

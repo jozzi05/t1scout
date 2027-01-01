@@ -103,7 +103,7 @@ fn is_zero_count(value: &str) -> bool {
     !trimmed.is_empty() && trimmed.bytes().all(|b| b == b'0')
 }
 
-fn parse_whole(value: &str) -> Option<u64> {
+pub(crate) fn parse_whole(value: &str) -> Option<u64> {
     let trimmed = trim_js(value);
     if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
         return None;

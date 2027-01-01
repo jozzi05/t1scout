@@ -56,7 +56,7 @@ fn extra_empty() -> Extra {
     .expect("empty")
 }
 
-fn extra_json(value: serde_json::Value) -> Extra {
+pub(super) fn extra_json(value: serde_json::Value) -> Extra {
     let serde_json::Value::Object(map) = value else {
         panic!("not an object")
     };
@@ -172,7 +172,7 @@ async fn last(pool: &SqlitePool) -> i64 {
         .expect("clock")
 }
 
-async fn count(pool: &SqlitePool, table: &'static str) -> i64 {
+pub(super) async fn count(pool: &SqlitePool, table: &'static str) -> i64 {
     let sql = match table {
         "profile" => "SELECT count(*) FROM profile",
         "ns_profile" => "SELECT count(*) FROM ns_profile",
@@ -945,7 +945,7 @@ fn item_with_time(time_text: &str) -> NsItemWrite {
     }
 }
 
-fn store_with_basal(time_text: Option<&str>, extra: Extra) -> NsStorePart {
+pub(super) fn store_with_basal(time_text: Option<&str>, extra: Extra) -> NsStorePart {
     let mut store = empty_store("Synthetic");
     store.ns.extra = extra;
     let item = match time_text {
@@ -1672,7 +1672,7 @@ impl Fx {
     }
 }
 
-async fn profile_audit_rows(pool: &SqlitePool) -> Vec<(String, i64)> {
+pub(super) async fn profile_audit_rows(pool: &SqlitePool) -> Vec<(String, i64)> {
     sqlx::query_as("SELECT action, count FROM audit_log WHERE subject = 'profile' ORDER BY id")
         .fetch_all(pool)
         .await

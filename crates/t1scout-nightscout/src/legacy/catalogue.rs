@@ -129,6 +129,16 @@ pub mod route {
         method: Method::PUT,
         path: "/api/v1/profile",
     };
+    pub const V1_PROFILE_DELETE: LegacyRoute = LegacyRoute {
+        flag: Flag::V1ProfileWrite,
+        method: Method::DELETE,
+        path: "/api/v1/profile",
+    };
+    pub const V1_PROFILE_ID_DELETE: LegacyRoute = LegacyRoute {
+        flag: Flag::V1ProfileWrite,
+        method: Method::DELETE,
+        path: "/api/v1/profile/{id}",
+    };
     pub const V1_VERIFYAUTH_GET: LegacyRoute = LegacyRoute {
         flag: Flag::V1Verifyauth,
         method: Method::GET,
@@ -160,7 +170,12 @@ const V1_ENTRIES_READ_ROUTES: &[LegacyRoute] = &[route::V1_ENTRIES_GET, route::V
 const V1_ENTRIES_WRITE_ROUTES: &[LegacyRoute] = &[route::V1_ENTRIES_POST, route::V1_ENTRIES_DELETE];
 const V1_PROFILE_READ_ROUTES: &[LegacyRoute] =
     &[route::V1_PROFILE_GET, route::V1_PROFILE_CURRENT_GET];
-const V1_PROFILE_WRITE_ROUTES: &[LegacyRoute] = &[route::V1_PROFILE_POST, route::V1_PROFILE_PUT];
+const V1_PROFILE_WRITE_ROUTES: &[LegacyRoute] = &[
+    route::V1_PROFILE_POST,
+    route::V1_PROFILE_PUT,
+    route::V1_PROFILE_DELETE,
+    route::V1_PROFILE_ID_DELETE,
+];
 const V1_VERIFYAUTH_ROUTES: &[LegacyRoute] = &[route::V1_VERIFYAUTH_GET];
 const V1_EXPERIMENTS_TEST_ROUTES: &[LegacyRoute] = &[route::V1_EXPERIMENTS_TEST_GET];
 const V2_AUTHORIZATION_REQUEST_ROUTES: &[LegacyRoute] = &[route::V2_AUTHORIZATION_REQUEST_GET];

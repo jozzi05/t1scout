@@ -138,7 +138,9 @@ handling of edge cases the product does not face. Either is a major, with the re
   WHERE term is served by that index (equality prefix or the partial-index predicate), so the scan stops after N rows;
   no `USE TEMP B-TREE FOR ORDER BY`. `USE TEMP B-TREE FOR ORDER BY` is allowed only when the sorted input is bounded
   by an equality SEARCH on one key value (a tie set) or by a range SEARCH on the filtered column, when the client
-  chose that range and the plan states the bound.
+  chose that range and the plan states the bound. A whole-table sort is allowed on a rare write or maintenance path
+  with no surveyed client when the plan records the measured time at 10x the expected table size and the EXPLAIN
+  test asserts and comments the accepted plan.
 - A batched write whose affected-row count must equal the batch checks it in release builds and returns an error; a
   `debug_assert!` alone lets a partial write commit.
 - One-column presence and child tables (`parent_id` primary key, no other columns) are `STRICT, WITHOUT ROWID`, so the
