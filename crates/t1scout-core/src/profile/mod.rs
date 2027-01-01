@@ -127,10 +127,34 @@ pub struct ProfileValues {
 
 /// One row written by a request. Ids are distinct within a request.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ProfileInsert {
-    pub id: CoreId,
-    pub values: ProfileValues,
-    pub validity: Validity,
+pub enum ProfileWrite {
+    /// `modified_at = server_created_at = stamp`; `Deleted` → `deleted_at = stamp`.
+    Insert {
+        id: CoreId,
+        values: ProfileValues,
+        validity: Validity,
+    },
+    /// Every parent value column set from `values`; `modified_at = stamp`; `server_created_at` kept; `Valid` →
+    /// `deleted_at` NULL; `Deleted` → `coalesce(deleted_at, stamp)`. The stored stores and schedules are replaced.
+    Replace {
+        id: CoreId,
+        values: ProfileValues,
+        validity: Validity,
+    },
+}
+
+impl ProfileWrite {
+    pub fn id(&self) -> &CoreId {
+        match self {
+            Self::Insert { id, .. } | Self::Replace { id, .. } => id,
+        }
+    }
+
+    pub fn values(&self) -> &ProfileValues {
+        match self {
+            Self::Insert { values, .. } | Self::Replace { values, .. } => values,
+        }
+    }
 }
 
 /// A stored profile, with stores and schedules.
@@ -165,6 +189,9 @@ pub enum ProfileError {
     /// `_id` rule (v1-profile-023) lives in the Nightscout profile store.
     #[error("duplicate profile id")]
     DuplicateId,
+    /// The replace UPDATE matched fewer rows than asked: a target vanished inside the caller's transaction. A bug.
+    #[error("a profile to replace does not exist")]
+    Missing,
     #[error("change clock exhausted: stamps must stay below 10000-01-01")]
     ClockExhausted,
     #[error("profile storage failed")]
@@ -201,9 +228,9 @@ fn glucose_unit_mismatch(store: &ProfileStore) -> bool {
 
 /// Child caps, duplicate store names and glucose-point units, before the tick. Names are byte-exact (`str`
 /// equality is NUL-safe).
-fn check_children(writes: &[ProfileInsert]) -> Result<(), ProfileError> {
+fn check_children(writes: &[ProfileWrite]) -> Result<(), ProfileError> {
     for write in writes {
-        let stores = &write.values.stores;
+        let stores = &write.values().stores;
         if stores.len() > MAX_STORES_PER_PROFILE {
             return Err(ProfileError::TooManyStores);
         }
@@ -241,17 +268,18 @@ fn insert_error(err: sqlx::Error) -> ProfileError {
 /// Writes `writes` in the caller's open [`WriteTx`]; never commits. One clock tick for all parent
 /// rows: row i gets stamp `first + i`. Empty → `Ok(vec![])` with no SQL. More than [`MAX_WRITE_PROFILES`] → `TooMany`
 /// before any SQL. Same-batch duplicate `id` → [`ProfileError::DuplicateId`] before the tick. Child caps, duplicate
-/// store names and glucose-point units ([`ProfileError::StoreUnitMismatch`]) are checked before the tick. After the
-/// tick: parents, then stores, then schedules.
-/// Returns one stamp per write, in slice order. Insert: `modified_at = server_created_at = stamp`; `Deleted` →
-/// `deleted_at = stamp`. A UNIQUE failure on store names is [`ProfileError::Db`], never `DuplicateId`.
-/// Records one Create event per parent row after children are written.
-/// `warner` gets the drift check of the tick; pass the process-wide one.
+/// store names and glucose-point units ([`ProfileError::StoreUnitMismatch`]) are checked for every write, Insert
+/// and Replace, before the tick. After the tick: inserted parents, replaced parents (a lost target →
+/// [`ProfileError::Missing`]), one set-based delete of the replaced rows' stores (schedules and companions cascade),
+/// then stores and schedules of every write.
+/// Returns the stamp of every write, in slice order. A UNIQUE failure on store names is
+/// [`ProfileError::Db`], never `DuplicateId`. Records one Create (Insert) or Update (Replace) event per parent row
+/// after children are written. `warner` gets the drift check of the tick; pass the process-wide one.
 pub async fn write(
     tx: &mut WriteTx,
     now: EpochMillis,
     warner: &DriftWarner,
-    writes: &[ProfileInsert],
+    writes: &[ProfileWrite],
 ) -> Result<Vec<EpochMillis>, ProfileError> {
     if writes.is_empty() {
         return Ok(Vec::new());
@@ -259,7 +287,7 @@ pub async fn write(
     if writes.len() > MAX_WRITE_PROFILES {
         return Err(ProfileError::TooMany);
     }
-    if !all_unique(writes.iter().map(|w| w.id)) {
+    if !all_unique(writes.iter().map(ProfileWrite::id)) {
         return Err(ProfileError::DuplicateId);
     }
     check_children(writes)?;
@@ -275,6 +303,20 @@ pub async fn write(
     repo::insert(tx, writes, &stamps)
         .await
         .map_err(insert_error)?;
+    let replaced: Vec<CoreId> = writes
+        .iter()
+        .filter(|write| matches!(write, ProfileWrite::Replace { .. }))
+        .map(|write| *write.id())
+        .collect();
+    let returned = repo::replace(tx, writes, &stamps)
+        .await
+        .map_err(ProfileError::Db)?;
+    if returned != replaced.len() {
+        return Err(ProfileError::Missing);
+    }
+    repo::delete_stores(tx, &replaced)
+        .await
+        .map_err(ProfileError::Db)?;
     repo::insert_stores(tx, writes)
         .await
         .map_err(ProfileError::Db)?;
@@ -282,10 +324,14 @@ pub async fn write(
         .await
         .map_err(ProfileError::Db)?;
     for (write, stamp) in writes.iter().zip(&stamps) {
+        let op = match write {
+            ProfileWrite::Insert { .. } => Op::Create,
+            ProfileWrite::Replace { .. } => Op::Update,
+        };
         tx.record(ChangeEvent {
             collection: Collection::Profile,
-            op: Op::Create,
-            id: write.id,
+            op,
+            id: *write.id(),
             srv_modified: Some(*stamp),
         });
     }

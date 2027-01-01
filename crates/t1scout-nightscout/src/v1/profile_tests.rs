@@ -14,7 +14,7 @@ use t1scout_core::db::WriteTx;
 use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::CoreId;
 use t1scout_core::id::IdSource;
-use t1scout_core::profile::{self as core, ProfileInsert, ProfileValues, Validity};
+use t1scout_core::profile::{self as core, ProfileValues, ProfileWrite, Validity};
 use t1scout_core::query::{DEFAULT_STATEMENT_BUDGET, Dir, Filter, Visibility};
 use t1scout_core::test_db::{self, TestDb};
 use t1scout_core::time::{DocInstant, EpochMillis};
@@ -263,7 +263,7 @@ async fn list_core_row_without_ns_profile_is_200_null() {
     let mut tx = WriteTx::begin_for_tests(fx.pool(), ChangeFeed::new())
         .await
         .expect("begin");
-    let core_only = ProfileInsert {
+    let core_only = ProfileWrite::Insert {
         id: CoreId::from_bytes([9; 16]),
         values: ProfileValues {
             recorded_at: DocInstant::new(T).expect("instant"),

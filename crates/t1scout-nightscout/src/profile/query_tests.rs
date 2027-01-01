@@ -7,7 +7,7 @@ use t1scout_core::db::WriteTx;
 use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::CoreId;
 use t1scout_core::profile::{
-    self as core, Profile, ProfileColumn, ProfileInsert, ProfileTable, Validity,
+    self as core, Profile, ProfileColumn, ProfileTable, ProfileWrite, Validity,
 };
 use t1scout_core::query::test_support::{
     assert_extension_contract, assert_table_contract, explain_search,
@@ -176,7 +176,7 @@ async fn search_row_without_ns_profile_is_missing_ns_row() {
         &mut tx,
         EpochMillis::new(T + 1),
         &DriftWarner::new(),
-        &[ProfileInsert {
+        &[ProfileWrite::Insert {
             id: CoreId::from_bytes([9u8; 16]),
             values: values(Some(T + 1), GlucoseUnit::MmolL),
             validity: Validity::Valid,
