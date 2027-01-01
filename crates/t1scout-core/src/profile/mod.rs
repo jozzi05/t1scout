@@ -8,6 +8,7 @@
 //! A read that loads a parent and its child rows in several statements runs in one read transaction (`conn.begin()`,
 //! a SAVEPOINT when the caller already holds a transaction).
 
+mod query;
 mod repo;
 
 use std::collections::HashSet;
@@ -27,6 +28,7 @@ use crate::time::{DocInstant, EpochMillis};
 use crate::write::{all_unique, first_seen, tick_count};
 
 pub use crate::row::Validity;
+pub use query::{ProfileColumn, ProfileTable};
 
 /// Documents per write request (ADR 0006 §7, KD-50). Checked here too, so a caller bug can't move the change clock
 /// far ahead. The pipeline answers a larger body with 400 before it gets here (KD-50).
@@ -369,6 +371,17 @@ pub async fn newest_ids(conn: &mut SqliteConnection) -> Result<Vec<CoreId>, Prof
 #[cfg(any(test, feature = "test-support"))]
 pub fn newest_ids_sql() -> &'static str {
     repo::newest_ids_sql()
+}
+
+/// Stores and schedules for `parents` (rows of a [`ProfileTable`] search), attached in `parents` order. Two
+/// statements on the caller's connection, so run it in the search's read transaction. Empty → no SQL.
+pub async fn load_children(
+    conn: &mut SqliteConnection,
+    parents: Vec<Profile>,
+) -> Result<Vec<Profile>, ProfileError> {
+    repo::load_children(conn, parents)
+        .await
+        .map_err(ProfileError::Db)
 }
 
 /// The newest visible profile: `valid_from DESC` (NULLs last), then `id DESC`. Soft-deleted rows are skipped.

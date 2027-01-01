@@ -37,7 +37,8 @@ fn value_columns(v: &ProfileValues) -> [(&'static str, Bind<'_>); 4] {
     ]
 }
 
-static VALUE_COLUMNS: [&str; 4] = ["recorded_at", "valid_from", "default_store", "units"];
+pub(super) static VALUE_COLUMNS: [&str; 4] =
+    ["recorded_at", "valid_from", "default_store", "units"];
 
 static STORE_COLUMNS: [&str; 8] = [
     "profile_id",

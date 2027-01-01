@@ -1,0 +1,126 @@
+{
+  "id": "v1-profile-001-count-one",
+  "title": "Trio T11 /profile.json?count=1 answers one JSON document",
+  "spec": "docs/api/v1/profile.md",
+  "setup": {
+    "profile": [
+      {
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-14T00:00:00.000Z",
+        "units": "mmol",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-14T00:00:00.000Z",
+        "store": {
+          "Synthetic": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        },
+        "_id": "65a4f00000000000000000e1"
+      },
+      {
+        "defaultProfile": "Synthetic",
+        "startDate": "2026-01-15T00:00:00.000Z",
+        "units": "mmol",
+        "enteredBy": "synthetic-tester",
+        "created_at": "2026-01-15T00:00:00.000Z",
+        "store": {
+          "Synthetic": {
+            "dia": 6,
+            "carbs_hr": "0",
+            "delay": "0",
+            "timezone": "UTC",
+            "units": "mmol",
+            "target_low": [
+              {
+                "time": "00:00",
+                "value": 5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "target_high": [
+              {
+                "time": "00:00",
+                "value": 7,
+                "timeAsSeconds": 0
+              }
+            ],
+            "sens": [
+              {
+                "time": "00:00",
+                "value": 2.5,
+                "timeAsSeconds": 0
+              }
+            ],
+            "basal": [
+              {
+                "time": "00:00",
+                "value": 0.8,
+                "timeAsSeconds": 0
+              }
+            ],
+            "carbratio": [
+              {
+                "time": "00:00",
+                "value": 10,
+                "timeAsSeconds": 0
+              }
+            ]
+          }
+        },
+        "_id": "65a4f00000000000000000e2"
+      }
+    ]
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/profile.json?count=1"
+  },
+  "expect": {
+    "status": 200
+  },
+  "compareHeaders": [
+    "content-type"
+  ],
+  "t1scout": {
+    "pending": true
+  }
+}

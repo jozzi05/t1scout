@@ -15,7 +15,7 @@
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{HeaderMap, header};
 use futures_util::{StreamExt, future, stream};
 use serde_json::Value;
 use t1scout_core::query::{
@@ -41,11 +41,6 @@ use crate::v1_query::{
 pub(crate) const READ_DEADLINE: Duration = Duration::from_secs(30);
 /// v1-entries-001.
 const DEFAULT_COUNT: u32 = 10;
-
-const LEADING_NUMBER_WARNING: &str = "299 - \"a count followed by other text is deprecated \
-     (API_V1_COUNT_LEADING_NUMBER) and may be refused by a future major release; send count as a whole number only\"";
-const COUNT_ZERO_WARNING: &str = "299 - \"count=0 is deprecated (API_V1_COUNT_ZERO_WINDOW) and may be refused by a \
-     future major release; send a whole number of documents, 1 or greater\"";
 
 /// What the path after `/api/v1/entries` names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,23 +283,7 @@ fn answer(
     if let Some((_, value)) = modified {
         payload = payload.with_header(header::LAST_MODIFIED, value);
     }
-    // Nightscout sets both rewrites' headers in turn, so `count=0?…` answers the `count=0` warning.
-    let warning = if deprecation.count_zero {
-        Some(COUNT_ZERO_WARNING)
-    } else if deprecation.leading_number {
-        Some(LEADING_NUMBER_WARNING)
-    } else {
-        None
-    };
-    if let Some(warning) = warning {
-        payload = payload
-            .with_header(
-                header::HeaderName::from_static("deprecation"),
-                HeaderValue::from_static("true"),
-            )
-            .with_header(header::WARNING, HeaderValue::from_static(warning));
-    }
-    payload
+    payload.with_count_deprecation(deprecation)
 }
 
 /// The body writer of one read: a JSON array written page by page, or the text rows of v1-entries-021.

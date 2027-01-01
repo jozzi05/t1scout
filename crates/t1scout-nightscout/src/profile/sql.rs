@@ -49,28 +49,6 @@ pub(super) fn keys_json(keys: &[String]) -> String {
     serde_json::to_string(keys).expect("Vec<String> serialises")
 }
 
-fn ns_from_row(row: &SqliteRow) -> Result<NsProfileRow, NsProfileError> {
-    let id_kind: i64 = row.try_get("id_kind")?;
-    let ns_id_text: String = row.try_get("ns_id")?;
-    let ns_id = NsId::stored(ns_id_text, id_kind).map_err(|_| sqlx::Error::ColumnDecode {
-        index: "ns_id".to_owned(),
-        source: "stored _id failed NsId".into(),
-    })?;
-    Ok(NsProfileRow {
-        profile_id: row.try_get::<CoreId, _>("profile_id")?,
-        ns_id,
-        identifier: row.try_get("identifier")?,
-        subject: row.try_get("subject")?,
-        modified_by: row.try_get("modified_by")?,
-        app: row.try_get("app")?,
-        is_read_only: row.try_get::<Option<bool>, _>("is_read_only")?,
-        read_only: row.try_get::<Option<bool>, _>("read_only")?,
-        readonly: row.try_get::<Option<bool>, _>("readonly")?,
-        units_text: row.try_get("units_text")?,
-        extra: row.try_get("extra")?,
-    })
-}
-
 /// Builds the `_id` existence lookup. Production and EXPLAIN tests share this function.
 pub(super) fn build_lookup_query(keys: &[String]) -> QueryBuilder<Sqlite> {
     let mut query = QueryBuilder::<Sqlite>::new(LOOKUP_HEAD);
@@ -215,8 +193,7 @@ pub(super) async fn load_by_ids(
         return Ok(Vec::new());
     }
     let mut query = build_load_query(ids);
-    let rows = query.build().fetch_all(conn).await?;
-    rows.iter().map(ns_from_row).collect()
+    Ok(query.build_query_as().fetch_all(conn).await?)
 }
 
 /// profile_id, position, units_text, dia_text, carbs_hr_text, delay_text, extra.

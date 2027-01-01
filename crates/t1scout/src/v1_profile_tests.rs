@@ -1,5 +1,6 @@
-//! Router tests for the v1 profile POST, PUT and `/profile/current` on the production builder: flag gate, caller
-//! checks before parsing, and the uploader and follower request shapes from docs/api/clients (Loop L7/L8, Trio T9).
+//! Router tests for the v1 profile POST, PUT, `/profile` and `/profile/current` on the production builder: flag gate,
+//! caller checks before parsing, and the uploader and follower request shapes from docs/api/clients (Loop L7/L8, Trio
+//! T9/T11, Nightguard N16, xDrip4iOS X12).
 #![allow(
     clippy::expect_used,
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
@@ -220,6 +221,9 @@ async fn profile_flags_off_answer_like_an_unknown_route() {
     for (method, uri) in [
         (Method::POST, "/api/v1/profile"),
         (Method::POST, "/api/v1/profile.json"),
+        (Method::GET, "/api/v1/profile"),
+        (Method::GET, "/api/v1/profile.json"),
+        (Method::HEAD, "/api/v1/profile"),
         (Method::GET, "/api/v1/profile/current"),
         (Method::GET, "/api/v1/profile/current.json"),
         (Method::HEAD, "/api/v1/profile/current"),
@@ -518,6 +522,171 @@ async fn current_suffix_and_trailing_slash() {
     assert!(bare.is_object(), "{bare}");
     assert_eq!(h.current("/api/v1/profile/current.json").await.body, bare);
     assert_eq!(h.current("/api/v1/profile/current/").await.body, bare);
+}
+
+// ---- GET /profile ----
+
+impl Harness {
+    async fn list(&self, query: &str) -> Answer {
+        self.send(
+            Method::GET,
+            &format!("/api/v1/profile?token={READ}&{query}"),
+            None,
+        )
+        .await
+    }
+
+    /// One profile per day, `days` back from 2026-01-15, in one POST (oldest first).
+    async fn post_days(&self, days: i64) {
+        let docs: Vec<Value> = (0..days)
+            .rev()
+            .map(|day| trio_profile(&start_date(day)))
+            .collect();
+        assert_eq!(self.post(&Value::Array(docs)).await.status, StatusCode::OK);
+    }
+}
+
+fn start_date(days_back: i64) -> String {
+    let at = jiff::Timestamp::from_millisecond(T - days_back * 86_400_000).expect("instant");
+    format!("{}", at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ"))
+}
+
+fn start_dates(answer: &Answer) -> Vec<&str> {
+    answer
+        .body
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|doc| doc["startDate"].as_str().expect("startDate"))
+        .collect()
+}
+
+fn ids(answer: &Answer) -> Vec<&str> {
+    answer
+        .body
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|doc| doc["_id"].as_str().expect("_id"))
+        .collect()
+}
+
+#[tokio::test]
+async fn list_is_newest_first_and_ten_by_default() {
+    let h = Harness::open(true).await;
+    h.post_days(12).await;
+    let a = h.list("").await;
+    assert_eq!(a.status, StatusCode::OK);
+    let expected: Vec<String> = (0..10).map(start_date).collect();
+    assert_eq!(start_dates(&a), expected);
+}
+
+#[tokio::test]
+async fn list_ties_order_by_id_desc() {
+    let h = Harness::open(true).await;
+    let start = start_date(0);
+    let docs: Vec<Value> = [
+        "65a000000000000000000002",
+        "65a000000000000000000003",
+        "65a000000000000000000001",
+    ]
+    .into_iter()
+    .map(|id| {
+        let mut doc = trio_profile(&start);
+        doc["_id"] = json!(id);
+        doc
+    })
+    .collect();
+    h.post(&Value::Array(docs)).await;
+    assert_eq!(
+        ids(&h.list("").await),
+        [
+            "65a000000000000000000003",
+            "65a000000000000000000002",
+            "65a000000000000000000001"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn nightguard_n16_find_and_sort_are_ignored() {
+    let h = Harness::open(true).await;
+    h.post_days(3).await;
+    let plain = h.list("count=1000").await;
+    let n16 = h
+        .list("count=1000&find[startDate][$lt]=2026-01-14T00:00:00.000Z&sort[startDate]=1")
+        .await;
+    assert_eq!(n16.status, StatusCode::OK);
+    assert_eq!(n16.body, plain.body);
+    assert_eq!(start_dates(&n16).len(), 3);
+}
+
+#[tokio::test]
+async fn trio_t11_count_one_is_application_json() {
+    let h = Harness::open(true).await;
+    h.post_days(2).await;
+    let uri = format!("/api/v1/profile.json?token={READ}&count=1");
+    let a = h.send(Method::GET, &uri, None).await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(start_dates(&a), [start_date(0)]);
+}
+
+#[tokio::test]
+async fn xdrip4ios_x12_without_suffix_is_json() {
+    let h = Harness::open(true).await;
+    h.post_days(1).await;
+    let uri = format!("/api/v1/profile?token={READ}");
+    let response = send(h.app(), Method::GET, &uri, None).await;
+    assert!(response.headers().get(header::VARY).is_none());
+    let a = answer(response).await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(start_dates(&a), [start_date(0)]);
+}
+
+#[tokio::test]
+async fn list_bad_count_is_400() {
+    let h = Harness::open(true).await;
+    let a = h.list("count=abc").await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(a.body["message"], "Bad count");
+}
+
+#[tokio::test]
+async fn list_count_zero_has_deprecation_headers() {
+    let h = Harness::open(true).await;
+    h.post_days(12).await;
+    let uri = format!("/api/v1/profile?token={READ}&count=0");
+    let response = send(h.app(), Method::GET, &uri, None).await;
+    assert_eq!(response.headers()["deprecation"], "true");
+    let warning = response.headers()[header::WARNING].to_str().expect("ascii");
+    assert!(warning.contains("API_V1_COUNT_ZERO_WINDOW"), "{warning}");
+    assert_eq!(start_dates(&answer(response).await).len(), 10);
+}
+
+#[tokio::test]
+async fn list_hides_soft_deleted() {
+    let h = Harness::open(true).await;
+    h.post_days(1).await;
+    let mut deleted = trio_profile(&start_date(-1));
+    deleted["isValid"] = json!(false);
+    h.post(&deleted).await;
+    assert_eq!(start_dates(&h.list("").await), [start_date(0)]);
+    let current = h.current("/api/v1/profile/current").await.body;
+    assert_eq!(current["startDate"], start_date(0));
+}
+
+#[tokio::test]
+async fn list_needs_profile_read() {
+    let h = Harness::open(true).await;
+    let anonymous = h.send(Method::GET, "/api/v1/profile", None).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+    let uri = format!("/api/v1/profile?token={CREATE}");
+    let create_only = h.send(Method::GET, &uri, None).await;
+    assert_eq!(create_only.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(create_only.body, unauthorized());
 }
 
 // ---- PUT ----
