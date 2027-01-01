@@ -3,11 +3,12 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
 use axum_client_ip::ClientIpSource;
-use clap::builder::TypedValueParser;
+use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
 use clap::{Arg, Command, CommandFactory, FromArgMatches};
 use secrecy::SecretString;
+use t1scout_nightscout::legacy::{Flag, Switch};
 
 pub use crate::auth::{ENV_API_SECRET, ENV_API_SECRET_FILE};
 use crate::keys::KeyInput;
@@ -18,6 +19,7 @@ pub const ENV_PORT: &str = "T1SCOUT_PORT";
 pub const ENV_DATA_DIR: &str = "T1SCOUT_DATA_DIR";
 pub const ENV_DATABASE_PATH: &str = "T1SCOUT_DATABASE_PATH";
 pub const ENV_CLIENT_IP_SOURCE: &str = "T1SCOUT_CLIENT_IP_SOURCE";
+pub const ENV_LEGACY_FLAGS: &str = "T1SCOUT_LEGACY_FLAGS";
 
 pub const DEFAULT_BIND_ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 pub const DEFAULT_PORT: u16 = 1337;
@@ -140,6 +142,31 @@ pub struct Config {
         value_parser = non_empty_path,
     )]
     pub api_secret_file: Option<PathBuf>,
+
+    /// Legacy (Nightscout) endpoint flags to serve, comma-separated, e.g. `v1.entries.read,v1.entries.write`.
+    /// Each listed flag's group is turned on too. When set, the list is applied at every start: listed flags on,
+    /// every other switch back to its default; each change is stored and audited. Unset: stored state is kept.
+    /// Empty: every switch back to its default.
+    #[arg(
+        long = "legacy-flags",
+        env = ENV_LEGACY_FLAGS,
+        value_name = ENV_LEGACY_FLAGS,
+        value_delimiter = ',',
+        value_parser = legacy_flag_parser(),
+    )]
+    legacy_flags: Option<Vec<Option<Flag>>>,
+}
+
+/// Endpoint ids from the catalogue, plus a hidden empty value so `T1SCOUT_LEGACY_FLAGS=` and a trailing comma
+/// parse (an empty item maps to `None`).
+fn legacy_flag_parser() -> impl TypedValueParser<Value = Option<Flag>> {
+    let ids = Flag::ALL.map(|flag| PossibleValue::new(flag.info().id));
+    PossibleValuesParser::new(ids.into_iter().chain([PossibleValue::new("").hide(true)])).map(
+        |id| match Switch::from_id(&id) {
+            Some(Switch::Flag(flag)) => Some(flag),
+            _ => None,
+        },
+    )
 }
 
 fn non_empty_path(s: &str) -> Result<PathBuf, String> {
@@ -210,6 +237,13 @@ impl Config {
 
     pub fn socket_addr(&self) -> SocketAddr {
         SocketAddr::new(self.bind_addr, self.port)
+    }
+
+    /// `None`: variable unset, keep stored state. `Some(list)`: the operator's whole list (may be empty).
+    pub fn legacy_flags(&self) -> Option<Vec<Flag>> {
+        self.legacy_flags
+            .as_ref()
+            .map(|items| items.iter().flatten().copied().collect())
     }
 }
 
@@ -438,6 +472,64 @@ mod tests {
     }
 
     #[test]
+    fn legacy_flags_default_to_unset() {
+        let cfg = parse(&[]).expect("defaults should parse");
+        assert_eq!(cfg.legacy_flags(), None);
+    }
+
+    #[test]
+    fn legacy_flags_parse_a_comma_list() {
+        let cfg = parse(&["--legacy-flags", "v1.entries.read,v1.entries.write"]).expect("list");
+        assert_eq!(
+            cfg.legacy_flags(),
+            Some(vec![Flag::V1EntriesRead, Flag::V1EntriesWrite])
+        );
+    }
+
+    #[test]
+    fn legacy_flags_empty_value_is_an_empty_list() {
+        let cfg = parse(&["--legacy-flags="]).expect("empty value");
+        assert_eq!(cfg.legacy_flags(), Some(vec![]));
+        let cfg = parse(&["--legacy-flags", "v1.entries.read,"]).expect("trailing comma");
+        assert_eq!(cfg.legacy_flags(), Some(vec![Flag::V1EntriesRead]));
+    }
+
+    #[test]
+    fn legacy_flags_unknown_id_is_refused_naming_the_variable() {
+        let err = parse(&["--legacy-flags", "v1.entry.read"]).expect_err("typo");
+        assert_eq!(err.kind(), ErrorKind::InvalidValue);
+        let msg = err.render().to_string();
+        assert!(msg.contains(ENV_LEGACY_FLAGS), "{msg}");
+        assert!(msg.contains("v1.entry.read"), "{msg}");
+        let ids: Vec<&str> = Flag::ALL.iter().map(|flag| flag.info().id).collect();
+        let expected = format!("[possible values: {}]", ids.join(", "));
+        let line = msg
+            .lines()
+            .find(|line| line.contains("[possible values:"))
+            .unwrap_or_else(|| panic!("no possible-values line: {msg}"));
+        assert_eq!(line.trim(), expected, "{msg}");
+    }
+
+    #[test]
+    fn legacy_flags_group_id_is_refused() {
+        let err = parse(&["--legacy-flags", "v1"]).expect_err("group id");
+        assert_eq!(err.kind(), ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn legacy_flags_read_their_env_var() {
+        let command = Config::command();
+        let arg = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "legacy_flags")
+            .expect("argument should exist");
+        assert_eq!(
+            arg.get_env().and_then(|env| env.to_str()),
+            Some(ENV_LEGACY_FLAGS)
+        );
+    }
+
+    #[test]
     fn clap_command_is_valid() {
         Config::command().debug_assert();
     }
@@ -456,6 +548,7 @@ mod tests {
             ENV_JWT_KEY,
             ENV_API_SECRET,
             ENV_API_SECRET_FILE,
+            ENV_LEGACY_FLAGS,
         ] {
             assert!(
                 help.contains(&format!("[env: {var}")),

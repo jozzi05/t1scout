@@ -119,8 +119,5 @@
   },
   "compareHeaders": [
     "content-type"
-  ],
-  "t1scout": {
-    "pending": true
-  }
+  ]
 }

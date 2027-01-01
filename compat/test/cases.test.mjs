@@ -215,14 +215,13 @@ test('activity cases load with unique ids, matching file names, pending markers,
   }
 });
 
-test('profile cases are pending, in the spec, recorded, and never seed a soft-deleted profile', () => {
+test('profile cases are in the spec, recorded, and never seed a soft-deleted profile', () => {
   const profile = cases.filter((c) => c.id.startsWith('v1-profile-'));
   assert.ok(profile.length > 0);
   const ids = profile.map((c) => c.id);
   assert.equal(new Set(ids).size, ids.length);
   for (const c of profile) {
     assert.deepEqual(validateCase(c, `${c.id}.json`), [], c.id);
-    assert.equal(c.t1scout?.pending, true, c.id);
     const spec = readFileSync(join(compat, '..', c.spec), 'utf8');
     assert.ok(spec.includes(`| ${CASE_ID.exec(c.id)[1]} |`), `${c.id}: not in ${c.spec}`);
     assert.ok(existsSync(join(compat, 'recorded', 'nightscout-15.0.9', `${c.id}.json`)), c.id);

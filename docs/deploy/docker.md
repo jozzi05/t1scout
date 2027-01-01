@@ -160,8 +160,28 @@ not stored again, and a value that differs from the stored secret is ignored wit
 - **Command line:** `--api-secret` is refused (command lines are visible to other processes); a file path
   (`--api-secret-file`) is fine.
 - **Clients** can present the secret only while the `api-secret.header` (or `api-secret.query`) legacy flag is
-  on. These flags are not turned on automatically; t1scout logs a hint at startup when a secret is set and both
+  on. These flags are not turned on automatically: add `api-secret.header` to `T1SCOUT_LEGACY_FLAGS` (see
+  [Nightscout apps](#nightscout-apps-legacy-api)). t1scout logs a hint at startup when a secret is set and both
   are off.
+
+### Nightscout apps (legacy API)
+
+A fresh install serves only API v3. Nightscout apps such as xDrip+ use the old v1 API, which is off until you
+list the endpoints they need in `T1SCOUT_LEGACY_FLAGS`. For xDrip+ uploading and reading glucose with the API
+secret:
+
+```yaml
+    environment:
+      T1SCOUT_LEGACY_FLAGS: v1.entries.read,v1.entries.write,api-secret.header
+```
+
+Each listed endpoint turns on its group too. The list is applied at every start and is the whole list: an id you
+remove is turned off at the next start, and `T1SCOUT_LEGACY_FLAGS=` (empty) puts every switch back to its default
+(all off today). Every change is recorded in the audit log. An unknown id stops startup with an error that lists
+the valid ones. List `api-secret.query` only for an app that needs it (Gluroo): it puts the secret's hash in URLs,
+and so in proxy logs.
+Which app needs which flag: [Legacy compatibility flags](../api/legacy-flags.md), rules in "Setting switches at
+startup".
 
 ### Changing or recovering the API secret
 
@@ -199,6 +219,7 @@ secret by hand is **not** recorded in the audit log; storing the new one at the 
 | `T1SCOUT_JWT_KEY` | none, required | JWT signing key: 64 hex characters. See [Keys](#keys). |
 | `API_SECRET` | none | Legacy API secret, 32+ characters, used exactly as set: not trimmed, unlike Nightscout, so stray spaces or a CR become part of the secret. Read on the first start only; later the stored secret wins and a different value is ignored and logged. Environment only. See [API secret](#api-secret). |
 | `API_SECRET_FILE` | none | File holding the API secret (trimmed); preferred over `API_SECRET`, not together with it. Same first-start rule. See [API secret](#api-secret). |
+| `T1SCOUT_LEGACY_FLAGS` | none | Legacy (Nightscout) endpoint flags to serve, comma-separated, e.g. `v1.entries.read,v1.entries.write,api-secret.header`. Applied at every start as the whole list; unset keeps the stored switches, empty puts them all back to their defaults (all off today). See [Nightscout apps](#nightscout-apps-legacy-api). |
 | `RUST_LOG` | `info` | `tracing_subscriber` filter (e.g. `info`, `t1scout=debug`). `socketioxide`, `engineioxide` and `tungstenite` stay at `info` for global or crate-level directives, because they log credentials; a directive naming one of their modules (e.g. `tungstenite::protocol=trace`) turns that logging back on. |
 
 Run `t1scout --help` (in a container: `docker run --rm <image> --help`, the binary is the entrypoint) to list every setting with its environment variable name and corresponding CLI flag. Precedence is CLI flag > environment variable > default, except for the three keys and `API_SECRET`, which are read from the environment only (a value given on the command line is refused).

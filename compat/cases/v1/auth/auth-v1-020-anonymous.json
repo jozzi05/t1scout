@@ -3,6 +3,5 @@
   "title": "experiments/test without a credential: the v1 401",
   "spec": "docs/api/auth.md",
   "request": { "method": "GET", "path": "/api/v1/experiments/test", "auth": false },
-  "expect": { "status": 401 },
-  "t1scout": { "pending": true }
+  "expect": { "status": 401 }
 }

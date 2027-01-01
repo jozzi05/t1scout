@@ -9,7 +9,7 @@ import {
 } from '../lib/load-dataset.mjs';
 
 const HEX24 = /^[0-9a-f]{24}$/;
-const PLACEHOLDER_SECRET = 'local-compat-placeholder-secret';
+const PLACEHOLDER_SECRET = 'local-compat-placeholder-secret-32';
 
 function walkStrings(value, visit) {
   if (typeof value === 'string') visit(value);

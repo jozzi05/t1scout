@@ -54,6 +54,7 @@ fn spawn_server(configure: impl FnOnce(&mut Command, &TempDir)) -> ServerGuard {
         .env("T1SCOUT_DATA_DIR", data_dir.path())
         .env_remove("T1SCOUT_DATABASE_PATH")
         .env_remove("T1SCOUT_CLIENT_IP_SOURCE")
+        .env_remove("T1SCOUT_LEGACY_FLAGS")
         .envs(test_keys())
         .env("NO_COLOR", "1")
         .stdout(Stdio::piped())
@@ -64,6 +65,13 @@ fn spawn_server(configure: impl FnOnce(&mut Command, &TempDir)) -> ServerGuard {
 }
 
 fn wait_for_info_listening(child: &mut Child) -> String {
+    wait_for_listening_lines(child)
+        .pop()
+        .expect("the listening line is the last line")
+}
+
+/// Every stdout line up to and including the INFO listening line.
+fn wait_for_listening_lines(child: &mut Child) -> Vec<String> {
     let stdout = child.stdout.take().expect("stdout should be piped");
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -75,6 +83,7 @@ fn wait_for_info_listening(child: &mut Child) -> String {
         }
     });
 
+    let mut lines = Vec::new();
     let deadline = Instant::now() + LISTEN_TIMEOUT;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -83,8 +92,10 @@ fn wait_for_info_listening(child: &mut Child) -> String {
         }
         match rx.recv_timeout(remaining) {
             Ok(Ok(line)) => {
-                if line.contains("INFO") && line.contains(LISTENING_MSG) {
-                    return line;
+                let done = line.contains("INFO") && line.contains(LISTENING_MSG);
+                lines.push(line);
+                if done {
+                    return lines;
                 }
             }
             Ok(Err(err)) => panic!("failed to read server stdout: {err}"),
@@ -232,6 +243,7 @@ fn help_lists_all_env_vars() {
         "T1SCOUT_PEPPER",
         "T1SCOUT_ENCRYPTION_KEY",
         "T1SCOUT_JWT_KEY",
+        "T1SCOUT_LEGACY_FLAGS",
     ] {
         let expected = format!("[env: {var}");
         assert!(
@@ -431,6 +443,7 @@ fn unknown_id_is_logged_at_startup() {
         .env("T1SCOUT_DATA_DIR", dir.path())
         .env_remove("T1SCOUT_DATABASE_PATH")
         .env_remove("T1SCOUT_CLIENT_IP_SOURCE")
+        .env_remove("T1SCOUT_LEGACY_FLAGS")
         .envs(test_keys())
         .env("NO_COLOR", "1")
         .stdout(Stdio::piped())
@@ -534,5 +547,145 @@ fn graceful_shutdown_on_sigterm_exits_zero() {
         0,
         "expected {} to be absent or empty after graceful shutdown",
         wal_path.display()
+    );
+}
+
+/// Start the binary on `data_dir` with `T1SCOUT_LEGACY_FLAGS=<value>`, return its stdout up to the listening
+/// line, then stop it.
+fn run_with_legacy_flags(data_dir: &TempDir, value: &str) -> Vec<String> {
+    let mut server = spawn_server(|command, _| {
+        command
+            .env("T1SCOUT_DATA_DIR", data_dir.path())
+            .env("T1SCOUT_LEGACY_FLAGS", value);
+    });
+    wait_for_listening_lines(&mut server.child)
+}
+
+/// `ns_legacy_flags` rows `(id, enabled)` and the `audit_log` rows `(actor_kind, action, target)`, by id.
+type DbState = (Vec<(String, i64)>, Vec<(String, String, Option<String>)>);
+
+fn read_flags_and_audit(data_dir: &TempDir) -> DbState {
+    let db_path = data_dir.path().join(DATABASE_FILE_NAME);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime should build");
+    rt.block_on(async {
+        let options = SqliteConnectOptions::new().filename(&db_path);
+        let mut conn = SqliteConnection::connect_with(&options)
+            .await
+            .expect("raw connection should open");
+        let flags = sqlx::query_as("SELECT id, enabled FROM ns_legacy_flags ORDER BY id")
+            .fetch_all(&mut conn)
+            .await
+            .expect("flag rows");
+        let audit = sqlx::query_as("SELECT actor_kind, action, target FROM audit_log ORDER BY id")
+            .fetch_all(&mut conn)
+            .await
+            .expect("audit rows");
+        conn.close().await.expect("connection should close");
+        (flags, audit)
+    })
+}
+
+fn system_audit(target: &str) -> (String, String, Option<String>) {
+    (
+        "system".to_owned(),
+        "legacy_flag".to_owned(),
+        Some(target.to_owned()),
+    )
+}
+
+#[test]
+fn legacy_flags_env_is_applied_and_audited() {
+    let data_dir = TempDir::new().expect("temp dir should be created");
+    let lines = run_with_legacy_flags(&data_dir, "v1.entries.read,v1.entries.write");
+
+    for id in ["v1", "v1.entries.read", "v1.entries.write"] {
+        let changed = lines
+            .iter()
+            .filter(|line| {
+                line.contains("legacy flag changed") && line.contains(&format!("flag_id=\"{id}\""))
+            })
+            .count();
+        assert_eq!(changed, 1, "one change line for {id}: {lines:#?}");
+    }
+    let summary: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("served="))
+        .collect();
+    assert_eq!(summary.len(), 1, "one served line: {lines:#?}");
+    let summary = summary[0];
+    assert!(
+        summary.contains("INFO") && summary.contains("legacy flags set from T1SCOUT_LEGACY_FLAGS"),
+        "{summary}"
+    );
+    assert!(summary.contains("changed=3"), "{summary}");
+    assert!(
+        summary.contains(r#"served=["v1.entries.read", "v1.entries.write"]"#),
+        "{summary}"
+    );
+
+    let (flags, audit) = read_flags_and_audit(&data_dir);
+    assert_eq!(
+        flags,
+        vec![
+            ("v1".to_owned(), 1),
+            ("v1.entries.read".to_owned(), 1),
+            ("v1.entries.write".to_owned(), 1),
+        ]
+    );
+    assert_eq!(
+        audit,
+        vec![
+            system_audit("v1"),
+            system_audit("v1.entries.read"),
+            system_audit("v1.entries.write"),
+        ]
+    );
+}
+
+#[test]
+fn empty_legacy_flags_env_resets_every_switch() {
+    let data_dir = TempDir::new().expect("temp dir should be created");
+    run_with_legacy_flags(&data_dir, "v1.entries.read");
+    let (_, first_audit) = read_flags_and_audit(&data_dir);
+
+    let lines = run_with_legacy_flags(&data_dir, "");
+    assert!(
+        lines.iter().any(
+            |line| line.contains("legacy flags set from T1SCOUT_LEGACY_FLAGS")
+                && line.contains("changed=2")
+                && line.contains("served=[]")
+        ),
+        "{lines:#?}"
+    );
+    let (flags, audit) = read_flags_and_audit(&data_dir);
+    assert_eq!(
+        flags,
+        vec![("v1".to_owned(), 0), ("v1.entries.read".to_owned(), 0)]
+    );
+    let new: Vec<_> = audit.into_iter().skip(first_audit.len()).collect();
+    assert_eq!(
+        new,
+        vec![system_audit("v1"), system_audit("v1.entries.read")]
+    );
+}
+
+#[test]
+fn unknown_legacy_flag_exits_with_code_2_and_names_the_variable() {
+    let mut server = spawn_server(|command, _| {
+        command
+            .env("T1SCOUT_LEGACY_FLAGS", "v1.entry.read")
+            .stderr(Stdio::piped());
+    });
+    let (status, stdout, stderr) = wait_for_exit(&mut server.child);
+    assert_eq!(status.code(), Some(2), "stderr: {stderr}");
+    assert!(!stdout.contains(LISTENING_MSG), "{stdout}");
+    assert!(stderr.contains("T1SCOUT_LEGACY_FLAGS"), "{stderr}");
+    assert!(stderr.contains("v1.entries.read"), "{stderr}");
+    assert!(
+        !server.data_dir.path().join(DATABASE_FILE_NAME).exists(),
+        "the database must not be created for a refused setting"
     );
 }

@@ -24,8 +24,5 @@
   "compareHeaders": [
     "content-type",
     "last-modified"
-  ],
-  "t1scout": {
-    "pending": true
-  }
+  ]
 }

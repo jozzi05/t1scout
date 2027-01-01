@@ -36,6 +36,12 @@ The t1scout image is distroless, so it has no Compose healthcheck. `docker.sh ch
 The API secret in `compose.yaml` is a placeholder for this throwaway local container only.
 Requests authenticate with it as `api-secret: <sha1>` unless a case sets `"auth": false`.
 
+The `t1scout` service gets the same placeholder as `API_SECRET` (stored on the first start, so it needs at
+least 32 characters) and `T1SCOUT_LEGACY_FLAGS` listing every v1 flag with a handler plus `api-secret.header`.
+Without both, every v1 route answers 404 (or ignores the runner's header), so v1 cases run against t1scout only
+because of them. `test/compose.test.mjs` guards both settings. `api-secret.query` stays off: no case sends
+`?secret=`.
+
 SQLite for the t1scout container lives on tmpfs and is discarded with the stack.
 
 `docker.sh` generates the three t1scout keys (`T1SCOUT_PEPPER`, `T1SCOUT_ENCRYPTION_KEY`, `T1SCOUT_JWT_KEY`)
@@ -85,8 +91,8 @@ Profiles have no filtered DELETE either. A case touches profile when it sets `se
 `GET /api/v1/profile.json?count=1000`, sends `DELETE /api/v1/profile/<_id>` for each returned 24-hex `_id`, checks
 that the list is `[]`, and posts `setup.profile` as one array to `POST /api/v1/profile`. `/profile` hides
 soft-deleted profiles (`isValid: false`), so no case seeds one: the reset could not remove it.
-Every `v1-profile-*` case is `t1scout.pending`: the compat stack starts t1scout without the legacy flags that
-serve the profile routes, and t1scout does not yet serve the list and delete routes the reset needs.
+The `v1-profile-*` cases are `t1scout.pending` while t1scout does not serve the delete route the reset needs.
+`v1-profile-001-count-one` already matches: it runs first, so the reset finds no profile to delete.
 
 Generated data starts at `2026-01-15T00:00:00Z`, so cases set explicit date bounds: Nightscout only looks at the
 last 4 days otherwise (`v1-query-060`). Only generated data may be recorded; never point the recorder at a real site.

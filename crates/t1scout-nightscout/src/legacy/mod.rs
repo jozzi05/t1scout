@@ -7,7 +7,8 @@
 //! router-wide. Logging the matched path in spans is fine.
 //!
 //! The in-memory cache is authoritative for writes through this process. Edits made outside the
-//! server take effect at the next restart or the next change of that switch.
+//! server take effect at the next restart or the next change of that switch. At startup the operator
+//! list (`T1SCOUT_LEGACY_FLAGS`) is applied through [`LegacyFlags::set`], one audited change per switch.
 
 mod catalogue;
 mod flags;
