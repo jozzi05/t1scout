@@ -260,6 +260,22 @@ async fn storage_failures_answer_mongo_error_and_log_at_error() {
 }
 
 #[tokio::test]
+async fn list_join_failure_keeps_the_entries_target_and_message() {
+    let (logs, guard) = capture_logs();
+    let error = super::list_join_failure("Join");
+    drop(guard);
+    let text = logs.text();
+    assert!(text.contains("ERROR"), "{text}");
+    assert!(
+        text.contains(
+            "t1scout_nightscout::v1::entries: v1 entries request failed variant=\"Join\""
+        ),
+        "{text}"
+    );
+    assert_eq!(error_json(error).await, (500, mongo_body()));
+}
+
+#[tokio::test]
 async fn limit_after_the_clamp_is_a_500_not_a_client_error() {
     for invalid in [InvalidQuery::Limit, InvalidQuery::DeleteRows] {
         assert_storage_failure(

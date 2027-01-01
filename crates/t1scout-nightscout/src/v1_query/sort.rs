@@ -1,9 +1,10 @@
 //! v1 `sort`.
 //!
-//! Entries: only `sort[date]`, with the directions the MongoDB driver Nightscout installs accepts (mongodb 5.9.2
-//! `src/sort.ts:35-50`, `String(direction).toLowerCase()`): `1`, `asc`, `ascending` and `-1`, `desc`,
-//! `descending`, in any case. Any other key, direction or a second `sort` key → 400 (Nightscout answers 200 for other
-//! fields and 500 for other directions; query.md "t1scout query language").
+//! Entries and treatments: only the collection's date field (`sort[date]` for entries, `sort[created_at]` for
+//! treatments), with the directions the MongoDB driver Nightscout installs accepts (mongodb 5.9.2 `src/sort.ts:35-50`,
+//! `String(direction).toLowerCase()`): `1`, `asc`, `ascending` and `-1`, `desc`, `descending`, in any case. Any other
+//! key, direction or a second `sort` key → 400 (Nightscout answers 200 for other fields and 500 for other directions;
+//! query.md "t1scout query language").
 //!
 //! `/profiles`: only `sort[startDate]`, read as Nightscout's `query_sort` does (`lib/server/profile.js:179-193`):
 //! `== '1'` → ascending, any other value → descending. Any other key or a second `sort` key → 400.
@@ -13,8 +14,8 @@ use t1scout_core::query::Dir;
 use super::V1Params;
 use super::error::ParseError;
 
-/// The `sort` keys of a query string: the first key's field name (`Some(name)` for exactly `sort[name]`, `None` for
-/// any other shape), its value, and how many keys there were.
+/// The `sort` keys of a query string: the first one's field (`None` unless it is exactly `sort[<field>]`), its value,
+/// and how many there were.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RawSort {
     first: Option<(Option<String>, String)>,
@@ -41,15 +42,15 @@ impl RawSort {
     }
 }
 
-/// The selection direction of a v1 entries read: newest first unless `sort[date]` asks for ascending.
-pub(crate) fn resolve(params: &V1Params) -> Result<Dir, ParseError> {
-    let Some(value) = params
-        .sort()
-        .only("date")
-        .map_err(|()| ParseError::BadSort)?
-    else {
+/// The selection direction of a v1 read sorted on `field`: newest first unless `sort[<field>]` asks for ascending.
+pub(crate) fn resolve(params: &V1Params, field: &str) -> Result<Dir, ParseError> {
+    let sort = params.sort();
+    let Some((sorted, value)) = &sort.first else {
         return Ok(Dir::Desc);
     };
+    if sort.keys > 1 || sorted.as_deref() != Some(field) {
+        return Err(ParseError::BadSort);
+    }
     // ASCII case folding equals JS `toLowerCase` for these words: no other character lowercases into them.
     let is = |word: &str| value.eq_ignore_ascii_case(word);
     if is("1") || is("asc") || is("ascending") {

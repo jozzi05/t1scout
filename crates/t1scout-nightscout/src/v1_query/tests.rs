@@ -573,10 +573,10 @@ fn repeated_empty_scalar_find_is_present_and_not_object() {
     assert!(params.find_present());
 }
 
-// ---- sort (v1 entries reads) ----
+// ---- sort (v1 reads) ----
 
 fn sort(raw: &str) -> Result<t1scout_core::query::Dir, ParseError> {
-    super::resolve_sort(&decode(raw))
+    super::resolve_sort(&decode(raw), "date")
 }
 
 #[test]
@@ -617,6 +617,42 @@ fn sort_refuses_other_directions_fields_and_shapes() {
     ] {
         assert_eq!(sort(raw), Err(ParseError::BadSort), "{raw}");
     }
+}
+
+#[test]
+fn sort_created_at_accepts_every_driver_spelling() {
+    use t1scout_core::query::Dir::{Asc, Desc};
+    for (value, dir) in [
+        ("1", Asc),
+        ("asc", Asc),
+        ("ASC", Asc),
+        ("ascending", Asc),
+        ("AscEnding", Asc),
+        ("-1", Desc),
+        ("desc", Desc),
+        ("DESC", Desc),
+        ("descending", Desc),
+        ("Descending", Desc),
+    ] {
+        let raw = format!("sort[created_at]={value}");
+        assert_eq!(
+            super::resolve_sort(&decode(&raw), "created_at"),
+            Ok(dir),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn sort_refuses_other_fields_for_the_collection() {
+    assert_eq!(
+        super::resolve_sort(&decode("sort[date]=1"), "created_at"),
+        Err(ParseError::BadSort)
+    );
+    assert_eq!(
+        super::resolve_sort(&decode("sort[created_at]=1"), "date"),
+        Err(ParseError::BadSort)
+    );
 }
 
 // ---- sort (v1 /profiles) ----

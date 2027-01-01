@@ -46,7 +46,7 @@ http-body-util = "0.1"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "derive", "json"] }
 t1scout-core = { path = "../t1scout-core" }
 thiserror = "2"
-# `Body::from_stream` needs a `Stream`: `stream::try_unfold` yields the v1 entries read pages after the first (#143).
+# `Body::from_stream` needs a `Stream`: `stream::try_unfold` yields the v1 list read pages after the first (#143).
 # Same spec as the `t1scout` dev-dependency; already in the lock through axum.
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 # `rt`: `spawn_blocking` for the entries write planner and the `extra` merge (#126). `time`: the 30 s v1 read

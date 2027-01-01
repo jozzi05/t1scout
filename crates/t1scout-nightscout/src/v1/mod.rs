@@ -5,9 +5,11 @@
 //! The 16 MiB cap is [`MAX_BODY_BYTES`] after decompression (ADR 0006 §7).
 
 pub mod entries;
+mod failure;
 mod format;
 mod payload;
 pub mod profile;
+mod stream;
 mod suffix;
 mod text;
 pub mod verifyauth;
@@ -231,6 +233,12 @@ fn buffer_failure_is_length_limit(rejection: &BytesRejection) -> bool {
 fn query_refused(err: ParseError) -> V1Error {
     tracing::warn!(variant = "Query", reason = %err, "v1 query refused");
     V1Error::Query(err)
+}
+
+/// A refused v1 body: log at `warn` through [`log_pipeline_refusal`], then [`V1Error::Pipeline`].
+fn pipeline_refused(err: PipelineError) -> V1Error {
+    log_pipeline_refusal(&err);
+    V1Error::Pipeline(err)
 }
 
 /// A refused v1 body: `warn` with the variant, the document index and the field path, never values (an uploader

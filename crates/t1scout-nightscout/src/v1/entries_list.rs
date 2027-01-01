@@ -1,13 +1,10 @@
 //! v1 entries reads: GET `/api/v1/entries`, `/entries/current`, `/entries/{id}` and `/entries/{type}`
 //! (v1-entries-001…042), in every format of v1-entries-020/021.
 //!
-//! A list is read in keyset pages of [`MAX_LIMIT`] rows on `(date, id)`, newest first. The first page is read before
-//! the answer starts, so its errors are ordinary 400/500 answers and the 304 is decided on it. The remaining pages are
-//! streamed: each one acquires and releases its own pooled connection, and none is held while the client reads. Every
-//! page is its own read (no read transaction spans pages): a reading newer than the cursor never appears, a backfilled
-//! older one may, and no row that exists throughout is dropped or repeated. A request has 30 s (ADR 0006 §7); every
-//! statement runs under the time left, at most [`DEFAULT_STATEMENT_BUDGET`]. A page failure or the deadline after the
-//! first byte ends the body with an error, so the client sees an aborted transfer, never a complete-looking array.
+//! A list is read in keyset pages of [`MAX_LIMIT`] rows on `(date, id)`, newest first, through the shared page stream
+//! ([`super::super::stream`]: first page before the answer, the rest streamed, 30 s deadline). Every page is its own
+//! read (no read transaction spans pages): a reading newer than the cursor never appears, a backfilled older one may,
+//! and no row that exists throughout is dropped or repeated.
 //!
 //! `sort[date]` ascending selects the oldest rows (one page at most, KD-89) and still answers newest first
 //! (v1-entries-003). `/entries/current` and `/entries/{id}` ignore the query string, as Nightscout does.
@@ -16,11 +13,9 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, header};
-use futures_util::{StreamExt, future, stream};
 use serde_json::Value;
-use t1scout_core::query::{
-    Cursor, DEFAULT_STATEMENT_BUDGET, Dir, MAX_LIMIT, PageQuery, QueryError, SortKey,
-};
+use t1scout_core::entries::EntriesError;
+use t1scout_core::query::{Cursor, Dir, MAX_LIMIT, Page, PageQuery, QueryError, SortKey};
 use t1scout_core::time::EpochMillis;
 use tokio::time::Instant;
 
@@ -29,16 +24,17 @@ use crate::entries::render::{from_stored, text_cells};
 use crate::entries::{
     ENTRIES, EntriesStore, EntryField, NsEntriesError, NsEntryHit, V1_DEFAULT_SORT,
 };
-use crate::http_date::{if_modified_since, last_modified};
 use crate::ids::parse_object_id;
+use crate::v1::stream::{
+    JsonArray, KeysetSource, PageError, PageWriter, Pages, READ_DEADLINE, budget, conditional,
+    stream_body,
+};
 use crate::v1::{EntriesFormat, EntriesTextWriter, V1Error, V1Payload, negotiate_entries};
 use crate::v1_query::{
     COUNT_CLAMP, Count, Deprecation, Method, ParseError, RawFind, RawNode, V1Params, build_find,
     resolve_count, resolve_sort,
 };
 
-/// The read deadline of one v1 request (ADR 0006 §7).
-pub(crate) const READ_DEADLINE: Duration = Duration::from_secs(30);
 /// v1-entries-001.
 const DEFAULT_COUNT: u32 = 10;
 
@@ -75,11 +71,6 @@ pub(crate) struct Selection {
     pub(crate) rows: u32,
     pub(crate) fill: Option<String>,
 }
-
-/// The stream's error. Fixed text: `TraceLayer`'s failure hook prints it, and the cause was logged once already.
-#[derive(Debug, thiserror::Error)]
-#[error("v1 entries read aborted")]
-struct ReadAborted;
 
 impl V1Entries {
     /// GET `/api/v1/entries[/{spec}]`. `raw_query` is the query string without `?`; `headers` gives `Accept` (set by
@@ -125,7 +116,7 @@ impl V1Entries {
                 let (raw, now) = (raw_query.to_owned(), self.clock.now());
                 tokio::task::spawn_blocking(move || plan_read(&raw, path_type, now))
                     .await
-                    .map_err(|_| super::storage_failure("Join"))?
+                    .map_err(|_| super::list_join_failure("Join"))?
                     .map_err(query_refused)?
             }
         };
@@ -144,7 +135,11 @@ impl V1Entries {
         if ascending {
             hits.reverse();
         }
-        let docs = render(&hits, selection.fill.as_deref());
+        let source = EntriesPages {
+            store: self.store.clone(),
+            fill: selection.fill,
+        };
+        let docs = source.render(&hits);
         let newest = docs.first().and_then(newest_of);
         let rows_left = selection
             .rows
@@ -155,19 +150,17 @@ impl V1Entries {
             None => out.whole(&docs),
             Some(cursor) => {
                 let first = out.page(&docs, true, false);
-                let pages = Pages {
-                    store: self.store.clone(),
+                let rest = Pages {
+                    source,
+                    writer: out,
                     query,
                     cursor,
                     rows_left,
-                    fill: selection.fill,
-                    out,
                     deadline,
                     started,
                     sent: docs.len(),
                 };
-                let rest = stream::try_unfold(Some(pages), next_page);
-                Body::from_stream(stream::once(future::ready(Ok(first))).chain(rest))
+                stream_body(first, rest)
             }
         };
         Ok(answer(format, headers, deprecation, newest, body))
@@ -195,7 +188,7 @@ pub(crate) fn plan_read(
 ) -> Result<(Selection, Deprecation), ParseError> {
     let mut params = V1Params::decode(raw_query)?;
     let count = resolve_count(&params, Method::Read)?;
-    let dir = resolve_sort(&params)?;
+    let dir = resolve_sort(&params, "date")?;
     if let Some(kind) = path_type {
         params.find_mut()?.set_top("type", RawNode::Leaf(kind));
     }
@@ -241,17 +234,56 @@ fn page_query(
     }
 }
 
-/// The time left before `deadline`, at most one statement's budget.
-pub(crate) fn budget(deadline: Instant) -> Duration {
-    deadline
-        .saturating_duration_since(Instant::now())
-        .min(DEFAULT_STATEMENT_BUDGET)
+/// The entries pages after the first: the store and the `type` untyped entries are answered with.
+struct EntriesPages {
+    store: EntriesStore,
+    fill: Option<String>,
 }
 
-fn render(hits: &[NsEntryHit], fill: Option<&str>) -> Vec<Value> {
-    hits.iter()
-        .map(|hit| from_stored(&hit.core, hit.ns.as_ref(), fill))
-        .collect()
+impl KeysetSource for EntriesPages {
+    const COLLECTION: &'static str = "entries";
+    type Field = EntryField;
+    type Hit = NsEntryHit;
+
+    async fn page(
+        &self,
+        query: &PageQuery<EntryField>,
+        after: Option<&Cursor>,
+        budget: Duration,
+    ) -> Result<Page<NsEntryHit>, PageError> {
+        Ok(self.store.search_page(query, after, budget).await?)
+    }
+
+    fn render(&self, hits: &[NsEntryHit]) -> Vec<Value> {
+        hits.iter()
+            .map(|hit| from_stored(&hit.core, hit.ns.as_ref(), self.fill.as_deref()))
+            .collect()
+    }
+}
+
+/// A read error after the first page: the variant name as in `From<NsEntriesError> for V1Error`, the SQLite code of a
+/// database error.
+impl From<NsEntriesError> for PageError {
+    fn from(err: NsEntriesError) -> Self {
+        match err {
+            NsEntriesError::Query(QueryError::Timeout) => Self::Timeout,
+            NsEntriesError::Query(QueryError::Db(err)) => Self::failed("Query(Db)", Some(&err)),
+            NsEntriesError::Query(QueryError::Cursor) => Self::failed("Query(Cursor)", None),
+            NsEntriesError::Query(QueryError::Invalid(_)) => Self::failed("Query(Invalid)", None),
+            NsEntriesError::Db(err) => Self::failed("Db", Some(&err)),
+            NsEntriesError::Core(EntriesError::Db(err)) => Self::failed("Core(Db)", Some(&err)),
+            NsEntriesError::Core(EntriesError::TooMany) => Self::failed("Core(TooMany)", None),
+            NsEntriesError::Core(EntriesError::Missing) => Self::failed("Core(Missing)", None),
+            NsEntriesError::Core(EntriesError::ClockExhausted) => {
+                Self::failed("Core(ClockExhausted)", None)
+            }
+            NsEntriesError::Extra { .. } => Self::failed("Extra", None),
+            NsEntriesError::MissingDate { .. } => Self::failed("MissingDate", None),
+            NsEntriesError::ExtraText => Self::failed("ExtraText", None),
+            NsEntriesError::DuplicateId => Self::failed("DuplicateId", None),
+            NsEntriesError::Plan(_) => Self::failed("Plan", None),
+        }
+    }
 }
 
 /// The `date` of the newest answered document (the first one): `Last-Modified` and the 304 compare use it (KD-33).
@@ -259,9 +291,7 @@ fn newest_of(doc: &Value) -> Option<i64> {
     doc.get("date").and_then(Value::as_i64)
 }
 
-/// Headers and body of a read, or the 304 (v1-entries-014): the newest `date` not after `If-Modified-Since` (full
-/// milliseconds against the whole-second header, upstream `api/entries:173`). No rows, an unparsable header or a
-/// `date` outside the HTTP-date range → 200.
+/// Headers and body of a read in its negotiated format, or the 304 (v1-entries-014, [`conditional`]).
 fn answer(
     format: EntriesFormat,
     headers: &HeaderMap,
@@ -269,33 +299,23 @@ fn answer(
     newest: Option<i64>,
     body: Body,
 ) -> V1Payload {
-    let modified = newest.and_then(|ms| Some((ms, last_modified(EpochMillis::new(ms))?)));
-    let since = headers
-        .get(header::IF_MODIFIED_SINCE)
-        .and_then(if_modified_since);
-    let mut payload = match (&modified, since) {
-        (Some((newest, _)), Some(since)) if *newest <= since.get() => V1Payload::not_modified(),
-        _ => match format {
-            EntriesFormat::Json => V1Payload::json_stream(body),
-            EntriesFormat::Text(text) => V1Payload::text(text, body),
-        },
+    let payload = match format {
+        EntriesFormat::Json => V1Payload::json_stream(body),
+        EntriesFormat::Text(text) => V1Payload::text(text, body),
     };
-    if let Some((_, value)) = modified {
-        payload = payload.with_header(header::LAST_MODIFIED, value);
-    }
-    payload.with_count_deprecation(deprecation)
+    conditional(headers, newest, payload).with_count_deprecation(deprecation)
 }
 
 /// The body writer of one read: a JSON array written page by page, or the text rows of v1-entries-021.
 enum Out {
-    Json,
+    Json(JsonArray),
     Text(EntriesTextWriter),
 }
 
 impl Out {
     fn new(format: EntriesFormat) -> Self {
         match format {
-            EntriesFormat::Json => Self::Json,
+            EntriesFormat::Json => Self::Json(JsonArray),
             EntriesFormat::Text(text) => Self::Text(EntriesTextWriter::new(text)),
         }
     }
@@ -304,28 +324,12 @@ impl Out {
     fn whole(&mut self, docs: &[Value]) -> Body {
         Body::from(self.page(docs, true, true))
     }
+}
 
-    /// One page's bytes. serde_json has no incremental array writer for an async stream, so the JSON framing (`[`,
-    /// `,`, `]`) is written here around each serialised document.
+impl PageWriter for Out {
     fn page(&mut self, docs: &[Value], first: bool, last: bool) -> Bytes {
         match self {
-            Self::Json => {
-                let mut out = Vec::new();
-                if first {
-                    out.push(b'[');
-                }
-                for (index, doc) in docs.iter().enumerate() {
-                    if !first || index > 0 {
-                        out.push(b',');
-                    }
-                    // `Vec<u8>` I/O cannot fail, and a `Value` always serialises.
-                    let _ = serde_json::to_writer(&mut out, doc);
-                }
-                if last {
-                    out.push(b']');
-                }
-                Bytes::from(out)
-            }
+            Self::Json(json) => json.page(docs, first, last),
             Self::Text(writer) => {
                 for doc in docs {
                     writer.push_row(text_cells(doc));
@@ -333,78 +337,5 @@ impl Out {
                 Bytes::from(writer.take_chunk())
             }
         }
-    }
-}
-
-/// The state of a streamed read after its first page.
-struct Pages {
-    store: EntriesStore,
-    query: PageQuery<EntryField>,
-    cursor: Cursor,
-    rows_left: u32,
-    fill: Option<String>,
-    out: Out,
-    deadline: Instant,
-    started: Instant,
-    sent: usize,
-}
-
-impl Pages {
-    fn elapsed_ms(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
-    }
-}
-
-/// One more page, or the end. Logs an abort once: `warn` at the deadline, `error` for a failed page; counts only.
-async fn next_page(state: Option<Pages>) -> Result<Option<(Bytes, Option<Pages>)>, ReadAborted> {
-    let Some(mut pages) = state else {
-        return Ok(None);
-    };
-    if Instant::now() >= pages.deadline {
-        tracing::warn!(
-            rows_sent = pages.sent,
-            elapsed_ms = pages.elapsed_ms(),
-            "v1 entries read stopped at the 30 s deadline"
-        );
-        return Err(ReadAborted);
-    }
-    pages.query.limit = pages.rows_left.min(MAX_LIMIT);
-    let page = match pages
-        .store
-        .search_page(&pages.query, Some(&pages.cursor), budget(pages.deadline))
-        .await
-    {
-        Ok(page) => page,
-        Err(NsEntriesError::Query(QueryError::Timeout)) if Instant::now() >= pages.deadline => {
-            tracing::warn!(
-                rows_sent = pages.sent,
-                elapsed_ms = pages.elapsed_ms(),
-                "v1 entries read stopped at the 30 s deadline"
-            );
-            return Err(ReadAborted);
-        }
-        Err(err) => {
-            // `NsEntriesError`'s Display is fixed text per variant: no values.
-            tracing::error!(
-                rows_sent = pages.sent,
-                elapsed_ms = pages.elapsed_ms(),
-                error = %err,
-                "v1 entries read failed after the first page"
-            );
-            return Err(ReadAborted);
-        }
-    };
-    let docs = render(&page.rows, pages.fill.as_deref());
-    pages.sent = pages.sent.saturating_add(docs.len());
-    pages.rows_left = pages
-        .rows_left
-        .saturating_sub(u32::try_from(docs.len()).unwrap_or(u32::MAX));
-    match page.next.filter(|_| pages.rows_left > 0) {
-        Some(cursor) => {
-            let chunk = pages.out.page(&docs, false, false);
-            pages.cursor = cursor;
-            Ok(Some((chunk, Some(pages))))
-        }
-        None => Ok(Some((pages.out.page(&docs, false, true), None))),
     }
 }
