@@ -14,8 +14,8 @@ use serde_json::{Map, Value};
 use t1scout_core::entries::{Direction, Entry, EntryKind, EntryValues};
 use t1scout_core::time::{DocInstant, EpochMillis};
 
-use super::doc::{NsEntryRow, Sent, V1EntryDoc, WrittenEntry};
-use crate::doc::{iso_utc, json_real, merge_extra};
+use super::doc::{NsEntryRow, V1EntryDoc, WrittenEntry};
+use crate::doc::{iso_utc, json_real, merge_extra, put, put_some};
 use crate::v1::TextCell;
 
 /// The POST answer for one posted document. Destructured without `..`: a new field is a compile error here.
@@ -101,23 +101,6 @@ pub(crate) fn from_written(written: &WrittenEntry) -> Value {
     }
     merge_extra(&mut map, extra.as_text(), "entry");
     Value::Object(map)
-}
-
-fn put<T>(
-    map: &mut Map<String, Value>,
-    key: &str,
-    sent: &Sent<T>,
-    render: impl FnOnce(&T) -> Value,
-) {
-    match sent {
-        Sent::Absent => {}
-        Sent::Null => {
-            map.insert(key.to_owned(), Value::Null);
-        }
-        Sent::Value(value) => {
-            map.insert(key.to_owned(), render(value));
-        }
-    }
 }
 
 fn text(s: &str) -> Value {
@@ -248,12 +231,6 @@ pub(crate) fn from_stored(core: &Entry, ns: Option<&NsEntryRow>, fill: Option<&s
     put_some(&mut map, "isValid", deleted_at.map(|_| Value::Bool(false)));
     merge_extra(&mut map, extra, "entry");
     Value::Object(map)
-}
-
-fn put_some(map: &mut Map<String, Value>, key: &str, value: Option<Value>) {
-    if let Some(value) = value {
-        map.insert(key.to_owned(), value);
-    }
 }
 
 fn at_iso(at: EpochMillis) -> Value {

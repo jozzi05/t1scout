@@ -202,6 +202,32 @@ pub(crate) fn merge_extra(map: &mut Map<String, Value>, extra: Option<&str>, lev
     }
 }
 
+/// Inserts a field of a written document under `key`: a sent value rendered, a sent `null` as `null`, an absent
+/// field omitted.
+pub(crate) fn put<T>(
+    map: &mut Map<String, Value>,
+    key: &str,
+    sent: &Sent<T>,
+    render: impl FnOnce(&T) -> Value,
+) {
+    match sent {
+        Sent::Absent => {}
+        Sent::Null => {
+            map.insert(key.to_owned(), Value::Null);
+        }
+        Sent::Value(value) => {
+            map.insert(key.to_owned(), render(value));
+        }
+    }
+}
+
+/// Inserts a stored column under `key`; a NULL column (`None`) is omitted.
+pub(crate) fn put_some(map: &mut Map<String, Value>, key: &str, value: Option<Value>) {
+    if let Some(value) = value {
+        map.insert(key.to_owned(), value);
+    }
+}
+
 /// UTC ISO-8601 with millisecond precision, as JS `toISOString`: jiff's printer writes four-digit
 /// years for `0..=9999` and the expanded form (`-009999-…`) for negative ones, and always `Z`.
 /// [`DocInstant`] is inside jiff's timestamp range (KD-8).

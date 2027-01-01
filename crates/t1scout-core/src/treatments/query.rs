@@ -44,6 +44,8 @@ pub enum TreatmentColumn {
     TargetBottom,
     TargetUnit,
     ProfileName,
+    /// Fixed expression: true while the treatment is not soft-deleted.
+    IsLive,
 }
 
 impl Column for TreatmentColumn {
@@ -193,6 +195,12 @@ impl Column for TreatmentColumn {
                 nullable: true,
                 shape: Shape::Plain,
             },
+            Self::IsLive => ColumnDef {
+                sql: "(t.deleted_at IS NULL)",
+                ty: ValueType::Bool,
+                nullable: false,
+                shape: Shape::Plain,
+            },
         }
     }
 }
@@ -207,7 +215,7 @@ static SELECT: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-static COLUMNS: [TreatmentColumn; 24] = [
+static COLUMNS: [TreatmentColumn; 25] = [
     TreatmentColumn::ModifiedAt,
     TreatmentColumn::ServerCreatedAt,
     TreatmentColumn::DeletedAt,
@@ -232,6 +240,7 @@ static COLUMNS: [TreatmentColumn; 24] = [
     TreatmentColumn::TargetBottom,
     TreatmentColumn::TargetUnit,
     TreatmentColumn::ProfileName,
+    TreatmentColumn::IsLive,
 ];
 
 impl Table for TreatmentTable {

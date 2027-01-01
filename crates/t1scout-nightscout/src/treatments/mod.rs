@@ -10,6 +10,7 @@
 pub(crate) mod doc;
 mod plan;
 mod query;
+pub(crate) mod render;
 mod sql;
 #[cfg_attr(
     not(test),
@@ -352,15 +353,16 @@ impl TreatmentsStore {
         Ok(rows.into_iter().map(NsTreatmentHit::from_row).collect())
     }
 
-    /// Keyset page for large v1 reads.
+    /// Keyset page for large v1 reads, one statement under `budget` (the request's remaining read time, at most
+    /// [`DEFAULT_STATEMENT_BUDGET`]). The connection is released before the page is returned.
     pub(crate) async fn search_page(
         &self,
         q: &PageQuery<TreatmentField>,
         after: Option<&t1scout_core::query::Cursor>,
+        budget: std::time::Duration,
     ) -> Result<Page<NsTreatmentHit>, NsTreatmentsError> {
         let mut conn = self.pool.acquire().await?;
-        let page =
-            search_page::<NsTreatmentsExt>(&mut conn, q, after, DEFAULT_STATEMENT_BUDGET).await?;
+        let page = search_page::<NsTreatmentsExt>(&mut conn, q, after, budget).await?;
         drop(conn);
         Ok(Page {
             rows: page
@@ -539,5 +541,7 @@ mod dedup_tests;
 mod query_seed;
 #[cfg(test)]
 mod query_tests;
+#[cfg(test)]
+mod render_tests;
 #[cfg(test)]
 mod tests;
