@@ -140,7 +140,11 @@ pub(crate) fn parse_pairs(pairs: &[(String, String)]) -> Result<ParsedPairs, Par
             continue;
         };
         if head == "sort" {
-            sort.push(segments.as_slice() == ["sort", "date"], value);
+            let field = match segments.as_slice() {
+                ["sort", field] => Some(*field),
+                _ => None,
+            };
+            sort.push(field, value);
             continue;
         }
         if head != "find" && head != "count" {

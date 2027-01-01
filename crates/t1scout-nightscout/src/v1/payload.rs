@@ -26,7 +26,7 @@ enum PayloadBody {
     Json(Value),
     /// JSON body plus `Vary: Accept`.
     NegotiatedJson(Value),
-    /// JSON already serialised (a v1 entries read, possibly streamed page by page) plus `Vary: Accept`.
+    /// JSON already serialised (a v1 list read, possibly streamed page by page) plus `Vary: Accept`.
     JsonStream(Body),
     /// JSON already serialised, no `Vary`.
     JsonBytes(Bytes),
@@ -54,7 +54,7 @@ impl V1Payload {
         Self::with_body(PayloadBody::Text { format, body })
     }
 
-    /// Serialised JSON chosen by `Accept` (a streamed v1 entries read): JSON Content-Type and `Vary: Accept`.
+    /// Serialised JSON chosen by `Accept` (a streamed v1 list read): JSON Content-Type and `Vary: Accept`.
     pub fn json_stream(body: Body) -> Self {
         Self::with_body(PayloadBody::JsonStream(body))
     }

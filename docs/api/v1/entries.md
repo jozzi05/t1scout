@@ -119,9 +119,11 @@ transaction spans pages. So a reading newer than the paging cursor never appears
 may, and a row that exists for the whole read is neither dropped nor repeated (like a MongoDB cursor without snapshot).
 A request has 30 s (ADR 0006 §7); each statement runs under the time left. A page failure or the deadline after the
 first page ends the body with an error: the client sees an aborted transfer, never a complete-looking array. The server
-logs that once (`warn` for the deadline, `error` for a failure), with rows sent and elapsed time only.
+logs that once (`warn` for the deadline, `error` for a failure), with the collection, rows sent and elapsed time, plus
+the error variant and SQLite result code for a failure; never values.
 
 Tests: `crates/t1scout-nightscout/src/v1/entries_list_tests.rs` (count, paging, 304, sort, streaming),
+`crates/t1scout-nightscout/src/v1/stream_tests.rs` (JSON framing, failed-page log),
 `crates/t1scout-nightscout/src/entries/render_tests.rs` (stored document), the EXPLAIN tests `explain_v1_*` in
 `crates/t1scout-nightscout/src/entries/query_tests.rs`, and the router tests in `crates/t1scout/src/v1_entries_tests.rs`.
 

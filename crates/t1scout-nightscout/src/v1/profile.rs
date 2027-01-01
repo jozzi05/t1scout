@@ -23,7 +23,7 @@ use t1scout_core::query::{Dir, Filter, InvalidQuery, MAX_LIMIT, QueryError, Visi
 use t1scout_core::time::{DocInstant, EpochMillis};
 use tokio::time::Instant;
 
-use super::entries::list::{READ_DEADLINE, budget};
+use super::stream::{READ_DEADLINE, budget};
 use super::{V1Error, V1Payload, log_pipeline_refusal, query_refused};
 use crate::ids::NsIdSource;
 use crate::pipeline::PipelineError;

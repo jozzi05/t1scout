@@ -8,6 +8,7 @@ pub mod entries;
 mod format;
 mod payload;
 pub mod profile;
+mod stream;
 mod suffix;
 mod text;
 pub mod verifyauth;
