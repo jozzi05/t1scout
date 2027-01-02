@@ -1,6 +1,7 @@
 import type { CatalogEntry } from './entry';
 
-const CATALOG_PATH_PATTERN = /\/components\/([^/]+)\/\1\.catalog\.tsx$/;
+// Components (src/components/<Name>/) and the design prototypes (src/catalog/prototypes/<Name>/).
+const CATALOG_PATH_PATTERN = /\/(?:components|prototypes)\/([^/]+)\/\1\.catalog\.tsx$/;
 const STATE_ID_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 /**
@@ -15,7 +16,7 @@ export function collectEntries(modules: Record<string, CatalogEntry>): CatalogEn
     const folderName = match?.[1];
     if (!folderName) {
       throw new Error(
-        `Invalid catalog entry path "${filePath}": expected src/components/<Name>/<Name>.catalog.tsx`,
+        `Invalid catalog entry path "${filePath}": expected src/components/<Name>/<Name>.catalog.tsx or src/catalog/prototypes/<Name>/<Name>.catalog.tsx`,
       );
     }
 
@@ -49,4 +50,10 @@ const catalogModules = import.meta.glob<CatalogEntry>('../components/*/*.catalog
   import: 'default',
 });
 
-export const entries: CatalogEntry[] = collectEntries(catalogModules);
+/** Design prototypes: screens assembled from catalog components (docs/design/README.md). */
+const prototypeModules = import.meta.glob<CatalogEntry>('./prototypes/*/*.catalog.tsx', {
+  eager: true,
+  import: 'default',
+});
+
+export const entries: CatalogEntry[] = collectEntries({ ...catalogModules, ...prototypeModules });
