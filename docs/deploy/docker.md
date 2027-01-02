@@ -131,42 +131,53 @@ copy, and only then makes the changes. A start that changes nothing makes no cop
   file: `copied the database before upgrading`.
 - **Space:** the copy needs about as much free space as `t1scout.sqlite` and `t1scout.sqlite-wal` together. If it
   can't be made, for example because the disk is full, t1scout stops with a message and leaves the database as it was.
-  Free some space and start again, or start the previous version.
+  Free some space and start again, or start the previous version. With no free space at all the message is
+  `cannot open database …` instead, because SQLite can't create its sidecar files; the database is not changed then either.
 - **Time:** on a large database or slow storage such as an SD card, copying can take minutes. The server answers
   requests only afterwards.
 - **How many are kept:** after a successful upgrade, the copy just made and one older copy; older ones are removed. Plan
   for about three times the size of the database. You can delete copies yourself while the server is stopped.
-- **Repeated failures:** a failed upgrade never removes a copy. With `restart: unless-stopped` Docker starts the
-  container again and each attempt adds a copy. Once there are five, t1scout stops before copying or changing anything
-  and lists them.
+- **Repeated failures:** a failed upgrade never removes a copy. It can leave the database half-upgraded; a retry then
+  continues where it stopped and makes no new copy, and the error names the copy from before the upgrade. If
+  the upgrade fails before changing anything, each attempt adds a copy (`restart: unless-stopped` makes Docker try
+  again). Once there are five, t1scout stops before copying or changing anything and lists them.
+
+Before you upgrade, keep a tag of the image you are running, because rebuilding replaces `t1scout:local`:
+
+```sh
+docker tag t1scout:local t1scout:previous
+```
 
 ### Going back after a failed upgrade
 
 The old version can't open a database that a newer version has changed, so restore the copy **and** start the
 previous version together.
 
-1. Stop the server: `docker compose down`.
-2. Find the right copy: **the first one made after the new version was started**, whatever its schema number. Look for
-   the first `copied the database before upgrading` line in the log after you changed versions, or compare the times in
-   the file names with the time of the upgrade. Copies from earlier successful upgrades are older. Copies from later
-   failed starts can have a higher schema number, because the database was already half-upgraded.
+1. Stop the server: `docker compose stop`. This keeps the container's log, unlike `docker compose down`.
+2. Find the right copy: the error in the log (`docker compose logs t1scout`) names the one with the database from before
+   the upgrade. Without such an error, for example when a successful upgrade turned out to be wrong, take the most recent copy by the time in its name.
 3. In the data directory (for the named volume, `docker volume inspect` shows the path), move the changed database away
-   with its two sidecar files and put the copy in its place:
+   with its two sidecar files and put the copy in its place. Run this as root on the host (`sudo sh`), with your own
+   directory and copy name in the first two lines:
 
    ```sh
+   set -e
    cd /path/to/the/data/directory
-   mkdir failed-upgrade
+   copy=t1scout.sqlite.before-upgrade-schema-…
+   test -f "$copy"
+   failed="failed-upgrade-$(date +%Y%m%dT%H%M%S)"
+   mkdir "$failed"
    for f in t1scout.sqlite t1scout.sqlite-wal t1scout.sqlite-shm; do
-     if [ -e "$f" ]; then mv "$f" failed-upgrade/; fi
+     if [ -e "$f" ]; then mv "$f" "$failed/"; fi
    done
-   cp <the copy> t1scout.sqlite
+   cp "$copy" t1scout.sqlite
    chown 65532:65532 t1scout.sqlite
    chmod 600 t1scout.sqlite
    ```
 
    Never leave an old `-wal` or `-shm` file next to a restored database.
-4. Start the **previous** version (the image you ran before).
-5. When everything works, delete `failed-upgrade` and the copies you no longer need.
+4. Start the **previous** version: `docker tag t1scout:previous t1scout:local`, then `docker compose up -d --no-build`.
+5. When everything works, delete the `failed-upgrade-…` directory and the copies you no longer need.
 
 Everything written after the copy is missing from the restored database: new readings and treatments are gone, and
 documents deleted since then are back. Uploaders that already sent their data may not send it again. Keys are not in

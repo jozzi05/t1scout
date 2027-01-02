@@ -27,10 +27,9 @@ const MARKER: i64 = 99_990_101_000_000;
 const BROKEN: i64 = 99_990_102_000_000;
 const MARKER_SQL: &str = "CREATE TABLE test_marker(x INTEGER) STRICT;";
 const BROKEN_SQL: &str = "INSERT INTO no_such_table VALUES (1);";
+const FIXED_SQL: &str = "CREATE TABLE fixed_marker(x INTEGER) STRICT;";
+const NEXT: i64 = 99_990_103_000_000;
 const DOCUMENTS: usize = 3;
-/// How the messages tell the owner which copy to use.
-const RULE: &str = "the first copy made after the new version was started";
-
 struct Db {
     dir: TempDir,
     path: PathBuf,
@@ -100,6 +99,13 @@ impl Db {
         self.dir.path().join(name)
     }
 
+    /// A real copy: the file `from` under another name, with another marker.
+    async fn copy_with_marker(&self, from: &str, name: &str, marker: i32) {
+        std::fs::copy(self.file(from), self.file(name)).expect("copy file");
+        set_marker(&self.file(name), marker).await;
+    }
+
+    /// A file that only has the name of a copy.
     fn write(&self, name: &str) {
         std::fs::write(self.file(name), b"x").expect("write file");
     }
@@ -125,6 +131,10 @@ fn new_version(extra: &[(i64, &'static str)]) -> Migrator {
         )
     }));
     Migrator::with_migrations(migrations)
+}
+
+fn fixed_version() -> Migrator {
+    new_version(&[(MARKER, MARKER_SQL), (BROKEN, FIXED_SQL)])
 }
 
 /// Whether the new version's first migration reached the database; read without the store.
@@ -188,13 +198,15 @@ async fn newer_database_makes_no_copy() {
     let newer = new_version(&[(MARKER, MARKER_SQL)]);
     db.upgrade(&newer, NOW).await;
     let before = db.copy_files();
+    let marker = copy_marker(&db.path).await.expect("marker");
 
     // Knows neither MARKER (applied) nor has BROKEN applied: pending and unknown at once.
     let err = db
         .fail(&new_version(&[(BROKEN, BROKEN_SQL)]), NOW + 1)
         .await;
-    assert!(matches!(err, StoreError::Migrate { copies: None, .. }));
+    assert!(matches!(err, StoreError::Migrate { before: None, .. }));
     assert_eq!(db.copy_files(), before);
+    assert_eq!(copy_marker(&db.path).await.expect("marker"), marker);
 }
 
 #[tokio::test]
@@ -218,34 +230,139 @@ async fn failing_migration_leaves_a_usable_copy_and_names_it() {
     assert_eq!(entries_in_old_version(&copy).await.len(), DOCUMENTS);
 }
 
-#[tokio::test]
-async fn retry_after_partial_upgrade_points_at_the_first_copy() {
+/// Fails twice after the first new migration was applied, with a copy from an earlier upgrade present. Returns the
+/// database, that older copy, the copy from before this upgrade and the last error.
+async fn failed_twice() -> (Db, String, String, StoreError) {
     let db = Db::seeded().await;
-    let kept = name_at(1, "20260101T000000.000Z");
-    db.write(&kept);
+    let older = name_at(1, "20260101T000000.000Z");
+    db.write(&older);
     let broken = new_version(&[(MARKER, MARKER_SQL), (BROKEN, BROKEN_SQL)]);
-
     db.fail(&broken, NOW).await;
-    let message = db.fail(&broken, NOW + 1000).await.to_string();
+    assert!(has_marker(&db.path).await, "half-upgraded");
+    let err = db.fail(&broken, NOW + 1000).await;
+    (db, older, name_at(old_schema(), NOW_TEXT), err)
+}
 
-    let first = name_at(old_schema(), NOW_TEXT);
-    let second = name_at(MARKER, "20270102T101501.123Z");
+fn names_as_before(err: &StoreError, copy: &Path) -> bool {
+    let named = format!("the database before it is in '{}'", copy.display());
+    err.to_string().contains(&named)
+}
+
+#[tokio::test]
+async fn failed_retry_names_the_copy_from_before_the_upgrade() {
+    let (db, older, before, err) = failed_twice().await;
+    assert!(names_as_before(&err, &db.file(&before)), "{err}");
+    assert_eq!(db.copy_files(), [older, before]);
+}
+
+/// Another copy has a higher schema (the owner went back to an older version) and a later time (this start's clock
+/// was wrong); its marker shows that it is not from before this upgrade.
+#[tokio::test]
+async fn continued_upgrade_names_the_copy_with_the_same_marker() {
+    let (db, _, before, _) = failed_twice().await;
+    let other = name_at(MARKER, "20280101T000000.000Z");
+    db.copy_with_marker(&before, &other, 1).await;
+
+    let broken = new_version(&[(MARKER, MARKER_SQL), (BROKEN, BROKEN_SQL)]);
+    let err = db.fail(&broken, NOW + 2000).await;
+
+    assert!(names_as_before(&err, &db.file(&before)), "{err}");
+    assert!(!err.to_string().contains(&other), "{err}");
+}
+
+#[tokio::test]
+async fn continued_upgrade_without_its_copy_says_so_and_removes_nothing() {
+    let (db, older, before, _) = failed_twice().await;
+    let others = [older, name_at(2, NOW_TEXT), name_at(3, NOW_TEXT)];
+    for other in &others[1..] {
+        db.copy_with_marker(&before, other, 1).await;
+    }
+    std::fs::remove_file(db.file(&before)).expect("remove");
+
+    let broken = new_version(&[(MARKER, MARKER_SQL), (BROKEN, BROKEN_SQL)]);
+    let message = db.fail(&broken, NOW + 2000).await.to_string();
+    assert!(
+        message.contains("no copy from before it was found"),
+        "{message}"
+    );
+    assert!(!message.contains(COPY_MARK), "{message}");
+
+    db.upgrade(&fixed_version(), NOW + 3000).await;
+    assert_eq!(db.copy_files(), others);
+}
+
+#[tokio::test]
+async fn successful_retry_keeps_the_copy_from_before_the_upgrade() {
+    let (db, older, before, _) = failed_twice().await;
+
+    db.upgrade(&fixed_version(), NOW + 2000).await;
+
+    assert_eq!(db.copy_files(), [older, before.clone()]);
+    let rows = entries_in_old_version(&db.file(&before)).await;
+    assert_eq!(rows.len(), DOCUMENTS);
+}
+
+#[tokio::test]
+async fn continued_upgrade_prunes_but_keeps_the_copy_from_before() {
+    let (db, _, before, _) = failed_twice().await;
+    let newest_other = name_at(MARKER, "20280101T000000.000Z");
+    db.copy_with_marker(&before, &newest_other, 1).await;
+    db.write(&name_at(2, NOW_TEXT));
+    db.write(&name_at(3, NOW_TEXT));
+    assert_eq!(db.copy_files().len(), MAX_COPIES);
+
+    db.upgrade(&fixed_version(), NOW + 2000).await;
+
+    assert_eq!(db.copy_files(), [before, newest_other]);
+}
+
+#[tokio::test]
+async fn marker_is_repaired_on_a_start_with_nothing_pending() {
+    let db = Db::seeded().await;
+    set_marker(&db.path, 1).await;
+    db.upgrade(&MIGRATOR, NOW).await;
+    db.upgrade(&new_version(&[(MARKER, MARKER_SQL)]), NOW).await;
+    assert_eq!(db.copy_files(), [name_at(old_schema(), NOW_TEXT)]);
+}
+
+#[tokio::test]
+async fn restored_copy_is_copied_again_on_the_next_upgrade() {
+    let (db, older, before, _) = failed_twice().await;
+    std::fs::copy(db.file(&before), &db.path).expect("restore");
+    db.fail(&new_version(&[(BROKEN, BROKEN_SQL)]), NOW + 2000)
+        .await;
+    let again = name_at(old_schema(), "20270102T101502.123Z");
+    assert_eq!(db.copy_files(), [older, before, again]);
+}
+
+#[tokio::test]
+async fn next_upgrade_after_a_retry_copies_again() {
+    let (db, _, before, _) = failed_twice().await;
+    db.upgrade(&fixed_version(), NOW + 2000).await;
+
+    let next = new_version(&[
+        (MARKER, MARKER_SQL),
+        (BROKEN, FIXED_SQL),
+        (NEXT, "CREATE TABLE next_marker(x INTEGER) STRICT;"),
+    ]);
+    db.upgrade(&next, NOW + 3000).await;
+
     assert_eq!(
         db.copy_files(),
-        [kept.clone(), first.clone(), second.clone()]
+        [before, name_at(BROKEN, "20270102T101503.123Z")]
     );
-    let earlier = format!(
-        "earlier copies: '{}', '{}'",
-        db.file(&kept).display(),
-        db.file(&first).display()
-    );
-    assert!(message.contains(&earlier), "{message}");
-    assert!(message.contains(&second), "{message}");
-    assert!(message.contains(RULE), "{message}");
-    assert!(
-        !has_marker(&db.file(&first)).await,
-        "the first is the old database"
-    );
+}
+
+/// A database last opened by a version from before the marker existed.
+#[tokio::test]
+async fn database_without_a_marker_is_copied_once() {
+    let db = Db::seeded().await;
+    set_marker(&db.path, 0).await;
+
+    let broken = new_version(&[(MARKER, MARKER_SQL), (BROKEN, BROKEN_SQL)]);
+    db.fail(&broken, NOW).await;
+    db.fail(&broken, NOW + 1000).await;
+    assert_eq!(db.copy_files(), [name_at(old_schema(), NOW_TEXT)]);
 }
 
 #[tokio::test]
@@ -266,6 +383,14 @@ async fn copy_failure_runs_no_migration() {
     assert!(message.contains("free disk space"), "{message}");
     assert!(!has_marker(&db.path).await);
     assert_eq!(db.copy_files(), [blocker]);
+}
+
+async fn set_marker(path: &Path, marker: i32) {
+    let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(path))
+        .await
+        .expect("connect");
+    write_marker(&mut conn, marker).await.expect("marker");
+    conn.close().await.expect("close");
 }
 
 /// Runs `copy_database` on the closed database and expects it to fail without leaving a file.
@@ -350,7 +475,7 @@ async fn successful_upgrade_keeps_the_newest_copies() {
     assert!(db.file(&unrelated).exists());
 }
 
-/// After restoring the old database, copies of the half-upgraded one still have a higher schema number.
+/// After going back more than one version, copies from the later versions still have a higher schema number.
 #[tokio::test]
 async fn pruning_never_removes_the_copy_just_made() {
     let db = Db::seeded().await;
@@ -410,7 +535,10 @@ async fn too_many_copies_stop_before_copying() {
     let message = err.to_string();
     let all = list(&copies.each_ref().map(|name| db.file(name)));
     assert!(message.contains(&all), "{message}");
-    assert!(message.contains(RULE), "{message}");
+    assert!(
+        message.contains("the database was not changed"),
+        "{message}"
+    );
     assert_eq!(db.copy_files().len(), MAX_COPIES);
     assert!(!has_marker(&db.path).await);
 }

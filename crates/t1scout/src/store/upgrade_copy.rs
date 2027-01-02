@@ -3,7 +3,12 @@
 //!
 //! The copy is SQLite's own snapshot (`VACUUM INTO`), written under a temporary `.partial` name, checked, then
 //! renamed. Copies are named `<file>.before-upgrade-schema-<version>-<UTC time>`; the version is the highest
-//! migration the database had. They are ordered by (schema, time), so a wrong boot clock can't reorder them.
+//! migration the database had.
+//!
+//! Each migration file commits on its own, so a failed upgrade can leave a half-upgraded database. The server never
+//! serves one, so the copy made before the upgrade stays exact and a retry makes none: every copy can be opened by
+//! the previous version. `PRAGMA user_version` holds the number of migrations at the last complete upgrade (0: not
+//! recorded yet); another count means half-upgraded.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -13,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use sqlx::migrate::{AppliedMigration, Migrate, Migrator};
 use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{Connection, SqliteConnection};
+use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 use t1scout_core::time::EpochMillis;
 
 use super::StoreError;
@@ -41,6 +46,8 @@ pub enum CopyError {
         #[source]
         source: io::Error,
     },
+    #[error("cannot record the schema state in the database")]
+    Marker(#[source] sqlx::Error),
     #[error("SQLite could not write the copy")]
     Vacuum(#[source] sqlx::Error),
     #[error("cannot flush the copy to disk")]
@@ -53,30 +60,42 @@ pub enum CopyError {
     Rename(#[source] io::Error),
 }
 
-/// The copy made at this start and the copies that were already there (oldest first), for the migration error.
+/// Where the database from before the upgrade is.
 #[derive(Debug)]
-pub struct UpgradeCopies {
-    made: PathBuf,
-    schema: i64,
-    earlier: Vec<PathBuf>,
+pub enum UpgradeCopy {
+    /// Copied at this start.
+    Made { copy: PathBuf, schema: i64 },
+    /// An earlier start left the upgrade unfinished; the copy made then, if it is still there.
+    Earlier(Option<PathBuf>),
 }
 
-impl fmt::Display for UpgradeCopies {
+impl UpgradeCopy {
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Made { copy, .. } => Some(copy),
+            Self::Earlier(copy) => copy.as_deref(),
+        }
+    }
+}
+
+impl fmt::Display for UpgradeCopy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "; a copy made at this start (schema {}) is in '{}'",
-            self.schema,
-            self.made.display()
-        )?;
-        if !self.earlier.is_empty() {
-            write!(f, "; earlier copies: {}", list(&self.earlier))?;
-            f.write_str(
-                "; if earlier starts of this version failed too, the first copy made after the new version was \
-                 started holds the database before the upgrade, whatever its schema number (copies kept from \
-                 earlier successful upgrades are older; later failed starts can show a higher number because the \
-                 database was already half-upgraded)",
-            )?;
+        match self {
+            Self::Made { copy, schema } => write!(
+                f,
+                "; the database before the upgrade (schema {schema}) is in '{}'",
+                copy.display()
+            )?,
+            Self::Earlier(Some(copy)) => write!(
+                f,
+                "; an earlier start left this upgrade unfinished, the database before it is in '{}'",
+                copy.display()
+            )?,
+            Self::Earlier(None) => {
+                return f.write_str(
+                    "; an earlier start left this upgrade unfinished, and no copy from before it was found",
+                );
+            }
         }
         f.write_str("; see 'Going back after a failed upgrade' in docs/deploy/docker.md")
     }
@@ -147,10 +166,10 @@ pub(super) async fn before_migrations(
     path: &Path,
     migrator: &Migrator,
     now: EpochMillis,
-) -> Result<Option<UpgradeCopies>, StoreError> {
+) -> Result<Option<UpgradeCopy>, StoreError> {
     let migrate_error = |source| StoreError::Migrate {
         path: path.to_path_buf(),
-        copies: None,
+        before: None,
         source,
     };
     conn.ensure_migrations_table(&migrator.table_name)
@@ -163,13 +182,21 @@ pub(super) async fn before_migrations(
     let Some(schema) = needs_copy(&applied, migrator) else {
         return Ok(None);
     };
+    let open_error = |source| StoreError::Open {
+        path: path.to_path_buf(),
+        source,
+    };
+    let marker = read_marker(conn).await.map_err(open_error)?;
+    let (dir, file_name) = split(path)?;
+    if marker != 0 && marker != count(&applied) {
+        tracing::info!("continuing an unfinished upgrade; the copy made before it is kept");
+        let copy = copy_with_marker(&dir, &file_name, marker).await?;
+        return Ok(Some(UpgradeCopy::Earlier(copy)));
+    }
 
     let metadata = tokio::fs::metadata(path)
         .await
-        .map_err(|source| StoreError::Open {
-            path: path.to_path_buf(),
-            source: source.into(),
-        })?;
+        .map_err(|source| open_error(source.into()))?;
     let wal = tokio::fs::metadata(with_suffix(path, "-wal"))
         .await
         .map_or(0, |wal| wal.len());
@@ -181,7 +208,6 @@ pub(super) async fn before_migrations(
         source,
     };
 
-    let (dir, file_name) = split(path).map_err(|source| copy_error(path, source))?;
     remove_leftovers(&dir, &file_name).await?;
     let earlier = list_copies(&dir, &file_name).await?;
     if earlier.len() >= MAX_COPIES {
@@ -190,22 +216,63 @@ pub(super) async fn before_migrations(
     let name = copy_name(&file_name, now, schema).map_err(|source| copy_error(&dir, source))?;
     let dest = dir.join(name);
 
+    if marker == 0 {
+        write_marker(conn, count(&applied))
+            .await
+            .map_err(|source| copy_error(&dest, CopyError::Marker(source)))?;
+    }
     tracing::info!(database = %path.display(), copy = %dest.display(), "copying the database before upgrading");
     copy_database(conn, &dest, metadata.permissions(), &applied)
         .await
         .map_err(|source| copy_error(&dest, source))?;
     tracing::info!(copy = %dest.display(), "copied the database before upgrading");
-    Ok(Some(UpgradeCopies {
-        made: dest,
-        schema,
-        earlier,
-    }))
+    Ok(Some(UpgradeCopy::Made { copy: dest, schema }))
 }
 
-/// After a successful upgrade: keep the copy made for it and the newest others, [`KEEP_COPIES`] in all. The new copy
-/// is kept by name: after a restore, copies of a half-upgraded database can have a higher schema than it.
-/// Failures are logged, never fatal.
-pub(super) async fn prune(path: &Path, kept: &UpgradeCopies) {
+/// After the migrator ran: record that the database is whole. The start must fail when this does, or the next upgrade
+/// would take the database for a half-upgraded one and skip its copy.
+pub(super) async fn mark_complete(
+    conn: &mut SqliteConnection,
+    migrator: &Migrator,
+) -> Result<(), sqlx::Error> {
+    let applied = conn
+        .list_applied_migrations(&migrator.table_name)
+        .await
+        .map_err(|err| sqlx::Error::Migrate(Box::new(err)))?;
+    if read_marker(conn).await? != count(&applied) {
+        write_marker(conn, count(&applied)).await?;
+    }
+    Ok(())
+}
+
+async fn read_marker(conn: &mut SqliteConnection) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(conn)
+        .await
+}
+
+/// PRAGMA takes no bound parameters; the only value in the text is an integer.
+async fn write_marker(conn: &mut SqliteConnection, applied: i32) -> Result<(), sqlx::Error> {
+    sqlx::query(AssertSqlSafe(format!("PRAGMA user_version = {applied}")))
+        .execute(conn)
+        .await
+        .map(drop)
+}
+
+fn count(applied: &[AppliedMigration]) -> i32 {
+    i32::try_from(applied.len()).unwrap_or(i32::MAX)
+}
+
+/// After a successful upgrade: keep the copy from before it and the newest other ones, [`KEEP_COPIES`] in all. The
+/// first is kept by name: after going back more than one version, older copies can have a higher schema. Failures are
+/// logged, never fatal.
+pub(super) async fn prune(path: &Path, upgrade: &UpgradeCopy) {
+    let Some(before) = upgrade.path() else {
+        tracing::warn!(
+            "found no copy from before the finished upgrade; no old database copies removed"
+        );
+        return;
+    };
     let Ok((dir, file_name)) = split(path) else {
         return;
     };
@@ -216,7 +283,7 @@ pub(super) async fn prune(path: &Path, kept: &UpgradeCopies) {
             return;
         }
     };
-    copies.retain(|copy| *copy != kept.made);
+    copies.retain(|copy| copy != before);
     let extra = (copies.len() + 1).saturating_sub(KEEP_COPIES);
     for old in copies.iter().take(extra) {
         match tokio::fs::remove_file(old).await {
@@ -262,6 +329,42 @@ fn parse_copy<'a>(file_name: &str, name: &'a str) -> Option<(i64, &'a str)> {
 
 /// Upgrade copies next to the database, oldest first.
 async fn list_copies(dir: &Path, file_name: &str) -> Result<Vec<PathBuf>, StoreError> {
+    let copies = scan_copies(dir, file_name).await?;
+    Ok(copies.into_iter().map(|(_, _, path)| path).collect())
+}
+
+/// The newest copy made when `marker` migrations were applied: the database from before an unfinished upgrade.
+async fn copy_with_marker(
+    dir: &Path,
+    file_name: &str,
+    marker: i32,
+) -> Result<Option<PathBuf>, StoreError> {
+    let mut copies = scan_copies(dir, file_name).await?;
+    copies.sort_by(|(_, a, _), (_, b, _)| b.cmp(a));
+    for (_, _, copy) in copies {
+        match copy_marker(&copy).await {
+            Ok(found) if found == marker => return Ok(Some(copy)),
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(copy = %copy.display(), error = %err, "cannot read a database copy");
+            }
+        }
+    }
+    Ok(None)
+}
+
+async fn copy_marker(copy: &Path) -> Result<i32, sqlx::Error> {
+    let mut conn = SqliteConnection::connect_with(&copy_options(copy)).await?;
+    let marker = read_marker(&mut conn).await;
+    conn.close().await?;
+    marker
+}
+
+/// (schema, time, path) of every copy, sorted.
+async fn scan_copies(
+    dir: &Path,
+    file_name: &str,
+) -> Result<Vec<(i64, String, PathBuf)>, StoreError> {
     let mut copies = Vec::new();
     for name in file_names(dir).await? {
         if let Some((schema, time)) = parse_copy(file_name, &name) {
@@ -269,7 +372,7 @@ async fn list_copies(dir: &Path, file_name: &str) -> Result<Vec<PathBuf>, StoreE
         }
     }
     copies.sort();
-    Ok(copies.into_iter().map(|(_, _, path)| path).collect())
+    Ok(copies)
 }
 
 /// Removes what a copy killed half-way left behind: it is never a valid copy, and only this process opens the
@@ -300,13 +403,17 @@ async fn file_names(dir: &Path) -> Result<Vec<String>, StoreError> {
     Ok(names)
 }
 
-/// Opens the copy without creating `-wal`/`-shm` next to it, runs `integrity_check` and compares its migrations.
-async fn check_copy(copy: &Path, expected: &[AppliedMigration]) -> Result<(), CopyError> {
-    let options = SqliteConnectOptions::new()
+/// Reads a copy without creating `-wal`/`-shm` next to it.
+fn copy_options(copy: &Path) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
         .filename(copy)
         .read_only(true)
-        .immutable(true);
-    let mut conn = SqliteConnection::connect_with(&options)
+        .immutable(true)
+}
+
+/// Runs `integrity_check` on the copy and compares its migrations.
+async fn check_copy(copy: &Path, expected: &[AppliedMigration]) -> Result<(), CopyError> {
+    let mut conn = SqliteConnection::connect_with(&copy_options(copy))
         .await
         .map_err(CopyError::CheckRead)?;
     let result = async {
@@ -385,9 +492,14 @@ async fn remove_quietly(path: &Path) {
 }
 
 /// The directory (`.` for a bare file name) and the UTF-8 file name of the database.
-fn split(path: &Path) -> Result<(PathBuf, String), CopyError> {
-    let not_utf8 = || CopyError::Path {
+fn split(path: &Path) -> Result<(PathBuf, String), StoreError> {
+    let not_utf8 = || StoreError::Copy {
         path: path.to_path_buf(),
+        copy: path.to_path_buf(),
+        needed_mib: 0,
+        source: CopyError::Path {
+            path: path.to_path_buf(),
+        },
     };
     let file_name = path
         .file_name()

@@ -22,7 +22,7 @@ use t1scout_core::time::EpochMillis;
 
 mod upgrade_copy;
 
-pub use upgrade_copy::{CopyError, UpgradeCopies};
+pub use upgrade_copy::{CopyError, UpgradeCopy};
 
 const PING_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -43,16 +43,16 @@ pub enum StoreError {
         #[source]
         source: io::Error,
     },
-    #[error("cannot open database '{}'", path.display())]
+    #[error("cannot open database '{}'; check that it is readable and the disk is not full", path.display())]
     Open {
         path: PathBuf,
         #[source]
         source: sqlx::Error,
     },
-    #[error("database migration failed for '{}'{}", path.display(), copies_note(copies.as_deref()))]
+    #[error("database migration failed for '{}'{}", path.display(), copy_note(before.as_deref()))]
     Migrate {
         path: PathBuf,
-        copies: Option<Box<UpgradeCopies>>,
+        before: Option<Box<UpgradeCopy>>,
         #[source]
         source: MigrateError,
     },
@@ -71,15 +71,23 @@ pub enum StoreError {
         source: CopyError,
     },
     #[error(
-        "earlier starts of this version failed to upgrade the database and left {} copies: {}. The database before \
-         the upgrade is the first copy made after the new version was started, whatever its schema number (copies \
-         kept from earlier successful upgrades are older; later failed starts can show a higher number because \
-         the database was already half-upgraded). Start the previous version again, or restore that copy (see \
-         'Going back after a failed upgrade' in docs/deploy/docker.md), then remove the copies you no longer need",
+        "the database needs an upgrade, but there are already {} copies from earlier ones, probably because earlier \
+         starts failed; the database was not changed. Start the previous version, or delete the copies you no \
+         longer need and start again: {}",
         copies.len(),
         upgrade_copy::list(copies)
     )]
     TooManyCopies { copies: Vec<PathBuf> },
+    #[error(
+        "the database '{}' is up to date, but this could not be recorded in it; check that the disk is not full and \
+         start again",
+        path.display()
+    )]
+    MarkComplete {
+        path: PathBuf,
+        #[source]
+        source: sqlx::Error,
+    },
     #[error("cannot list the files in '{}' to find the database copies", dir.display())]
     ListCopies {
         dir: PathBuf,
@@ -186,12 +194,12 @@ impl Store {
             .await
             .map_err(open_error)?;
 
-        let copies = match pool.acquire().await {
+        let before = match pool.acquire().await {
             Ok(mut conn) => upgrade_copy::before_migrations(&mut conn, path, migrator, now).await,
             Err(source) => Err(open_error(source)),
         };
-        let copies = match copies {
-            Ok(copies) => copies,
+        let before = match before {
+            Ok(before) => before,
             Err(err) => {
                 pool.close().await;
                 return Err(err);
@@ -202,12 +210,23 @@ impl Store {
             pool.close().await;
             return Err(StoreError::Migrate {
                 path: path.to_path_buf(),
-                copies: copies.map(Box::new),
+                before: before.map(Box::new),
                 source,
             });
         }
-        if let Some(copies) = &copies {
-            upgrade_copy::prune(path, copies).await;
+        let marked = match pool.acquire().await {
+            Ok(mut conn) => upgrade_copy::mark_complete(&mut conn, migrator).await,
+            Err(source) => Err(source),
+        };
+        if let Err(source) = marked {
+            pool.close().await;
+            return Err(StoreError::MarkComplete {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+        if let Some(before) = &before {
+            upgrade_copy::prune(path, before).await;
         }
 
         Ok(Self {
@@ -224,9 +243,9 @@ impl Store {
     }
 }
 
-/// The copies part of the migration error; empty when no copy was made.
-fn copies_note(copies: Option<&UpgradeCopies>) -> String {
-    copies.map(ToString::to_string).unwrap_or_default()
+/// The copy part of the migration error; empty when nothing was upgraded.
+fn copy_note(before: Option<&UpgradeCopy>) -> String {
+    before.map(ToString::to_string).unwrap_or_default()
 }
 
 async fn ensure_owner_only_paths(path: &Path) -> Result<(), StoreError> {
