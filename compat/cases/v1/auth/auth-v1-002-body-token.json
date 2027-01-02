@@ -1,0 +1,20 @@
+{
+  "id": "auth-v1-002-body-token",
+  "title": "POST entries with a body token next to the api-secret header: the token is not in the stored document, other unknown fields are",
+  "spec": "docs/api/auth.md",
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/entries",
+    "body": {
+      "type": "sgv",
+      "sgv": 123,
+      "device": "synthetic-cgm",
+      "date": 1768464000000,
+      "dateString": "2026-01-15T08:00:00.000Z",
+      "token": "synthetic",
+      "syntheticField": "kept"
+    }
+  },
+  "expect": { "status": 200 },
+  "t1scout": { "pending": true }
+}

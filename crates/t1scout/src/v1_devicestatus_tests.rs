@@ -808,3 +808,26 @@ async fn delete_refused_operator_is_400() {
     assert_eq!(h.stored().await, 1);
     assert!(h.audit().await.is_empty());
 }
+
+#[tokio::test]
+async fn a_status_stored_with_credentials_is_read_without_them() {
+    // KD-97: a row stored before the fix may hold top-level `token` / `secret` in `original`.
+    let h = Harness::open(true).await;
+    h.seed(Status {
+        at: now_ms() - MINUTE,
+        original: json!({
+            "device": "synthetic-uploader",
+            "token": "tok-canary-537",
+            "secret": "sec-canary-537",
+            "pump": {"token": "pump-field"}
+        }),
+        ..Status::default()
+    })
+    .await;
+    let a = h.list("").await;
+    assert_eq!(a.status, StatusCode::OK);
+    let text = a.body.to_string();
+    assert!(!text.contains("canary-537"), "{text}");
+    assert_eq!(a.body[0]["device"], "synthetic-uploader");
+    assert_eq!(a.body[0]["pump"], json!({"token": "pump-field"}));
+}

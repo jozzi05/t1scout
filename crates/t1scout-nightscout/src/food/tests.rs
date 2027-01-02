@@ -1464,3 +1464,26 @@ async fn identifying_lookup_keeps_json_null_on_plain_extra_paths() {
     drop(conn);
     db.close().await;
 }
+
+/// KD-97: a food whose unknown fields held `token` / `secret` is stored and read back without them; other
+/// unknown fields are kept.
+#[tokio::test]
+async fn credentials_sent_as_fields_are_not_stored() {
+    let db = open().await;
+    let id = ids().next_id();
+    let sent = FoodDoc {
+        extra: extra_of(
+            json!({"token": "tok-canary-537", "foodGroup": "synthetic", "secret": "sec-canary-537"}),
+        ),
+        ..doc(T)
+    };
+    insert_committed(&db.pool, id, object_id(HEX), &sent).await;
+    let stored: Option<String> = sqlx::query_scalar("SELECT json(extra) FROM ns_food")
+        .fetch_one(&db.pool)
+        .await
+        .expect("extra");
+    assert_eq!(stored.as_deref(), Some(r#"{"foodGroup":"synthetic"}"#));
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    let read = find_one(&mut conn, HEX).await.expect("find").expect("row");
+    assert_eq!(read.extra, Some(json!({"foodGroup": "synthetic"})));
+}

@@ -540,6 +540,8 @@ async fn v3_delete_prep(
 }
 
 #[cfg(test)]
+mod credentials_tests;
+#[cfg(test)]
 mod dedup_tests;
 #[cfg(test)]
 mod query_seed;

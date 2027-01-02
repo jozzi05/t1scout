@@ -76,7 +76,8 @@ pub(crate) struct FoodWrittenNs {
     pub server_created_at: Option<EpochMillis>,
 }
 
-/// The `ns_food` columns of a stored food; `extra` as a JSON value.
+/// The `ns_food` columns of a stored food; `extra` as a JSON value. Render it only through `doc::merge_extra`,
+/// which skips `token` / `secret` left in rows stored before KD-97.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub(crate) struct NsFoodRow {
     #[sqlx(flatten, try_from = "ExtStoredNsId")]

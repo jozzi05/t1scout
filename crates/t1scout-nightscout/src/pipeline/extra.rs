@@ -41,6 +41,24 @@ impl ExtraBudget {
     }
 }
 
+/// Top-level keys Nightscout reads as a body credential (auth-secret-007, auth-v1-002). t1scout never stores them
+/// in a record (KD-97): [`Extra::check`] and the device-status `Original::check` drop them, renderers skip them.
+const CREDENTIAL_KEYS: [&str; 2] = ["token", "secret"];
+
+/// Whether `key` is a body-credential key (`token` or `secret`).
+pub(crate) fn is_credential_key(key: &str) -> bool {
+    CREDENTIAL_KEYS.contains(&key)
+}
+
+/// Removes `token` and `secret` from `map`, keeping the other keys in order. The one shared step every stored
+/// Nightscout record goes through (v1 writes, the stores the v3 facades use, imports), so a credential sent
+/// inside a record is never stored or returned (#537).
+pub(crate) fn drop_credentials(map: &mut Map<String, Value>) {
+    for key in CREDENTIAL_KEYS {
+        map.shift_remove(key);
+    }
+}
+
 /// Checked, compact-serialised unknown fields of one modelled level; `None` = no unknown keys (column NULL).
 /// The only way to get the text bound to `jsonb(?)`, so unchecked `extra` can't be written.
 /// Not `Clone` on purpose: #126 writers take `&Extra` and bind `as_text()`; the batch path never copies the text
@@ -52,11 +70,14 @@ impl Extra {
     /// `level` is the static path of the modelled level (`""` for the document, `"loop"`, `"store.<name>"`), used
     /// only in errors: `""` renders as `the document`, anything else is capped at 128 chars (store names are client
     /// text).
+    ///
+    /// Drops `token` and `secret` first, at every level ([`drop_credentials`]); there is no way to keep them.
     pub(crate) fn check(
-        map: Map<String, Value>,
+        mut map: Map<String, Value>,
         level: &str,
         budget: &mut ExtraBudget,
     ) -> Result<Extra, ExtraError> {
+        drop_credentials(&mut map);
         if map.is_empty() {
             return Ok(Extra(None));
         }
@@ -275,6 +296,56 @@ mod tests {
             err.to_string(),
             "unknown fields in the document exceed 131072 bytes"
         );
+    }
+
+    #[test]
+    fn drop_credentials_removes_both_whatever_the_value_and_keeps_order() {
+        for value in [
+            json!("tok-canary-537"),
+            json!(5),
+            json!({"a": 1}),
+            Value::Null,
+        ] {
+            let mut doc =
+                map(json!({"a": 1, "token": value.clone(), "b": 2, "secret": value, "c": 3}));
+            drop_credentials(&mut doc);
+            let keys: Vec<&str> = doc.keys().map(String::as_str).collect();
+            assert_eq!(keys, ["a", "b", "c"]);
+        }
+        let mut plain = map(json!({"b": 1, "a": 2}));
+        drop_credentials(&mut plain);
+        assert_eq!(Value::Object(plain).to_string(), r#"{"b":1,"a":2}"#);
+    }
+
+    #[test]
+    fn check_drops_credentials_at_the_document_and_nested_levels() {
+        for level in ["", "store.Default"] {
+            let sent = json!({"xDripCustom": {"token": "nested"}, "token": "tok-canary-537", "secret": "sec-canary-537", "z": [1]});
+            let extra = check(map(sent), level).expect("small");
+            assert_eq!(
+                extra.as_text(),
+                Some(r#"{"xDripCustom":{"token":"nested"},"z":[1]}"#),
+                "{level}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_of_credentials_only_is_none() {
+        let extra = check(
+            map(json!({"token": "tok-canary-537", "secret": "sec-canary-537"})),
+            "",
+        )
+        .expect("small");
+        assert_eq!(extra, Extra(None));
+    }
+
+    #[test]
+    fn credentials_do_not_count_towards_the_level_cap() {
+        let mut doc = sized(131_072);
+        doc.insert("token".to_owned(), json!("x".repeat(1_000)));
+        let extra = check(doc, "loop").expect("credential dropped before sizing");
+        assert_eq!(extra.as_text().map(str::len), Some(131_072));
     }
 
     #[test]

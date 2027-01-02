@@ -978,3 +978,6 @@ async fn trailing_slash_on_a_gated_route_is_still_unknown() {
         assert_eq!(gated.0, StatusCode::NOT_FOUND, "{uri}");
     }
 }
+
+#[path = "v1_entries_credentials_tests.rs"]
+mod credentials;
