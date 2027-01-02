@@ -734,3 +734,6 @@ async fn explain_delete_id_without_find() {
     })
     .await;
 }
+
+#[path = "devicestatus_credentials_tests.rs"]
+mod credentials;

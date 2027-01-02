@@ -655,3 +655,6 @@ fn profiles_read_error_log_levels() {
         "{text}"
     );
 }
+
+#[path = "profile_credentials_tests.rs"]
+mod credentials;

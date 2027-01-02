@@ -40,6 +40,8 @@ pub(crate) use query::{
     ENTRIES, EntryField, NsEntriesExt, NsEntryHit, V1_DEFAULT_SORT, hinted_count_filter,
     hinted_delete_filter, hinted_page_query, hinted_search_query, history_query,
 };
+#[cfg(test)]
+pub(crate) use v1::prepare_v1_entries_sync;
 pub(crate) use v1::{PrepareV1Error, prepare_v1_entries};
 
 use crate::doc::V3Delete;

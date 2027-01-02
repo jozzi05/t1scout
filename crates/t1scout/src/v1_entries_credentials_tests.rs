@@ -3,9 +3,8 @@
 
 use axum::http::{Method, Request, StatusCode};
 use serde_json::{Value, json};
-use t1scout_core::test_db::capture_logs_with;
+use t1scout_core::test_db::capture_trace_logs;
 use tower::ServiceExt;
-use tracing_subscriber::EnvFilter;
 
 use t1scout_core::audit::test_audit_context;
 use t1scout_core::time::EpochMillis;
@@ -217,7 +216,7 @@ async fn a_row_stored_before_the_fix_is_read_without_them_and_a_merge_removes_th
 async fn credentials_reach_no_log_error_audit_row_or_change_event() {
     let h = Harness::open(true).await;
     let mut feed = h.store.change_feed().subscribe();
-    let (logs, guard) = capture_logs_with(EnvFilter::new("trace"));
+    let (logs, guard) = capture_trace_logs();
     let now = now_ms();
     let ok = h
         .post(FULL, &json!([record(120, now - 60_000), record(121, now)]))
