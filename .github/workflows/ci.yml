@@ -154,8 +154,10 @@ jobs:
       - run: mise run lint:web
       # Lint-rule, theme and image tests (Node), component tests (Vitest browser mode, headless Chromium)
       - run: mise run test:web
+      # Review screenshots are taken only on demand (`mise run screenshots:web`), never in this run.
+      - run: test ! -e web/test-results/screenshots
       - run: mise run audit:web
-      # Screenshots of every test and of failures, for debugging a failed run. Never compared.
+      # Screenshots of failed tests, for debugging a failed run. Never compared.
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -13,8 +13,9 @@
    ```bash
    mise run test:web:docker
    ```
-   Its `node_modules` lives in a Docker volume, separate from your host's. Screenshots of every test land in
-   `web/test-results/` (not committed) for you to look at.
+   Its `node_modules` lives in a Docker volume, separate from your host's. Pictures of failed tests land in
+   `web/test-results/` (not committed). For the pictures a UI pull request shows, run
+   `mise run screenshots:web <spec…>` (see [docs/process/ui.md](docs/process/ui.md)).
 4. **Before writing UI**, read [web/src/components/README.md](web/src/components/README.md): features only
    assemble catalog components.
 5. Release binary with the UI inside: `mise run build` (builds `web/dist`, then `target/release/t1scout` with

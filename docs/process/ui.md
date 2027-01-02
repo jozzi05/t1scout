@@ -140,8 +140,26 @@ How specs are written (details in ADR 0004):
   methods (details in [review-frontend.md](review-frontend.md)).
 - Render in English with `renderWithProviders()`, and take expected text from `en('some.key')`; never type
   user-visible text into a spec.
-- Call `screenshot()` after rendering each state. The pictures (`web/test-results/screenshots/`) are for the
-  author and reviewers to look at; they are not committed or compared. A failed CI run uploads them.
+- Screenshots are taken only on demand, to show a UI change in its pull request; `mise run test:web` and CI
+  take none. Call `screenshot()` only for a state a pull request has to show, once per state (a test named
+  `<state-id>: …` has one; another test only if no other test in the spec pictures the state it ends in).
+  The pictures are not committed or compared. Vitest always saves a picture of a failed test in
+  `web/test-results/attachments/`, and a failed CI run uploads `web/test-results/`.
+- To make the pictures for a pull request, run the specs of the changed states with screenshots on:
+  ```bash
+  mise run screenshots:web src/components/Button/Button.test.tsx   # paths in web/; several or folders; none = all
+  ```
+  It runs only those specs in the pinned Playwright image CI uses (needs Docker), after clearing
+  `web/test-results/screenshots/`, and saves `desktop-light/` and `phone-dark/` pictures under
+  `web/test-results/screenshots/<setup>/<spec path>/`. Copy the ones of the changed states to
+  `<body-file>.shots/` with short names and show them in the pull request's Screenshots section; a change with
+  nothing visible writes `No visual change: <why>` there instead.
+- A picture is saved only when the window is as wide as its setup, so `phone-dark/` holds only 320 px wide
+  pictures: a test that sets a desktop window (`page.viewport(1280, 800)`) is pictured only under
+  `desktop-light/`, and one that sets 320 px only under `phone-dark/`.
+- Without Docker, `T1SCOUT_SCREENSHOTS=1 mise exec -C web -- pnpm exec vitest run <spec…>` also saves them, with
+  the host's fonts and browser. It does not clear earlier pictures, so delete `web/test-results/screenshots/`
+  first.
 - A state that shows portalled content (open Select listbox, Dialog, Toast) calls `expectNoAxeViolations()` on the
   whole document (or on the portal root); `container` misses the portal.
 - A viewport size set in one test carries over to later tests in the same file, so each test that cares about
