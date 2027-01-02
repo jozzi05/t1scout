@@ -6,6 +6,6 @@
   "body": {
     "status": 500,
     "message": "Mongo Error",
-    "description": {}
+    "description": "<ignored>"
   }
 }

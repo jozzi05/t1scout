@@ -1,0 +1,31 @@
+{
+  "id": "v1-treatments-040-put-array",
+  "title": "A PUT array body fails in Nightscout",
+  "spec": "docs/api/v1/treatments.md",
+  "request": {
+    "method": "PUT",
+    "path": "/api/v1/treatments",
+    "body": [
+      {
+        "eventType": "Note",
+        "created_at": "2026-01-15T08:00:00.000Z",
+        "enteredBy": "synthetic-tester"
+      }
+    ]
+  },
+  "expect": {
+    "status": 500
+  },
+  "normalise": {
+    "ignoreKeys": [
+      "description"
+    ]
+  },
+  "t1scout": {
+    "pending": true,
+    "differs": {
+      "reason": "t1scout refuses a PUT array with 400 (KD-74)",
+      "decision": "docs/adr/0006-storage-schema.md"
+    }
+  }
+}

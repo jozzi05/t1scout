@@ -1,0 +1,44 @@
+{
+  "id": "v1-treatments-009-not-modified",
+  "title": "If-Modified-Since equal to the newest created_at answers 304",
+  "spec": "docs/api/v1/treatments.md",
+  "setup": {
+    "treatments": [
+      {
+        "eventType": "Note",
+        "created_at": "2026-01-15T08:00:00.000Z",
+        "enteredBy": "synthetic-tester",
+        "notes": "middle"
+      },
+      {
+        "eventType": "Note",
+        "created_at": "2026-01-15T07:00:00.000Z",
+        "enteredBy": "synthetic-tester",
+        "notes": "oldest"
+      },
+      {
+        "eventType": "Note",
+        "created_at": "2026-01-15T09:00:00.000Z",
+        "enteredBy": "synthetic-tester",
+        "notes": "newest"
+      }
+    ]
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/treatments?find[created_at][$gte]=2026-01-15T00:00:00.000Z&find[created_at][$lte]=2026-01-16T00:00:00.000Z",
+    "headers": {
+      "if-modified-since": "Thu, 15 Jan 2026 09:00:00 GMT"
+    }
+  },
+  "expect": {
+    "status": 304
+  },
+  "compareHeaders": [
+    "content-type",
+    "last-modified"
+  ],
+  "t1scout": {
+    "pending": true
+  }
+}

@@ -18,6 +18,10 @@
     "status": 200
   },
   "t1scout": {
-    "pending": true
+    "pending": true,
+    "differs": {
+      "reason": "t1scout PUT keeps the carbs on the parent (KD-72)",
+      "decision": "docs/adr/0006-storage-schema.md"
+    }
   }
 }

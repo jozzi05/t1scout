@@ -1,0 +1,30 @@
+{
+  "id": "v1-treatments-050-delete-uuid",
+  "title": "DELETE by a UUID matches the identifier",
+  "spec": "docs/api/v1/treatments.md",
+  "setup": {
+    "treatments": [
+      {
+        "identifier": "A1B2C3D4-0000-4000-8000-000000000001",
+        "eventType": "Note",
+        "created_at": "2026-01-15T08:00:00.000Z",
+        "enteredBy": "synthetic-tester"
+      },
+      {
+        "eventType": "Note",
+        "created_at": "2026-01-15T09:00:00.000Z",
+        "enteredBy": "synthetic-tester"
+      }
+    ]
+  },
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/treatments/A1B2C3D4-0000-4000-8000-000000000001"
+  },
+  "expect": {
+    "status": 200
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

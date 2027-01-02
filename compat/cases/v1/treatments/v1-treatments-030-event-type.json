@@ -14,6 +14,11 @@
   "expect": {
     "status": 500
   },
+  "normalise": {
+    "ignoreKeys": [
+      "description"
+    ]
+  },
   "t1scout": {
     "pending": true
   }

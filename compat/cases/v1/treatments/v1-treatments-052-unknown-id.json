@@ -1,0 +1,15 @@
+{
+  "id": "v1-treatments-052-unknown-id",
+  "title": "DELETE of an unknown _id answers deletedCount 0",
+  "spec": "docs/api/v1/treatments.md",
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/treatments/65a4f00000000000000000b1"
+  },
+  "expect": {
+    "status": 200
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "id": "v1-treatments-050-delete-id-with-find",
+  "title": "DELETE by _id is ANDed with the other find keys",
+  "spec": "docs/api/v1/treatments.md",
+  "setup": {
+    "treatments": [
+      {
+        "_id": "65a4f00000000000000000b1",
+        "eventType": "Note",
+        "created_at": "2026-01-15T08:00:00.000Z",
+        "enteredBy": "synthetic-tester"
+      }
+    ]
+  },
+  "request": {
+    "method": "DELETE",
+    "path": "/api/v1/treatments/65a4f00000000000000000b1?find[eventType]=Exercise"
+  },
+  "expect": {
+    "status": 200
+  },
+  "t1scout": {
+    "pending": true
+  }
+}

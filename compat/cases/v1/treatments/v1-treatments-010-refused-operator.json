@@ -1,0 +1,15 @@
+{
+  "id": "v1-treatments-010-refused-operator",
+  "title": "A $not in find answers 400",
+  "spec": "docs/api/v1/treatments.md",
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/treatments?find[carbs][$not]=5"
+  },
+  "expect": {
+    "status": 400
+  },
+  "t1scout": {
+    "pending": true
+  }
+}
