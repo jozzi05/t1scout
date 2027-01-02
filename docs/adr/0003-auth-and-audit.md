@@ -65,9 +65,14 @@ authentication is not written on the request path; it is aggregated as described
 Storing the secret on first start writes one `secret_enable` row with actor `system` and no subject
 or target; if the audit write fails startup stops with nothing stored and a restart retries.
 
-Writes that need several audited changes in one transaction (token + roles in one step,
-migration import) must choose between one composite entry or several rows in one multi-row
-insert when they are designed.
+Writes that need several audited changes in one transaction (token + roles in one step)
+must choose between one composite entry or several rows in one multi-row insert when they are
+designed.
+
+A migration import records **one composite `import` entry per run** (count 1, target
+`run <id> <source>`, the run's actor and client IP), committed with the run's first transaction
+that writes a document, so imported data is never committed without its entry. The run's batches
+write no per-batch `write` rows; the run record the entry names holds its result and counts.
 
 ## Amendment (2027-01-02): failed-authentication audit entries
 
