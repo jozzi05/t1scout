@@ -10,6 +10,7 @@ mod failure;
 mod format;
 mod payload;
 pub mod profile;
+pub mod status;
 mod stream;
 mod suffix;
 mod text;

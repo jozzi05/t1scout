@@ -22,6 +22,12 @@ Auth details: [auth.md](../auth.md).
 | v1-status-003 | `.txt` → `STATUS OK` (`text/plain`). | `api/status:55-57` |
 | v1-status-004 | `.js` → `this.serverSettings = <json> ;` (the JSON document, as a script). | `api/status:10-12,50-54` |
 | v1-status-005 | `.png` / `.svg` → **302** redirect to a third-party badge URL (`img.shields.io`). | `api/status:39,44-49` |
+| v1-status-006 | An `Accept` no format matches (`application/xml`, `text/javascript`, or `.csv` / `.tsv`, which the v1 suffix rewrite turns into `text/csv` / `text/tab-separated-values`) → **406** `text/plain; charset=utf-8` `406 Not Acceptable\n`. Every 200 and 406 sends `Vary: Accept`. An empty `Accept` answers HTML, like a missing one. | `lib/server/error-handler.js`, `api/status:40-61` |
+| v1-status-007 | Without `api:status:read` (no credential and default roles `denied`, or a token without it) → the v1 **401** (auth-v1-005), before any format is chosen. | `api/status:14`, [auth.md](../auth.md) |
+
+`.js` is a suffix only on the status router: it has its own list (`json svg csv txt png html js`,
+`api/status:10-12`), while the v1 list has no `js` (`lib/api/index.js:42-44`), so `/api/v1/entries.js` is 404.
+`mime` 2.6.0 maps `js` to `application/javascript` (settles U-status-1). Upper-case suffixes (`.JSON`) are 404.
 
 ## JSON document
 
@@ -70,11 +76,28 @@ GET /api/v1/status.json
  "extendedSettings":{"devicestatus":{"advanced":true}},"authorized":null,"runtimeState":"loaded"}
 ```
 
+## t1scout
+
+Behind the `v1.status` legacy flag ([legacy-flags.md](../legacy-flags.md)), with permission `status:read`.
+Known differences: [ADR 0006](../../adr/0006-storage-schema.md) KD-94 (JSON and JS answer 503 while the site's
+units are not set), KD-95 (badges answer 406, never a third-party redirect) and KD-96 (what the document reports).
+
+| Field | t1scout reports |
+|---|---|
+| `status`, `name`, `version`, `runtimeState` | `"ok"`, `"nightscout"`, `"15.0.9"`, `"loaded"` |
+| `serverTime`, `serverTimeEpoch` | one reading of the server clock |
+| `apiEnabled` | a legacy flag that accepts v1 writes is served |
+| `careportalEnabled`, `boluscalcEnabled` | `apiEnabled` and treatment writes served (none yet); `false` |
+| `settings.units`, `thresholds`, `customTitle` | the site settings: `"mg/dl"` or `"mmol"`; mg/dL numbers; the site name or `"Nightscout"` |
+| `settings.authDefaultRoles` | `"readable"` with public read on, else `"denied"` |
+| `settings.enable` | `cors`, Nightscout's default features and `ar2` (`careportal` only with treatment writes) |
+| other `settings` keys, `extendedSettings` | Nightscout's defaults |
+| `authorized` | always `null` |
+
 ## Unknowns
 
-- U-status-1: The `Content-Type` of the `.js` variant depends on the `mime` version bundled with express
-  (`application/javascript` vs `text/javascript`); not pinned.
-- U-status-2: Which plugins are "client default" and therefore appear in `extendedSettings` (from the plugin
-  registry, `lib/plugins/index.js`) was not enumerated.
+- U-status-1 (settled): `.js` answers `application/javascript; charset=utf-8` (pinned `mime` 2.6.0).
+- U-status-2 (settled for the default plugin set): `extendedSettings` is `{"devicestatus":{"advanced":true,"days":1}}`
+  (recorded `v1-status-002`). Other plugins enabled through `ENABLE` may add keys.
 - U-status-3: Whether `settings` can contain further keys set only through the database-backed settings
   (`settings` collection) was not traced.

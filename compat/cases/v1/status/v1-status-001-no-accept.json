@@ -1,0 +1,8 @@
+{
+  "id": "v1-status-001-no-accept",
+  "title": "Status without Accept answers HTML",
+  "spec": "docs/api/v1/status.md",
+  "request": { "method": "GET", "path": "/api/v1/status" },
+  "expect": { "status": 200 },
+  "t1scout": { "pending": true }
+}

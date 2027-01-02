@@ -37,6 +37,7 @@ never renamed.
 | `v1.profile.read` | GET `/api/v1/profile`, `/api/v1/profile/current`, `/api/v1/profiles` (also with the `.json` suffix) | [loop](clients/loop.md), [trio](clients/trio.md), [nightguard](clients/nightguard.md), [xdrip4ios](clients/xdrip4ios.md), [nsfitbit](clients/nsfitbit.md), [pebble-watchfaces](clients/pebble-watchfaces.md) | profile | `/api/v3/profile` | off |
 | `v1.profile.write` | POST, PUT, DELETE `/api/v1/profile`, DELETE `/api/v1/profile/{id}` (also with the `.json` suffix) | [loop](clients/loop.md), [trio](clients/trio.md) | profile | `/api/v3/profile` | off |
 | `v1.devicestatus.read` | GET `/api/v1/devicestatus` (with any suffix: `.json`, `.csv`, … all answer JSON) | [xdrip](clients/xdrip.md), [nightguard](clients/nightguard.md), [xdrip4ios](clients/xdrip4ios.md), [nightscout-reporter](clients/nightscout-reporter.md), [pebble-watchfaces](clients/pebble-watchfaces.md) | device status | `/api/v3/devicestatus` | off |
+| `v1.status` | GET `/api/v1/status` (also with a `.json`, `.txt`, `.html`, `.js`, `.png` or `.svg` suffix) | [xdrip](clients/xdrip.md), [nightguard](clients/nightguard.md), [home-assistant](clients/home-assistant.md), [nightscout-reporter](clients/nightscout-reporter.md), [nightwear](clients/nightwear.md), [zightscout](clients/zightscout.md), [gluroo](clients/gluroo.md) | site settings | none yet | off |
 | `v1.verifyauth` | GET `/api/v1/verifyauth` | [gluroo](clients/gluroo.md) | credentials | none yet | off |
 | `v1.experiments.test` | GET `/api/v1/experiments/test` | [loop](clients/loop.md), [xdrip4ios](clients/xdrip4ios.md), [gluroo](clients/gluroo.md) | credentials | none yet | off |
 
@@ -48,7 +49,8 @@ source that is off counts as a bad one (`verifyauth` all false, `experiments/tes
 
 The `.json` paths in the catalogue are the client-facing contract. A recognised suffix on the last
 path segment under `/api/v1` is stripped and turned into `Accept` before routing, so handlers
-register the unsuffixed path only.
+register the unsuffixed path only. One exception: Nightscout accepts `.js` on status only
+(`lib/api/status.js:10-12`; `/api/v1/entries.js` is 404), so `/api/v1/status.js` is bound as its own path.
 
 Nightscout also mounts the v1 app under `/api/v2/…` (`/api/v2/entries`, …). No surveyed client uses
 that mount ([auth.md](auth.md), "API v1 (and v1 under `/api/v2`)"). t1scout does not serve it.
