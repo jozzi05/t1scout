@@ -3,3 +3,7 @@
 # Remove once openapi-typescript supports TypeScript 6/7 directly.
 overrides:
   'openapi-typescript>typescript:peer': '^5.x || ^6.0.0'
+  # Security override: workbox-build 7.4.1 (latest, via vite-plugin-pwa) still declares glob ^11, and no glob 11.x
+  # release fixes GHSA-3g3m-2fjr-6pw4, GHSA-ph72-6qx5-m2gq and GHSA-w4g8-mp59-hhc3. It only calls globSync(pattern,
+  # { cwd, follow, ignore }), which glob 15 keeps. Remove once workbox-build allows a fixed glob.
+  'workbox-build>glob': '^15.0.21'

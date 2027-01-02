@@ -18,6 +18,7 @@ pub use auth_failed::{AuthFailureGroup, AuthFailureKind, insert_auth_failures};
 
 use crate::change_feed::{ChangeEvent, Collection, Op};
 use crate::id::CoreId;
+use crate::import::ImportSource;
 use crate::time::EpochMillis;
 
 /// Inclusive upper bound of `audit_log.target` (`length(target) <= 256`).
@@ -80,6 +81,8 @@ pub(crate) enum AuditAction {
     AssignRole,
     LegacyFlag,
     SecretEnable,
+    /// One entry per import run (mig-rep-040), recorded with the run's first write.
+    Import,
 }
 
 impl AuditAction {
@@ -97,6 +100,7 @@ impl AuditAction {
             Self::AssignRole => "assign_role",
             Self::LegacyFlag => "legacy_flag",
             Self::SecretEnable => "secret_enable",
+            Self::Import => "import",
         }
     }
 }
@@ -136,12 +140,14 @@ impl AuditSubject {
     }
 }
 
-/// `audit_log.target`: role id hex for `assign_role`, legacy switch id for flag changes.
+/// `audit_log.target`: role id hex for `assign_role`, legacy switch id for flag changes, `run <id> <source>` for an
+/// import run.
 /// Collection writes leave it unset. [`validate`] rejects empty or over-long switch ids.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AuditTarget {
     Role(CoreId),
     LegacySwitch(&'static str),
+    ImportRun { run: i64, source: ImportSource },
 }
 
 impl AuditTarget {
@@ -150,6 +156,7 @@ impl AuditTarget {
         match self {
             Self::Role(id) => id.as_uuid().simple().to_string(),
             Self::LegacySwitch(id) => (*id).to_owned(),
+            Self::ImportRun { run, source } => format!("run {run} {}", source.as_str()),
         }
     }
 }
@@ -303,7 +310,8 @@ pub(crate) fn entry_from_events(
                 | AuditAction::InsertToken
                 | AuditAction::AssignRole
                 | AuditAction::LegacyFlag
-                | AuditAction::SecretEnable,
+                | AuditAction::SecretEnable
+                | AuditAction::Import,
             ) => return Err(AuditError::Invalid),
         }
     } else {

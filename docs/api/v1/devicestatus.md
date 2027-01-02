@@ -97,6 +97,30 @@ index. Tests: `list_streams_several_pages_as_one_array`, `list_aborts_after_firs
 | v1-devicestatus-041 | `/*` or `DELETE /devicestatus?find[...]` deletes everything matching within the default 4-day window (unless `find` constrains dates). `count` does not limit it. | `api/devicestatus:189-245`, `server/devicestatus:220-236` |
 | v1-devicestatus-042 | Response `200 {"acknowledged":true,"deletedCount":N,"n":N}`. | `api/devicestatus:216` |
 
+### t1scout notes on DELETE
+
+Both DELETEs are served behind `v1.devicestatus.write` ([legacy-flags.md](../legacy-flags.md)) and need
+`api:devicestatus:delete` and `api:devicestatus:read`; the caller is checked before the path and the query string, so
+a missing credential answers 401 before any 400. Tests: `write_flag_off_deletes_answer_like_unknown`,
+`delete_needs_delete_and_read_permission`, `delete_id_caller_check_runs_before_the_path`.
+
+- Every DELETE is one filtered delete, in chunks of 5 000 statuses with one audit entry per chunk and none when
+  nothing matched. `find` is parsed as for GET (same fields, `$not` and other refused operators answer 400), with
+  the 4-day window unless `find` constrains `created_at` or `_id`; soft-deleted statuses are deleted too
+  (v1-query-091). Tests: `delete_star_with_1970_deletes_all_and_writes_one_audit_row`, `delete_find_respects_window`,
+  `delete_includes_soft_deleted`, `delete_refused_operator_is_400`, `explain_delete_reset_1970`.
+- `count` does not limit a delete (041), but a bad `count` answers 400 on every DELETE (v1-query-032).
+  Tests: `delete_count_does_not_limit`, `plan_delete_bad_count_is_400`.
+- `DELETE /{id}` with a 24-hex id (either case) sets `find[_id]` to it, replacing a sent `find[_id]`, and ANDs the
+  other `find` keys, as Nightscout does: `/{id}?find[device]=other` deletes nothing when the status has another
+  device. An unknown id answers `deletedCount` 0. `/*` is the same as `DELETE ?find…`. Tests:
+  `delete_id_hex_deletes_one`, `delete_id_uppercase_hex_deletes_one`, `delete_id_with_other_find_keys_ands_them`,
+  `delete_id_unknown_is_deleted_count_0_without_audit`, `plan_delete_id_replaces_find_id`,
+  `plan_delete_star_drops_find_id`, `explain_delete_id_without_find`.
+- Any other id answers 400 `Invalid _id format` with the description `Must be 24-character hex string.`, without
+  Nightscout's `Got: <id>` (040, KD-57). Test: `delete_id_not_hex_is_400_invalid_id_format`.
+- A storage failure answers 500 `Mongo Error`, logged once. Test: `delete_storage_failure_is_500_mongo_error_logged_once`.
+
 ## Examples (generated data)
 
 ```http
