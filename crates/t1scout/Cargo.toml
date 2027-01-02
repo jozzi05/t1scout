@@ -31,6 +31,9 @@ rust-embed = { version = "8.14", features = ["debug-embed", "mime-guess", "deter
 getrandom = { version = "0.4.4", default-features = false }
 # Parse `token` / `secret` query families without `Query<Struct>` (clients send arrays and duplicates).
 form_urlencoded = "1.2.3"
+# UTC time in the names of the database copies made before an upgrade, and the migration file-name check in
+# tests. Already a dependency of t1scout-nightscout, same version and features.
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 # HMAC-SHA256 keyed hashes of stored credentials (auth spec D2); `verify_slice` is the constant-time compare.
 hmac = { version = "0.13.0", default-features = false, features = ["zeroize"] }
 # Key material in zeroizing boxes with redacted `Debug`.
@@ -64,8 +67,6 @@ flate2 = "1.1.11"
 # `Body::from_stream` needs a Stream; `stream::iter` builds the chunked oversize body.
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 http-body-util = "0.1"
-# UTC timestamp check for migration file names. Same version and features as t1scout-nightscout.
-jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 # Validates the generated document against the vendored OpenAPI 3.1 schema; no remote resolving.
 jsonschema = { version = "0.67", default-features = false }
 serde_json = "1"
