@@ -311,10 +311,6 @@ impl NsTreatmentHit {
 
 /// v1 `find` names → [`TreatmentField`] and the Instant fields of a treatment, for [`crate::v1_query::build_find`].
 /// `eventType`, `notes` and `enteredBy` take a `/pattern/flags` value as a regular expression (v1-treatments-005).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the v1 treatments read")
-)]
 pub(crate) const TREATMENTS: V1Collection<TreatmentField> = V1Collection {
     fields: &TREATMENT_FIELDS,
     slash_regex: &["eventType", "notes", "enteredBy"],

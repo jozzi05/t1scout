@@ -10,6 +10,7 @@ pub mod trace;
 pub mod ui;
 mod v1_entries;
 mod v1_profile;
+mod v1_treatments;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -27,6 +28,7 @@ use t1scout_nightscout::legacy::{
 };
 use t1scout_nightscout::v1::entries::V1Entries;
 use t1scout_nightscout::v1::profile::V1Profile;
+use t1scout_nightscout::v1::treatments::V1Treatments;
 use t1scout_nightscout::v1::{MAX_BODY_BYTES, strip_suffix};
 use tokio::net::TcpListener;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -54,11 +56,12 @@ pub struct AppState {
     public_read_role: Option<CoreId>,
     v1_entries: V1Entries,
     v1_profile: V1Profile,
+    v1_treatments: V1Treatments,
 }
 
 impl AppState {
     /// Load Nightscout-layer state that the HTTP stack needs: the legacy flags, the credential resolver built from
-    /// the pepper's MAC and the API secret bootstrapped at startup, and the v1 entries and profile facades on `store`, sharing
+    /// the pepper's MAC and the API secret bootstrapped at startup, and the v1 entries, profile and treatments facades on `store`, sharing
     /// the process's clock drift warner.
     pub async fn load(
         store: Store,
@@ -82,7 +85,12 @@ impl AppState {
             store.change_feed(),
             Arc::clone(&drift),
         );
-        let v1_profile = V1Profile::new(store.pool().clone(), store.change_feed(), drift);
+        let v1_profile = V1Profile::new(
+            store.pool().clone(),
+            store.change_feed(),
+            Arc::clone(&drift),
+        );
+        let v1_treatments = V1Treatments::new(store.pool().clone(), store.change_feed(), drift);
         Ok(Self {
             store,
             legacy_flags,
@@ -90,6 +98,7 @@ impl AppState {
             public_read_role: None,
             v1_entries,
             v1_profile,
+            v1_treatments,
         })
     }
 
@@ -270,7 +279,8 @@ pub fn with_outer_layers(inner: Router, client_ip_source: ClientIpSource) -> Rou
 /// Production bindings: each `handle(route::…, handler)?` binds one catalogue route behind its flag.
 fn legacy_routes(r: LegacyRoutes<AppState>) -> Result<LegacyRoutes<AppState>, LegacyRouteError> {
     v1_entries::bind(r)
-        .and_then(v1_profile::bind)?
+        .and_then(v1_profile::bind)
+        .and_then(v1_treatments::bind)?
         .handle(route::V1_VERIFYAUTH_GET, get(auth::verifyauth))?
         .handle(route::V1_EXPERIMENTS_TEST_GET, get(auth::experiments_test))
 }

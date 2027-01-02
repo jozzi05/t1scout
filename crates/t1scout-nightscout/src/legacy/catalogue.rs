@@ -23,6 +23,7 @@ pub enum Flag {
     V1EntriesWrite,
     V1ProfileRead,
     V1ProfileWrite,
+    V1TreatmentsRead,
     V1Verifyauth,
     V1ExperimentsTest,
     V2AuthorizationRequest,
@@ -134,6 +135,11 @@ pub mod route {
         method: Method::PUT,
         path: "/api/v1/profile",
     };
+    pub const V1_TREATMENTS_GET: LegacyRoute = LegacyRoute {
+        flag: Flag::V1TreatmentsRead,
+        method: Method::GET,
+        path: "/api/v1/treatments",
+    };
     pub const V1_VERIFYAUTH_GET: LegacyRoute = LegacyRoute {
         flag: Flag::V1Verifyauth,
         method: Method::GET,
@@ -169,6 +175,7 @@ const V1_PROFILE_READ_ROUTES: &[LegacyRoute] = &[
     route::V1_PROFILES_GET,
 ];
 const V1_PROFILE_WRITE_ROUTES: &[LegacyRoute] = &[route::V1_PROFILE_POST, route::V1_PROFILE_PUT];
+const V1_TREATMENTS_READ_ROUTES: &[LegacyRoute] = &[route::V1_TREATMENTS_GET];
 const V1_VERIFYAUTH_ROUTES: &[LegacyRoute] = &[route::V1_VERIFYAUTH_GET];
 const V1_EXPERIMENTS_TEST_ROUTES: &[LegacyRoute] = &[route::V1_EXPERIMENTS_TEST_GET];
 const V2_AUTHORIZATION_REQUEST_ROUTES: &[LegacyRoute] = &[route::V2_AUTHORIZATION_REQUEST_GET];
@@ -243,6 +250,24 @@ const V1_PROFILE_WRITE: FlagInfo = FlagInfo {
     clients: &["loop", "trio"],
     replacement: Replacement::Path("/api/v3/profile"),
     data: &[Data::Profile],
+};
+
+const V1_TREATMENTS_READ: FlagInfo = FlagInfo {
+    id: "v1.treatments.read",
+    group: Group::V1,
+    default: false,
+    routes: V1_TREATMENTS_READ_ROUTES,
+    clients: &[
+        "xdrip",
+        "nightguard",
+        "trio",
+        "xdrip4ios",
+        "nsfitbit",
+        "pebble-watchfaces",
+        "nightscout-reporter",
+    ],
+    replacement: Replacement::Path("/api/v3/treatments"),
+    data: &[Data::Treatments],
 };
 
 const V1_VERIFYAUTH: FlagInfo = FlagInfo {
@@ -354,11 +379,12 @@ impl Group {
 }
 
 impl Flag {
-    pub const ALL: [Flag; 11] = [
+    pub const ALL: [Flag; 12] = [
         Self::V1EntriesRead,
         Self::V1EntriesWrite,
         Self::V1ProfileRead,
         Self::V1ProfileWrite,
+        Self::V1TreatmentsRead,
         Self::V1Verifyauth,
         Self::V1ExperimentsTest,
         Self::V2AuthorizationRequest,
@@ -374,6 +400,7 @@ impl Flag {
             Self::V1EntriesWrite => &V1_ENTRIES_WRITE,
             Self::V1ProfileRead => &V1_PROFILE_READ,
             Self::V1ProfileWrite => &V1_PROFILE_WRITE,
+            Self::V1TreatmentsRead => &V1_TREATMENTS_READ,
             Self::V1Verifyauth => &V1_VERIFYAUTH,
             Self::V1ExperimentsTest => &V1_EXPERIMENTS_TEST,
             Self::V2AuthorizationRequest => &V2_AUTHORIZATION_REQUEST,

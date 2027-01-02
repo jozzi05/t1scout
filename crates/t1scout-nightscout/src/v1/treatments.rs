@@ -1,0 +1,286 @@
+//! v1 treatments endpoints behind one facade. This change brings GET `/api/v1/treatments` (v1-treatments-001…010); the
+//! writes and deletes follow. The binary checks the caller and hands over the raw query and the headers; storage, the
+//! renderer and the query collection stay private to this crate (ADR 0006 §1).
+//!
+//! A list is read in keyset pages of [`MAX_LIMIT`] rows on `(created_at, id)` through the shared page stream
+//! ([`super::stream`]: first page before the answer, the rest streamed, 30 s deadline), always as JSON whatever the
+//! suffix or `Accept` (v1-query-011). Every read is a database read: there is no in-memory shortcut
+//! (v1-treatments-004). `sort[created_at]` ascending answers the oldest rows oldest first, one page at most (KD-89).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{HeaderMap, StatusCode};
+use serde_json::Value;
+use sqlx::SqlitePool;
+use t1scout_core::change_feed::ChangeFeed;
+use t1scout_core::clock::{Clock, DriftWarner};
+use t1scout_core::id::IdSource;
+use t1scout_core::query::{
+    Cursor, Dir, Filter, MAX_LIMIT, Page, PageQuery, QueryError, SortKey, Visibility,
+};
+use t1scout_core::time::EpochMillis;
+use t1scout_core::treatments::TreatmentsError;
+use tokio::time::Instant;
+
+use super::failure::{engine_refusal, log_storage_failure, sqlite_code};
+use super::stream::{
+    JsonArray, KeysetSource, PageError, PageWriter, Pages, READ_DEADLINE, budget, conditional,
+    stream_body,
+};
+use super::{V1Error, V1Payload, query_refused};
+use crate::ids::NsIdSource;
+use crate::treatments::render::from_stored;
+use crate::treatments::{
+    NsTreatmentHit, NsTreatmentsError, TREATMENTS, TreatmentField, TreatmentsStore, V1_DEFAULT_SORT,
+};
+use crate::v1_query::{
+    COUNT_CLAMP, Count, Deprecation, Method, ParseError, V1Params, build_find, resolve_count,
+    resolve_sort,
+};
+
+/// Storage-failure log message of a read.
+const READ_FAILED: &str = "v1 treatments read failed";
+
+/// v1-treatments-001: 100 rows without a `find`, 1 000 with one.
+const DEFAULT_COUNT: u32 = 100;
+const DEFAULT_COUNT_WITH_FIND: u32 = 1_000;
+
+/// The v1 treatments endpoints. Cheap to clone; built once at start-up with the store's change feed.
+#[derive(Debug, Clone)]
+pub struct V1Treatments {
+    store: TreatmentsStore,
+    clock: Clock,
+}
+
+/// The rows a read answers: the page query (its `limit` is set per page) and how many rows in total.
+pub(crate) struct Selection {
+    pub(crate) query: PageQuery<TreatmentField>,
+    pub(crate) rows: u32,
+}
+
+impl V1Treatments {
+    /// Production facade: system clock and ids, the store's change feed and the process's drift warner.
+    pub fn new(pool: SqlitePool, feed: ChangeFeed, drift: Arc<DriftWarner>) -> Self {
+        Self {
+            store: TreatmentsStore::new(
+                pool,
+                Clock::System,
+                drift,
+                IdSource::System,
+                NsIdSource::System,
+                feed,
+            ),
+            clock: Clock::System,
+        }
+    }
+
+    /// Tests: the store's fixed clock and sequence ids, and the same clock for `now`.
+    #[cfg(test)]
+    pub(crate) fn with_store(store: TreatmentsStore, clock: Clock) -> Self {
+        Self { store, clock }
+    }
+
+    /// GET `/api/v1/treatments`. `raw_query` is the query string without `?`; `headers` gives `If-Modified-Since`.
+    /// A refused query answers 400; a storage failure before the first byte answers 500 `Query Error`
+    /// (v1-treatments-010), after it the body is aborted.
+    pub async fn list(&self, raw_query: &str, headers: &HeaderMap) -> Result<V1Payload, V1Error> {
+        let started = Instant::now();
+        let deadline = started + READ_DEADLINE;
+        let (raw, now) = (raw_query.to_owned(), self.clock.now());
+        // `build_find` compiles user regexes (budget charged in the parser): off the async workers.
+        let (selection, deprecation) = tokio::task::spawn_blocking(move || plan_read(&raw, now))
+            .await
+            .map_err(|_| query_error("Join", None))?
+            .map_err(query_refused)?;
+        let ascending = selection
+            .query
+            .sort
+            .first()
+            .is_some_and(|key| key.dir == Dir::Asc);
+        let mut query = selection.query;
+        query.limit = selection.rows.min(MAX_LIMIT);
+        let page = self
+            .store
+            .search_page(&query, None, budget(deadline))
+            .await
+            .map_err(read_failure)?;
+        // v1-treatments-009: the newest answered `created_at`, the first row descending and the last ascending.
+        let newest = if ascending {
+            page.rows.last()
+        } else {
+            page.rows.first()
+        }
+        .map(|hit| hit.core.values.occurred_at.get().get());
+        let source = TreatmentsPages {
+            store: self.store.clone(),
+        };
+        let docs = source.render(&page.rows);
+        let rows_left = selection
+            .rows
+            .saturating_sub(u32::try_from(docs.len()).unwrap_or(u32::MAX));
+        let mut writer = JsonArray;
+        // KD-89: an ascending read is one page, so its newest row is known before the first byte.
+        let body = match page.next.filter(|_| !ascending && rows_left > 0) {
+            None => Body::from(writer.page(&docs, true, true)),
+            Some(cursor) => {
+                let first = writer.page(&docs, true, false);
+                let rest = Pages {
+                    source,
+                    writer,
+                    query,
+                    cursor,
+                    rows_left,
+                    deadline,
+                    started,
+                    sent: docs.len(),
+                };
+                stream_body(first, rest)
+            }
+        };
+        Ok(conditional(headers, newest, V1Payload::json_stream(body))
+            .with_count_deprecation(deprecation))
+    }
+}
+
+/// `count` (a bad count wins), `sort[created_at]`, then `find`. `build_find` compiles user regexes (budget charged in
+/// the parser): call this off the async workers.
+pub(crate) fn plan_read(
+    raw_query: &str,
+    now: EpochMillis,
+) -> Result<(Selection, Deprecation), ParseError> {
+    let params = V1Params::decode(raw_query)?;
+    let count = resolve_count(&params, Method::Read)?;
+    let dir = resolve_sort(&params, "created_at")?;
+    let (filter, visibility) = build_find(params.find()?, &TREATMENTS, Method::Read, now)?;
+    let rows = match count.count {
+        Count::Default if params.find_present() => DEFAULT_COUNT_WITH_FIND,
+        Count::Default => DEFAULT_COUNT,
+        Count::Limit(n) => n,
+        Count::Unlimited => COUNT_CLAMP,
+    };
+    // KD-89: the 304 and `Last-Modified` need the newest answered row before the first byte, so an ascending read is
+    // one page at most.
+    let rows = if dir == Dir::Asc {
+        rows.min(MAX_LIMIT)
+    } else {
+        rows
+    };
+    let selection = Selection {
+        query: page_query(filter, visibility, dir),
+        rows,
+    };
+    Ok((selection, count.deprecation))
+}
+
+fn page_query(
+    filter: Filter<TreatmentField>,
+    visibility: Visibility,
+    dir: Dir,
+) -> PageQuery<TreatmentField> {
+    PageQuery {
+        filter,
+        visibility,
+        sort: vec![SortKey {
+            dir,
+            ..V1_DEFAULT_SORT
+        }],
+        limit: MAX_LIMIT,
+        residual_leading_sort: false,
+    }
+}
+
+/// A read failure before the first byte. Engine caps the client hit (bind, depth, list, regex) answer 400; everything
+/// else answers 500 `Query Error` (v1-treatments-010) with a fixed description, logged once at `error` with the variant
+/// name and the SQLite result code. The facade's own clamp (`Limit`, `DeleteRows`) and the write-only variants can't
+/// happen on a read: they are logged the same way, as a bug.
+fn read_failure(err: NsTreatmentsError) -> V1Error {
+    match err {
+        NsTreatmentsError::Query(QueryError::Invalid(invalid)) => {
+            engine_refusal!(invalid, query_error("Query(Invalid)", None))
+        }
+        other => query_error(variant(&other), db_error(&other).and_then(sqlite_code)),
+    }
+}
+
+/// The variant name of a store error for the log lines (before and after the first byte). Exhaustive, so a new
+/// variant is a compile error here.
+fn variant(err: &NsTreatmentsError) -> &'static str {
+    match err {
+        NsTreatmentsError::Query(QueryError::Invalid(_)) => "Query(Invalid)",
+        NsTreatmentsError::Query(QueryError::Timeout) => "Query(Timeout)",
+        NsTreatmentsError::Query(QueryError::Db(_)) => "Query(Db)",
+        NsTreatmentsError::Query(QueryError::Cursor) => "Query(Cursor)",
+        NsTreatmentsError::Db(_) => "Db",
+        NsTreatmentsError::Core(TreatmentsError::Db(_)) => "Core(Db)",
+        NsTreatmentsError::Core(TreatmentsError::TooMany) => "Core(TooMany)",
+        NsTreatmentsError::Core(TreatmentsError::Missing) => "Core(Missing)",
+        NsTreatmentsError::Core(TreatmentsError::ClockExhausted) => "Core(ClockExhausted)",
+        NsTreatmentsError::MissingNsRow => "MissingNsRow",
+        NsTreatmentsError::Internal => "Internal",
+        NsTreatmentsError::Plan(_) => "Plan",
+    }
+}
+
+/// The database error behind a store error, for its SQLite result code.
+fn db_error(err: &NsTreatmentsError) -> Option<&sqlx::Error> {
+    match err {
+        NsTreatmentsError::Query(QueryError::Db(db))
+        | NsTreatmentsError::Db(db)
+        | NsTreatmentsError::Core(TreatmentsError::Db(db)) => Some(db),
+        _ => None,
+    }
+}
+
+/// Logs through `log_storage_failure!` (variant and SQLite code only), then 500
+/// `{"status":500,"message":"Query Error","description":"storage error"}`. Nightscout puts the driver's error text in
+/// `description` (U-query-3); t1scout a fixed one.
+fn query_error(variant: &'static str, code: Option<std::borrow::Cow<'_, str>>) -> V1Error {
+    log_storage_failure!(READ_FAILED, variant, code);
+    V1Error::Status {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        message: "Query Error",
+        description: Some("storage error"),
+    }
+}
+
+/// The treatments pages after the first.
+struct TreatmentsPages {
+    store: TreatmentsStore,
+}
+
+impl KeysetSource for TreatmentsPages {
+    const COLLECTION: &'static str = "treatments";
+    type Field = TreatmentField;
+    type Hit = NsTreatmentHit;
+
+    async fn page(
+        &self,
+        query: &PageQuery<TreatmentField>,
+        after: Option<&Cursor>,
+        budget: Duration,
+    ) -> Result<Page<NsTreatmentHit>, PageError> {
+        Ok(self.store.search_page(query, after, budget).await?)
+    }
+
+    fn render(&self, hits: &[NsTreatmentHit]) -> Vec<Value> {
+        hits.iter()
+            .map(|hit| from_stored(&hit.core, hit.ns.as_ref()))
+            .collect()
+    }
+}
+
+/// A read error after the first page: the variant name as in [`read_failure`], the SQLite code of a database error.
+impl From<NsTreatmentsError> for PageError {
+    fn from(err: NsTreatmentsError) -> Self {
+        match err {
+            NsTreatmentsError::Query(QueryError::Timeout) => Self::Timeout,
+            other => Self::failed(variant(&other), db_error(&other)),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "treatments_tests.rs"]
+mod tests;
