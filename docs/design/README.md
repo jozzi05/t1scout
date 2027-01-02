@@ -28,7 +28,119 @@ sometimes during a low, when reading and fine motor control are worse. Some have
 deficiency or use a screen reader. A value read wrongly can lead to a wrong dose, so **looks never win over
 reading a value correctly**.
 
-<!-- RESEARCH -->
+## Research notes
+
+Desk research (January 2027), ideas only: no product names, branding, assets or layouts are copied into the
+UI. Every note links a page that was opened and says what the note claims; anything that could not be checked
+was left out. Sources that were read through a mirror or an API are noted as such. Numbers in the section
+headings are referenced by the "Ideas taken" list at the end.
+
+### 1. Nightscout
+
+- The top of the main screen shows the current time, the current glucose with how long ago it was read, the delta from the previous reading and a trend arrow. Optional "pills" add more data through plugins. [Nightscout: Discover](https://nightscout.github.io/nightscout/discover/)
+- The middle chart shows recent glucose with a window you can pick (2, 3, 4, 6, 12, 24 or 48 hours), plus faint forecast dots. A bottom strip shows the last 48 hours and lets you browse older data. [Nightscout: Discover](https://nightscout.github.io/nightscout/discover/)
+- Stale data: the Clock view turns the background grey and strikes through the value when the reading is older than a set age (10 minutes by default). The Clock and Color views show the age only when the reading is over 13 minutes old. [Nightscout: Discover](https://nightscout.github.io/nightscout/discover/)
+- There are four glucose alarms: urgent high, high, low and urgent low, set by `BG_HIGH`, `BG_TARGET_TOP`, `BG_TARGET_BOTTOM` and `BG_LOW`. Each can be switched on or off, and users can override the defaults per browser. [Nightscout: Configuration variables](https://nightscout.github.io/nightscout/setup_variables/)
+- A stale-data alarm warns when no reading has arrived for a while. It has a warning level and an urgent level (15 and 30 minutes by default). Each alarm has its own snooze length in minutes. [Nightscout: Configuration variables](https://nightscout.github.io/nightscout/setup_variables/)
+- Treatment entry (Careportal) is a plugin. You unlock it with the API secret via the lock icon, then log a treatment with the `+` icon. [Nightscout: Configuration variables](https://nightscout.github.io/nightscout/setup_variables/)
+
+### 2. Dexcom (G7, Follow, Clarity)
+
+- The G7 marks rapid change with double arrows on the reading. The high alert level shows as a yellow line on the trend graph. [Dexcom G7: How it works](https://www.dexcom.com/en-sg/g7-how-it-works)
+- Urgent Low fires at or below 3.1 mmol/L (55 mg/dL) and cannot be turned off. Urgent Low Soon is predictive: it warns about 20 minutes before the reading is expected to reach that level. [Dexcom G7: How it works](https://www.dexcom.com/en-sg/g7-how-it-works), [How does the Urgent Low Soon alert work?](https://dexcom.com/en-us/faqs/how-does-the-urgent-low-soon-alert-work)
+- Lost signal: the last reading stays on screen for 10.5 minutes. After that the display shows a dash ("—"), meaning no reading has been received, and then a Signal Loss message. [Why am I getting Signal Loss?](https://www.dexcom.com/faqs/why-am-i-getting-signal-loss)
+- Follow: one person can share glucose data with up to 10 followers. Followers must turn on notifications, and they may stop getting values if the sharer's phone loses its connection. [Sharing with Followers](https://www.dexcom.com/en-us/faqs/follow/sharing-with-followers)
+- Clarity reports time in range (70–180 mg/dL, as set by the international consensus), GMI as an estimate of lab A1C, and the AGP report. [Understanding Clarity](https://www.dexcom.com/en-us/faqs/clarity/understanding), [What is Time in Range?](https://www.dexcom.com/faqs/what-is-time-in-range)
+- The AGP is a licensed, standardised report from the International Diabetes Center, with a standard set of data and graphs. [What is the AGP report?](https://www.dexcom.com/faqs/what-is-the-agp-report)
+
+### 3. FreeStyle Libre and LibreView
+
+- The Libre 3 app's home screen shows a reading that updates every minute in a coloured banner that tells you whether you are in range. A trend arrow shows the direction and speed of change. [FreeStyle Libre 3 app (Abbott, HCP)](https://pro.freestyle.abbott/uk-en/freestyle-portfolio/digital-health-solutions/freestyle-libre-3-app.html)
+- The history graph can show 3, 6, 12 or 24 hours, with 12 as the default. [FreeStyle Libre 3 app (Abbott, HCP)](https://pro.freestyle.abbott/uk-en/freestyle-portfolio/digital-health-solutions/freestyle-libre-3-app.html)
+- There are four alarms. Urgent Low is fixed at 55 mg/dL and cannot be turned off, only silenced for up to 6 hours. Low (default 70) and High (default 250) can be set and switched off. Signal Loss fires after 20 minutes with no data. [Common Libre alarm questions](https://www.freestyle.abbott/us-en/libre-living/common-libre-alarm-questions.html)
+- LibreView reports: the AGP (statistics and targets, time in range, the AGP curve and daily profiles), Daily Patterns (average glucose with carbs and insulin), Weekly Summary (one glucose summary per day) and Glucose Pattern Insights. [LibreView (Abbott provider)](https://www.freestyleprovider.abbott/us-en/libreview.html)
+
+### 4. Tidepool
+
+- Basics: a summary of device use over the past three weeks. Daily: one day of meter, CGM, pump and note data together. Trends: glucose trends over 1, 2 or 4 weeks. [Tidepool Web](https://tidepool.org/web)
+- The Basics view shows summary statistics on the left and calendar grids (boluses, site changes, basal events) on the right. Double-clicking a day opens that day in the Daily view. [Tidepool viz: Overview of features](https://developer.tidepool.org/viz/docs/FeatureOverview.html)
+- The Daily view stacks horizontal "pools" that share one time axis: events and notes, glucose, bolus and carbs, then basal. Hovering shows the exact values. [Tidepool viz: Overview of features](https://developer.tidepool.org/viz/docs/FeatureOverview.html)
+- The Device Settings view is a simple table of the current pump settings: basal schedules, sensitivity factors and carb ratios. [Tidepool viz: Overview of features](https://developer.tidepool.org/viz/docs/FeatureOverview.html)
+
+### 5. Apple HIG and Material navigation
+
+- Tab bars: "it's generally easier to navigate among fewer tabs". When space runs out, the last tab becomes "More", which makes hidden tabs harder to reach. If users pick their own tabs, aim for five or fewer by default. Apple states no hard limit of five on iPhone. [HIG: Tab bars](https://developer.apple.com/tutorials/data/design/human-interface-guidelines/tab-bars.json)
+- Use a tab bar for navigation, not for actions. Keep it visible across sections, except when a modal covers it. [HIG: Tab bars](https://developer.apple.com/tutorials/data/design/human-interface-guidelines/tab-bars.json)
+- Charts: "Make every chart in your app accessible". Give labels for each important element, write a summary of the chart's main message, and don't rely on colour alone. [HIG: Charts](https://developer.apple.com/tutorials/data/design/human-interface-guidelines/charts.json)
+- Dark Mode: follow the system setting and avoid an app-only appearance setting. Keep contrast at 4.5:1 or more (aim for 7:1 for small text), and test both modes. [HIG: Dark Mode](https://developer.apple.com/tutorials/data/design/human-interface-guidelines/dark-mode.json)
+- Dynamic Type: the layout must adapt to every text size, and multi-column layouts should drop columns at large sizes. The iOS default body size is 17 pt and the minimum is 11 pt. [HIG: Typography](https://developer.apple.com/tutorials/data/design/human-interface-guidelines/typography.json)
+- Material 3: use a navigation bar for three to five destinations of equal importance in compact windows. Use a navigation rail in wider windows. A permanent drawer is an option for expanded windows. [Android: Navigation bar](https://developer.android.com/develop/ui/compose/components/navigation-bar), [Android: Build adaptive navigation](https://developer.android.com/develop/ui/compose/layouts/adaptive/build-adaptive-navigation)
+
+### 6. Time in range consensus, AGP, GMI
+
+- Ranges: very low <54 mg/dL (<3.0 mmol/L), low 54–69 (3.0–3.8), target 70–180, high 181–250 (10.1–13.9), very high >250 (>13.9). [Battelino et al. 2019, Diabetes Care (Europe PMC full text)](https://www.ebi.ac.uk/europepmc/webservices/rest/PMC6973648/fullTextXML)
+- Targets for most adults with type 1 or 2: more than 70% in range, under 4% below 70, under 1% below 54, under 25% above 180, under 5% above 250. [Battelino et al. 2019](https://www.ebi.ac.uk/europepmc/webservices/rest/PMC6973648/fullTextXML)
+- Data sufficiency: 14 days of data with the CGM active at least 70% of the time. Variability target: %CV ≤36%. [Battelino et al. 2019](https://www.ebi.ac.uk/europepmc/webservices/rest/PMC6973648/fullTextXML)
+- The paper also converts targets into time per day, e.g. >70% is about 16 h 48 min and <1% below 54 is about 15 min. It calls the AGP the template most CGM makers have adopted. [Battelino et al. 2019](https://www.ebi.ac.uk/europepmc/webservices/rest/PMC6973648/fullTextXML)
+- GMI (%) = 3.31 + 0.02392 × mean glucose (mg/dL). In mmol/mol: 12.71 + 4.70587 × mean glucose (mmol/L). [Bergenstal et al. 2018, Diabetes Care (Europe PMC full text)](https://www.ebi.ac.uk/europepmc/webservices/rest/PMC6196826/fullTextXML)
+- Each LibreView AGP has statistics and targets, time in range, the AGP curve and daily glucose profiles. [LibreView (Abbott provider)](https://www.freestyleprovider.abbott/us-en/libreview.html)
+
+### 7. WCAG 2.2
+
+- 1.4.1 Use of Color (A): colour is not the only visual means of conveying information. [WCAG 2.2](https://www.w3.org/TR/WCAG22/)
+- 1.4.3 Contrast (Minimum) (AA): text needs a contrast of 4.5:1, or 3:1 for large text. [WCAG 2.2](https://www.w3.org/TR/WCAG22/)
+- 1.4.10 Reflow (AA): content works without loss at a width of 320 CSS px, with vertical scrolling only. [WCAG 2.2](https://www.w3.org/TR/WCAG22/)
+- 1.4.11 Non-text Contrast (AA): UI components and the graphical objects needed to understand content need 3:1 against adjacent colours. [WCAG 2.2](https://www.w3.org/TR/WCAG22/)
+- 2.5.8 Target Size (Minimum) (AA): pointer targets are at least 24 × 24 CSS px, with exceptions for spacing, equivalent, inline, user agent control and essential. [Understanding SC 2.5.8](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html)
+
+### 8. Colour vision
+
+- Okabe and Ito's Color Universal Design page names a palette built to stay distinguishable for people with colour-vision deficiency: orange, sky blue, bluish green, yellow, blue, vermilion, reddish purple, plus black or grey. [Color Universal Design (Okabe & Ito)](https://jfly.uni-koeln.de/color/)
+- Hex values as used in common tools: #E69F00, #56B4E9, #009E73, #F0E442, #0072B2, #D55E00, #CC79A7, with #999999 or #000000 as the last colour. [colorblindr palettes.R](https://rdrr.io/github/clauswilke/colorblindr/src/R/palettes.R)
+- Red-green colour blindness affects about 8% of Caucasian men (1 in 12), about 5% of Asian men and about 4% of African men. [Color Universal Design (Okabe & Ito)](https://jfly.uni-koeln.de/color/)
+
+### 9. Light vs dark mode
+
+- For people with normal vision, light mode (dark text on light) gives better performance most of the time, in both younger and older adults. [NN/g: Dark Mode vs. Light Mode](https://www.nngroup.com/articles/dark-mode/)
+- Dark mode may help some people with cloudy ocular media such as cataracts, but the evidence is thin and old. [NN/g: Dark Mode vs. Light Mode](https://www.nngroup.com/articles/dark-mode/)
+- NN/g advises against making dark mode the default, but strongly advises letting users switch to it, and using the operating system's dark-mode setting. [NN/g: Dark Mode vs. Light Mode](https://www.nngroup.com/articles/dark-mode/)
+
+### 10. Hidden navigation
+
+- On desktop, hidden navigation was used in 27% of cases, against 48% for visible and 50% for combo navigation. [NN/g: Hamburger Menus and Hidden Navigation Hurt UX Metrics](https://www.nngroup.com/articles/hamburger-menus/)
+- On mobile, hidden navigation was used in 57% of cases, against 86% for combo. [NN/g: Hamburger Menus and Hidden Navigation Hurt UX Metrics](https://www.nngroup.com/articles/hamburger-menus/)
+- Hiding navigation cut discoverability by more than 20%. Users rated tasks 21% harder than with visible navigation. Tasks took at least 39% longer on desktop and 15% longer on mobile. [NN/g: Hamburger Menus and Hidden Navigation Hurt UX Metrics](https://www.nngroup.com/articles/hamburger-menus/)
+- The follow-up study found a small, easy-to-miss menu icon went with the lowest navigation use (44%). [NN/g: How to Make Navigation (Even a Hamburger) Discoverable on Mobile](https://www.nngroup.com/articles/find-navigation-mobile-even-hamburger/)
+
+### 11. Oura (headline score plus cards)
+
+- Oura shows daily 0–100 scores (Readiness, Sleep, Activity). Each score can be opened to show its contributors, and Readiness groups its contributors into Recovery, Sleep and Body Balance. [Oura: Readiness Score](https://ouraring.com/blog/readiness-score/)
+- Scores and contributors share one set of bands: 85–100 Optimal, 70–84 Good, 60–69 Fair, 0–59 "Pay Attention". The sleep detail opens from a shortcut at the top of the Today tab. [Oura Member Care: Sleep Score](https://support.ouraring.com/hc/en-us/articles/360025445574)
+
+### Ideas taken
+
+1. Show the current value, trend arrow, delta and age first, readable at a glance. (1, 2, 3)
+2. Stale data replaces the arrow: after a set age, dim or strike through the value, and show a dash plus "no data" text once there is no reading. (1, 2)
+3. Give stale data two levels (warning, then urgent) that the user can tune, and a signal-loss alarm at about 20 minutes. (1, 3)
+4. Urgent low can be snoozed but never switched off, and a predicted "urgent low soon" state gets its own label, not just a colour. (2, 3, 7)
+5. Use a bottom tab bar on phones with ≤5 equal destinations, and a navigation rail on wide screens. Never hide the main navigation behind a menu icon. (5, 10)
+6. The home chart has a window picker (3/6/12/24 hours), with 12 hours or less as the default. (1, 3)
+7. Reports follow the AGP layout: statistics and targets, then the percentile curve, then daily profiles. Add Daily and Trends views like Tidepool's. (2, 3, 4, 6)
+8. Time in range uses the five consensus bands with their targets, shown as a percent and as time per day. It warns when there is less than 14 days or less than 70% wear. (6)
+9. Compute GMI with the published formula in both mg/dL and mmol/L, and keep %CV with a ≤36% target. (6)
+10. Never signal glucose state by colour alone. Pair colour with text or shape, pick a CVD-safe palette (Okabe–Ito style) and meet 4.5:1 text and 3:1 chart contrast. (5, 7, 8)
+11. Light theme by default, with dark mode following the system setting. Both are tested for contrast. (5, 9)
+12. Use a headline summary with cards that open into their details. This fits a "today" summary (e.g. time in range) over detail views. (4, 11)
+13. Layouts reflow to 320 CSS px and large text, with tap targets of at least 24 × 24 px. Charts get a text summary for screen readers. (5, 7)
+
+What t1scout takes, and where it differs:
+
+- The main screen follows ideas 1 and 2 (value, trend, change, age first; stale replaces the arrow).
+- Navigation follows idea 5 (bottom bar on phones, sidebar on desktops; see [Navigation](#navigation)).
+- Reports follow ideas 7–9, and the consensus ranges and targets are in the Report prototype.
+- Light/dark follows idea 11: the app follows the system setting and offers an explicit choice.
+- Targets are 44 px, stricter than the 24 px WCAG minimum, because people use the app during a low.
+
 
 ## Tasks and flows
 
@@ -71,14 +183,16 @@ disclosure.
 
 The event type starts at "Meal bolus" (carbs and insulin); choosing another one (correction bolus, carbs only,
 note, site change, …) is one more step. "When" defaults to "Now"; an exact earlier time needs a date and time
-field (see [component gaps](#component-gaps)). Meter glucose is optional and entered in the display unit. On a
+field (see [component gaps](#component-gaps)). For comparison, Nightscout first needs the Careportal unlocked with the API secret (the lock
+icon), then the `+` icon opens the form (research note 1); t1scout signs in once and shows the action on the screen. Meter glucose is optional and entered in the display unit. On a
 phone the form will open in a `Sheet` (#517); the prototype shows it inline in a card.
 
 ### React to an alarm (1 step)
 
 An alarm is a banner at the top of every screen. It says what is wrong in words, with the value, unit and trend
 ("2.7 mmol/L and falling. Eat fast-acting carbs now."), and has **Acknowledge** and **Snooze 15 minutes** on the
-banner itself: one tap, no navigation. Prototype state: `urgent-low` (in mmol/L).
+banner itself: one tap, no navigation. Urgent low can be snoozed but not switched off, as in the devices
+(research notes 2 and 3). Prototype state: `urgent-low` (in mmol/L).
 
 ### Read a report (2 steps)
 
