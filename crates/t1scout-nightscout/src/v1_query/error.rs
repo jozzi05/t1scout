@@ -58,9 +58,9 @@ pub(crate) enum ParseError {
     #[error("invalid or unsupported regular expression")]
     BadRegex,
     #[error(
-        "sort supports only one sort[date] key, with 1, -1, asc, desc, ascending or descending"
+        "sort supports only one sort[{field}] key, with 1, -1, asc, desc, ascending or descending"
     )]
-    BadSort,
+    BadSort { field: &'static str },
     #[error("sort supports only one sort[startDate] key")]
     BadProfileSort,
     #[error(transparent)]

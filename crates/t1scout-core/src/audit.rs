@@ -1,7 +1,8 @@
 //! Append-only audit log: types, CHECK parity, and the INSERT writers.
 //!
 //! [`WriteTx::commit`](crate::db::WriteTx::commit) builds one row from the change events already
-//! recorded on the transaction. Collection writers do not insert audit rows themselves.
+//! recorded on the transaction. Collection writers do not insert audit rows themselves. A composite core
+//! service (token create) sets several explicit entries; they are written by the same single INSERT.
 //! Aggregated failed-authentication rows have no write transaction to ride on; [`auth_failed`]
 //! writes them, one batch per time window.
 //!
@@ -79,6 +80,7 @@ pub(crate) enum AuditAction {
     DeleteRole,
     InsertToken,
     AssignRole,
+    RevokeToken,
     LegacyFlag,
     SecretEnable,
     /// One entry per import run (mig-rep-040), recorded with the run's first write.
@@ -98,6 +100,7 @@ impl AuditAction {
             Self::DeleteRole => "delete_role",
             Self::InsertToken => "insert_token",
             Self::AssignRole => "assign_role",
+            Self::RevokeToken => "revoke_token",
             Self::LegacyFlag => "legacy_flag",
             Self::SecretEnable => "secret_enable",
             Self::Import => "import",
@@ -194,38 +197,45 @@ pub enum AuditError {
     Invalid,
 }
 
-/// Insert one row on the caller's connection. Never commits.
-/// Called from [`crate::db::WriteTx::commit`]. `count == 0` is a caller bug and returns
-/// [`AuditError::Invalid`] without SQL.
+/// Insert one row per entry with **one** statement on the caller's connection. Never commits.
+/// Called from [`crate::db::WriteTx::commit`]. Every entry is validated before any SQL; an empty
+/// list or `count == 0` is a caller bug and returns [`AuditError::Invalid`].
+///
+/// Only the one-row text is cached: composite lists (a token and its roles) are rare and vary in length.
 pub(crate) async fn insert(
     conn: &mut SqliteConnection,
     ctx: AuditContext,
     at: EpochMillis,
-    entry: AuditEntry,
+    entries: &[AuditEntry],
 ) -> Result<(), AuditError> {
-    validate(at, &entry)?;
-    let actor_id = ctx.actor.actor_id();
-    let actor_id_bytes = actor_id.as_ref().map(|id| id.as_bytes().as_slice());
+    if entries.is_empty() {
+        return Err(AuditError::Invalid);
+    }
+    for entry in entries {
+        validate(at, entry)?;
+    }
+    let actor_id = ctx.actor.actor_id().map(|id| id.as_bytes().to_vec());
     let client_ip = ctx.client_ip.map(|ip| ip.to_string());
-    let document_ids = ids_blob(&entry.document_ids);
-    let count = i64::from(entry.count);
-    let target = entry.target.as_ref().map(AuditTarget::as_text);
-    sqlx::query(
-        "INSERT INTO audit_log (at, actor_kind, actor_id, client_ip, action, subject, document_ids, count, target)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-    )
-    .bind(at.get())
-    .bind(ctx.actor.as_str())
-    .bind(actor_id_bytes)
-    .bind(client_ip.as_deref())
-    .bind(entry.action.as_str())
-    .bind(entry.subject.map(AuditSubject::as_str))
-    .bind(document_ids.as_deref())
-    .bind(count)
-    .bind(target.as_deref())
-    .execute(&mut *conn)
-    .await
-    .map_err(AuditError::Db)?;
+    let mut builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "INSERT INTO audit_log (at, actor_kind, actor_id, client_ip, action, subject, document_ids, count, target) ",
+    );
+    builder.push_values(entries, |mut row, entry| {
+        row.push_bind(at.get())
+            .push_bind(ctx.actor.as_str())
+            .push_bind(actor_id.clone())
+            .push_bind(client_ip.clone())
+            .push_bind(entry.action.as_str())
+            .push_bind(entry.subject.map(AuditSubject::as_str))
+            .push_bind(ids_blob(&entry.document_ids))
+            .push_bind(i64::from(entry.count))
+            .push_bind(entry.target.as_ref().map(AuditTarget::as_text));
+    });
+    builder
+        .build()
+        .persistent(entries.len() == 1)
+        .execute(&mut *conn)
+        .await
+        .map_err(AuditError::Db)?;
     Ok(())
 }
 
@@ -309,6 +319,7 @@ pub(crate) fn entry_from_events(
                 | AuditAction::DeleteRole
                 | AuditAction::InsertToken
                 | AuditAction::AssignRole
+                | AuditAction::RevokeToken
                 | AuditAction::LegacyFlag
                 | AuditAction::SecretEnable
                 | AuditAction::Import,

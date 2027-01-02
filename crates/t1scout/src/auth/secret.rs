@@ -31,14 +31,14 @@ pub const ENV_API_SECRET_FILE: &str = "API_SECRET_FILE";
 /// Minimum length, in characters, of a secret stored at bootstrap (ADR 0003, D1).
 pub(crate) const MIN_SECRET_CHARS: usize = 32;
 
-const SHA1_LEN: usize = 20;
+pub(super) const SHA1_LEN: usize = 20;
 const SHA512_LEN: usize = 64;
-const SHA1_HEX_LEN: usize = 2 * SHA1_LEN;
+pub(super) const SHA1_HEX_LEN: usize = 2 * SHA1_LEN;
 const SHA512_HEX_LEN: usize = 2 * SHA512_LEN;
 
-/// Domain labels, so a tag over one digest never verifies as a tag over the other (or over a token, #146).
-const LABEL_SHA1: &[u8] = b"t1scout/api-secret/sha1\0";
-const LABEL_SHA512: &[u8] = b"t1scout/api-secret/sha512\0";
+/// Domain labels, so a tag over one digest never verifies as a tag over the other (or over a token: `token.rs`).
+pub(super) const LABEL_SHA1: &[u8] = b"t1scout/api-secret/sha1\0";
+pub(super) const LABEL_SHA512: &[u8] = b"t1scout/api-secret/sha512\0";
 
 const RECOVERY_DOCS: &str = "docs/deploy/docker.md#changing-or-recovering-the-api-secret";
 

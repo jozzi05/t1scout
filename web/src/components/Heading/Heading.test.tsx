@@ -112,6 +112,5 @@ describe('Heading', () => {
     await expect.element(region).toHaveAccessibleName(en('catalog.sample.cardHeading'));
 
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 });

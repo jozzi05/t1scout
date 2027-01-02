@@ -1,5 +1,6 @@
 //! Router tests for the v1 credential checks through the production router and `legacy_routes`.
-//! Tokens resolve through the `cfg(test)` stub table until access-token lookup lands (#146).
+//! These tests use the `cfg(test)` stub table for tokens; the real access-token lookup is covered in
+//! `auth/token_tests.rs`.
 #![allow(
     clippy::expect_used,
     reason = "helpers outside #[test] fns; a failed expectation fails the test"

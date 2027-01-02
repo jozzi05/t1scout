@@ -123,9 +123,10 @@ pub enum ImportAudit {
 /// tracing span) and awaits the join handle, so dropping the commit future still commits and
 /// sends. Dropping `WriteTx` without commit, a failed commit, or [`Self::rollback`] drops the
 /// pending events and rolls back. An empty pending list with no explicit audit entry writes no
-/// audit row and sends nothing. Role, token and legacy-flag writes set an explicit entry.
+/// audit row and sends nothing. Role, token and legacy-flag writes set one explicit entry; the composite
+/// token create sets several at once.
 ///
-/// The audit INSERT runs in that spawned task **before** `COMMIT`. A failed INSERT rolls the
+/// The audit INSERT (one statement, one row per entry) runs in that spawned task **before** `COMMIT`. A failed INSERT rolls the
 /// transaction back (SQLite only cancels the failed statement) and returns [`CommitError`];
 /// [`AuditError::Invalid`] is a 500.
 ///
@@ -139,7 +140,8 @@ pub struct WriteTx {
     ctx: AuditContext,
     at: EpochMillis,
     audit_action: Option<AuditAction>,
-    audit_entry: Option<AuditEntry>,
+    /// One entry from [`Self::set_audit_entry`], or the list from [`Self::set_audit_entries`].
+    audit_entries: Vec<AuditEntry>,
     audit_entry_conflict: bool,
     import_audit: Option<ImportAudit>,
 }
@@ -161,7 +163,7 @@ impl WriteTx {
             ctx,
             at,
             audit_action: None,
-            audit_entry: None,
+            audit_entries: Vec::new(),
             audit_entry_conflict: false,
             import_audit: None,
         })
@@ -208,13 +210,24 @@ impl WriteTx {
         // builds still fail at the call site.
         #[cfg(not(test))]
         debug_assert!(
-            self.audit_entry.is_none(),
+            self.audit_entries.is_empty(),
             "one explicit audit entry per WriteTx"
         );
-        if self.audit_entry.is_some() {
+        if !self.audit_entries.is_empty() {
             self.audit_entry_conflict = true;
         }
-        self.audit_entry = Some(entry);
+        self.audit_entries = vec![entry];
+    }
+
+    /// Composite core services only (a token and its role assignments): several explicit entries, written
+    /// by one multi-row INSERT with the same `at`. Call once with a non-empty list. An empty list, a second
+    /// call, a call after [`Self::set_audit_entry`], recorded events or an audit action fail the commit
+    /// ([`AuditError::Invalid`]).
+    pub(crate) fn set_audit_entries(&mut self, entries: Vec<AuditEntry>) {
+        if entries.is_empty() || !self.audit_entries.is_empty() {
+            self.audit_entry_conflict = true;
+        }
+        self.audit_entries = entries;
     }
 
     /// Marks the transaction as part of an import run. At commit no `write` row is derived from the change events;
@@ -258,15 +271,17 @@ impl WriteTx {
             ctx,
             at,
             audit_action,
-            audit_entry,
+            audit_entries,
             audit_entry_conflict,
             import_audit,
         } = self;
         let handle = tokio::spawn(
             async move {
                 let audit_result = if audit_entry_conflict
-                    || (audit_entry.is_some() && (!pending.is_empty() || audit_action.is_some()))
-                    || (import_audit.is_some() && (audit_entry.is_some() || audit_action.is_some()))
+                    || (!audit_entries.is_empty()
+                        && (!pending.is_empty() || audit_action.is_some()))
+                    || (import_audit.is_some()
+                        && (!audit_entries.is_empty() || audit_action.is_some()))
                 {
                     Err(AuditError::Invalid)
                 } else if let Some(import_audit) = import_audit {
@@ -279,16 +294,16 @@ impl WriteTx {
                                 count: 1,
                                 target: Some(AuditTarget::ImportRun { run, source }),
                             };
-                            audit::insert(&mut tx, ctx, at, entry).await
+                            audit::insert(&mut tx, ctx, at, &[entry]).await
                         }
                         ImportAudit::Recorded => Ok(()),
                     }
-                } else if let Some(entry) = audit_entry {
-                    audit::insert(&mut tx, ctx, at, entry).await
+                } else if !audit_entries.is_empty() {
+                    audit::insert(&mut tx, ctx, at, &audit_entries).await
                 } else {
                     match audit::entry_from_events(&pending, audit_action) {
                         Ok(None) => Ok(()),
-                        Ok(Some(entry)) => audit::insert(&mut tx, ctx, at, entry).await,
+                        Ok(Some(entry)) => audit::insert(&mut tx, ctx, at, &[entry]).await,
                         Err(err) => Err(err),
                     }
                 };

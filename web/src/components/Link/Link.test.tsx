@@ -124,7 +124,6 @@ describe('Link', () => {
 
     expect(onPress).toHaveBeenCalledTimes(1);
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('supports custom data-testid for multiple links in one container', async () => {
@@ -153,7 +152,6 @@ describe('Link', () => {
     await reports.expectAccessible();
     await settings.expectAccessible();
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('rejects isCurrent without variant="nav" and raw aria-current at compile time', () => {

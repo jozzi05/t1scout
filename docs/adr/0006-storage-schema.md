@@ -128,8 +128,9 @@ Every child row that stands for an array element has a `position`; child rows re
 `roles`, `role_permissions`, `tokens` and `token_role_assignments` (#140) are core tables. They are not
 Nightscout collections: no `modified_at` and no change clock; their Nightscout `_id` round-trips later
 in `ns_tokens` / `ns_roles` (1:1 on the core id), not in a core column. Parent tables `tokens` and
-`roles` are not rebuilt. Later work is additive: #146 stores secrets in child table `token_secrets`;
-`revoked_at` and `expires_at` are nullable `ADD COLUMN`s; #167 adds `user_role_assignments`.
+`roles` are not rebuilt. Later work is additive: #146 stores secret tags in child table `token_secrets` and
+revokes a token by deleting it (cascade; no `revoked_at`, ADR 0003 amendment 2026-12-31); `expires_at` (D1)
+is a nullable `ADD COLUMN`; #167 adds `user_role_assignments`.
 
 `audit_log` (#161) is a core table that is not a collection: `id INTEGER PRIMARY KEY`, no `modified_at`,
 no clock tick, and no foreign key to `tokens` or `roles`. Insert-only (`BEFORE UPDATE` / `BEFORE DELETE`
@@ -476,7 +477,10 @@ touches.
   them newest first. Nightscout selects `count` rows in that order. The answer has to be reversed before the first byte
   is sent, so it is bounded by one page; newest-first reads stream any `count` up to 100 000. Covered by
   `ascending_is_one_page_at_most` (`crates/t1scout-nightscout/src/v1/entries_list_tests.rs`) and
-  [query.md](../api/v1/query.md#sorting).
+  [query.md](../api/v1/query.md#sorting). The same cap applies to a v1 treatments read with an ascending
+  `sort[created_at]`, which answers oldest first: `Last-Modified` and the 304 need the newest answered row, the last one
+  ascending, before the first byte. Covered by `plan_read_ascending_is_one_page_at_most`
+  (`crates/t1scout-nightscout/src/v1/treatments_tests.rs`).
 - **KD-90** A v1 profile read (`/profile`, `/profiles`) answers at most 1 000 documents (one engine search).
   Nightscout answers any `count`. Nightguard N16 asks for exactly 1 000; Trio, nsfitbit and xDrip4iOS ask for 1 or
   10. Profiles are multi-row documents, so the answer is built in memory, and one search bounds it. Covered by

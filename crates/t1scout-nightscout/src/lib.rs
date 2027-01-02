@@ -36,7 +36,10 @@ pub(crate) mod sql;
 pub use shiro::nightscout_string;
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "first used by the v1 treatments routes")
+    expect(
+        dead_code,
+        reason = "the writes and deletes are first used by the v1 treatments write routes"
+    )
 )]
 pub(crate) mod treatments;
 

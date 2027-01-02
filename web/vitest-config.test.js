@@ -1,6 +1,6 @@
 // The Vitest config in vitest.config.ts has no dev proxy, even when T1SCOUT_DEV_API is set, so specs
 // cannot reach a local server holding real health data. Resolves vitest.config.ts and vite.config.ts
-// with Vite's resolveConfig. Runs with `node --test`.
+// with Vite's resolveConfig, and checks the screenshot settings. Runs with `node --test`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -66,4 +66,33 @@ test('vite.config.ts configures the dev proxy for serve only and anchors route p
     if (savedEnv === undefined) delete process.env[ENV];
     else process.env[ENV] = savedEnv;
   }
+});
+
+// Review screenshots are taken only on demand (`mise run screenshots:web`, T1SCOUT_SCREENSHOTS=1); failure
+// pictures are always kept for debugging a failed run.
+async function resolveWithScreenshots(value) {
+  const saved = process.env.T1SCOUT_SCREENSHOTS;
+  if (value === undefined) delete process.env.T1SCOUT_SCREENSHOTS;
+  else process.env.T1SCOUT_SCREENSHOTS = value;
+  try {
+    return await resolveConfig({ configFile: VITEST_CONFIG_FILE, logLevel: 'silent' }, 'serve');
+  } finally {
+    if (saved === undefined) delete process.env.T1SCOUT_SCREENSHOTS;
+    else process.env.T1SCOUT_SCREENSHOTS = saved;
+  }
+}
+
+test('vitest.config.ts turns screenshots off unless T1SCOUT_SCREENSHOTS is 1', async () => {
+  assert.equal((await resolveWithScreenshots(undefined)).test.provide.screenshots, false);
+  assert.equal((await resolveWithScreenshots('0')).test.provide.screenshots, false);
+  assert.equal((await resolveWithScreenshots('1')).test.provide.screenshots, true);
+});
+
+test('vitest.config.ts keeps failure screenshots in test-results/attachments', async () => {
+  const { test: config } = await resolveWithScreenshots(undefined);
+  assert.equal(config.attachmentsDir, 'test-results/attachments');
+  for (const instance of config.browser.instances) {
+    assert.notEqual(instance.screenshotFailures, false, instance.name);
+  }
+  assert.notEqual(config.browser.screenshotFailures, false);
 });

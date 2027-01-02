@@ -27,6 +27,8 @@ clap = { version = "4.6", default-features = false, features = ["std", "derive",
 # Embeds web/dist (and the test fixture) at compile time. `debug-embed` embeds in debug builds too, so no
 # request ever reads from disk; `mime-guess` gives each file's content type.
 rust-embed = { version = "8.14", features = ["debug-embed", "mime-guess", "deterministic-timestamps"] }
+# OS random bytes for the secret part of new access tokens (#146). Already in the graph through uuid; no features.
+getrandom = { version = "0.4.4", default-features = false }
 # Parse `token` / `secret` query families without `Query<Struct>` (clients send arrays and duplicates).
 form_urlencoded = "1.2.3"
 # HMAC-SHA256 keyed hashes of stored credentials (auth spec D2); `verify_slice` is the constant-time compare.
@@ -36,7 +38,8 @@ secrecy = { version = "0.10.3", default-features = false }
 serde = { version = "1", features = ["derive"] }
 # Engine.IO v4 / Socket.IO v5 on `/socket.io/`. `extensions` stores the CONNECT `Caller`.
 socketioxide = { version = "0.19.2", default-features = false, features = ["extensions"] }
-# SHA-1 / SHA-512 of the API secret at bootstrap (Nightscout digests, auth-secret-005), SHA-256 for HMAC.
+# SHA-1 / SHA-512 of the API secret at bootstrap (Nightscout digests, auth-secret-005), SHA-1 of access tokens
+# (auth-token-005), SHA-256 for HMAC.
 sha1 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
 sha2 = { version = "0.11.3", default-features = false, features = ["zeroize"] }
 # `sqlite-bundled` instead of the `sqlite` umbrella so native extension loading is not compiled in.

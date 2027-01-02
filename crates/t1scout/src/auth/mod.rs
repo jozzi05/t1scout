@@ -1,8 +1,8 @@
 //! Request authentication: resolve the caller's credential and check permissions.
 //!
 //! HTTP mapping lives in [`AuthRejection`]. Domain resolution is [`resolve`], reused later by
-//! socket.io. The legacy API secret is verified in `secret`; access tokens and JWTs are filled in by later
-//! issues and stay unresolved until then.
+//! socket.io. The legacy API secret is verified in `secret`, access tokens are generated, tagged and looked up
+//! through `token`; JWTs are filled in by a later issue and stay unresolved until then.
 
 mod failures;
 mod reject;
@@ -11,6 +11,9 @@ mod secret;
 mod sources;
 #[cfg(test)]
 mod tests;
+mod token;
+#[cfg(test)]
+mod token_tests;
 mod verify;
 
 use std::net::IpAddr;
@@ -39,6 +42,7 @@ pub use secret::{
 pub(crate) use secret::{test_mac, test_values};
 #[cfg(test)]
 pub(crate) use tests::env_input;
+pub use token::{TokenGenerateError, generate_token, token_tags};
 pub(crate) use verify::{experiments_test, verifyauth};
 
 /// Who the request is, after credential resolution.

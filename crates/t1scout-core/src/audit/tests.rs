@@ -988,7 +988,7 @@ async fn import_target_text_passes_the_target_check() {
     // The table CHECK accepts the action and the longest target.
     let db = test_db::open().await;
     let mut conn = db.pool.acquire().await.expect("acquire");
-    insert(&mut conn, test_audit_context(), TEST_AUDIT_AT, entry)
+    insert(&mut conn, test_audit_context(), TEST_AUDIT_AT, &[entry])
         .await
         .expect("the CHECKs accept an import entry");
     drop(conn);

@@ -30,7 +30,7 @@ run = [
 ]
 
 [tasks."test:tooling"]
-description = "Tests for repo tooling: git guard hook, commitlint config, git hooks config and secret scan, and docker volume helper"
+description = "Tests for repo tooling: git guard hook, commitlint config, git hooks config and secret scan, and the web Docker script"
 run = [
   "node --test '.claude/hooks/*.test.mjs' scripts/commitlint-config.test.mjs",
   "scripts/test-web-docker.test.sh",
@@ -65,6 +65,10 @@ run = [
 [tasks."test:web:docker"]
 description = "Run the web tests in the pinned Playwright image CI uses (needs Docker, no browser libraries)"
 run = "scripts/test-web-docker.sh"
+
+[tasks."screenshots:web"]
+description = "Save the screenshots of the given web specs (all when none) for a pull request, in the pinned Playwright image CI uses, to web/test-results/screenshots/ (needs Docker)"
+run = "scripts/test-web-docker.sh --screenshots"
 
 [tasks."lint:web"]
 description = "Lint the web UI: ESLint (incl. no hard-coded strings), Prettier check, TypeScript type check, OpenAPI types check"

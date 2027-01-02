@@ -146,7 +146,6 @@ describe('Pill', () => {
     await pill.expectTone('neutral');
     await pill.expectText(en('catalog.sample.pillLabel'), PILL_VALUE);
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('announces success tone with a word and a hidden mark', async () => {
@@ -161,7 +160,6 @@ describe('Pill', () => {
     await pill.expectTone('success');
     await pill.expectText(en('catalog.sample.pillLabel'), PILL_VALUE);
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('announces warning tone with a word and a hidden mark', async () => {
@@ -176,7 +174,6 @@ describe('Pill', () => {
     await pill.expectTone('warning');
     await pill.expectText(en('catalog.sample.pillLabel'), PILL_VALUE);
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('announces danger tone with a word and a hidden mark', async () => {
@@ -191,7 +188,6 @@ describe('Pill', () => {
     await pill.expectTone('danger');
     await pill.expectText(en('catalog.sample.pillLabel'), PILL_VALUE);
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('renders a custom icon on neutral and alongside a tone mark', async () => {
@@ -224,7 +220,6 @@ describe('Pill', () => {
       en('catalog.sample.pillSensorValue'),
     );
     await expectNoAxeViolations(toned.container);
-    await screenshot();
   });
 
   test('wraps a long label without horizontal scroll', async () => {
@@ -239,7 +234,6 @@ describe('Pill', () => {
     await pill.expectTone('warning');
     await pill.expectText(en('catalog.sample.pillLongLabel'), PILL_VALUE);
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('finds several pills by their test ids', async () => {
@@ -273,6 +267,5 @@ describe('Pill', () => {
     await pump.expectTone('danger');
     await pump.expectText(en('catalog.sample.pillPumpLabel'), en('catalog.sample.pillPumpValue'));
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 });
