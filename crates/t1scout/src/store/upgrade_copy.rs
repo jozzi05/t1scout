@@ -189,8 +189,15 @@ pub(super) async fn before_migrations(
     let marker = read_marker(conn).await.map_err(open_error)?;
     let (dir, file_name) = split(path)?;
     if marker != 0 && marker != count(&applied) {
-        tracing::info!("continuing an unfinished upgrade; the copy made before it is kept");
         let copy = copy_with_marker(&dir, &file_name, marker).await?;
+        match &copy {
+            Some(copy) => {
+                tracing::info!(copy = %copy.display(), "continuing an unfinished upgrade; this copy is from before it");
+            }
+            None => {
+                tracing::warn!("continuing an unfinished upgrade; no copy from before it was found")
+            }
+        }
         return Ok(Some(UpgradeCopy::Earlier(copy)));
     }
 

@@ -158,7 +158,7 @@ previous version together.
    the upgrade. Without such an error, for example when a successful upgrade turned out to be wrong, take the most recent copy by the time in its name.
 3. In the data directory (for the named volume, `docker volume inspect` shows the path), move the changed database away
    with its two sidecar files and put the copy in its place. Run this as root on the host (`sudo sh`), with your own
-   directory and copy name in the first two lines:
+   directory and copy name in the `cd` and `copy=` lines:
 
    ```sh
    set -e

@@ -30,6 +30,7 @@ const BROKEN_SQL: &str = "INSERT INTO no_such_table VALUES (1);";
 const FIXED_SQL: &str = "CREATE TABLE fixed_marker(x INTEGER) STRICT;";
 const NEXT: i64 = 99_990_103_000_000;
 const DOCUMENTS: usize = 3;
+
 struct Db {
     dir: TempDir,
     path: PathBuf,
@@ -164,6 +165,17 @@ async fn entries_in_old_version(path: &Path) -> Vec<EntryRow> {
             .expect("entries");
     store.close().await;
     rows
+}
+
+/// The marker counts applied migrations, so each must commit together with its bookkeeping row.
+#[test]
+fn every_migration_runs_in_a_transaction() {
+    let outside: Vec<i64> = MIGRATOR
+        .iter()
+        .filter(|m| m.no_tx)
+        .map(|m| m.version)
+        .collect();
+    assert!(outside.is_empty(), "{outside:?}");
 }
 
 #[tokio::test]
