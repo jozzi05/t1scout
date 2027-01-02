@@ -45,6 +45,7 @@ Rust build artifacts are shared through `sccache`, so a fresh worktree doesn't r
 | Layer | Catches |
 |---|---|
 | CI `secret-scan` job (TruffleHog) | Verified live credentials in the commits of a PR or push (made-up test values are never reported) |
+| `lefthook.yml` (`pre-commit`) | Anything secret-shaped in the staged changes (TruffleHog, offline, not checked for liveness); warns only, never blocks |
 | `lefthook.yml` (`commit-msg`) | Commit messages that fail the same commitlint rules as PR titles in CI |
 | `.claude/hooks/guard-git.mjs` | Agents changing core.hooksPath, turning lefthook off through its environment variables or a local override, skipping hooks, pushing to `main`/`staging` |
 | `.claude/settings.json` deny rules | Agents reading credentials |

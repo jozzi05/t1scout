@@ -13,6 +13,7 @@ use crate::audit::{
     self, AuditAction, AuditContext, AuditEntry, AuditError, AuditSubject, AuditTarget,
 };
 use crate::change_feed::{ChangeEvent, ChangeFeed};
+use crate::import::ImportSource;
 use crate::time::EpochMillis;
 
 /// Single-user scale: a handful of concurrent connections.
@@ -105,6 +106,16 @@ impl CommitError {
     }
 }
 
+/// How a transaction that belongs to an import run is audited (mig-rep-040: one entry per run).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportAudit {
+    /// This transaction records the run's one audit entry: action `import`, count 1, target `run <id> <source>`.
+    Record { run: i64, source: ImportSource },
+    /// An earlier transaction of the same run recorded it. The caller must have read that fact from its run record
+    /// **inside this transaction, before updating it**, never from memory: a commit can fail or be ambiguous.
+    Recorded,
+}
+
 /// Write transaction that records pending change events and sends them only after COMMIT.
 ///
 /// [`Self::begin`] runs `BEGIN IMMEDIATE`. Collection writes record on this handle. [`Self::commit`]
@@ -132,6 +143,7 @@ pub struct WriteTx {
     /// One entry from [`Self::set_audit_entry`], or the list from [`Self::set_audit_entries`].
     audit_entries: Vec<AuditEntry>,
     audit_entry_conflict: bool,
+    import_audit: Option<ImportAudit>,
 }
 
 impl WriteTx {
@@ -153,6 +165,7 @@ impl WriteTx {
             audit_action: None,
             audit_entries: Vec::new(),
             audit_entry_conflict: false,
+            import_audit: None,
         })
     }
 
@@ -217,6 +230,23 @@ impl WriteTx {
         self.audit_entries = entries;
     }
 
+    /// Marks the transaction as part of an import run. At commit no `write` row is derived from the change events;
+    /// [`ImportAudit::Record`] inserts the run's entry instead, [`ImportAudit::Recorded`] inserts none. Events are
+    /// still sent to the change feed (mig-doc-008). Combined with an explicit entry, a hard delete or an audit
+    /// action, or called twice on one transaction, the commit fails ([`AuditError::Invalid`]).
+    pub fn set_import_audit(&mut self, audit: ImportAudit) {
+        if self.import_audit.is_some() {
+            self.audit_entry_conflict = true;
+        }
+        self.import_audit = Some(audit);
+    }
+
+    /// The events recorded so far, for [`crate::import::restamp`]: which rows this transaction wrote, and the
+    /// stamp rewrite of their events.
+    pub(crate) fn pending_mut(&mut self) -> &mut [ChangeEvent] {
+        &mut self.pending
+    }
+
     /// Nightscout legacy-flag writer: one `legacy_flag` entry for `switch_id`.
     pub fn set_legacy_flag_audit(&mut self, switch_id: &'static str) {
         self.set_audit_entry(AuditEntry {
@@ -243,14 +273,31 @@ impl WriteTx {
             audit_action,
             audit_entries,
             audit_entry_conflict,
+            import_audit,
         } = self;
         let handle = tokio::spawn(
             async move {
                 let audit_result = if audit_entry_conflict
                     || (!audit_entries.is_empty()
                         && (!pending.is_empty() || audit_action.is_some()))
+                    || (import_audit.is_some()
+                        && (!audit_entries.is_empty() || audit_action.is_some()))
                 {
                     Err(AuditError::Invalid)
+                } else if let Some(import_audit) = import_audit {
+                    match import_audit {
+                        ImportAudit::Record { run, source } => {
+                            let entry = AuditEntry {
+                                action: AuditAction::Import,
+                                subject: None,
+                                document_ids: Vec::new(),
+                                count: 1,
+                                target: Some(AuditTarget::ImportRun { run, source }),
+                            };
+                            audit::insert(&mut tx, ctx, at, &[entry]).await
+                        }
+                        ImportAudit::Recorded => Ok(()),
+                    }
                 } else if !audit_entries.is_empty() {
                     audit::insert(&mut tx, ctx, at, &audit_entries).await
                 } else {

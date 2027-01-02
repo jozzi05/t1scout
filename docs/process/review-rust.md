@@ -155,7 +155,9 @@ handling of edge cases the product does not face. Either is a major, with the re
 - Child tables with a composite PK are WITHOUT ROWID unless they hold large rows; the PK prefix is the FK index.
 - Bookkeeping per write request (clock reservation, audit entry) is a constant number of statements, not one per
   document. The audit row is written by `WriteTx` at commit from the recorded change events; core functions
-  don't insert audit rows themselves.
+  don't insert audit rows themselves. The one exception is a migration import: its transactions are marked with
+  `WriteTx::set_import_audit`, which writes the run's single `import` entry with its first write and no `write`
+  rows (ADR 0003).
 - The binary embeds the workspace-root `migrations/` once with `sqlx::migrate!("../../migrations")`.
   Every crate that embeds it sets `cargo:rerun-if-changed=../../migrations` in `build.rs`.
   Migrations are additive and never edited after merge.

@@ -36,8 +36,10 @@ echo "lefthook.yml"
 assert_ok "lefthook.yml exists" test -f "$yml"
 assert_ok "defines commit-msg" grep -q '^commit-msg:' "$yml"
 assert_ok "commit-msg runs commitlint" grep -q 'commitlint --edit {1}' "$yml"
-# Secret scanning moved to CI (TruffleHog, verified results only); no local scanner is left.
+# CI blocks on verified secrets; locally TruffleHog only warns (scripts/hooks/secret-scan.sh). gitleaks is gone.
 assert_fail "no gitleaks command" grep -qi 'gitleaks' "$yml"
+assert_ok "defines pre-commit" grep -q "^pre-commit:" "$yml"
+assert_ok "pre-commit runs the warn-only secret scan" grep -q "run: scripts/hooks/secret-scan.sh" "$yml"
 
 if command -v lefthook >/dev/null 2>&1; then
   if (cd "$root" && lefthook validate); then

@@ -24,6 +24,7 @@ pub enum Flag {
     V1ProfileRead,
     V1ProfileWrite,
     V1DevicestatusRead,
+    V1DevicestatusWrite,
     V1Verifyauth,
     V1ExperimentsTest,
     V1Status,
@@ -153,6 +154,16 @@ pub mod route {
         method: Method::GET,
         path: "/api/v1/devicestatus",
     };
+    pub const V1_DEVICESTATUS_DELETE: LegacyRoute = LegacyRoute {
+        flag: Flag::V1DevicestatusWrite,
+        method: Method::DELETE,
+        path: "/api/v1/devicestatus",
+    };
+    pub const V1_DEVICESTATUS_ID_DELETE: LegacyRoute = LegacyRoute {
+        flag: Flag::V1DevicestatusWrite,
+        method: Method::DELETE,
+        path: "/api/v1/devicestatus/{id}",
+    };
     pub const V1_VERIFYAUTH_GET: LegacyRoute = LegacyRoute {
         flag: Flag::V1Verifyauth,
         method: Method::GET,
@@ -205,6 +216,10 @@ const V1_PROFILE_WRITE_ROUTES: &[LegacyRoute] = &[
     route::V1_PROFILE_ID_DELETE,
 ];
 const V1_DEVICESTATUS_READ_ROUTES: &[LegacyRoute] = &[route::V1_DEVICESTATUS_GET];
+const V1_DEVICESTATUS_WRITE_ROUTES: &[LegacyRoute] = &[
+    route::V1_DEVICESTATUS_DELETE,
+    route::V1_DEVICESTATUS_ID_DELETE,
+];
 const V1_VERIFYAUTH_ROUTES: &[LegacyRoute] = &[route::V1_VERIFYAUTH_GET];
 const V1_EXPERIMENTS_TEST_ROUTES: &[LegacyRoute] = &[route::V1_EXPERIMENTS_TEST_GET];
 const V1_STATUS_ROUTES: &[LegacyRoute] = &[route::V1_STATUS_GET, route::V1_STATUS_JS_GET];
@@ -294,6 +309,16 @@ const V1_DEVICESTATUS_READ: FlagInfo = FlagInfo {
         "nightscout-reporter",
         "pebble-watchfaces",
     ],
+    replacement: Replacement::Path("/api/v3/devicestatus"),
+    data: &[Data::DeviceStatus],
+};
+
+const V1_DEVICESTATUS_WRITE: FlagInfo = FlagInfo {
+    id: "v1.devicestatus.write",
+    group: Group::V1,
+    default: false,
+    routes: V1_DEVICESTATUS_WRITE_ROUTES,
+    clients: &["xdrip", "loop", "trio", "xdrip4ios"],
     replacement: Replacement::Path("/api/v3/devicestatus"),
     data: &[Data::DeviceStatus],
 };
@@ -425,12 +450,13 @@ impl Group {
 }
 
 impl Flag {
-    pub const ALL: [Flag; 13] = [
+    pub const ALL: [Flag; 14] = [
         Self::V1EntriesRead,
         Self::V1EntriesWrite,
         Self::V1ProfileRead,
         Self::V1ProfileWrite,
         Self::V1DevicestatusRead,
+        Self::V1DevicestatusWrite,
         Self::V1Verifyauth,
         Self::V1ExperimentsTest,
         Self::V1Status,
@@ -448,6 +474,7 @@ impl Flag {
             Self::V1ProfileRead => &V1_PROFILE_READ,
             Self::V1ProfileWrite => &V1_PROFILE_WRITE,
             Self::V1DevicestatusRead => &V1_DEVICESTATUS_READ,
+            Self::V1DevicestatusWrite => &V1_DEVICESTATUS_WRITE,
             Self::V1Verifyauth => &V1_VERIFYAUTH,
             Self::V1ExperimentsTest => &V1_EXPERIMENTS_TEST,
             Self::V1Status => &V1_STATUS,
@@ -568,6 +595,7 @@ mod tests {
         assert!(!Flag::V1ProfileRead.info().default);
         assert!(!Flag::V1ProfileWrite.info().default);
         assert!(!Flag::V1DevicestatusRead.info().default);
+        assert!(!Flag::V1DevicestatusWrite.info().default);
         assert!(!Flag::V1Verifyauth.info().default);
         assert!(!Flag::V1ExperimentsTest.info().default);
         assert!(!Flag::V1Status.info().default);

@@ -45,8 +45,24 @@ pub enum Collection {
     Food,
 }
 
+impl Collection {
+    /// The core table of this collection. Equal to `AuditSubject::as_str` for all seven (tested) and to
+    /// `query::Table::TABLE` for the six that implement it (`app_settings` has no query table).
+    pub(crate) const fn table(self) -> &'static str {
+        match self {
+            Self::Entries => "entries",
+            Self::Treatments => "treatments",
+            Self::DeviceStatus => "devicestatus",
+            Self::Profile => "profile",
+            Self::Activity => "activity",
+            Self::AppSettings => "app_settings",
+            Self::Food => "food",
+        }
+    }
+}
+
 /// Document change. Soft delete is [`Op::Delete`], matching Nightscout `delete` for soft and
-/// permanent deletes.
+/// permanent deletes; an imported row that the source had soft-deleted is announced as [`Op::Delete`] too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Op {
     Create,

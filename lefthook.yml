@@ -1,6 +1,12 @@
 # Git hooks for t1scout. Installed by `mise run setup` (`lefthook install`).
 # Tools run through mise so the same pins apply in every worktree.
-# Secrets are scanned in CI (`secret-scan` job) and by GitHub push protection, not here.
+# pre-commit only warns about possible secrets (it never blocks a commit); CI's `secret-scan` job and GitHub
+# push protection are the gates. See "Secret scan" in CONTRIBUTING.md.
+
+pre-commit:
+  commands:
+    secret-scan:
+      run: scripts/hooks/secret-scan.sh
 
 commit-msg:
   commands:
