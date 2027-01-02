@@ -715,7 +715,8 @@ touches.
 - **KD-56** `startDate` that is not a string, finite number, or `null` answers 400; Nightscout `validateStartDate`
   throws (500, v1-profile-022). An unparsable string answers 400; Nightscout stores the string.
 - **KD-57** a posted profile `_id` that is not 24-hex answers 400 `Invalid _id format`; t1scout omits Nightscout's
-  `Got: <value>` (v1-profile-021).
+  `Got: <value>` (v1-profile-021). The same holds for a devicestatus `DELETE /{id}` whose id is neither 24-hex nor
+  `*` (v1-devicestatus-040).
 - **KD-58** modelled profile numbers posted as JSON strings are stored as REAL/INTEGER; output emits the posted
   string. Nightscout stores the value as sent. Non-numeric strings answer 400. A numeric string longer than
   1 024 characters answers 400 on that field. Modelled store numbers posted as null are omitted on output.

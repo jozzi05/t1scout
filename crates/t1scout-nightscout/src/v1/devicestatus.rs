@@ -1,6 +1,9 @@
-//! v1 device-status endpoints behind one facade: GET `/api/v1/devicestatus` (v1-devicestatus-001…007). The binary
-//! checks the caller and hands over the raw query; storage, the renderer and the query collection stay private to
-//! this crate (ADR 0006 §1).
+//! v1 device-status endpoints behind one facade: GET `/api/v1/devicestatus` (v1-devicestatus-001…007) and DELETE
+//! `/api/v1/devicestatus` and `/api/v1/devicestatus/{id}` (040…042). The binary checks the caller and hands over the
+//! raw query; storage, the renderer and the query collection stay private to this crate (ADR 0006 §1).
+//!
+//! Every DELETE is one filtered delete ([`plan_delete`]): chunks of 5 000 rows, one audit row per chunk, none when
+//! nothing matched.
 //!
 //! A read is newest `created_at` first unless `sort[created_at]` asks for ascending, in the 4-day window unless `find`
 //! constrains `created_at` or `_id`, 10 rows unless `count` says otherwise. It always answers JSON (v1-query-011),
@@ -14,8 +17,9 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::SqlitePool;
+use t1scout_core::audit::AuditContext;
 use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::devicestatus::DeviceStatusError;
@@ -24,7 +28,8 @@ use t1scout_core::query::{Cursor, Dir, Filter, Page, PageQuery, QueryError, Sort
 use t1scout_core::time::EpochMillis;
 use tokio::time::Instant;
 
-use super::failure::{engine_refusal, log_storage_failure, sqlite_code};
+use super::failure::{engine_refusal, log_storage_failure, sqlite_code, storage_failure};
+use super::profile::HEX_ID_DESCRIPTION;
 use super::stream::{
     JsonArray, KeysetSource, PageError, PageWriter, Pages, READ_DEADLINE, budget, stream_body,
 };
@@ -34,10 +39,10 @@ use crate::devicestatus::query::{
 };
 use crate::devicestatus::render::from_stored;
 use crate::devicestatus::{DevicestatusStore, NsDevicestatusError};
-use crate::ids::NsIdSource;
+use crate::ids::{NsIdSource, parse_object_id};
 use crate::v1_query::{
-    COUNT_CLAMP, Count, Deprecation, Method, ParseError, V1Params, build_find, resolve_count,
-    resolve_sort,
+    COUNT_CLAMP, Count, Deprecation, Method, ParseError, RawNode, V1Params, build_find,
+    resolve_count, resolve_sort,
 };
 
 /// v1-devicestatus-001.
@@ -49,6 +54,9 @@ const PAGE_ROWS: u32 = 100;
 
 /// Storage-failure log message of a read.
 const READ_FAILED: &str = "v1 devicestatus read failed";
+
+/// Storage-failure log message of a delete.
+const DELETE_FAILED: &str = "v1 devicestatus delete failed";
 
 /// The v1 device-status endpoints. Cheap to clone; built once at start-up with the store's change feed.
 #[derive(Debug, Clone)]
@@ -131,6 +139,59 @@ impl V1Devicestatus {
         };
         Ok(V1Payload::json_stream(body).with_count_deprecation(deprecation))
     }
+
+    /// DELETE `/api/v1/devicestatus?find…` (v1-devicestatus-041, 042): everything `find` matches, in the 4-day window
+    /// unless `find` constrains `created_at` or `_id`, soft-deleted rows included (v1-query-091);
+    /// `{"acknowledged":true,"deletedCount":N,"n":N}`. A bad `count` answers 400, a valid one does not limit it.
+    pub async fn delete(&self, ctx: AuditContext, raw_query: &str) -> Result<V1Payload, V1Error> {
+        self.delete_where(ctx, raw_query, None).await
+    }
+
+    /// DELETE `/api/v1/devicestatus/{id}` (v1-devicestatus-040, 041): `*` is [`Self::delete`]; a 24-hex `id` (either
+    /// case) becomes `find[_id]`, ANDed with the other `find` keys, as Nightscout does. Any other `id` answers 400
+    /// `Invalid _id format` before the query is read (KD-57: the id is not echoed).
+    pub async fn delete_id(
+        &self,
+        ctx: AuditContext,
+        id: &str,
+        raw_query: &str,
+    ) -> Result<V1Payload, V1Error> {
+        if id != "*" && parse_object_id(id).is_none() {
+            tracing::warn!(variant = "InvalidId", "v1 query refused");
+            return Err(V1Error::Status {
+                status: StatusCode::BAD_REQUEST,
+                message: "Invalid _id format",
+                description: Some(HEX_ID_DESCRIPTION),
+            });
+        }
+        self.delete_where(ctx, raw_query, Some(id)).await
+    }
+
+    /// [`plan_delete`] off the async workers, then one chunked delete (one audit row per chunk, none for 0 rows).
+    async fn delete_where(
+        &self,
+        ctx: AuditContext,
+        raw_query: &str,
+        id: Option<&str>,
+    ) -> Result<V1Payload, V1Error> {
+        let (raw, id, now) = (
+            raw_query.to_owned(),
+            id.map(str::to_owned),
+            self.clock.now(),
+        );
+        let filter = tokio::task::spawn_blocking(move || plan_delete(&raw, id.as_deref(), now))
+            .await
+            .map_err(|_| storage_failure!(DELETE_FAILED, "Join"))?
+            .map_err(query_refused)?;
+        let n = self
+            .store
+            .delete_by_filter(ctx, &filter)
+            .await
+            .map_err(delete_failure)?;
+        Ok(V1Payload::json(
+            json!({"acknowledged": true, "deletedCount": n, "n": n}),
+        ))
+    }
 }
 
 /// `count` (a bad count wins), `sort[created_at]`, then `find` (window, allow-list, `_id` rewrite, visibility).
@@ -153,6 +214,28 @@ pub(crate) fn plan_read(
         rows,
     };
     Ok((selection, count.deprecation))
+}
+
+/// One filter for every DELETE (v1-devicestatus-041): `count` is validated only (a bad one wins); a 24-hex path id
+/// is set as the top-level `_id`, replacing a sent `find[_id]`, and `*` drops a sent `find[_id]`, as Nightscout
+/// does; then `build_find` (window unless `created_at` or `_id` is constrained, every visibility). The caller has
+/// checked that `id` is `*` or 24-hex. Compiles user regexes: call this off the async workers.
+pub(crate) fn plan_delete(
+    raw_query: &str,
+    id: Option<&str>,
+    now: EpochMillis,
+) -> Result<Filter<DevicestatusField>, ParseError> {
+    let mut params = V1Params::decode(raw_query)?;
+    resolve_count(&params, Method::Delete)?;
+    match id {
+        None => {}
+        Some("*") => params.find_mut()?.remove_top("_id"),
+        Some(id) => params
+            .find_mut()?
+            .set_top("_id", RawNode::Leaf(id.to_owned())),
+    }
+    let (filter, _visibility) = build_find(params.find()?, &DEVICESTATUS, Method::Delete, now)?;
+    Ok(filter)
 }
 
 fn page_query(
@@ -229,6 +312,34 @@ fn read_failure(err: NsDevicestatusError) -> V1Error {
             engine_refusal!(invalid, read_failed(variant, None))
         }
         _ => read_failed(variant, db.and_then(sqlite_code)),
+    }
+}
+
+/// A delete chunk that failed was already logged at `error` by [`t1scout_core::query::delete_by_filter`]
+/// (collection, variant, `deleted_so_far`), so only a `debug` line is added; every other error maps as a write error.
+fn delete_failure(err: NsDevicestatusError) -> V1Error {
+    match err {
+        NsDevicestatusError::Core(DeviceStatusError::Query(
+            QueryError::Timeout | QueryError::Db(_) | QueryError::Cursor,
+        )) => {
+            tracing::debug!("v1 devicestatus delete failed (logged by delete-by-filter)");
+            V1Error::Mongo
+        }
+        other => other.into(),
+    }
+}
+
+/// A delete error: a query the engine refuses is a 400 (our own clamp is a 500 bug); every other error
+/// answers 500 `Mongo Error`, logged once at `error` with the variant name and the SQLite code.
+impl From<NsDevicestatusError> for V1Error {
+    fn from(err: NsDevicestatusError) -> Self {
+        let (name, db) = variant(&err);
+        match err {
+            NsDevicestatusError::Core(DeviceStatusError::Query(QueryError::Invalid(invalid))) => {
+                engine_refusal!(invalid, storage_failure!(DELETE_FAILED, name))
+            }
+            _ => storage_failure!(DELETE_FAILED, name, db.and_then(sqlite_code)),
+        }
     }
 }
 

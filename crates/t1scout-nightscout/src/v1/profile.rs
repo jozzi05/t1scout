@@ -51,8 +51,9 @@ const READ_FAILED: &str = "v1 profile read failed";
 const INVALID_ID_DESCRIPTION: &str = "Must be 24-character hex string or omit for auto-generation.";
 /// v1-profile-001.
 const DEFAULT_COUNT: u32 = 10;
-/// Fixed v1-profile-030 PUT and v1-profile-040 DELETE description (KD-57: `Got: <value>` omitted).
-const HEX_ID_DESCRIPTION: &str = "Must be 24-character hex string.";
+/// Fixed v1-profile-030 PUT and v1-profile-040 DELETE description (KD-57: `Got: <value>` omitted); also
+/// v1-devicestatus-040.
+pub(super) const HEX_ID_DESCRIPTION: &str = "Must be 24-character hex string.";
 /// v1-profile-041: `keep` when absent, and the accepted range.
 const DEFAULT_KEEP: u32 = 100;
 const KEEP_RANGE: RangeInclusive<u64> = 10..=10_000;
