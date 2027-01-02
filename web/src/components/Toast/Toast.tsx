@@ -19,7 +19,8 @@ const MAX_VISIBLE_TOASTS = 3;
 const regionClasses =
   'fixed inset-x-4 bottom-4 z-50 flex flex-col gap-2 outline-none sm:inset-x-auto sm:end-4 sm:w-full sm:max-w-sm data-focus-visible:outline-solid data-focus-visible:outline-2 data-focus-visible:outline-offset-2 data-focus-visible:outline-focus-ring';
 
-const toastBaseClasses = 'flex w-full items-start gap-3 rounded-md p-4 shadow-md outline-none';
+const toastBaseClasses =
+  'flex w-full items-start gap-3 rounded-toast p-4 shadow-toast outline-none';
 
 const toastToneClasses: Record<ToastTone, string> = {
   info: 'border border-border bg-surface-raised text-on-surface',

@@ -14,15 +14,23 @@ const FORBIDDEN_MARKERS = [
   'catalog-state-preview',
   'catalog-open-full-page-',
   '/dev/components',
-  // The design prototypes (a test id on every prototype root) and the candidate themes of directions.css,
-  // unquoted as minified CSS writes them and quoted as the source does.
+  // The design prototypes (a test id on every prototype root) and the catalog themes of directions.css and
+  // example-theme.css, unquoted as minified CSS writes them, quoted as the source does, and as minified JSX
+  // writes the theme sample's subtree attribute.
   'prototype-screen',
+  'theme-sample',
   'data-theme=signal',
   'data-theme=warm',
   "data-theme='signal'",
   "data-theme='warm'",
   'data-theme="signal"',
   'data-theme="warm"',
+  ...['example', 'round-buttons'].flatMap((name) => [
+    `data-theme=${name}`,
+    `data-theme='${name}'`,
+    `data-theme="${name}"`,
+    `"data-theme":"${name}"`,
+  ]),
 ];
 
 async function listFiles(dir) {

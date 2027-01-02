@@ -7,6 +7,8 @@ describe('parseCatalogTheme', () => {
     ['?theme=calm', 'calm'],
     ['?theme=signal', 'signal'],
     ['?theme=warm', 'warm'],
+    ['?theme=example', 'example'],
+    ['?theme=round-buttons', 'round-buttons'],
     ['?other=1&theme=warm', 'warm'],
     ['', 'calm'],
     ['?theme=', 'calm'],

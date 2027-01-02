@@ -28,7 +28,7 @@ export type DialogProps = Omit<AriaDialogProps, 'className' | 'style' | 'childre
 const overlayClasses = 'fixed inset-0 z-50 overflow-y-auto bg-scrim';
 const modalClasses = 'pointer-events-none flex min-h-full items-center justify-center p-4';
 const panelClasses =
-  'pointer-events-auto flex w-full max-w-lg flex-col gap-4 rounded-lg border border-border bg-surface-raised p-4 text-on-surface shadow-lg outline-none sm:p-6';
+  'pointer-events-auto flex w-full max-w-lg flex-col gap-4 rounded-dialog border border-border bg-surface-raised p-4 text-on-surface shadow-dialog outline-none sm:p-6';
 const titleClasses = `${headingSizeClasses.subsection} text-on-surface`;
 const descriptionClasses = 'text-base text-muted';
 const bodyClasses = 'text-base text-on-surface';

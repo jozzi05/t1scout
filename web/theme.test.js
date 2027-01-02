@@ -5,10 +5,14 @@
 // - glucose range colours stay distinguishable under simulated protan, deutan and tritan colour vision.
 // - the chart's insulin (`primary`) and carbs (`accent`) colours stay apart from every glucose colour.
 // A restyle edits only the theme file; this test keeps it accessible. Runs with `node --test`.
-// The candidate design directions (src/catalog/directions.css, dev catalog only; docs/design/README.md) are
-// checked like any other theme, alone and together with `prefers-contrast`.
+// The candidate design directions (src/catalog/directions.css, dev catalog only; docs/design/README.md) and the
+// example theme (src/catalog/example-theme.css) are checked like any other theme, alone and together with
+// `prefers-contrast`.
+// Then the structure of the two layers (shared tokens, component variables): values that refer to other
+// variables resolve where `data-theme` is set, each component variable is used only by its component, and
+// themes change only variables.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import {
@@ -21,9 +25,13 @@ import {
 
 const css = readFileSync(new URL('src/styles.css', import.meta.url), 'utf8');
 const directionsCss = readFileSync(new URL('src/catalog/directions.css', import.meta.url), 'utf8');
+const exampleCss = readFileSync(new URL('src/catalog/example-theme.css', import.meta.url), 'utf8');
 
 /** The candidate design directions: the `data-theme` names that src/catalog/directions.css must define. */
 const DIRECTIONS = ['signal', 'warm'];
+
+/** Collapses whitespace, e.g. in a selector list written over several lines. */
+const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
 
 const clamp = (v) => Math.min(1, Math.max(0, v));
 
@@ -119,25 +127,34 @@ const PAIRS = [
   ...FOCUS_RINGS.map(([ring, fill]) => [ring, fill, NON_TEXT]),
 ];
 
-const [[, defaultBlock], ...overrideBlocks] = colorBlocks(css);
+const [[, defaultBlock], ...otherBlocks] = colorBlocks(css);
+/** A theme block names its theme, `[data-theme='…']`; any other override (`prefers-contrast`) has no name. */
+const isThemeBlock = (header) => header.includes('[data-theme=');
+const overrideBlocks = otherBlocks.filter(([header]) => !isThemeBlock(header));
+const productThemeBlocks = otherBlocks.filter(([header]) => isThemeBlock(header));
 const defaults = parseColorTokens(defaultBlock);
 
 const directionBlocks = colorBlocks(directionsCss);
+// `round-buttons` declares no colours, so only `example` is a colour block here.
+const exampleBlocks = colorBlocks(exampleCss);
 
 /**
- * The default theme, every override block of styles.css on top of it (`prefers-contrast`), every design
- * direction, and every direction with each styles.css override on top: the unlayered `prefers-contrast`
- * block wins over a direction, which sits in `@layer theme`. As `[label, tokens]`.
+ * The default theme, every override block of styles.css on top of it (`prefers-contrast`), every theme block of
+ * styles.css, every design direction and the example theme, each also with every styles.css override on top:
+ * the unlayered `prefers-contrast` block wins over them, as they sit in `@layer theme`. As `[label, tokens]`.
  */
 const themes = [
   ['default', defaults],
-  ...overrideBlocks.map(([header, body]) => [header, { ...defaults, ...parseColorTokens(body) }]),
-  ...directionBlocks.flatMap(([header, body]) => {
+  ...overrideBlocks.map(([header, body]) => [
+    oneLine(header),
+    { ...defaults, ...parseColorTokens(body) },
+  ]),
+  ...[...productThemeBlocks, ...directionBlocks, ...exampleBlocks].flatMap(([header, body]) => {
     const direction = { ...defaults, ...parseColorTokens(body) };
     return [
-      [header, direction],
+      [oneLine(header), direction],
       ...overrideBlocks.map(([overrideHeader, overrideBody]) => [
-        `${header} + ${overrideHeader}`,
+        `${oneLine(header)} + ${oneLine(overrideHeader)}`,
         { ...direction, ...parseColorTokens(overrideBody) },
       ]),
     ];
@@ -177,7 +194,7 @@ test('scrim token has light and dark values', () => {
 test('finds the default tokens and the override blocks', () => {
   assert.equal(colorBlocks(css)[0][0], '@theme');
   assert.ok(
-    themes.some(([label]) => label === ':root'),
+    themes.some(([label]) => label === ':root, [data-theme]'),
     'the prefers-contrast block',
   );
 });
@@ -189,9 +206,17 @@ test('finds every design direction in src/catalog/directions.css', () => {
   );
 });
 
+test('finds the example theme in src/catalog/example-theme.css', () => {
+  assert.deepEqual(
+    exampleBlocks.map(([header]) => oneLine(header)),
+    [":root[data-theme='example'], [data-theme='example']"],
+  );
+});
+
 for (const [file, source] of [
   ['src/styles.css', css],
   ['src/catalog/directions.css', directionsCss],
+  ['src/catalog/example-theme.css', exampleCss],
 ]) {
   test(`${file}: every colour declaration is a light-dark() pair of oklch() colours`, () => {
     const declared = [...source.matchAll(/--color-[a-z-]+:(?!\s*initial)/g)].length;
@@ -335,3 +360,226 @@ for (const [label, tokens] of themes) {
     });
   }
 }
+
+// ---- Structure: shared tokens and component variables (src/styles.css, "@theme inline" and the rule after it).
+
+/** Innermost `{…}` blocks of a stylesheet without comments, as `[header, body]` (header on one line). */
+function blocks(source) {
+  const withoutComments = source.replace(/\/\*[\s\S]*?\*\//g, '');
+  return [...withoutComments.matchAll(/([^{};]*)\{([^{}]*)\}/g)].map((m) => [oneLine(m[1]), m[2]]);
+}
+
+/** The `--name: value` declarations of a block body, as `[name, value]`. */
+const declarations = (body) =>
+  [...body.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], oneLine(m[2])]);
+
+const cssBlocks = blocks(css);
+/** The declarations of the single block of styles.css whose header is `header`. */
+function block(header) {
+  const found = cssBlocks.filter(([h]) => h === header);
+  assert.equal(found.length, 1, `one "${header}" block in src/styles.css`);
+  return declarations(found[0][1]);
+}
+
+const ALIAS_RULE = ':where(:root, [data-theme])';
+const aliases = block(ALIAS_RULE);
+const rootValues = cssBlocks
+  .filter(([h]) => h === ':root')
+  .flatMap(([, body]) => declarations(body));
+
+test('the @theme block holds raw values only: a var() there would resolve on :root, out of reach of data-theme', () => {
+  const withVar = block('@theme').filter(([, value]) => value.includes('var('));
+  assert.deepEqual(withVar, []);
+});
+
+test('every @theme inline entry is exactly var(--x), for a variable on :root or in the alias rule', () => {
+  const declared = new Set([...aliases, ...rootValues].map(([name]) => name));
+  const failures = block('@theme inline')
+    .filter(([, value]) => {
+      const target = /^var\((--[a-z0-9-]+)\)$/.exec(value)?.[1];
+      return target === undefined || !declared.has(target);
+    })
+    .map(([name, value]) => `${name}: ${value}`);
+  assert.deepEqual(failures, []);
+});
+
+test('every variable that refers to another one is declared in the alias rule, so it resolves on a subtree theme', () => {
+  const outside = cssBlocks
+    .filter(([header]) => !header.startsWith('@theme') && header !== ALIAS_RULE)
+    // A theme block is declared where `data-theme` is set, so its references resolve there.
+    .filter(([header]) => !isThemeBlock(header))
+    .flatMap(([header, body]) => declarations(body).map(([name, value]) => [header, name, value]))
+    .filter(([, , value]) => value.includes('var('))
+    .map(([header, name]) => `${header} ${name}`);
+  assert.deepEqual(outside, []);
+  assert.ok(aliases.length > 0, `the "${ALIAS_RULE}" rule declares the aliases`);
+});
+
+test('the prefers-contrast override applies on :root and on every subtree theme', () => {
+  assert.deepEqual(
+    overrideBlocks.map(([header]) => oneLine(header)),
+    [':root, [data-theme]'],
+  );
+});
+
+test('one base radius: --corner-sm and --corner-lg are derived from --corner-md', () => {
+  const values = Object.fromEntries(aliases);
+  assert.match(values['--corner-sm'], /^calc\(var\(--corner-md\) \* [\d.]+\)$/);
+  assert.match(values['--corner-lg'], /^calc\(var\(--corner-md\) \* [\d.]+\)$/);
+  assert.ok(rootValues.some(([name]) => name === '--corner-md'));
+});
+
+/** Source files that render UI (no specs, no lint fixtures), relative to src/. */
+const sourceFiles = readdirSync(new URL('src', import.meta.url), { recursive: true })
+  .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file))
+  .filter((file) => !file.startsWith('lint-fixtures') && !file.startsWith('test/'))
+  .map((file) => [file, readFileSync(new URL(`src/${file}`, import.meta.url), 'utf8')]);
+
+/** The one file that styles each kind of component with its component variables. */
+const OWNERS = {
+  button: 'components/Button/Button.tsx',
+  input: 'components/Field/FieldParts.tsx',
+  card: 'components/Card/Card.tsx',
+  dialog: 'components/Dialog/Dialog.tsx',
+  popover: 'components/Select/Select.tsx',
+  alert: 'components/Alert/Alert.tsx',
+  toast: 'components/Toast/Toast.tsx',
+  pill: 'components/Pill/Pill.tsx',
+};
+
+test('every component variable belongs to a component of the owner list', () => {
+  const unknown = aliases
+    .map(([name]) => name)
+    .filter((name) => !name.startsWith('--corner-'))
+    .filter((name) => !Object.keys(OWNERS).some((kind) => name.startsWith(`--${kind}-`)));
+  assert.deepEqual(unknown, []);
+});
+
+test('every component variable is mapped to a utility in @theme inline', () => {
+  const mapped = new Set(block('@theme inline').map(([, value]) => value));
+  const unmapped = aliases
+    .map(([name]) => name)
+    .filter((name) => !name.startsWith('--corner-') && !mapped.has(`var(${name})`));
+  assert.deepEqual(unmapped, []);
+});
+
+for (const [kind, owner] of Object.entries(OWNERS)) {
+  test(`the ${kind} variables are used by ${owner} and by no other file`, () => {
+    const utility = new RegExp(
+      // With any side or corner segment, e.g. `rounded-t-card`, `rounded-tl-input`, `border-b-card`.
+      `(?<![\\w-])(?:rounded(?:-[trblse]{1,2})?|border(?:-[xytrblse])?|shadow|min-h|min-w|p[xytrblse]?)-${kind}(?:-hover)?(?![\\w-])`,
+    );
+    const users = sourceFiles.filter(([, source]) => utility.test(source)).map(([file]) => file);
+    assert.deepEqual(users, [owner]);
+  });
+}
+
+test('every button is the catalog Button: React Aria Button is imported only by Button and two documented triggers', () => {
+  const importsAriaButton =
+    /import\s*(?:type\s*)?\{[^}]*\bButton\b[^}]*\}\s*from\s*'react-aria-components'/;
+  const users = sourceFiles
+    .filter(([, source]) => importsAriaButton.test(source))
+    .map(([file]) => file)
+    .sort();
+  // Select: the trigger has the field look. Disclosure: the heading trigger keeps the disclosure look.
+  assert.deepEqual(users, [
+    'components/Button/Button.tsx',
+    'components/Disclosure/Disclosure.tsx',
+    'components/Select/Select.tsx',
+  ]);
+});
+
+test('the example themes change CSS variables only', () => {
+  const bodies = blocks(exampleCss).map(([, body]) => body);
+  const statements = bodies.flatMap((body) => body.split(';').map((part) => part.trim()));
+  assert.deepEqual(
+    statements.filter((part) => part !== '' && !part.startsWith('--')),
+    [],
+  );
+  assert.equal(bodies.length, 2, 'example and round-buttons');
+});
+
+test('no component refers to a catalog theme', () => {
+  const named =
+    /data-theme=['"]?(?:signal|warm|example|round-buttons)\b|example-theme|directions\.css/;
+  const users = sourceFiles
+    .filter(([file]) => file.startsWith('components/'))
+    .filter(([, source]) => named.test(source))
+    .map(([file]) => file);
+  assert.deepEqual(users, []);
+});
+
+/** A `Npx` or `Nrem` length in px (1rem = 16px), or undefined for anything else. */
+function lengthPx(value) {
+  const m = /^([\d.]+)(px|rem)$/.exec(value);
+  return m ? Number(m[1]) * (m[2] === 'rem' ? 16 : 1) : undefined;
+}
+
+const themeDeclarations = [
+  ['src/styles.css', css],
+  ['src/catalog/directions.css', directionsCss],
+  ['src/catalog/example-theme.css', exampleCss],
+].flatMap(([file, source]) =>
+  blocks(source)
+    .filter(([header]) => isThemeBlock(header))
+    .flatMap(([header, body]) =>
+      declarations(body).map(([name, value]) => [`${file} ${header}`, name, value]),
+    ),
+);
+
+test('themes override only variables that exist, never the Tailwind keys that point at them', () => {
+  // `--spacing` is Tailwind's own variable, kept by our theme (src/styles.css).
+  const known = new Set([
+    '--spacing',
+    ...[...block('@theme'), ...rootValues, ...aliases].map(([name]) => name),
+  ]);
+  const unknown = themeDeclarations
+    .filter(([, name]) => !known.has(name))
+    .map(([where, name]) => `${where} ${name}`);
+  assert.deepEqual(unknown, []);
+});
+
+// Unlayered, a theme would beat the `prefers-contrast` block and take the stronger contrast away.
+test('every theme block sits in @layer theme, so the prefers-contrast block wins over it', () => {
+  for (const [file, source] of [
+    ['src/styles.css', css],
+    ['src/catalog/directions.css', directionsCss],
+    ['src/catalog/example-theme.css', exampleCss],
+  ]) {
+    const unlayered = source
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/@layer theme\s*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '');
+    assert.ok(!unlayered.includes('[data-theme='), file);
+  }
+});
+
+test('defaults: border widths are 1px and control heights are calc(var(--spacing) * 11), the 44 px target', () => {
+  for (const [name, value] of aliases.filter(([n]) => n.endsWith('-border-width'))) {
+    assert.equal(value, '1px', name);
+  }
+  for (const [name, value] of aliases.filter(([n]) => n.endsWith('-height'))) {
+    assert.equal(value, 'calc(var(--spacing) * 11)', name);
+  }
+});
+
+// A theme may not drop a border to 0: forced-colours mode removes shadows, so a border keeps the edge.
+test('in every theme, component border widths are lengths of at least 1px', () => {
+  const failures = themeDeclarations
+    .filter(([, name]) => name.endsWith('-border-width'))
+    .filter(([, , value]) => !((lengthPx(value) ?? 0) >= 1))
+    .map(([where, name, value]) => `${where} ${name}: ${value}`);
+  assert.deepEqual(failures, []);
+});
+
+// 2.75rem (44 px) is this project's target size (docs/process/ui.md), above WCAG 2.5.8's 24 px minimum.
+// In rem, so that targets and their padding grow with the user's text size.
+test("in every theme, control heights are at least 2.75rem (the project's 44 px target size) and, like paddings, in rem", () => {
+  const failures = themeDeclarations
+    .filter(([, name]) => /-(?:height|padding-x)$/.test(name))
+    .filter(([, name, value]) => {
+      const minimum = name.endsWith('-height') ? 44 : 0;
+      return !(value.endsWith('rem') && (lengthPx(value) ?? -1) >= minimum);
+    })
+    .map(([where, name, value]) => `${where} ${name}: ${value}`);
+  assert.deepEqual(failures, []);
+});

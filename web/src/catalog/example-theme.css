@@ -1,0 +1,42 @@
+/*
+ * Example theme and a one-variable demo, for the development catalog only (imported by src/catalog/theme.ts,
+ * never part of a production build). They show the two layers of src/styles.css: shared tokens and component
+ * variables. Neither is a design direction (directions.css) or a product theme.
+ *
+ * Selected with `data-theme="<name>"` on `<html>` (the catalog's theme switch, `?theme=<name>`) or on any
+ * subtree. `:root[data-theme]` beats Tailwind's `:root` colours whatever the stylesheet order; the bare
+ * `[data-theme]` form makes it work on a subtree. Both blocks sit in `@layer theme`, so the unlayered
+ * `prefers-contrast` block of styles.css still wins over them. web/theme.test.js checks them like every theme.
+ *
+ * Plain CSS variables only: no component file refers to these themes.
+ */
+@layer theme {
+  /*
+   * Example: squarer surfaces from one base radius, pill-shaped, taller, flat buttons, outlined flat cards,
+   * and an indigo primary.
+   */
+  :root[data-theme='example'],
+  [data-theme='example'] {
+    --color-surface: light-dark(oklch(0.975 0.008 280), oklch(0.18 0.015 280));
+    --color-surface-raised: light-dark(oklch(1 0 0), oklch(0.23 0.018 280));
+    --color-focus-ring: light-dark(oklch(0.48 0.16 275), oklch(0.8 0.1 275));
+    --color-primary: light-dark(oklch(0.46 0.15 275), oklch(0.8 0.1 275));
+    --color-on-primary: light-dark(oklch(1 0 0), oklch(0.2 0.04 275));
+    --color-accent: light-dark(oklch(0.47 0.09 230), oklch(0.8 0.08 230));
+    --color-on-accent: light-dark(oklch(1 0 0), oklch(0.2 0.03 230));
+
+    --corner-md: 0.25rem;
+    --button-radius: 9999px;
+    --button-height: 3rem;
+    --button-shadow: 0 0 #0000;
+    --button-shadow-hover: 0 0 #0000;
+    --card-border-width: 2px;
+    --card-shadow: 0 0 #0000;
+  }
+
+  /* Round buttons: one component variable and nothing else, to see that it reaches every button and only buttons. */
+  :root[data-theme='round-buttons'],
+  [data-theme='round-buttons'] {
+    --button-radius: 9999px;
+  }
+}

@@ -137,11 +137,13 @@
     "previewNotFound": "Żaden stan komponentu w katalogu nie pasuje do tego adresu.",
     "backToCatalog": "Wróć do katalogu komponentów",
     "theme": {
-      "label": "Kierunek wyglądu",
-      "description": "Zmienia wygląd całego katalogu i ekranów prototypu. Zapisany w adresie jako ?theme=.",
+      "label": "Motyw",
+      "description": "Zmienia wygląd całego katalogu i ekranów prototypu: kierunki wyglądu, przykładowy motyw zbudowany ze zmiennych komponentów i pokaz, który zaokrągla tylko przyciski. Zapisany w adresie jako ?theme=.",
       "calm": "Spokojny (domyślny)",
       "signal": "Sygnał",
-      "warm": "Ciepły"
+      "warm": "Ciepły",
+      "example": "Przykładowy motyw (zmienne komponentów)",
+      "roundButtons": "Pokaz: tylko okrągłe przyciski"
     },
     "prototype": {
       "addTreatment": "Dodaj wpis",
@@ -264,6 +266,11 @@
         "legacyFollowersHelp": "Pozwala aplikacjom obserwującym odczytywać odczyty i wpisy z tokenem urządzenia.",
         "publicRead": "Odczyt bez logowania",
         "publicReadHelp": "Każdy, kto zna adres, może odczytać wszystkie dane. Wyłączone, dopóki tego nie włączysz."
+      },
+      "themeSample": {
+        "title": "Próbka motywu",
+        "current": "W wybranym motywie",
+        "subtree": "W przykładowym motywie (tylko ta sekcja)"
       }
     },
     "sample": {

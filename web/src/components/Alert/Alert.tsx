@@ -23,7 +23,7 @@ export interface AlertProps {
   'data-testid'?: string;
 }
 
-const layoutClasses = 'flex w-full items-start gap-3 rounded-md p-4';
+const layoutClasses = 'flex w-full items-start gap-3 rounded-alert p-4';
 
 const toneClasses: Record<AlertTone, string> = {
   info: 'border border-border bg-surface-raised text-on-surface',
