@@ -1,5 +1,6 @@
 //! v1 credential checks: `GET /api/v1/verifyauth` (auth-v1-010…012) and `GET /api/v1/experiments/test`
-//! (auth-v1-020, ADR 0005 §6). Both only report on the caller `V1Caller` resolved; no writes, no audit entry.
+//! (auth-v1-020, ADR 0005 §6). Both only report on the caller `V1Caller` resolved and write nothing. A bad
+//! credential is counted by the extractor as a failed authentication, also on `verifyauth`'s 200.
 
 use axum::Json;
 use axum::http::{HeaderValue, header};

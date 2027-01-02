@@ -44,11 +44,13 @@ curl -fsS http://127.0.0.1:1337/healthz
 By default `compose.yaml` publishes port `1337` on `127.0.0.1` only. For remote access, place a
 TLS-terminating reverse proxy (such as Caddy, nginx, or Traefik) in front of `127.0.0.1:1337`
 rather than exposing plain HTTP directly to the internet. Behind such a proxy, every request seems to
-come from the proxy; set `T1SCOUT_CLIENT_IP_SOURCE=RightmostXForwardedFor` so logs (and later rate
-limits) see the real client address. This is safe only while the server is reachable solely through
-that proxy, as with the default `127.0.0.1` publish: anyone who can reach t1scout directly can put any
-address in the header. The same holds for the other header sources (`CfConnectingIp` behind Cloudflare,
-`XRealIp`, and so on). A request without a valid header falls back to the TCP peer address.
+come from the proxy; set `T1SCOUT_CLIENT_IP_SOURCE=RightmostXForwardedFor` so logs, the
+failed-authentication audit entries (and later rate limits) see the real client address. Setting it is
+safe only while the server is reachable solely through that proxy, as with the default `127.0.0.1`
+publish: anyone who can reach t1scout directly can put any address in the header. The same holds for
+the other header sources (`CfConnectingIp` behind Cloudflare, `XRealIp`, and so on). A request without
+a valid header falls back to the TCP peer address. Without the setting, every failed authentication
+attempt is recorded under the proxy's address.
 
 The server closes a connection that has not sent a complete request head within 10 seconds, including
 idle keep-alive connections. On `docker stop` it stops accepting, lets in-flight requests finish for up to

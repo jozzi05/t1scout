@@ -1,14 +1,20 @@
-//! Append-only audit log: types, CHECK parity, and the single INSERT writer.
+//! Append-only audit log: types, CHECK parity, and the INSERT writers.
 //!
 //! [`WriteTx::commit`](crate::db::WriteTx::commit) builds one row from the change events already
 //! recorded on the transaction. Collection writers do not insert audit rows themselves.
+//! Aggregated failed-authentication rows have no write transaction to ride on; [`auth_failed`]
+//! writes them, one batch per time window.
 //!
 //! Log order is `id`. `at` is the store clock read before `BEGIN IMMEDIATE`, so later readers
 //! page by `id` only.
 
+mod auth_failed;
+
 use std::net::IpAddr;
 
 use sqlx::SqliteConnection;
+
+pub use auth_failed::{AuthFailureGroup, AuthFailureKind, insert_auth_failures};
 
 use crate::change_feed::{ChangeEvent, Collection, Op};
 use crate::id::CoreId;
