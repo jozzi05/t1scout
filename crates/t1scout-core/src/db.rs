@@ -71,8 +71,9 @@ where
 /// The connection settings every t1scout database uses, production and tests alike: create if missing, WAL,
 /// `synchronous = FULL`, `foreign_keys = ON`, a 5 s busy timeout, `journal_size_limit` of 64 MiB, and REGEXP.
 /// `FULL` syncs the WAL at every COMMIT, so a write the client got a 2xx for survives a power cut; `NORMAL` could
-/// lose the last commits and the uploader would not resend them (ADR 0006, durability amendment). Patterns are compiled and rejected in Rust before any SQL runs (ADR 0006 §4), so sqlx's "invalid regex" log
-/// line never sees user input.
+/// lose the last commits and the uploader would not resend them (ADR 0006, durability amendment). Patterns are
+/// compiled and rejected in Rust before any SQL runs (ADR 0006 §4), so sqlx's "invalid regex" log line never
+/// sees user input.
 pub fn sqlite_connect_options(path: &Path) -> SqliteConnectOptions {
     SqliteConnectOptions::new()
         .filename(path)

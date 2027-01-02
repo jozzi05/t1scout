@@ -859,10 +859,11 @@ write takes about 9 ms there, so the flushes do reach the host. Ranges across th
 | Import of 105 000 entries (one year at 5 min) in requests of 5 000 | 2.2–3.2 s | 1.7–2.9 s |
 | Slowest of those 5 000-entry requests (writer-lock hold) | 150–255 ms | 105–200 ms |
 | Same import in requests of 100 | 4.7–7.9 s | 13.9–17.4 s |
-| One upload started 5 ms into a 5 000-entry request | 55–190 ms | 95–150 ms |
+| One upload started 5 ms into a 5 000-entry request (second run only) | 82–112 ms | 135–150 ms |
 
 An uploader sends a few requests a minute and tolerates seconds of latency, so about 8 ms per upload is no
-concern. A well-batched import is not measurably slower. Only a chatty backfill of small requests slows down, by
+concern. A well-batched import is not measurably slower (the run-to-run spread is larger than the difference).
+Only a chatty backfill of small requests slows down, by
 about one flush (about 8 ms here) per request, still well under a minute for a year of data. The writer lock is
 never held near the 5 s busy timeout that a concurrent upload waits on.
 
