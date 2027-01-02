@@ -148,10 +148,12 @@
       "insulin": "Insulin",
       "glucose": {
         "alarmTitle": "Urgent low glucose",
-        "alarmBody": "{{value}} {{unit}} and falling. Eat fast-acting carbs now.",
+        "alarmBody_one": "{{value}} {{unit}} and falling, read {{count}} minute ago. Eat fast-acting carbs now.",
+        "alarmBody_other": "{{value}} {{unit}} and falling, read {{count}} minutes ago. Eat fast-acting carbs now.",
         "acknowledge": "Acknowledge",
         "snooze": "Snooze 15 minutes",
-        "staleTitle": "No new readings for 25 minutes",
+        "staleTitle_one": "No new readings for {{count}} minute",
+        "staleTitle_other": "No new readings for {{count}} minutes",
         "staleBody": "The value below is the last one received. Check the sensor and the uploader.",
         "noDataTitle": "No readings received",
         "noDataBody": "Nothing has arrived from the uploader in the last 24 hours. Check that it is connected.",
@@ -182,7 +184,6 @@
         "note": "Note",
         "sampleNote": {
           "breakfast": "Breakfast",
-          "lunch": "Lunch",
           "walk": "Walk, 40 minutes",
           "newSite": "New site, left side"
         },

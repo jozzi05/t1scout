@@ -33,7 +33,6 @@ export function TreatmentsScreen({ unit = 'mg/dL' }: TreatmentsScreenProps) {
   const time = new Intl.DateTimeFormat(locale, {
     hour: 'numeric',
     minute: '2-digit',
-    timeZone: 'UTC',
   });
   const totals = treatmentTotals(TREATMENT_LOG);
   const amount = (value: number | undefined, unitText: string) =>

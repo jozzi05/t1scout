@@ -64,7 +64,6 @@ export function ReportScreen({ unit = 'mmol/L' }: ReportScreenProps) {
     weekday: 'short',
     day: 'numeric',
     month: 'short',
-    timeZone: 'UTC',
   });
   const limit = (mgdl: number): string => {
     const reading = readGlucose(mgdl, unit, locale);

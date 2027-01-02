@@ -4,19 +4,12 @@ import {
   DAY_READINGS,
   DAY_START,
   FIXTURE_END,
-  TREATMENTS,
   TWO_WEEKS_READINGS,
   TWO_WEEKS_START,
 } from '../../components/GlucoseChart/fixtures';
-import {
-  DAY_MS,
-  HOUR_MS,
-  MINUTE_MS,
-  type ChartReading,
-  type ChartTreatment,
-} from '../../components/GlucoseChart/model';
+import { DAY_MS, HOUR_MS, MINUTE_MS, type ChartReading } from '../../components/GlucoseChart/model';
 import { summarize } from '../../components/GlucoseChart/summary';
-import type { GlucoseRange, Thresholds } from '../../glucose/format';
+import { readGlucose, type GlucoseRange, type Thresholds } from '../../glucose/format';
 
 /**
  * The ranges of the international consensus on time in range (Battelino et al. 2019): below 54, 54–69,
@@ -40,6 +33,38 @@ export const CONSENSUS_TARGETS: Record<GlucoseRange, { kind: 'under' | 'atLeast'
     'urgent-high': { kind: 'under', share: 0.05 },
   };
 
+export type TreatmentKind = 'mealBolus' | 'correctionBolus' | 'carbs' | 'siteChange' | 'note';
+
+export interface TreatmentRow {
+  id: string;
+  at: number;
+  kind: TreatmentKind;
+  carbs?: number;
+  insulin?: number;
+  /** Key of a made-up note in the translations. */
+  note?: 'breakfast' | 'walk' | 'newSite';
+}
+
+/**
+ * Made-up treatments of the fixture day, newest first. The Glucose chart and the Treatments screen both show
+ * these rows, so times, amounts and notes agree between the screens.
+ */
+export const TREATMENT_LOG: readonly TreatmentRow[] = [
+  { id: 't-snack', at: FIXTURE_END - 40 * MINUTE_MS, kind: 'carbs', carbs: 15 },
+  { id: 't-correction', at: FIXTURE_END - 90 * MINUTE_MS, kind: 'correctionBolus', insulin: 1.5 },
+  { id: 't-meal', at: FIXTURE_END - 150 * MINUTE_MS, kind: 'mealBolus', carbs: 45, insulin: 4.5 },
+  { id: 't-walk', at: FIXTURE_END - 5 * HOUR_MS, kind: 'note', note: 'walk' },
+  {
+    id: 't-breakfast',
+    at: FIXTURE_END - 7 * HOUR_MS,
+    kind: 'mealBolus',
+    carbs: 60,
+    insulin: 6,
+    note: 'breakfast',
+  },
+  { id: 't-site', at: FIXTURE_END - 8 * HOUR_MS, kind: 'siteChange', note: 'newSite' },
+];
+
 /** Sensor interval of the fixtures. */
 const STEP_MS = 5 * MINUTE_MS;
 
@@ -48,7 +73,8 @@ export type GlucoseScenarioId = 'default' | 'urgent-low' | 'stale' | 'no-data';
 /** What the Glucose screen gets: the chart's data and clock; the header shows the last reading of it. */
 export interface GlucoseScenario {
   readings: readonly ChartReading[];
-  treatments: readonly ChartTreatment[];
+  /** The rows of the treatment log up to the clock (the Treatments screen shows the same log). */
+  treatments: readonly TreatmentRow[];
   /** Loaded range `[start, end)`. */
   start: number;
   end: number;
@@ -62,7 +88,7 @@ function cutAt(lastAt: number, age: number): GlucoseScenario {
   const now = lastAt + age;
   return {
     readings: DAY_READINGS.filter((reading) => reading.at <= lastAt),
-    treatments: TREATMENTS.filter((treatment) => treatment.at <= now),
+    treatments: TREATMENT_LOG.filter((treatment) => treatment.at <= now),
     start: now - DAY_MS,
     end: now,
     now,
@@ -123,14 +149,22 @@ export interface GlucoseStatistics {
   coverage: number;
 }
 
-/** Report statistics of sensor readings over `span` ms. Sensor errors and missing samples are left out. */
+/**
+ * Report statistics of sensor readings over `span` ms. Missing samples and sensor errors are left out; readings
+ * below or above the sensor range count for coverage and enter the mean as 40 and 400 mg/dL (the AGP convention),
+ * as the time-in-range table counts them as urgent low and urgent high.
+ */
 export function glucoseStatistics(
   readings: readonly ChartReading[],
   span: number,
 ): GlucoseStatistics {
-  const values = readings
-    .map((reading) => reading.mgdl)
-    .filter((mgdl): mgdl is number => mgdl !== null && mgdl >= 40 && mgdl <= 400);
+  const values = readings.flatMap((reading) => {
+    const glucose = readGlucose(reading.mgdl, 'mg/dL');
+    if (glucose.kind === 'value') return [glucose.mgdl];
+    if (glucose.kind === 'below-range') return [40];
+    if (glucose.kind === 'above-range') return [400];
+    return [];
+  });
   const coverage = span > 0 ? Math.min(1, values.length / (span / STEP_MS)) : 0;
   if (values.length === 0) {
     return { meanMgdl: null, variation: null, gmi: null, coverage };
@@ -179,7 +213,7 @@ export const REPORT_READINGS: readonly ChartReading[] = TWO_WEEKS_READINGS.map((
 
 export interface ReportDay {
   id: string;
-  /** Start of the day, epoch ms (UTC). */
+  /** Local midnight that starts the day, epoch ms. */
   date: number;
   meanMgdl: number | null;
   inRange: number;
@@ -200,55 +234,24 @@ const DAY_TREATMENTS = [
   { carbs: 159, insulin: 27.5 },
 ];
 
-/** The last seven days of the report, newest first. */
+/** Local midnight `daysBack` calendar days before the day of `at` (Date handles daylight saving). */
+function localMidnight(at: number, daysBack: number): number {
+  const day = new Date(at);
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate() - daysBack).getTime();
+}
+
+/** The last seven complete calendar days (in the reader's time zone) of the report, newest first. */
 export const REPORT_DAYS: readonly ReportDay[] = DAY_TREATMENTS.map((totals, index) => {
-  const date = REPORT_END - (index + 1) * DAY_MS;
-  const readings = REPORT_READINGS.filter(
-    (reading) => reading.at >= date && reading.at < date + DAY_MS,
-  );
+  const date = localMidnight(REPORT_END, index + 1);
+  const next = localMidnight(REPORT_END, index);
+  const readings = REPORT_READINGS.filter((reading) => reading.at >= date && reading.at < next);
   const { rangeCounts } = summarize(readings, 'mg/dL', CONSENSUS_THRESHOLDS);
   return {
     id: `day-${String(index)}`,
     date,
-    meanMgdl: glucoseStatistics(readings, DAY_MS).meanMgdl,
+    meanMgdl: glucoseStatistics(readings, next - date).meanMgdl,
     inRange: rangeShares(readings, CONSENSUS_THRESHOLDS)['in-range'],
     lowReadings: rangeCounts.low + rangeCounts['urgent-low'],
     ...totals,
   };
 });
-
-export type TreatmentKind = 'mealBolus' | 'correctionBolus' | 'carbs' | 'siteChange' | 'note';
-
-export interface TreatmentRow {
-  id: string;
-  at: number;
-  kind: TreatmentKind;
-  carbs?: number;
-  insulin?: number;
-  /** Key of a made-up note in the translations. */
-  note?: 'breakfast' | 'lunch' | 'walk' | 'newSite';
-}
-
-/** Made-up treatments of the fixture day, newest first. */
-export const TREATMENT_LOG: readonly TreatmentRow[] = [
-  { id: 'log-1', at: FIXTURE_END - 40 * MINUTE_MS, kind: 'carbs', carbs: 15 },
-  { id: 'log-2', at: FIXTURE_END - 90 * MINUTE_MS, kind: 'correctionBolus', insulin: 1.5 },
-  {
-    id: 'log-3',
-    at: FIXTURE_END - 150 * MINUTE_MS,
-    kind: 'mealBolus',
-    carbs: 45,
-    insulin: 4.5,
-    note: 'lunch',
-  },
-  { id: 'log-4', at: FIXTURE_END - 5 * HOUR_MS, kind: 'note', note: 'walk' },
-  {
-    id: 'log-5',
-    at: FIXTURE_END - 7 * HOUR_MS,
-    kind: 'mealBolus',
-    carbs: 60,
-    insulin: 6,
-    note: 'breakfast',
-  },
-  { id: 'log-6', at: FIXTURE_END - 8 * HOUR_MS, kind: 'siteChange', note: 'newSite' },
-];

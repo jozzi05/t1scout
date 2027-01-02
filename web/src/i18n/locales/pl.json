@@ -154,10 +154,16 @@
       "insulin": "Insulina",
       "glucose": {
         "alarmTitle": "Bardzo niska glikemia",
-        "alarmBody": "{{value}} {{unit}} i spada. Zjedz teraz szybko działające węglowodany.",
+        "alarmBody_one": "{{value}} {{unit}} i spada, odczyt sprzed {{count}} minuty. Zjedz teraz szybko działające węglowodany.",
+        "alarmBody_few": "{{value}} {{unit}} i spada, odczyt sprzed {{count}} minut. Zjedz teraz szybko działające węglowodany.",
+        "alarmBody_many": "{{value}} {{unit}} i spada, odczyt sprzed {{count}} minut. Zjedz teraz szybko działające węglowodany.",
+        "alarmBody_other": "{{value}} {{unit}} i spada, odczyt sprzed {{count}} minuty. Zjedz teraz szybko działające węglowodany.",
         "acknowledge": "Potwierdź",
         "snooze": "Wycisz na 15 minut",
-        "staleTitle": "Brak nowych odczytów od 25 minut",
+        "staleTitle_one": "Brak nowych odczytów od {{count}} minuty",
+        "staleTitle_few": "Brak nowych odczytów od {{count}} minut",
+        "staleTitle_many": "Brak nowych odczytów od {{count}} minut",
+        "staleTitle_other": "Brak nowych odczytów od {{count}} minuty",
         "staleBody": "Poniższa wartość jest ostatnią otrzymaną. Sprawdź sensor i aplikację przesyłającą.",
         "noDataTitle": "Brak odczytów",
         "noDataBody": "W ciągu ostatnich 24 godzin nic nie nadeszło z aplikacji przesyłającej. Sprawdź, czy jest połączona.",
@@ -188,7 +194,6 @@
         "note": "Notatka",
         "sampleNote": {
           "breakfast": "Śniadanie",
-          "lunch": "Obiad",
           "walk": "Spacer, 40 minut",
           "newSite": "Nowe wkłucie, lewa strona"
         },

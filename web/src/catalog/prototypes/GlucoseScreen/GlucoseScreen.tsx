@@ -5,7 +5,7 @@ import { Button } from '../../../components/Button/Button';
 import { Card } from '../../../components/Card/Card';
 import { EmptyState } from '../../../components/EmptyState/EmptyState';
 import { GlucoseChart } from '../../../components/GlucoseChart/GlucoseChart';
-import { HOUR_MS } from '../../../components/GlucoseChart/model';
+import { HOUR_MS, MINUTE_MS, type ChartTreatment } from '../../../components/GlucoseChart/model';
 import { GlucoseValue } from '../../../components/GlucoseValue/GlucoseValue';
 import { Link } from '../../../components/Link/Link';
 import { Pill } from '../../../components/Pill/Pill';
@@ -51,6 +51,15 @@ export function GlucoseScreen({ scenario = 'default', unit = 'mg/dL' }: GlucoseS
   const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 });
   const totals = treatmentTotals(treatments);
   const inRange = rangeShares(readings, DEFAULT_THRESHOLDS)['in-range'];
+  // Whole minutes since the last reading, for the alarm and stale texts (the header shows it with TimeAgo).
+  const ageMinutes = current === null ? 0 : Math.round((now - current.at) / MINUTE_MS);
+  const chartTreatments: ChartTreatment[] = treatments.map(({ id, at, carbs, insulin, note }) => ({
+    id,
+    at,
+    ...(carbs === undefined ? {} : { carbs }),
+    ...(insulin === undefined ? {} : { insulin }),
+    ...(note === undefined ? {} : { notes: t(`catalog.prototype.treatments.sampleNote.${note}`) }),
+  }));
 
   return (
     <PrototypeShell
@@ -78,14 +87,18 @@ export function GlucoseScreen({ scenario = 'default', unit = 'mg/dL' }: GlucoseS
             </div>
           }
         >
-          {t('catalog.prototype.glucose.alarmBody', { value: value.text, unit: unitText })}
+          {t('catalog.prototype.glucose.alarmBody', {
+            value: value.text,
+            unit: unitText,
+            count: ageMinutes,
+          })}
         </Alert>
       )}
       {isStale && (
         <Alert
           tone="warning"
           data-testid="prototype-stale"
-          title={t('catalog.prototype.glucose.staleTitle')}
+          title={t('catalog.prototype.glucose.staleTitle', { count: ageMinutes })}
         >
           {t('catalog.prototype.glucose.staleBody')}
         </Alert>
@@ -154,7 +167,7 @@ export function GlucoseScreen({ scenario = 'default', unit = 'mg/dL' }: GlucoseS
           <Card heading={t('catalog.prototype.glucose.lastHours')} landmark>
             <GlucoseChart
               readings={readings}
-              treatments={treatments}
+              treatments={chartTreatments}
               start={start}
               end={end}
               now={now}

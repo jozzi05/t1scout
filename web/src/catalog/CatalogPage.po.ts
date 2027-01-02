@@ -1,8 +1,6 @@
-import { expect } from 'vitest';
+import { expect, onTestFinished } from 'vitest';
 import type { Locator } from 'vitest/browser';
 import { page } from 'vitest/browser';
-
-import { onTestFinished } from 'vitest';
 
 import { LinkObject } from '../components/Link/Link.po';
 import { RadioGroupObject } from '../components/RadioGroup/RadioGroup.po';

@@ -138,20 +138,23 @@ What t1scout takes, and where it differs:
 - The main screen follows ideas 1 and 2 (value, trend, change, age first; stale replaces the arrow).
 - Navigation follows idea 5 (bottom bar on phones, sidebar on desktops; see [Navigation](#navigation)).
 - Reports follow ideas 7–9, and the consensus ranges and targets are in the Report prototype.
-- Light/dark follows idea 11: the app follows the system setting and offers an explicit choice.
+- Light/dark follows idea 11 for the default (the system setting). It differs from the HIG advice against an
+  app-only setting: the app also offers an explicit light or dark choice, because people check it at night on
+  shared or work devices whose system setting they cannot change, and the shell already has the choice.
 - Targets are 44 px, stricter than the 24 px WCAG minimum, because people use the app during a low.
 
 
 ## Tasks and flows
 
-Steps count taps or key presses from the start point to done. "Glucose" is the main screen
+Steps count taps or key presses from the start point to done; filling one field (focus it and type the number)
+counts as one step. "Glucose" is the main screen
 (`/`, called Dashboard in the current navigation).
 
 | Task | Start | Steps | Target |
 | --- | --- | --- | --- |
 | See the current glucose and trend | app opened | 0 | first thing on the main screen, above the fold at 320 px |
 | Understand the last hours | Glucose | 0 for 3 h, 1 to change the span | chart on the main screen |
-| Log a treatment | Glucose or Treatments | 3 (4 with another event type) | no more than 4 |
+| Log a treatment | Glucose or Treatments | 3 for one amount; +1 for a second amount or another event type | no more than 4 for a meal bolus |
 | React to an alarm | any screen | 1 | actions on the alarm itself |
 | Read a report | any screen | 2 (3 to change the period) | last used period kept |
 | Change a setting | any screen | 2–3 | switches apply at once; forms have Save |
@@ -159,7 +162,7 @@ Steps count taps or key presses from the start point to done. "Glucose" is the m
 ### See the current glucose and trend (0 steps)
 
 Opening the app shows the current value in large type, with its unit, its range in words and a symbol, the
-trend arrow, the change over 5 minutes ("−4 mg/dL in 5 minutes") and the age ("2 minutes ago"). On a 320 px
+trend arrow, the change over 5 minutes ("-4 mg/dL in 5 minutes") and the age ("2 minutes ago"). On a 320 px
 phone it is the first block under the page title. When the value is old it turns into a stale value: grey,
 marked stale in words, with its age, and **the trend arrow and the change are left out**, so an old arrow is
 never read as the present direction. With no readings at all it says "No reading" and a warning says that no
@@ -173,11 +176,12 @@ highest values with their ranges, and the time in each range, as text. "24 hours
 zoom and move are buttons (not only gestures), and the readings and treatments are in tables behind a
 disclosure.
 
-### Log a treatment (3 steps, 4 with another event type)
+### Log a treatment (3 steps; one more for a second amount or another event type)
 
 1. "Add treatment" (the primary action of the Glucose and Treatments screens; from Reports or Settings one more
    tap to get there).
-2. Type the amount (carbs in g and/or insulin in U). **Amount fields always start empty: a dose is never
+2. Type the amount (carbs in g or insulin in U; the form opens with the first amount field focused). A meal
+   bolus with both amounts is one more step. **Amount fields always start empty: a dose is never
    prefilled.**
 3. Save.
 
@@ -190,7 +194,7 @@ phone the form will open in a `Sheet` (#517); the prototype shows it inline in a
 ### React to an alarm (1 step)
 
 An alarm is a banner at the top of every screen. It says what is wrong in words, with the value, unit and trend
-("2.7 mmol/L and falling. Eat fast-acting carbs now."), and has **Acknowledge** and **Snooze 15 minutes** on the
+("2.7 mmol/L and falling, read 2 minutes ago. Eat fast-acting carbs now."), and has **Acknowledge** and **Snooze 15 minutes** on the
 banner itself: one tap, no navigation. Urgent low can be snoozed but not switched off, as in the devices
 (research notes 2 and 3). Prototype state: `urgent-low` (in mmol/L).
 
@@ -227,7 +231,7 @@ Four destinations, the ones the app already has: **Glucose** (Dashboard), **Trea
 
 | Screen | First | Then | Behind a tap or disclosure |
 | --- | --- | --- | --- |
-| Glucose | current value, range, trend, change, age; an alarm above it | chart of the last hours with its text summary; insulin and carbs on board, pump battery, sensor age | readings and treatments tables; 24 h / 14 days; the last 24 hours summary below |
+| Glucose | current value, range, trend, change, age; an alarm above it | chart of the last hours with its text summary; insulin and carbs on board, pump battery, sensor age; the last 24 hours summary below | readings and treatments tables; 24 h / 14 days |
 | Treatments | "Add treatment" form (empty amounts) | today's list and totals | older days, filters, detail of one treatment |
 | Report | time in ranges with targets, average, GMI, CV, data received | the 14-day chart | the day-by-day table, readings table, other reports |
 | Settings | the legacy-secret warning while it applies; display (unit, clock) | alarm limits and stale time (form with Save) | Nightscout app switches, with a description each |
@@ -378,6 +382,7 @@ prototypes, these catalog components are missing. Each needs its own issue (draf
 | `PercentileChart` (AGP) | #236, #237 | `Chart/` (uPlot) |
 | `AlarmBanner` | #223, #216 | `ToneMessage/`, `Button`, live region |
 | `CopyField` | #197 token shown once, #200 | `TextField`, Clipboard API |
+| `Link` button style (`variant="button"`) | #216/#217 "Add treatment", #200, #512 | React Aria `Link`, `Button` styles |
 
 Already covered by issues: `Sheet` (#517), `NavigationList` (#518, also for the phone bottom bar).
 
@@ -389,8 +394,10 @@ them).
 
 - **Alarm actions:** a secondary button on the danger fill has weak edge contrast; `AlarmBanner` needs its own
   action style.
-- **Wide tables on phones:** at 320 px the time-in-range and day-by-day tables scroll sideways inside their card
-  (allowed for data tables by WCAG 1.4.10, but the share column is out of sight). The report should lead with
+- **Primary action as a link:** "Add treatment" navigates, so it is a `Link`, and the catalog `Link` has only
+  inline and navigation styles; as a primary action it looks too minor. A button-styled link is needed.
+- **Wide tables on phones:** at 320 px the time-in-range, day-by-day and Treatments tables scroll sideways inside
+  their card (allowed for data tables by WCAG 1.4.10, but the share and insulin columns are out of sight). The report should lead with
   `RangeBar` and `Stat` on phones and keep the tables below, or show fewer columns.
 - **14 days of readings on a phone:** the 14-day line becomes a solid block at 320 px. On phones the report
   should show the AGP (`PercentileChart`) or the time-in-range bar instead of the raw line; the raw line stays

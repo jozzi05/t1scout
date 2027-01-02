@@ -9,6 +9,7 @@ import {
   rangeShares,
   REPORT_DAYS,
   REPORT_READINGS,
+  TREATMENT_LOG,
   treatmentTotals,
 } from './data';
 
@@ -29,11 +30,17 @@ describe('glucoseStatistics', () => {
     expect(stats.coverage).toBe(0.5);
   });
 
-  test('leaves out missing samples, sensor errors and out-of-range readings', () => {
-    const stats = glucoseStatistics(readings([120, null, 12, 39, 401]), 25 * MINUTE_MS);
+  test('leaves out missing samples and sensor errors', () => {
+    const stats = glucoseStatistics(readings([120, null, 12]), 15 * MINUTE_MS);
     expect(stats.meanMgdl).toBe(120);
     expect(stats.variation).toBe(0);
-    expect(stats.coverage).toBeCloseTo(0.2, 10);
+    expect(stats.coverage).toBeCloseTo(1 / 3, 10);
+  });
+
+  test('counts readings below and above the sensor range as 40 and 400 mg/dL', () => {
+    const stats = glucoseStatistics(readings([120, 39, 401]), 25 * MINUTE_MS);
+    expect(stats.meanMgdl).toBeCloseTo((120 + 40 + 400) / 3, 10);
+    expect(stats.coverage).toBeCloseTo(0.6, 10);
   });
 
   test('no readings give no figures', () => {
@@ -84,7 +91,11 @@ describe('prototype data', () => {
     expect(scenario.end).toBe(scenario.now);
     expect(scenario.readings.every((reading) => reading.at < scenario.end)).toBe(true);
     expect(scenario.treatments.every((treatment) => treatment.at <= scenario.now)).toBe(true);
-    expect(scenario.treatments).toHaveLength(2);
+    expect(scenario.treatments.map((treatment) => treatment.id)).not.toContain('t-snack');
+  });
+
+  test('the Glucose chart gets the same treatment rows as the Treatments screen', () => {
+    expect(GLUCOSE_SCENARIOS.default.treatments).toEqual(TREATMENT_LOG);
   });
 
   test('the stale scenario has a last reading 25 minutes old', () => {
@@ -108,6 +119,7 @@ describe('prototype data', () => {
       ),
     ).toBe(true);
     expect(REPORT_DAYS).toHaveLength(7);
+    expect(REPORT_DAYS.every((day) => new Date(day.date).getHours() === 0)).toBe(true);
     expect(new Set(REPORT_DAYS.map((day) => day.meanMgdl)).size).toBeGreaterThan(1);
   });
 });

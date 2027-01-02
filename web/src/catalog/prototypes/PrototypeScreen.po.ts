@@ -33,11 +33,6 @@ export class PrototypeScreenObject extends ComponentObject {
     await this.expectPartHeading(this.root, 1, title, 'prototype-title');
   }
 
-  /** Asserts the design direction on `<html>`: `undefined` is the default direction (no attribute). */
-  expectDocumentTheme(theme: string | undefined): void {
-    expect(document.documentElement.dataset.theme).toBe(theme);
-  }
-
   chart(label: string): GlucoseChartObject {
     return GlucoseChartObject.find(this.root, { testId: 'prototype-chart', label });
   }

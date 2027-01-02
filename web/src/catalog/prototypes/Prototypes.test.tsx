@@ -7,6 +7,7 @@ import { describe, onTestFinished, test } from 'vitest';
 import { colorSchemeKey } from '../../theme/colorScheme';
 import { expectNoAxeViolations } from '../../test/axe';
 import { en, renderWithProviders, screenshot } from '../../test/render';
+import { expectDocumentTheme } from '../CatalogPage.po';
 import { catalogStatePreviewPath } from '../entry';
 import { applyCatalogTheme, type CatalogTheme } from '../theme';
 import { GlucoseScreen } from './GlucoseScreen/GlucoseScreen';
@@ -97,7 +98,7 @@ describe('every direction and screen', () => {
     await SCREENS[screen].ready(prototype);
     await prototype.expectAccessible();
     await prototype.expectTitle(SCREENS[screen].title);
-    prototype.expectDocumentTheme(attribute);
+    expectDocumentTheme(attribute);
 
     await expectNoAxeViolations();
     await screenshot();
@@ -138,7 +139,11 @@ describe('Glucose screen', () => {
     await alarm.expectTone('critical');
     await alarm.expectTitle('critical', en('catalog.prototype.glucose.alarmTitle'));
     await alarm.expectBody(
-      en('catalog.prototype.glucose.alarmBody', { value: '2.7', unit: en('common.unit.mmol') }),
+      en('catalog.prototype.glucose.alarmBody', {
+        value: '2.7',
+        unit: en('common.unit.mmol'),
+        count: 2,
+      }),
     );
     await alarm
       .action('prototype-alarm-acknowledge', en('catalog.prototype.glucose.acknowledge'))
@@ -154,7 +159,7 @@ describe('Glucose screen', () => {
     await prototype.current(name).expectAccessible();
     await prototype.chartLast(name).expectAccessible();
     await chart.treatments().toggle();
-    await chart.treatmentsTable().expectRowOrder(['t-correction', 't-breakfast']);
+    await chart.treatmentsTable().expectRowOrder(['t-correction', 't-meal']);
     await prototype.expectNoChartTreatment('t-snack');
 
     await expectNoAxeViolations();
@@ -168,7 +173,7 @@ describe('Glucose screen', () => {
     await prototype.chart(glucoseChartLabel).waitForPlot();
     const stale = prototype.alert('prototype-stale');
     await stale.expectAccessible();
-    await stale.expectTitle('warning', en('catalog.prototype.glucose.staleTitle'));
+    await stale.expectTitle('warning', en('catalog.prototype.glucose.staleTitle', { count: 25 }));
     await prototype
       .current(
         en('glucose.valueLabelStale', {
