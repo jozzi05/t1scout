@@ -1,0 +1,636 @@
+//! Router tests for GET `/api/v1/treatments` on the production builder: flag gate, caller check before the query, and
+//! the follower and uploader read shapes from docs/api/clients (xDrip4iOS X7/X11, Trio T2, urchin U2/U5). Rows are
+//! seeded with SQL (the POST route arrives later). Generated values only.
+#![allow(
+    clippy::expect_used,
+    reason = "helpers outside #[test] fns; a failed expectation fails the test"
+)]
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use serde_json::{Value, json};
+use t1scout_core::audit::test_audit_context;
+use t1scout_core::auth::{Permission, PermissionSet};
+use t1scout_core::clock::DriftWarner;
+use t1scout_core::id::{CoreId, IdSource};
+use t1scout_core::time::EpochMillis;
+use t1scout_nightscout::legacy::{Flag, Group, Switch};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+use crate::auth::{ApiSecretState, CredentialResolver, StubTable, test_mac};
+use crate::config::DATABASE_FILE_NAME;
+use crate::store::Store;
+use crate::v1_entries::tests::{Answer, answer, raw_parts, send, token_with, unauthorized};
+use crate::{AppState, ClientIpSource};
+
+const READ: &str = "stub-read";
+const ENTRIES_READ: &str = "stub-entries-read";
+const JSON_UTF8: &str = "application/json; charset=utf-8";
+const T: i64 = 1_768_464_000_000;
+const MINUTE: i64 = 60_000;
+const DAY: i64 = 24 * 60 * MINUTE;
+const HEX: &str = "65a4f00000000000000000b1";
+const UUID: &str = "a1b2c3d4-0000-4000-8000-0000000000aa";
+
+fn now_ms() -> i64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("after 1970");
+    i64::try_from(since.as_millis()).expect("ms fit")
+}
+
+fn iso(ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(ms)
+        .expect("in range")
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
+/// One seeded treatment. `n` makes the core id and the default 24-hex `_id`.
+#[derive(Default)]
+struct Row {
+    n: u32,
+    at: i64,
+    event: Option<&'static str>,
+    carbs: Option<f64>,
+    insulin: Option<f64>,
+    author: Option<&'static str>,
+    duration: Option<f64>,
+    ns_id: Option<&'static str>,
+    identifier: Option<&'static str>,
+    deleted: bool,
+}
+
+struct Harness {
+    _dir: TempDir,
+    store: Store,
+    state: AppState,
+}
+
+impl Harness {
+    /// No API secret configured. `served` turns on the `v1` group and `v1.treatments.read`.
+    async fn open(served: bool) -> Self {
+        let dir = TempDir::new().expect("temp dir");
+        let store = Store::open(&dir.path().join(DATABASE_FILE_NAME))
+            .await
+            .expect("store");
+        let ids = IdSource::sequence(T as u64, 1);
+        let mut tokens = HashMap::new();
+        for (name, permissions) in [
+            (
+                READ,
+                PermissionSet::empty().with(Permission::TreatmentsRead),
+            ),
+            (
+                ENTRIES_READ,
+                PermissionSet::empty().with(Permission::EntriesRead),
+            ),
+        ] {
+            let id: CoreId = token_with(&store, &ids, name, permissions).await;
+            tokens.insert(name.to_owned(), id);
+        }
+        let state = AppState::load(
+            store.clone(),
+            test_mac(1),
+            ApiSecretState::none(),
+            Arc::new(DriftWarner::new()),
+        )
+        .await
+        .expect("flags")
+        .with_auth(
+            CredentialResolver::with_stubs(
+                test_mac(1),
+                ApiSecretState::none(),
+                StubTable::new(tokens, HashMap::new()),
+            ),
+            None,
+        );
+        if served {
+            for switch in [
+                Switch::Group(Group::V1),
+                Switch::Flag(Flag::V1TreatmentsRead),
+            ] {
+                state
+                    .legacy_flags()
+                    .set(switch, true, test_audit_context(), EpochMillis::new(T))
+                    .await
+                    .expect("flag");
+            }
+        }
+        Self {
+            _dir: dir,
+            store,
+            state,
+        }
+    }
+
+    fn app(&self) -> Router {
+        crate::try_router_with(
+            self.state.clone(),
+            Router::new(),
+            ClientIpSource::ConnectInfo,
+            crate::legacy_routes,
+        )
+        .expect("router")
+    }
+
+    fn unregistered(&self) -> Router {
+        crate::try_router_with(
+            self.state.clone(),
+            Router::new(),
+            ClientIpSource::ConnectInfo,
+            Ok,
+        )
+        .expect("router")
+    }
+
+    /// GET `path?query&token=…` with the read token.
+    async fn get(&self, path: &str, query: &str) -> Answer {
+        let uri = format!("{path}?{query}&token={READ}");
+        answer(send(self.app(), Method::GET, &uri, None).await).await
+    }
+
+    async fn seed(&self, rows: &[Row]) {
+        for row in rows {
+            let id = format!("{:032x}", row.n);
+            sqlx::query(
+                "INSERT INTO treatments (id, modified_at, server_created_at, deleted_at, occurred_at, utc_offset_min,
+                                         event_type, carbs, insulin, author, duration_min)
+                 VALUES (unhex(?1), ?2, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?9)",
+            )
+            .bind(&id)
+            .bind(row.at)
+            .bind(row.deleted.then_some(row.at))
+            .bind(row.at)
+            .bind(row.event)
+            .bind(row.carbs)
+            .bind(row.insulin)
+            .bind(row.author)
+            .bind(row.duration)
+            .execute(self.store.pool())
+            .await
+            .expect("seed treatment");
+            let ns_id = row
+                .ns_id
+                .map_or_else(|| format!("{:024x}", row.n), str::to_owned);
+            sqlx::query(
+                "INSERT INTO ns_treatments (treatment_id, ns_id, id_kind, identifier) VALUES (unhex(?1), ?2, 0, ?3)",
+            )
+            .bind(&id)
+            .bind(ns_id)
+            .bind(row.identifier)
+            .execute(self.store.pool())
+            .await
+            .expect("seed ns treatment");
+        }
+    }
+}
+
+fn array(a: &Answer) -> &Vec<Value> {
+    a.body.as_array().expect("JSON array")
+}
+
+fn events(a: &Answer) -> Vec<&str> {
+    array(a)
+        .iter()
+        .map(|doc| doc["eventType"].as_str().unwrap_or(""))
+        .collect()
+}
+
+fn note(n: u32, at: i64) -> Row {
+    Row {
+        n,
+        at,
+        event: Some("Note"),
+        ..Row::default()
+    }
+}
+
+fn event(n: u32, at: i64, event: &'static str) -> Row {
+    Row {
+        n,
+        at,
+        event: Some(event),
+        ..Row::default()
+    }
+}
+
+// ---- gate and auth ----
+
+#[tokio::test]
+async fn treatments_flags_off_answer_like_an_unknown_route() {
+    let h = Harness::open(false).await;
+    for (method, uri) in [
+        (Method::GET, "/api/v1/treatments"),
+        (Method::GET, "/api/v1/treatments.json"),
+        (Method::HEAD, "/api/v1/treatments"),
+        (Method::HEAD, "/api/v1/treatments.json"),
+    ] {
+        let gated = raw_parts(send(h.app(), method.clone(), uri, None).await).await;
+        let unknown = raw_parts(send(h.unregistered(), method.clone(), uri, None).await).await;
+        assert_eq!(gated, unknown, "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn read_needs_treatments_read_checked_before_the_query() {
+    let h = Harness::open(true).await;
+    let anonymous = answer(
+        send(
+            h.app(),
+            Method::GET,
+            "/api/v1/treatments?count=x&find[x][$not]=1",
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(anonymous.body, unauthorized());
+    let uri = format!("/api/v1/treatments?count=x&token={ENTRIES_READ}");
+    let other = answer(send(h.app(), Method::GET, &uri, None).await).await;
+    assert_eq!(other.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(other.body, unauthorized());
+    let refused = h.get("/api/v1/treatments", "count=x").await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+}
+
+// ---- GET ----
+
+#[tokio::test]
+async fn xdrip4ios_x7_no_suffix_no_find_answers_json_newest_first() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    let mut rows: Vec<Row> = (0..105)
+        .map(|i| note(i + 1, now - i64::from(i) * MINUTE))
+        .collect();
+    // Outside the 4-day window (v1-treatments-003).
+    rows.push(note(200, now - 5 * DAY));
+    h.seed(&rows).await;
+    let a = h.get("/api/v1/treatments", "").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.content_type, JSON_UTF8);
+    let got: Vec<&str> = array(&a)
+        .iter()
+        .map(|doc| doc["created_at"].as_str().expect("created_at"))
+        .collect();
+    let want: Vec<String> = (0..100).map(|i| iso(now - i * MINUTE)).collect();
+    assert_eq!(got, want);
+}
+
+#[tokio::test]
+async fn csv_suffix_answers_json() {
+    let h = Harness::open(true).await;
+    h.seed(&[note(1, now_ms())]).await;
+    let a = h.get("/api/v1/treatments.csv", "").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(events(&a), ["Note"]);
+}
+
+#[tokio::test]
+async fn carbs_and_insulin_are_null_when_absent() {
+    let h = Harness::open(true).await;
+    h.seed(&[note(1, now_ms())]).await;
+    let a = h.get("/api/v1/treatments.json", "").await;
+    let doc = &array(&a)[0];
+    assert_eq!(doc["_id"], format!("{:024x}", 1));
+    assert_eq!(doc["carbs"], Value::Null);
+    assert_eq!(doc["insulin"], Value::Null);
+    assert!(doc.get("carbs").is_some() && doc.get("insulin").is_some());
+}
+
+#[tokio::test]
+async fn trio_t2_exists_and_ne_list_filters() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    h.seed(&[
+        Row {
+            n: 1,
+            at: now,
+            event: Some("Carb Correction"),
+            carbs: Some(20.0),
+            author: Some("synthetic-phone"),
+            ..Row::default()
+        },
+        Row {
+            n: 2,
+            at: now - MINUTE,
+            event: Some("Carb Correction"),
+            carbs: Some(10.0),
+            author: Some("Trio"),
+            ..Row::default()
+        },
+        Row {
+            n: 3,
+            at: now - 2 * MINUTE,
+            event: Some("Note"),
+            author: Some("synthetic-phone"),
+            ..Row::default()
+        },
+        Row {
+            n: 4,
+            at: now - 3 * DAY,
+            event: Some("Carb Correction"),
+            carbs: Some(5.0),
+            author: Some("synthetic-phone"),
+            ..Row::default()
+        },
+    ])
+    .await;
+    let query = format!(
+        "find[carbs][$exists]=true&find[$and][0][enteredBy][$ne]=Trio\
+         &find[$and][1][enteredBy][$ne]=iAPS+Remote&find[created_at][$gt]={}",
+        iso(now - DAY)
+    );
+    let a = h.get("/api/v1/treatments.json", &query).await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+    let carbs: Vec<&Value> = array(&a).iter().map(|doc| &doc["carbs"]).collect();
+    assert_eq!(carbs, [&json!(20)]);
+}
+
+#[tokio::test]
+async fn urchin_u2_temp_basal_plus_is_space() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    h.seed(&[
+        event(1, now, "Temp Basal"),
+        event(2, now - MINUTE, "Note"),
+        event(3, now - 2 * MINUTE, "Temp Basal"),
+    ])
+    .await;
+    let a = h
+        .get(
+            "/api/v1/treatments.json",
+            "find[eventType]=Temp+Basal&count=1",
+        )
+        .await;
+    assert_eq!(events(&a), ["Temp Basal"]);
+    assert_eq!(array(&a)[0]["_id"], format!("{:024x}", 1));
+}
+
+#[tokio::test]
+async fn urchin_u5_insulin_exists() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    h.seed(&[
+        Row {
+            n: 1,
+            at: now,
+            event: Some("Correction Bolus"),
+            insulin: Some(1.5),
+            ..Row::default()
+        },
+        note(2, now - MINUTE),
+    ])
+    .await;
+    let a = h
+        .get(
+            "/api/v1/treatments.json",
+            "find[insulin][$exists]=true&count=10",
+        )
+        .await;
+    assert_eq!(events(&a), ["Correction Bolus"]);
+    assert_eq!(array(&a)[0]["insulin"], json!(1.5));
+}
+
+#[tokio::test]
+async fn or_branches_match_either() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    h.seed(&[
+        note(1, now),
+        Row {
+            n: 2,
+            at: now - MINUTE,
+            event: Some("Meal Bolus"),
+            carbs: Some(30.0),
+            ..Row::default()
+        },
+        Row {
+            n: 3,
+            at: now - 2 * MINUTE,
+            event: Some("Meal Bolus"),
+            carbs: Some(5.0),
+            ..Row::default()
+        },
+    ])
+    .await;
+    let a = h
+        .get(
+            "/api/v1/treatments.json",
+            "find[$or][0][eventType]=Note&find[$or][1][carbs][$gte]=10",
+        )
+        .await;
+    assert_eq!(events(&a), ["Note", "Meal Bolus"]);
+}
+
+#[tokio::test]
+async fn not_operator_is_400_like_nightscout() {
+    let h = Harness::open(true).await;
+    let a = h
+        .get("/api/v1/treatments.json", "find[carbs][$not]=5")
+        .await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(
+        a.body,
+        json!({
+            "status": 400,
+            "message": "Query operator $not is not supported by the Nightscout API v1 field filter. Supported \
+                        operators: $and $or (top level), $eq $ne $gt $gte $lt $lte $in $nin $regex $options \
+                        $exists $type (on a field)."
+        })
+    );
+}
+
+#[tokio::test]
+async fn event_type_slash_regex_is_case_insensitive() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    h.seed(&[
+        event(1, now, "Temp Basal"),
+        event(2, now - MINUTE, "Note"),
+        event(3, now - 2 * MINUTE, "Temporary Target"),
+    ])
+    .await;
+    let a = h
+        .get("/api/v1/treatments.json", "find[eventType]=/^temp/i")
+        .await;
+    assert_eq!(events(&a), ["Temp Basal", "Temporary Target"]);
+}
+
+#[tokio::test]
+async fn unmapped_field_is_400() {
+    let h = Harness::open(true).await;
+    let a = h.get("/api/v1/treatments.json", "find[amount]=1").await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        a.body,
+        json!({"status": 400, "message": "unknown or unsupported field"})
+    );
+}
+
+#[tokio::test]
+async fn xdrip4ios_x11_find_id_without_window() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    h.seed(&[
+        Row {
+            ns_id: Some(HEX),
+            ..note(1, now - 30 * DAY)
+        },
+        note(2, now),
+    ])
+    .await;
+    let query = format!("find[_id]={HEX}&count=1");
+    let a = h.get("/api/v1/treatments.json", &query).await;
+    assert_eq!(array(&a).len(), 1);
+    assert_eq!(array(&a)[0]["_id"], HEX);
+}
+
+#[tokio::test]
+async fn uuid_find_id_matches_identifier() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    h.seed(&[
+        Row {
+            identifier: Some(UUID),
+            ..note(1, now - 10 * DAY)
+        },
+        note(2, now),
+    ])
+    .await;
+    let a = h
+        .get("/api/v1/treatments.json", &format!("find[_id]={UUID}"))
+        .await;
+    assert_eq!(array(&a).len(), 1);
+    assert_eq!(array(&a)[0]["identifier"], UUID);
+}
+
+#[tokio::test]
+async fn is_valid_false_lists_soft_deleted() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    h.seed(&[
+        note(1, now),
+        Row {
+            deleted: true,
+            ..event(2, now - MINUTE, "Site Change")
+        },
+    ])
+    .await;
+    assert_eq!(
+        events(&h.get("/api/v1/treatments.json", "").await),
+        ["Note"]
+    );
+    let gone = h
+        .get("/api/v1/treatments.json", "find[isValid]=false")
+        .await;
+    assert_eq!(events(&gone), ["Site Change"]);
+    assert_eq!(array(&gone)[0]["isValid"], false);
+}
+
+#[tokio::test]
+async fn is_valid_exists_lists_every_row() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    h.seed(&[
+        note(1, now),
+        Row {
+            deleted: true,
+            ..event(2, now - MINUTE, "Site Change")
+        },
+    ])
+    .await;
+    let a = h
+        .get("/api/v1/treatments.json", "find[isValid][$exists]=true")
+        .await;
+    assert_eq!(events(&a), ["Note", "Site Change"]);
+}
+
+#[tokio::test]
+async fn sort_created_at_ascending_answers_oldest_first() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    h.seed(&[
+        event(1, now, "C"),
+        event(2, now - MINUTE, "B"),
+        event(3, now - 2 * MINUTE, "A"),
+    ])
+    .await;
+    let a = h
+        .get("/api/v1/treatments.json", "sort[created_at]=1&count=2")
+        .await;
+    assert_eq!(events(&a), ["A", "B"]);
+}
+
+#[tokio::test]
+async fn sort_other_field_is_400() {
+    let h = Harness::open(true).await;
+    let a = h.get("/api/v1/treatments.json", "sort[carbs]=1").await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        a.body,
+        json!({"status": 400, "message": "sort supports only one sort[created_at] key, with 1, -1, asc, desc, ascending or descending"})
+    );
+}
+
+#[tokio::test]
+async fn if_modified_since_from_last_modified_answers_304() {
+    let h = Harness::open(true).await;
+    // Whole seconds, so the header round-trips exactly.
+    let newest = now_ms() / 1_000 * 1_000;
+    h.seed(&[note(1, newest), note(2, newest - MINUTE)]).await;
+    let first = send(
+        h.app(),
+        Method::GET,
+        &format!("/api/v1/treatments.json?token={READ}"),
+        None,
+    )
+    .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let modified = first
+        .headers()
+        .get(header::LAST_MODIFIED)
+        .expect("Last-Modified")
+        .clone();
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/v1/treatments.json?token={READ}"))
+        .header(header::IF_MODIFIED_SINCE, modified)
+        .body(Body::empty())
+        .expect("request");
+    let (status, _, body) = raw_parts(h.app().oneshot(request).await.expect("response")).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
+}
+
+#[tokio::test]
+async fn count_zero_has_deprecation_headers() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    h.seed(&[note(1, now)]).await;
+    let uri = format!(
+        "/api/v1/treatments.json?count=0&find[created_at][$gte]={}&find[created_at][$lte]={}&token={READ}",
+        iso(now - DAY),
+        iso(now + DAY)
+    );
+    let response = send(h.app(), Method::GET, &uri, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["deprecation"], "true");
+    assert!(
+        response.headers()[header::WARNING]
+            .to_str()
+            .expect("ascii")
+            .contains("API_V1_COUNT_ZERO_WINDOW")
+    );
+    let a = answer(response).await;
+    assert_eq!(events(&a), ["Note"]);
+}

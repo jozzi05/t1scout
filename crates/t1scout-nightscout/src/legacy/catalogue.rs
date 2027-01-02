@@ -25,6 +25,7 @@ pub enum Flag {
     V1ProfileWrite,
     V1DevicestatusRead,
     V1DevicestatusWrite,
+    V1TreatmentsRead,
     V1Verifyauth,
     V1ExperimentsTest,
     V1Status,
@@ -164,6 +165,11 @@ pub mod route {
         method: Method::DELETE,
         path: "/api/v1/devicestatus/{id}",
     };
+    pub const V1_TREATMENTS_GET: LegacyRoute = LegacyRoute {
+        flag: Flag::V1TreatmentsRead,
+        method: Method::GET,
+        path: "/api/v1/treatments",
+    };
     pub const V1_VERIFYAUTH_GET: LegacyRoute = LegacyRoute {
         flag: Flag::V1Verifyauth,
         method: Method::GET,
@@ -220,6 +226,7 @@ const V1_DEVICESTATUS_WRITE_ROUTES: &[LegacyRoute] = &[
     route::V1_DEVICESTATUS_DELETE,
     route::V1_DEVICESTATUS_ID_DELETE,
 ];
+const V1_TREATMENTS_READ_ROUTES: &[LegacyRoute] = &[route::V1_TREATMENTS_GET];
 const V1_VERIFYAUTH_ROUTES: &[LegacyRoute] = &[route::V1_VERIFYAUTH_GET];
 const V1_EXPERIMENTS_TEST_ROUTES: &[LegacyRoute] = &[route::V1_EXPERIMENTS_TEST_GET];
 const V1_STATUS_ROUTES: &[LegacyRoute] = &[route::V1_STATUS_GET, route::V1_STATUS_JS_GET];
@@ -321,6 +328,24 @@ const V1_DEVICESTATUS_WRITE: FlagInfo = FlagInfo {
     clients: &["xdrip", "loop", "trio", "xdrip4ios"],
     replacement: Replacement::Path("/api/v3/devicestatus"),
     data: &[Data::DeviceStatus],
+};
+
+const V1_TREATMENTS_READ: FlagInfo = FlagInfo {
+    id: "v1.treatments.read",
+    group: Group::V1,
+    default: false,
+    routes: V1_TREATMENTS_READ_ROUTES,
+    clients: &[
+        "xdrip",
+        "nightguard",
+        "trio",
+        "xdrip4ios",
+        "nsfitbit",
+        "pebble-watchfaces",
+        "nightscout-reporter",
+    ],
+    replacement: Replacement::Path("/api/v3/treatments"),
+    data: &[Data::Treatments],
 };
 
 const V1_VERIFYAUTH: FlagInfo = FlagInfo {
@@ -450,13 +475,14 @@ impl Group {
 }
 
 impl Flag {
-    pub const ALL: [Flag; 14] = [
+    pub const ALL: [Flag; 15] = [
         Self::V1EntriesRead,
         Self::V1EntriesWrite,
         Self::V1ProfileRead,
         Self::V1ProfileWrite,
         Self::V1DevicestatusRead,
         Self::V1DevicestatusWrite,
+        Self::V1TreatmentsRead,
         Self::V1Verifyauth,
         Self::V1ExperimentsTest,
         Self::V1Status,
@@ -475,6 +501,7 @@ impl Flag {
             Self::V1ProfileWrite => &V1_PROFILE_WRITE,
             Self::V1DevicestatusRead => &V1_DEVICESTATUS_READ,
             Self::V1DevicestatusWrite => &V1_DEVICESTATUS_WRITE,
+            Self::V1TreatmentsRead => &V1_TREATMENTS_READ,
             Self::V1Verifyauth => &V1_VERIFYAUTH,
             Self::V1ExperimentsTest => &V1_EXPERIMENTS_TEST,
             Self::V1Status => &V1_STATUS,

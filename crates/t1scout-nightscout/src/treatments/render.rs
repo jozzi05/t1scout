@@ -173,10 +173,6 @@ pub(crate) fn from_written(written: &WrittenTreatment) -> Value {
 /// (v1-treatments-007; Nightscout answers `0` for a stored `null`, t1scout `null`). `isValid: false` marks a
 /// soft-deleted row (only `find[isValid]` reads return those). A client id imported from a JSON number renders as a
 /// number. A core row without its Nightscout companion (never written through Nightscout) has no `_id`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the v1 treatments read")
-)]
 pub(crate) fn from_stored(core: &Treatment, ns: Option<&NsTreatmentRow>) -> Value {
     let Treatment {
         id: _,

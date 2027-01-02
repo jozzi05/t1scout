@@ -40,7 +40,11 @@ use t1scout_core::treatments::{
 
 pub(crate) use doc::{IdentifyingTreatment, NsTreatment, V1TreatmentDoc, WrittenTreatment};
 use plan::{distinct_fallback_keys, distinct_rule1_identifiers, distinct_rule2_ids, plan_v1};
-pub(crate) use query::{NsTreatmentHit, NsTreatmentsExt, TreatmentField};
+pub(crate) use query::{
+    NsTreatmentHit, NsTreatmentsExt, TREATMENTS, TreatmentField, V1_DEFAULT_SORT,
+};
+#[cfg(test)]
+pub(crate) use v1::prepare_v1_treatments_post_sync;
 
 use crate::doc::V3Delete;
 use crate::ids::{NsIdSource, is_uuid, ns_id_lookup_key};

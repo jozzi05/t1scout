@@ -223,10 +223,22 @@ fn plan_read_sort_other_field_is_400() {
     ] {
         assert_eq!(
             plan_read(query, EpochMillis::new(NOW)).expect_err(query),
-            ParseError::BadSort,
+            ParseError::BadSort {
+                field: "created_at"
+            },
             "{query}"
         );
     }
+}
+
+/// The 400 text names the devicestatus sort key, not entries' `sort[date]`.
+#[test]
+fn plan_read_sort_refusal_names_sort_created_at() {
+    let err = plan_read("sort[date]=1", EpochMillis::new(NOW)).expect_err("sort[date]");
+    assert_eq!(
+        err.to_string(),
+        "sort supports only one sort[created_at] key, with 1, -1, asc, desc, ascending or descending"
+    );
 }
 
 /// No `Last-Modified` (v1-devicestatus-007) and no reversal, so an ascending read is not capped (unlike KD-89).
