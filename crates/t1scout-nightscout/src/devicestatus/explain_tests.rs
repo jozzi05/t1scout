@@ -1,7 +1,8 @@
 //! EXPLAIN of the production device-status statements (engine `search_page` / `delete_where` over
 //! [`NsDevicestatusExt`]) for directly built queries: window both directions, the pebble U3 / U6 shapes, a typed
 //! child comparison, `_id` by hex and by UUID, and the delete subquery. Full and partial page (or chunk), before and
-//! after `ANALYZE`. A child predicate must never turn the statement into a child-first scan.
+//! after `ANALYZE`. A child predicate must never turn the statement into a child-first scan. The seeded database and the
+//! plan asserts are shared with the facade's EXPLAIN tests on `plan_read` (`v1/devicestatus_tests.rs`).
 
 use std::sync::Arc;
 
@@ -26,24 +27,25 @@ const T: i64 = 1_768_464_000_000;
 /// 6 000 statuses at a 5-minute cadence: about 21 days, so the 4-day window holds 1 152 rows.
 const ROWS: i64 = 6_000;
 const STEP_MS: i64 = 300_000;
-const END: i64 = T + (ROWS - 1) * STEP_MS;
-const FOUR_DAYS_MS: i64 = 4 * 24 * 60 * 60 * 1_000;
+pub(crate) const END: i64 = T + (ROWS - 1) * STEP_MS;
+pub(crate) const FOUR_DAYS_MS: i64 = 4 * 24 * 60 * 60 * 1_000;
 const FULL_PAGE: u32 = 100;
 const PARTIAL_PAGE: u32 = 10;
 const PARTIAL_CHUNK: u32 = 10;
 /// The ns id of row `n` is `printf('%024x', n)`.
-const HEX_ID: &str = "000000000000000000000bb8";
-const UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
+pub(crate) const HEX_ID: &str = "000000000000000000000bb8";
+pub(crate) const UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
 
 /// Prefix: page 2 adds the keyset range, so the search is `(recorded_at>? AND recorded_at<?)` there.
-const RECORDED_AT_WINDOW: &str = "SEARCH d USING INDEX devicestatus_recorded_at (recorded_at>?";
-const NS_BY_PK: &str =
+pub(crate) const RECORDED_AT_WINDOW: &str =
+    "SEARCH d USING INDEX devicestatus_recorded_at (recorded_at>?";
+pub(crate) const NS_BY_PK: &str =
     "SEARCH n USING INDEX sqlite_autoindex_ns_devicestatus_1 (devicestatus_id=?)";
-const NS_BY_ID: &str = "SEARCH n USING INDEX ns_devicestatus_ns_id (ns_id_match=?)";
+pub(crate) const NS_BY_ID: &str = "SEARCH n USING INDEX ns_devicestatus_ns_id (ns_id_match=?)";
 
 /// Every row has an ns row; every 2nd an uploader child, every 3rd a pump, every 4th a loop (every 8th enacted),
 /// every 5th openaps. Generated values only.
-async fn seeded() -> TestDb {
+pub(crate) async fn seeded() -> TestDb {
     let db = test_db::open().await;
     let statements = [
         "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?1)
@@ -78,7 +80,7 @@ async fn seeded() -> TestDb {
     db
 }
 
-fn store(db: &TestDb) -> DevicestatusStore {
+pub(crate) fn store(db: &TestDb) -> DevicestatusStore {
     DevicestatusStore::new(
         db.pool.clone(),
         Clock::fixed(EpochMillis::new(END + 1)),
@@ -126,11 +128,11 @@ fn page(filter: Filter<DevicestatusField>, dir: Dir, limit: u32) -> PageQuery<De
     }
 }
 
-async fn analyze(pool: &SqlitePool) {
+pub(crate) async fn analyze(pool: &SqlitePool) {
     sqlx::query("ANALYZE").execute(pool).await.expect("ANALYZE");
 }
 
-async fn plan_page(
+pub(crate) async fn plan_page(
     pool: &SqlitePool,
     q: &PageQuery<DevicestatusField>,
     after: Option<&Cursor>,
@@ -145,7 +147,7 @@ async fn plan_delete(pool: &SqlitePool, filter: &Filter<DevicestatusField>, rows
 }
 
 /// No temp B-tree for the order, and `d` is driven by the expected access path (never a child-first scan).
-fn assert_read_plan(plan: &str, drive: &str) {
+pub(crate) fn assert_read_plan(plan: &str, drive: &str) {
     assert!(plan.contains(drive), "{plan}");
     assert!(!plan.contains("USE TEMP B-TREE"), "{plan}");
     assert!(!plan.contains("SCAN c"), "child-first scan: {plan}");
@@ -156,7 +158,7 @@ fn assert_read_plan(plan: &str, drive: &str) {
 }
 
 /// Child predicates search the child by its primary key, per parent row (`EXISTS` or a correlated subquery).
-fn assert_child_by_pk(plan: &str) {
+pub(crate) fn assert_child_by_pk(plan: &str) {
     assert!(plan.contains("SEARCH c "), "{plan}");
     assert!(plan.contains("USING PRIMARY KEY (parent_id=?)"), "{plan}");
     assert!(!plan.contains("SCAN c"), "{plan}");

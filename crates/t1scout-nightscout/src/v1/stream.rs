@@ -28,6 +28,8 @@ pub(crate) const READ_DEADLINE: Duration = Duration::from_secs(30);
 pub(crate) trait KeysetSource: Send + 'static {
     /// The `collection` field of the abort log lines.
     const COLLECTION: &'static str;
+    /// Rows per page after the first. A collection with large documents reads smaller pages.
+    const PAGE_ROWS: u32 = MAX_LIMIT;
     type Field: Send + Sync + 'static;
     type Hit: Send;
 
@@ -39,8 +41,8 @@ pub(crate) trait KeysetSource: Send + 'static {
         budget: Duration,
     ) -> impl Future<Output = Result<Page<Self::Hit>, PageError>> + Send;
 
-    /// The v1 documents of one page's rows.
-    fn render(&self, hits: &[Self::Hit]) -> Vec<Value>;
+    /// The v1 documents of one page's rows. By value, so a source can hand over documents it already rendered.
+    fn render(&self, hits: Vec<Self::Hit>) -> Vec<Value>;
 }
 
 /// How one page of rendered documents becomes body bytes.
@@ -148,7 +150,7 @@ async fn next_page<S: KeysetSource, W: PageWriter>(
     if Instant::now() >= pages.deadline {
         return Err(pages.deadline_reached());
     }
-    pages.query.limit = pages.rows_left.min(MAX_LIMIT);
+    pages.query.limit = pages.rows_left.min(S::PAGE_ROWS);
     let page = match pages
         .source
         .page(&pages.query, Some(&pages.cursor), budget(pages.deadline))
@@ -174,7 +176,7 @@ async fn next_page<S: KeysetSource, W: PageWriter>(
             return Err(ReadAborted);
         }
     };
-    let docs = pages.source.render(&page.rows);
+    let docs = pages.source.render(page.rows);
     pages.sent = pages.sent.saturating_add(docs.len());
     pages.rows_left = pages
         .rows_left

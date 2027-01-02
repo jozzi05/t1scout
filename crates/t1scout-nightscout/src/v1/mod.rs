@@ -4,6 +4,7 @@
 //! Handlers return [`V1Error`] or [`V1Payload`]. Conversion to HTTP happens here, in one place.
 //! The 16 MiB cap is [`MAX_BODY_BYTES`] after decompression (ADR 0006 §7).
 
+pub mod devicestatus;
 pub mod entries;
 mod failure;
 mod format;
