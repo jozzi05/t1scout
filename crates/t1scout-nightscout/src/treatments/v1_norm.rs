@@ -10,9 +10,9 @@ use t1scout_core::time::{DocInstant, UtcOffsetMinutes};
 use super::doc::{Dedup, V1TreatmentDoc};
 use crate::cast::{CastError, NsUnits, time_clip};
 use crate::doc::Sent;
-use crate::pipeline::error::PipelineError;
+use crate::pipeline::error::{PipelineError, Reason};
 use crate::pipeline::extra::{EXTRA_LIMITS, Extra, ExtraBudget};
-use crate::pipeline::field::{cast_instant, field_cast, is_kd35_absent, js_falsy};
+use crate::pipeline::field::{cast_instant, field_at, field_cast, is_kd35_absent, js_falsy};
 
 /// Drop-when-empty JSON keys (v1-treatments-025). `glucose` also drops `glucoseType` and `units`.
 const DROP_WHEN_EMPTY: [&str; 8] = [
@@ -107,7 +107,7 @@ pub(crate) fn drop_cast_zero(value: Option<FiniteF64>) -> Option<FiniteF64> {
 pub(crate) fn pin_glucose(
     glucose: Option<FiniteF64>,
     units: &Sent<BoundedText<1024>>,
-    site_units: GlucoseUnit,
+    site_units: Option<GlucoseUnit>,
     doc: Option<usize>,
 ) -> Result<Option<Glucose>, PipelineError> {
     let Some(value) = glucose else {
@@ -119,14 +119,21 @@ pub(crate) fn pin_glucose(
         .map_err(|err| glucose_error(doc, "glucose", err))
 }
 
+/// `units` absent, `null` or `""` pins the site unit, or answers 400 on `units` while the site has none (KD-92).
 fn glucose_unit(
     units: &Sent<BoundedText<1024>>,
-    site_units: GlucoseUnit,
+    site_units: Option<GlucoseUnit>,
     doc: Option<usize>,
 ) -> Result<GlucoseUnit, PipelineError> {
+    let site = || {
+        site_units.ok_or_else(|| {
+            let field = "units".to_owned();
+            field_at(doc, "units", Reason::Missing { field })
+        })
+    };
     match units {
-        Sent::Absent | Sent::Null => Ok(site_units),
-        Sent::Value(text) if text.as_str().is_empty() => Ok(site_units),
+        Sent::Absent | Sent::Null => site(),
+        Sent::Value(text) if text.as_str().is_empty() => site(),
         Sent::Value(text) => NsUnits::parse(text.as_str())
             .map(|parsed| parsed.unit)
             .map_err(|_| field_cast(doc, "units", CastError::UnknownUnit)),

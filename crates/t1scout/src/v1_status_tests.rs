@@ -502,9 +502,9 @@ async fn careportal_is_off_while_no_flag_creates_treatments() {
     assert!(!super::facts(&h.state).careportal);
 }
 
-/// Deleting treatments turns `apiEnabled` on but is not the careportal, which creates them.
+/// The careportal enters treatments with the POST route of this flag.
 #[tokio::test]
-async fn treatment_deletes_enable_the_api_but_not_the_careportal() {
+async fn treatment_writes_enable_the_api_and_the_careportal() {
     let h = Harness::open(SERVED).await;
     h.state
         .legacy_flags()
@@ -518,7 +518,7 @@ async fn treatment_deletes_enable_the_api_but_not_the_careportal() {
         .expect("flag");
     let facts = super::facts(&h.state);
     assert!(facts.api_enabled);
-    assert!(!facts.careportal);
+    assert!(facts.careportal);
 }
 
 #[test]

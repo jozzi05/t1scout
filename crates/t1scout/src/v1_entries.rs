@@ -7,17 +7,17 @@
 
 use axum::Extension;
 use axum::extract::rejection::PathRejection;
-use axum::extract::{FromRequest, Path, RawQuery, Request, State};
+use axum::extract::{Path, RawQuery, Request, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use t1scout_core::auth::Permission;
 use t1scout_nightscout::legacy::{LegacyRouteError, LegacyRoutes, route};
-use t1scout_nightscout::v1::V1Body;
 use t1scout_nightscout::v1::entries::ListSpec;
 
 use crate::AppState;
 use crate::auth::{V1Caller, audit_context_from_caller};
 use crate::client_ip::ResolvedClientIp;
+use crate::v1_write::checked_body;
 
 pub(crate) fn bind(
     routes: LegacyRoutes<AppState>,
@@ -79,15 +79,10 @@ async fn post(
     ip: Option<Extension<ResolvedClientIp>>,
     req: Request,
 ) -> Response {
-    if let Err(denied) = caller.require_v1_write(Permission::EntriesCreate) {
-        return denied.into_response();
+    match checked_body(caller, &state, ip, req, Permission::EntriesCreate).await {
+        Ok((ctx, body)) => state.v1_entries.post(ctx, body).await.into_response(),
+        Err(refused) => refused,
     }
-    let V1Body(body) = match V1Body::from_request(req, &state).await {
-        Ok(body) => body,
-        Err(err) => return err.into_response(),
-    };
-    let ctx = audit_context_from_caller(caller.0, ip.map(|Extension(ip)| ip));
-    state.v1_entries.post(ctx, body).await.into_response()
 }
 
 async fn delete(

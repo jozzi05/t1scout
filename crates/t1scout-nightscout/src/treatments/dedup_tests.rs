@@ -471,7 +471,7 @@ async fn v3_doc_005_kd79_matches_v1_row_with_other_spelling() {
         br#"{"created_at":"2026-01-15T10:00:00+02:00","eventType":"Meal Bolus"}"#,
         V1WriteCtx {
             now: at(T + 1000),
-            site_units: GlucoseUnit::MgDl,
+            site_units: Some(GlucoseUnit::MgDl),
         },
     )
     .expect("v1 parse");

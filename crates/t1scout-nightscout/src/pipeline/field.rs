@@ -11,11 +11,11 @@ use crate::cast::{CastError, Instant, Text};
 use crate::doc::Sent;
 use crate::pipeline::error::{FieldPath, PipelineError, Reason, cap_text};
 
-/// Clock and site display units at write time (ADR 0006 §5).
+/// Clock and site display units at write time (ADR 0006 §5). `None` until the site units are set (KD-91, KD-92).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct V1WriteCtx {
     pub now: DocInstant,
-    pub site_units: GlucoseUnit,
+    pub site_units: Option<GlucoseUnit>,
 }
 
 /// JS `!value`: `null`, `false`, `""`, and numbers whose `as_f64()` is `0.0` (`0`, `-0`, `0.0`).

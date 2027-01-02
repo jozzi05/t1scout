@@ -1,4 +1,4 @@
-//! v1 treatments request body → [`V1TreatmentDoc`] (pipeline steps 1–7). No HTTP route yet.
+//! v1 treatments request body → [`V1TreatmentDoc`] (pipeline steps 1–7).
 //!
 //! POST takes one object or an array and may split a preBolus parent. PUT takes one object, never
 //! splits, and keeps carbs on the parent.
@@ -116,19 +116,19 @@ struct V1TreatmentParts {
     id: Option<ObjectId>,
     identifier: Sent<BoundedText<1024>>,
     times: TreatmentTimes,
-    site_units: GlucoseUnit,
+    site_units: Option<GlucoseUnit>,
     doc: Option<usize>,
 }
 
-/// Failure of the v1 treatments prepare functions. Pipeline errors become a later 400 via `v1_body`.
-/// `DedupFieldType`, `Join` and `Clock` are 500s, logged at `error` by the route.
+/// Failure of the v1 treatments prepare functions. Pipeline errors answer 400.
+/// `DedupFieldType` answers 500 logged at `warn`; `Join` and `Clock` answer 500 logged at `error`.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PrepareV1TreatmentsError {
-    /// Later 400 via [`PipelineError::v1_body`] (v1-query-110 for Field / Cap / Extra).
+    /// 400 via [`PipelineError::v1_body`] (v1-query-110 for Field / Cap / Extra).
     #[error(transparent)]
     Pipeline(#[from] PipelineError),
     /// v1-treatments-030: `identifier` or `eventType` present, not JSON string, not JSON null.
-    /// Later 500 `Mongo Error`. `field` is `"identifier"` or `"eventType"`; `doc` is the array index.
+    /// 500 `Mongo Error`. `field` is `"identifier"` or `"eventType"`; `doc` is the array index.
     #[error("treatment {field} must be a string")]
     DedupFieldType {
         field: &'static str,
@@ -171,7 +171,7 @@ pub(crate) fn prepare_v1_treatment_put_sync(
 pub(crate) async fn prepare_v1_treatments_post(
     bytes: Bytes,
     now: EpochMillis,
-    site_units: GlucoseUnit,
+    site_units: Option<GlucoseUnit>,
 ) -> Result<Vec<V1TreatmentDoc>, PrepareV1TreatmentsError> {
     let ctx = write_ctx(now, site_units)?;
     tokio::task::spawn_blocking(move || prepare_v1_treatments_post_sync(&bytes, ctx))
@@ -182,7 +182,7 @@ pub(crate) async fn prepare_v1_treatments_post(
 pub(crate) async fn prepare_v1_treatment_put(
     bytes: Bytes,
     now: EpochMillis,
-    site_units: GlucoseUnit,
+    site_units: Option<GlucoseUnit>,
 ) -> Result<V1TreatmentDoc, PrepareV1TreatmentsError> {
     let ctx = write_ctx(now, site_units)?;
     tokio::task::spawn_blocking(move || prepare_v1_treatment_put_sync(&bytes, ctx))
@@ -192,7 +192,7 @@ pub(crate) async fn prepare_v1_treatment_put(
 
 fn write_ctx(
     now: EpochMillis,
-    site_units: GlucoseUnit,
+    site_units: Option<GlucoseUnit>,
 ) -> Result<V1WriteCtx, PrepareV1TreatmentsError> {
     let now = DocInstant::new(now.get()).map_err(|_| PrepareV1TreatmentsError::Clock)?;
     Ok(V1WriteCtx { now, site_units })

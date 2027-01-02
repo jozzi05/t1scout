@@ -1,29 +1,29 @@
 //! `V1Treatments::list` tests (#144): `plan_read` (count defaults, `count=0`, ascending cap, refused operators), order,
 //! soft-deleted rows, keyset paging, the `Query Error` answers before the first byte and the aborted body after it;
-//! `plan_delete` (id path, id ANDed with `find`, `*`) and the DELETE failure answers.
+//! `plan_delete` (id path, id ANDed with `find`, `*`) and the DELETE failure answers; POST and PUT refusals and failures; every
+//! recorded `v1-treatments-*` case replayed against its Nightscout recording.
 //! Synthetic values only.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::to_bytes;
-use axum::http::HeaderMap;
+use axum::body::{Bytes, to_bytes};
+use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use t1scout_core::audit::test_audit_context;
 use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
-use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::IdSource;
 use t1scout_core::query::{Dir, InvalidQuery, MAX_LIMIT, QueryError};
 use t1scout_core::test_db::{self, TestDb, capture_logs};
-use t1scout_core::time::{DocInstant, EpochMillis};
+use t1scout_core::time::EpochMillis;
 
 use super::{DeletePlan, V1Treatments, delete_failure, plan_delete, plan_read, read_failure};
 use crate::ids::NsIdSource;
-use crate::pipeline::field::V1WriteCtx;
-use crate::treatments::{NsTreatmentsError, TreatmentsStore, prepare_v1_treatments_post_sync};
+use crate::treatments::{NsTreatmentsError, TreatmentsStore};
 use crate::v1::V1Error;
+use crate::v1::parity_tests::{normalise, recorded_case};
 use crate::v1::stream::READ_DEADLINE;
 use crate::v1_query::COUNT_CLAMP;
 
@@ -38,7 +38,6 @@ fn now() -> EpochMillis {
 
 struct Fx {
     db: TestDb,
-    store: TreatmentsStore,
     treatments: V1Treatments,
 }
 
@@ -52,27 +51,49 @@ async fn open() -> Fx {
         NsIdSource::sequence(1_768_464_000, 1),
         ChangeFeed::new(),
     );
-    let treatments = V1Treatments::with_store(store.clone(), Clock::fixed(now()));
-    Fx {
-        db,
-        store,
-        treatments,
-    }
+    let treatments = V1Treatments::with_store(store, Clock::fixed(now()));
+    Fx { db, treatments }
 }
 
 impl Fx {
-    /// Writes `body` through the v1 pipeline and store (the POST route arrives later).
-    async fn post(&self, body: &Value) {
-        let ctx = V1WriteCtx {
-            now: DocInstant::new(now().get()).expect("instant"),
-            site_units: GlucoseUnit::MgDl,
-        };
-        let docs =
-            prepare_v1_treatments_post_sync(body.to_string().as_bytes(), ctx).expect("prepare");
-        self.store
-            .write_v1(test_audit_context(), docs)
+    async fn post(&self, body: &Value) -> Value {
+        let payload = self
+            .treatments
+            .post(test_audit_context(), Bytes::from(body.to_string()))
             .await
-            .expect("write");
+            .expect("post");
+        let (status, json) = json_of(payload.into_response()).await;
+        assert_eq!(status, 200);
+        json
+    }
+
+    /// The refusal of a POST, its log text, and a check that nothing was stored or audited.
+    async fn refused_post(&self, body: &Value) -> (u16, Value, String) {
+        let (logs, guard) = capture_logs();
+        let err = self
+            .treatments
+            .post(test_audit_context(), Bytes::from(body.to_string()))
+            .await
+            .err()
+            .expect("refused");
+        drop(guard);
+        self.assert_nothing_stored().await;
+        let (status, json) = error_json(err).await;
+        (status, json, logs.text())
+    }
+
+    async fn assert_nothing_stored(&self) {
+        for sql in [
+            "SELECT COUNT(*) FROM treatments",
+            "SELECT COUNT(*) FROM ns_treatments",
+            "SELECT COUNT(*) FROM audit_log WHERE subject = 'treatments'",
+        ] {
+            let n: i64 = sqlx::query_scalar(sql)
+                .fetch_one(&self.db.pool)
+                .await
+                .expect("count");
+            assert_eq!(n, 0, "{sql}");
+        }
     }
 
     async fn list(&self, query: &str) -> Result<Response, V1Error> {
@@ -113,13 +134,16 @@ fn created(docs: &Value) -> Vec<String> {
         .collect()
 }
 
-async fn error_json(error: V1Error) -> (u16, Value) {
-    let response = error.into_response();
+async fn json_of(response: Response) -> (u16, Value) {
     let status = response.status().as_u16();
     let bytes = to_bytes(response.into_body(), BODY_LIMIT)
         .await
         .expect("body");
     (status, serde_json::from_slice(&bytes).expect("json"))
+}
+
+async fn error_json(error: V1Error) -> (u16, Value) {
+    json_of(error.into_response()).await
 }
 
 fn query_error_body() -> Value {
@@ -566,4 +590,415 @@ async fn delete_id_storage_failure_is_500_mongo_error_logged_once() {
     assert!(text.contains("code=\"1\""), "{text}");
     assert!(!text.contains("ns_treatments"), "{text}");
     fx.db.close().await;
+}
+
+// ---- POST and PUT refusals and failures ----
+
+/// v1-treatments-030: Nightscout's failed Mongo query, logged at `warn` because the client sent it.
+#[tokio::test]
+async fn post_dedup_field_type_is_500_mongo_error_and_logs_warn() {
+    let fx = open().await;
+    let (status, body, logs) = fx
+        .refused_post(&json!([{"eventType": "Note"}, {"eventType": 424_242}]))
+        .await;
+    assert_eq!((status, body), (500, mongo_error_body()));
+    assert!(logs.contains("WARN") && !logs.contains("ERROR"), "{logs}");
+    assert!(logs.contains("field=\"eventType\""), "{logs}");
+    assert!(logs.contains("doc=1"), "{logs}");
+    assert!(!logs.contains("424242"), "{logs}");
+    fx.db.close().await;
+}
+
+/// KD-29.
+#[tokio::test]
+async fn post_too_many_is_400_too_many_treatments() {
+    let fx = open().await;
+    let docs = vec![json!({"eventType": "Note"}); 10_001];
+    let (status, body, _) = fx.refused_post(&Value::Array(docs)).await;
+    assert_eq!(status, 400);
+    assert!(body.to_string().contains("Too many treatments"), "{body}");
+    fx.db.close().await;
+}
+
+async fn assert_units_refused(doc: Value) {
+    let fx = open().await;
+    let (status, body, _) = fx.refused_post(&doc).await;
+    assert_eq!(status, 400);
+    assert!(body.to_string().contains("units"), "{body}");
+    fx.db.close().await;
+}
+
+/// KD-92: the site has no display units yet, so a kept glucose needs `units`.
+#[tokio::test]
+async fn post_glucose_without_units_is_400() {
+    assert_units_refused(json!({"eventType": "BG Check", "glucose": 100})).await;
+}
+
+#[tokio::test]
+async fn post_glucose_with_null_units_is_400() {
+    assert_units_refused(json!({"eventType": "BG Check", "glucose": 100, "units": null})).await;
+}
+
+#[tokio::test]
+async fn post_glucose_with_empty_units_is_400() {
+    assert_units_refused(json!({"eventType": "BG Check", "glucose": 100, "units": ""})).await;
+}
+
+#[tokio::test]
+async fn post_batch_with_one_unitless_glucose_is_400_on_its_index_and_stores_nothing() {
+    let fx = open().await;
+    let (status, body, _) = fx
+        .refused_post(&json!([{"eventType": "Note"}, {"eventType": "BG Check", "glucose": 5.5}]))
+        .await;
+    assert_eq!(status, 400);
+    assert!(body.to_string().contains("[1].units"), "{body}");
+    fx.db.close().await;
+}
+
+/// v1-treatments-025: a dropped glucose never reaches the units check.
+async fn assert_dropped_glucose_accepted(glucose: Value) {
+    let fx = open().await;
+    let answer = fx
+        .post(&json!({"eventType": "BG Check", "glucose": glucose}))
+        .await;
+    assert_eq!(answer.as_array().expect("array").len(), 1);
+    assert_eq!(answer[0].get("glucose"), None);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn post_dropped_zero_glucose_without_units_is_accepted() {
+    assert_dropped_glucose_accepted(json!(0)).await;
+}
+
+#[tokio::test]
+async fn post_dropped_empty_glucose_without_units_is_accepted() {
+    assert_dropped_glucose_accepted(json!("")).await;
+}
+
+#[tokio::test]
+async fn post_dropped_null_glucose_without_units_is_accepted() {
+    assert_dropped_glucose_accepted(Value::Null).await;
+}
+
+/// KD-74.
+#[tokio::test]
+async fn put_array_body_is_400() {
+    let fx = open().await;
+    let err = fx
+        .treatments
+        .put(test_audit_context(), Bytes::from_static(b"[{}]"))
+        .await
+        .err()
+        .expect("refused");
+    assert_eq!(error_json(err).await.0, 400);
+    fx.assert_nothing_stored().await;
+    fx.db.close().await;
+}
+
+/// The abort comes after the core rows are written: the whole batch rolls back.
+#[tokio::test]
+async fn post_storage_failure_is_500_and_stores_nothing() {
+    let fx = open().await;
+    sqlx::query(
+        "CREATE TRIGGER fail_ns BEFORE INSERT ON ns_treatments BEGIN SELECT RAISE(ABORT, 't'); END",
+    )
+    .execute(&fx.db.pool)
+    .await
+    .expect("trigger");
+    let (status, body, logs) = fx
+        .refused_post(&json!([
+            {"eventType": "Note", "notes": "synthetic-note"},
+            {"eventType": "Exercise"}
+        ]))
+        .await;
+    assert_eq!((status, body), (500, mongo_error_body()));
+    assert_eq!(logs.matches("ERROR").count(), 1, "{logs}");
+    assert!(logs.contains("v1 treatments write failed"), "{logs}");
+    assert!(logs.contains("variant="), "{logs}");
+    assert!(logs.contains("code="), "{logs}");
+    assert!(!logs.contains("synthetic-note"), "{logs}");
+    fx.db.close().await;
+}
+
+// ---- parity with the recorded Nightscout answers ----
+
+/// Seeds the case's `setup`, sends its request to the facade and compares status, recorded headers and body.
+async fn assert_parity((case, recorded): (Value, Value)) {
+    const ROUTE: &str = "/api/v1/treatments";
+    let fx = open().await;
+    if let Some(setup) = case["setup"]["treatments"].as_array() {
+        fx.post(&Value::Array(setup.clone())).await;
+    }
+    let request = &case["request"];
+    let target = request["path"].as_str().expect("path");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let id = path
+        .strip_prefix(ROUTE)
+        .expect("treatments path")
+        .strip_prefix('/');
+    let body = Bytes::from(request["body"].to_string());
+    let headers: HeaderMap = request["headers"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, value)| {
+            (
+                name.parse::<HeaderName>().expect("name"),
+                HeaderValue::from_str(value.as_str().expect("text")).expect("value"),
+            )
+        })
+        .collect();
+    let ctx = test_audit_context();
+    let result = match (request["method"].as_str().expect("method"), id) {
+        ("GET", None) => fx.treatments.list(query, &headers).await,
+        ("POST", None) => fx.treatments.post(ctx, body).await,
+        ("PUT", None) => fx.treatments.put(ctx, body).await,
+        ("DELETE", None) => fx.treatments.delete(ctx, query).await,
+        ("DELETE", Some(id)) => fx.treatments.delete_id(ctx, id, query).await,
+        other => panic!("unexpected request {other:?}"),
+    };
+    let response = result.into_response();
+    assert_eq!(response.status().as_u16(), recorded["status"]);
+    for (name, value) in recorded["headers"].as_object().expect("headers") {
+        let got = response
+            .headers()
+            .get(name)
+            .map(|v| v.to_str().expect("ascii"));
+        assert_eq!(got, value.as_str(), "{name}");
+    }
+    let bytes = to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .expect("body");
+    let answer = if bytes.is_empty() {
+        json!("")
+    } else {
+        normalise(serde_json::from_slice(&bytes).expect("json"), &case)
+    };
+    assert_eq!(answer, recorded["body"]);
+    fx.db.close().await;
+}
+
+/// Fails when a case is recorded without a parity test below, so a `pending` case can't hide a mismatch.
+#[test]
+fn every_recorded_case_without_differs_has_a_parity_test() {
+    let source = include_str!("treatments_tests.rs");
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../compat/cases/v1/treatments"
+    );
+    for file in std::fs::read_dir(dir).expect("cases") {
+        let text = std::fs::read_to_string(file.expect("entry").path()).expect("case");
+        let case: Value = serde_json::from_str(&text).expect("json");
+        let id = case["id"].as_str().expect("id");
+        let replayed = source.contains(&format!("\"{id}\""));
+        assert_eq!(replayed, case["t1scout"]["differs"].is_null(), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn matches_recorded_002_order() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-002-order")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_005_slash_regex() {
+    assert_parity(recorded_case!(
+        "treatments",
+        "v1-treatments-005-slash-regex"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn matches_recorded_009_last_modified() {
+    assert_parity(recorded_case!(
+        "treatments",
+        "v1-treatments-009-last-modified"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn matches_recorded_009_not_modified() {
+    assert_parity(recorded_case!(
+        "treatments",
+        "v1-treatments-009-not-modified"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn matches_recorded_010_refused_operator() {
+    assert_parity(recorded_case!(
+        "treatments",
+        "v1-treatments-010-refused-operator"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn matches_recorded_021_created_at() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-021-created-at")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_023_event_time() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-023-event-time")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_024_coerce() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-024-coerce")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_025_drops() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-025-drops")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_025_glucose_units() {
+    assert_parity(recorded_case!(
+        "treatments",
+        "v1-treatments-025-glucose-units"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn matches_recorded_026_announcement() {
+    assert_parity(recorded_case!(
+        "treatments",
+        "v1-treatments-026-announcement"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn matches_recorded_027_amounts() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-027-amounts")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_027_client_id() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-027-client-id")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_027_id() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-027-id")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_027_identifier() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-027-identifier")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_027_in_batch() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-027-in-batch")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_028_replace() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-028-replace")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_029_uuid_id() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-029-uuid-id")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_030_event_type() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-030-event-type")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_031_prebolus_changed_minutes() {
+    assert_parity(recorded_case!(
+        "treatments",
+        "v1-treatments-031-prebolus-changed-minutes"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn matches_recorded_031_prebolus() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-031-prebolus")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_032_fallback_no_id() {
+    assert_parity(recorded_case!(
+        "treatments",
+        "v1-treatments-032-fallback-no-id"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn matches_recorded_034_targets_mgdl() {
+    assert_parity(recorded_case!(
+        "treatments",
+        "v1-treatments-034-targets-mgdl"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn matches_recorded_035_sanitise() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-035-sanitise")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_040_amounts() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-040-amounts")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_041_put_replace_by_id() {
+    assert_parity(recorded_case!(
+        "treatments",
+        "v1-treatments-041-put-replace-by-id"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn matches_recorded_050_delete_id_with_find() {
+    assert_parity(recorded_case!(
+        "treatments",
+        "v1-treatments-050-delete-id-with-find"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn matches_recorded_050_delete_id() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-050-delete-id")).await;
+}
+
+#[tokio::test]
+async fn matches_recorded_050_delete_uuid() {
+    assert_parity(recorded_case!(
+        "treatments",
+        "v1-treatments-050-delete-uuid"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn matches_recorded_051_delete_find() {
+    assert_parity(recorded_case!(
+        "treatments",
+        "v1-treatments-051-delete-find"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn matches_recorded_052_unknown_id() {
+    assert_parity(recorded_case!("treatments", "v1-treatments-052-unknown-id")).await;
 }

@@ -248,7 +248,7 @@ pub(crate) fn translate_import(
             if seen.contains(&key) {
                 return Err(skip(ImportSkipReason::DuplicateId));
             }
-            let site_units = Some(ctx.site_units);
+            let site_units = ctx.site_units;
             match convert_document(doc, ctx.now, site_units, Some(index), IdMode::Import(ns_id)) {
                 Ok(converted) => {
                     seen.insert(key);

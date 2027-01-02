@@ -1,7 +1,7 @@
-//! Router tests for GET and DELETE `/api/v1/treatments` on the production builder: flag gates, caller checks before the
+//! Router tests for GET, POST, PUT and DELETE `/api/v1/treatments` on the production builder: flag gates, caller checks before the
 //! query and the path, the follower and uploader read shapes from docs/api/clients (xDrip4iOS X7/X11, Trio T2, urchin
-//! U2/U5), the delete shapes (Loop L5, Trio T7/T10) and their audit rows. Rows are seeded with SQL (the POST route
-//! arrives later). Generated values only.
+//! U2/U5), the delete shapes (Loop L5, Trio T7/T10), the upload shapes (Loop L3, Trio T5, xDrip4iOS X7, Zightscout
+//! Z4) and their audit rows. GET and DELETE rows are seeded with SQL. Generated values only.
 #![allow(
     clippy::expect_used,
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
@@ -36,6 +37,10 @@ const ENTRIES_READ: &str = "stub-entries-read";
 const WRITE: &str = "stub-write";
 /// `treatments:delete` without `treatments:read`.
 const DELETE_ONLY: &str = "stub-delete-only";
+/// `treatments:create`, `:update`, `:delete` and `:read`.
+const FULL: &str = "stub-full";
+/// `treatments:create` and `:update` without `treatments:read`.
+const UPLOAD_ONLY: &str = "stub-upload-only";
 const JSON_UTF8: &str = "application/json; charset=utf-8";
 const T: i64 = 1_768_464_000_000;
 const MINUTE: i64 = 60_000;
@@ -104,6 +109,20 @@ impl Harness {
                 PermissionSet::empty()
                     .with(Permission::TreatmentsDelete)
                     .with(Permission::TreatmentsRead),
+            ),
+            (
+                FULL,
+                PermissionSet::empty()
+                    .with(Permission::TreatmentsCreate)
+                    .with(Permission::TreatmentsUpdate)
+                    .with(Permission::TreatmentsDelete)
+                    .with(Permission::TreatmentsRead),
+            ),
+            (
+                UPLOAD_ONLY,
+                PermissionSet::empty()
+                    .with(Permission::TreatmentsCreate)
+                    .with(Permission::TreatmentsUpdate),
             ),
             (
                 DELETE_ONLY,
@@ -277,6 +296,10 @@ async fn treatments_flags_off_answer_like_an_unknown_route() {
         (Method::GET, "/api/v1/treatments.json"),
         (Method::HEAD, "/api/v1/treatments"),
         (Method::HEAD, "/api/v1/treatments.json"),
+        (Method::POST, "/api/v1/treatments"),
+        (Method::POST, "/api/v1/treatments.json"),
+        (Method::PUT, "/api/v1/treatments"),
+        (Method::PUT, "/api/v1/treatments.json"),
         (Method::DELETE, "/api/v1/treatments"),
         (Method::DELETE, "/api/v1/treatments.json"),
         (
@@ -712,7 +735,7 @@ impl Harness {
 
 /// `treatments:delete` alone, `treatments:read` alone or no credential → 401, on both paths; nothing is deleted.
 #[tokio::test]
-async fn writes_need_the_write_and_the_read_permission() {
+async fn deletes_need_the_delete_and_the_read_permission() {
     let h = Harness::open(true).await;
     h.seed(&[note(1, now_ms())]).await;
     let id = format!("{:024x}", 1);
@@ -1003,4 +1026,389 @@ async fn delete_by_find_records_one_audit_row_per_chunk() {
             h.delete_row("delete_by_filter", 1)
         ]
     );
+}
+
+// ---- POST and PUT ----
+
+impl Harness {
+    async fn upload(&self, method: Method, token: &str, body: &Value) -> Answer {
+        let uri = format!("/api/v1/treatments?token={token}");
+        answer(send(self.app(), method, &uri, Some(body)).await).await
+    }
+
+    /// A POST that must answer 200 and a JSON array; returns its documents.
+    async fn post_ok(&self, body: &Value) -> Vec<Value> {
+        let a = self.upload(Method::POST, FULL, body).await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+        assert_eq!(a.content_type, JSON_UTF8);
+        array(&a).clone()
+    }
+
+    /// A PUT that must answer 200 and one JSON object.
+    async fn put_ok(&self, body: &Value) -> Value {
+        let a = self.upload(Method::PUT, FULL, body).await;
+        assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+        assert_eq!(a.content_type, JSON_UTF8);
+        assert!(a.body.is_object(), "{}", a.body);
+        a.body
+    }
+
+    /// Every stored treatment, newest first.
+    async fn stored(&self) -> Vec<Value> {
+        array(&self.get("/api/v1/treatments", "count=1000").await).clone()
+    }
+
+    /// The audit row of one write of `n` treatments with the full token.
+    fn write_row(&self, n: i64) -> (String, i64, String, Option<Vec<u8>>) {
+        (
+            "write".to_owned(),
+            n,
+            "token".to_owned(),
+            Some(self.tokens[FULL].as_bytes().to_vec()),
+        )
+    }
+}
+
+fn total_carbs(docs: &[Value]) -> f64 {
+    docs.iter().filter_map(|doc| doc["carbs"].as_f64()).sum()
+}
+
+/// A meal eaten `minutes` after the bolus at `at`.
+fn prebolus(at: i64, minutes: i64) -> Value {
+    json!({
+        "eventType": "Meal Bolus", "created_at": iso(at), "enteredBy": "synthetic-tester",
+        "carbs": 30, "insulin": 1, "preBolus": minutes
+    })
+}
+
+/// Create and update without `treatments:read`, other permissions and no credential → 401; nothing is stored.
+#[tokio::test]
+async fn uploads_need_the_write_and_the_read_permission() {
+    let h = Harness::open(true).await;
+    let body = json!({"eventType": "Note"});
+    for method in [Method::POST, Method::PUT] {
+        for token in [UPLOAD_ONLY, READ, WRITE] {
+            let a = h.upload(method.clone(), token, &body).await;
+            assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{method} {token}");
+            assert_eq!(a.body, unauthorized(), "{method} {token}");
+        }
+        let uri = "/api/v1/treatments";
+        let a = answer(send(h.app(), method.clone(), uri, Some(&body)).await).await;
+        assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{method}");
+    }
+    assert_eq!(h.rows().await, 0);
+    assert!(h.audit().await.is_empty());
+}
+
+/// Zightscout Z4 and Nightguard read 401 as "read-only token".
+#[tokio::test]
+async fn read_only_token_post_is_401() {
+    let h = Harness::open(true).await;
+    let uri = format!("/api/v1/treatments.json?token={READ}");
+    let body = json!([{"eventType": "Note", "notes": "verify"}]);
+    let a = answer(send(h.app(), Method::POST, &uri, Some(&body)).await).await;
+    assert_eq!(a.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(a.body, unauthorized());
+    assert_eq!(h.rows().await, 0);
+}
+
+/// A chunked body has no Content-Length, so only reading it can hit the cap: 401 and an unpolled stream show that the
+/// caller is checked first.
+#[tokio::test]
+async fn anonymous_post_over_the_body_cap_is_401_not_413() {
+    let h = Harness::open(true).await;
+    let polled = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&polled);
+    let chunk = axum::body::Bytes::from(vec![b' '; 1024 * 1024]);
+    let chunks = t1scout_nightscout::v1::MAX_BODY_BYTES / chunk.len() + 1;
+    let stream = futures_util::stream::iter(std::iter::repeat_n(chunk, chunks).map(move |c| {
+        seen.store(true, Ordering::SeqCst);
+        Ok::<_, std::convert::Infallible>(c)
+    }));
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/treatments")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from_stream(stream))
+        .expect("request");
+    let a = answer(h.app().oneshot(request).await.expect("respond")).await;
+    assert_eq!(a.status, StatusCode::UNAUTHORIZED);
+    assert!(!polled.load(Ordering::SeqCst), "the body was read");
+}
+
+/// Loop matches the answer to its request by position and keeps each `_id`; a UUID `_id` becomes the identifier.
+#[tokio::test]
+async fn loop_l3_array_answers_same_length_with_ids() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    let docs = h
+        .post_ok(&json!([
+            {"eventType": "Temporary Override", "created_at": iso(now), "enteredBy": "Loop", "_id": UUID,
+             "duration": 60, "insulinNeedsScaleFactor": 1.2},
+            {"eventType": "Correction Bolus", "created_at": iso(now - 2 * MINUTE), "enteredBy": "Loop",
+             "insulin": 0.5, "syncIdentifier": "sync-1"},
+            {"eventType": "Carb Correction", "created_at": iso(now - MINUTE), "enteredBy": "Loop", "carbs": 20,
+             "absorptionTime": 180}
+        ]))
+        .await;
+    let sent: Vec<&str> = docs
+        .iter()
+        .map(|doc| doc["eventType"].as_str().expect("eventType"))
+        .collect();
+    assert_eq!(
+        sent,
+        ["Temporary Override", "Correction Bolus", "Carb Correction"]
+    );
+    for doc in &docs {
+        assert_eq!(doc["_id"].as_str().expect("_id").len(), 24, "{doc}");
+    }
+    assert_eq!(docs[0]["identifier"], UUID);
+    assert_eq!(h.rows().await, 3);
+}
+
+/// Trio's connection check: a single object still answers an array.
+#[tokio::test]
+async fn trio_t5_single_note_answers_array() {
+    let h = Harness::open(true).await;
+    let docs = h
+        .post_ok(&json!({"eventType": "Note", "enteredBy": "Trio", "notes": "Trio connected"}))
+        .await;
+    assert_eq!(docs.len(), 1);
+    assert_eq!(docs[0]["notes"], "Trio connected");
+}
+
+#[tokio::test]
+async fn prebolus_companion_follows_its_parent() {
+    let h = Harness::open(true).await;
+    let at = now_ms();
+    let note = json!({"eventType": "Note", "created_at": iso(at)});
+    let docs = h.post_ok(&json!([prebolus(at, 15), note])).await;
+    assert_eq!(docs.len(), 3);
+    assert_eq!(docs[0]["insulin"], 1);
+    assert_eq!(docs[0].get("carbs"), None);
+    assert_eq!(docs[1]["carbs"], 30);
+    assert_eq!(docs[1]["created_at"], iso(at + 15 * MINUTE));
+    assert_eq!(docs[2]["eventType"], "Note");
+}
+
+/// KD-31.
+#[tokio::test]
+async fn prebolus_without_carbs_writes_no_companion() {
+    let h = Harness::open(true).await;
+    let docs = h
+        .post_ok(&json!({"eventType": "Meal Bolus", "insulin": 1, "preBolus": 15}))
+        .await;
+    assert_eq!(docs.len(), 1);
+    assert_eq!(h.rows().await, 1);
+}
+
+#[tokio::test]
+async fn prebolus_posted_twice_keeps_one_companion() {
+    let h = Harness::open(true).await;
+    let body = prebolus(now_ms(), 15);
+    h.post_ok(&body).await;
+    h.post_ok(&body).await;
+    let stored = h.stored().await;
+    assert_eq!(stored.len(), 2);
+    assert!((total_carbs(&stored) - 30.0).abs() < f64::EPSILON);
+}
+
+/// Nightscout keeps the old companion too (recorded `v1-treatments-031-prebolus-changed-minutes`).
+#[tokio::test]
+async fn prebolus_changed_minutes_adds_a_companion_at_the_new_time() {
+    let h = Harness::open(true).await;
+    let at = now_ms();
+    h.post_ok(&prebolus(at, 15)).await;
+    h.post_ok(&prebolus(at, 30)).await;
+    let stored = h.stored().await;
+    let times: Vec<&str> = stored
+        .iter()
+        .map(|doc| doc["created_at"].as_str().expect("created_at"))
+        .collect();
+    assert_eq!(
+        times,
+        [iso(at + 30 * MINUTE), iso(at + 15 * MINUTE), iso(at)]
+    );
+    assert!((total_carbs(&stored) - 60.0).abs() < f64::EPSILON);
+}
+
+#[tokio::test]
+async fn prebolus_post_then_put_of_the_read_back_parent_keeps_carbs_once() {
+    let h = Harness::open(true).await;
+    h.post_ok(&prebolus(now_ms(), 15)).await;
+    let parent = h.stored().await.remove(1);
+    assert_eq!(parent["insulin"], 1);
+    h.put_ok(&parent).await;
+    let stored = h.stored().await;
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[1]["carbs"], Value::Null);
+    assert!((total_carbs(&stored) - 30.0).abs() < f64::EPSILON);
+}
+
+/// PUT keeps the carbs on the parent (KD-72) and never touches the companion of an earlier POST.
+#[tokio::test]
+async fn prebolus_post_then_put_with_carbs_counts_them_twice_kd72() {
+    let h = Harness::open(true).await;
+    let mut body = prebolus(now_ms(), 15);
+    let posted = h.post_ok(&body).await;
+    body["_id"] = posted[0]["_id"].clone();
+    h.put_ok(&body).await;
+    let stored = h.stored().await;
+    assert_eq!(stored.len(), 2);
+    assert!((total_carbs(&stored) - 60.0).abs() < f64::EPSILON);
+}
+
+/// v1-treatments-028.
+#[tokio::test]
+async fn repost_by_identifier_replaces_and_drops_unsent_fields() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    let first = h
+        .post_ok(&json!({"identifier": UUID, "eventType": "Note", "created_at": iso(now), "notes": "old"}))
+        .await;
+    let second = h
+        .post_ok(&json!({"identifier": UUID, "eventType": "Note", "created_at": iso(now - MINUTE)}))
+        .await;
+    assert_eq!(second[0]["_id"], first[0]["_id"]);
+    let stored = h.stored().await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].get("notes"), None);
+    assert_eq!(stored[0]["created_at"], iso(now - MINUTE));
+}
+
+/// v1-treatments-032.
+#[tokio::test]
+async fn fallback_replace_answers_without_id() {
+    let h = Harness::open(true).await;
+    let body = json!({"eventType": "Meal Bolus", "created_at": iso(now_ms()), "carbs": 30, "insulin": 2.5});
+    assert!(h.post_ok(&body).await[0]["_id"].is_string());
+    assert_eq!(h.post_ok(&body).await[0].get("_id"), None);
+    assert_eq!(h.rows().await, 1);
+}
+
+/// v1-treatments-030: nothing of the batch is stored.
+#[tokio::test]
+async fn event_type_number_is_500_mongo_error() {
+    let h = Harness::open(true).await;
+    let body = json!([{"eventType": "Note"}, {"eventType": 1}]);
+    let a = h.upload(Method::POST, FULL, &body).await;
+    assert_eq!(a.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(a.body["message"], "Mongo Error");
+    assert_eq!(h.rows().await, 0);
+}
+
+/// Trio edits a meal by deleting its own `id` and posting the new amount.
+#[tokio::test]
+async fn trio_meal_edit_delete_by_id_then_post_keeps_only_the_new_amount() {
+    let h = Harness::open(true).await;
+    let at = iso(now_ms() - MINUTE);
+    let meal = |carbs: i64| json!([{"eventType": "Carb Correction", "created_at": at, "enteredBy": "Trio", "id": "trio-1", "carbs": carbs}]);
+    h.post_ok(&meal(30)).await;
+    let a = h
+        .delete("/api/v1/treatments.json", "find[id][$eq]=trio-1")
+        .await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.body, deleted(1));
+    h.post_ok(&meal(45)).await;
+    let stored = h.stored().await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0]["carbs"], 45);
+}
+
+#[tokio::test]
+async fn post_writes_one_write_audit_row() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    h.post_ok(&json!([
+        {"eventType": "Note", "created_at": iso(now)},
+        {"eventType": "Exercise", "created_at": iso(now)}
+    ]))
+    .await;
+    assert_eq!(h.audit().await, [h.write_row(2)]);
+}
+
+#[tokio::test]
+async fn post_empty_array_answers_empty_array_without_audit() {
+    let h = Harness::open(true).await;
+    assert!(h.post_ok(&json!([])).await.is_empty());
+    assert!(h.audit().await.is_empty());
+}
+
+/// v1-query-033.
+#[tokio::test]
+async fn post_ignores_count_and_sort() {
+    let h = Harness::open(true).await;
+    let uri = format!("/api/v1/treatments.json?count=abc&sort[x]=1&token={FULL}");
+    let body = json!([{"eventType": "Note"}]);
+    let a = answer(send(h.app(), Method::POST, &uri, Some(&body)).await).await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(array(&a).len(), 1);
+}
+
+/// v1-treatments-041.
+#[tokio::test]
+async fn xdrip4ios_x7_put_with_id_replaces_and_answers_one_object() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    let doc = |carbs: i64| json!({"_id": HEX, "eventType": "Carbs", "created_at": iso(now), "enteredBy": "xDrip4iOS", "carbs": carbs});
+    h.post_ok(&doc(20)).await;
+    let put = h.put_ok(&doc(25)).await;
+    assert_eq!(put["_id"], HEX);
+    assert_eq!(put["carbs"], 25);
+    let stored = h.stored().await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0]["carbs"], 25);
+}
+
+/// v1-treatments-042.
+#[tokio::test]
+async fn put_without_match_inserts() {
+    let h = Harness::open(true).await;
+    let put = h
+        .put_ok(&json!({"eventType": "Note", "notes": "synthetic"}))
+        .await;
+    assert!(put["_id"].is_string(), "{put}");
+    assert_eq!(h.rows().await, 1);
+}
+
+/// KD-72.
+#[tokio::test]
+async fn put_prebolus_keeps_carbs_on_parent() {
+    let h = Harness::open(true).await;
+    let put = h.put_ok(&prebolus(now_ms(), 15)).await;
+    assert_eq!(put["carbs"], 30);
+    assert_eq!(h.rows().await, 1);
+}
+
+/// KD-74.
+#[tokio::test]
+async fn put_array_is_400() {
+    let h = Harness::open(true).await;
+    let body = json!([{"eventType": "Note"}]);
+    let a = h.upload(Method::PUT, FULL, &body).await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert_eq!(h.rows().await, 0);
+}
+
+#[tokio::test]
+async fn put_writes_one_write_audit_row() {
+    let h = Harness::open(true).await;
+    h.put_ok(&json!({"eventType": "Note"})).await;
+    assert_eq!(h.audit().await, [h.write_row(1)]);
+}
+
+/// GET adds only the two amounts a read always has (v1-treatments-007). mmol/L glucose reads back as sent.
+#[tokio::test]
+async fn post_then_get_round_trips_the_document() {
+    let h = Harness::open(true).await;
+    let mut posted = h
+        .post_ok(&json!({
+            "eventType": "BG Check", "created_at": iso(now_ms()), "glucose": 5.5, "glucoseType": "Finger",
+            "units": "mmol", "notes": "synthetic", "reason": "unmodelled field"
+        }))
+        .await
+        .remove(0);
+    posted["carbs"] = Value::Null;
+    posted["insulin"] = Value::Null;
+    assert_eq!(h.stored().await, [posted]);
 }

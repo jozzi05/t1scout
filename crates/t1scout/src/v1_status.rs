@@ -77,8 +77,8 @@ fn facts(state: &AppState) -> StatusFacts {
     let flags = state.legacy_flags();
     StatusFacts {
         api_enabled: WRITE_FLAGS.into_iter().any(|flag| flags.is_served(flag)),
-        // No legacy flag creates treatments yet: `v1.treatments.write` only deletes them.
-        careportal: false,
+        // The careportal enters treatments with POST `/api/v1/treatments`.
+        careportal: flags.is_served(Flag::V1TreatmentsWrite),
         public_read: state.public_read_role.is_some(),
     }
 }

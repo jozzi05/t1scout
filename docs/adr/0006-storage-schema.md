@@ -491,6 +491,17 @@ touches.
   settings, which include units): it passes the site units into the profile translation, then the §5 pin applies
   (KD-54 unchanged). Covered by `post_without_units_is_400` and
   `post_profile_level_units_absent_store_units_present_is_400` (`crates/t1scout/src/v1_profile_tests.rs`).
+- **KD-92** (interim) A v1 treatments POST or PUT with a kept `glucose` whose `units` is absent, `null` or `""`
+  answers 400 on `units`, because the server has no site display-units setting yet; until then this replaces KD-54's
+  treatment rule on the v1 route. Nightscout stores the number and shows it in `DISPLAY_UNITS`. Guessing mg/dL or
+  mmol/L could show a reading 18 times too high or too low. One such document refuses the whole upload, like any other
+  bad value (#548 is about storing the good ones). A dropped `glucose` (`0`, `""`, `null`) needs no `units`. xDrip+,
+  xDrip4iOS and Trio send `units` with `glucose`; Loop's carb model has an optional `glucose` and the survey lists no
+  `units` for it (docs/api/clients/loop.md), so a Loop that fills it in would be refused. Removed by #173, which passes the site units in. Covered by
+  `post_glucose_without_units_is_400`, `post_glucose_with_null_units_is_400`,
+  `post_glucose_with_empty_units_is_400`, `post_dropped_zero_glucose_without_units_is_accepted` and
+  `post_batch_with_one_unitless_glucose_is_400_on_its_index_and_stores_nothing`
+  (`crates/t1scout-nightscout/src/v1/treatments_tests.rs`).
 - **KD-93** A v1 devicestatus query accepts only the mapped names (`DEVICESTATUS_FIELDS` in
   `crates/t1scout-nightscout/src/devicestatus/query.rs`). Unmapped names (`pump.clock`, `loop.enacted.timestamp`,
   `isCharging`, every key only in `original`) answer 400; Nightscout compares them as strings or as stored. Typed child
@@ -516,7 +527,7 @@ touches.
   (status never mints a JWT; Nightscout fills it for a valid `?token=`); `apiEnabled` is true when a legacy flag
   that accepts v1 writes is served (Nightscout: an API secret is configured; in t1scout device tokens write without
   one, and a set secret may be unusable while the `api-secret` flags are off); `careportal` in `settings.enable`
-  (and `careportalEnabled`) needs a served flag that accepts treatment writes, none yet; `cors` is always in
+  (and `careportalEnabled`) needs a served flag that creates treatments (`v1.treatments.write`); `cors` is always in
   `enable`; `authDefaultRoles` is `"readable"` with public read on, else `"denied"`; `insecureUseHttp` is `false`.
   Units (`"mg/dl"` or `"mmol"`), thresholds (mg/dL; mmol/L values converted and rounded, mg/dL values as set; a value
   outside 1–1000 mg/dL reports the default) and `customTitle` come from the site settings; every other key is
@@ -753,7 +764,9 @@ touches.
   `true`. `absolute` / `duration`: `null` is absent (Nightscout stores 0); `""`, whitespace and booleans answer
   400 (Nightscout stores 0).
 - **KD-72** PUT with `preBolus` and carbs keeps carbs on the parent and writes no companion; Nightscout drops
-  the carbs (v1-treatments-040).
+  the carbs (v1-treatments-040). After a POST has split a meal, a PUT that sends the carbs again on the parent counts
+  them twice, because the POST's companion stays; a PUT of the parent as read back (`carbs: null`) does not. No
+  surveyed client is documented as sending `preBolus`; Nightscout's careportal does.
 - **KD-73** PUT numeric `0` `created_at` becomes now; Nightscout stores 1970-01-01. Other falsy values already
   become now upstream.
 - **KD-74** PUT with an array body answers 400. Nightscout `save` validates no shape and `replaceOne` of an

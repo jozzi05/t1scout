@@ -265,7 +265,7 @@ const DEFAULT_FEATURES: [&str; 13] = [
     "careportal",
 ];
 
-/// `cors` (always on in t1scout), the default features, `ar2`; `careportal` only with treatment creates.
+/// `cors` (always on in t1scout), the default features, `ar2`; `careportal` only when a served flag creates treatments.
 fn enable(careportal: bool) -> Vec<&'static str> {
     std::iter::once("cors")
         .chain(

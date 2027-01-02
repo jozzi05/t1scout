@@ -5,18 +5,16 @@
 //! request last and read the body only after the check, so an unauthorised caller's body is never buffered.
 
 use axum::Extension;
-use axum::body::Bytes;
 use axum::extract::rejection::PathRejection;
-use axum::extract::{FromRequest, Path, RawQuery, Request, State};
+use axum::extract::{Path, RawQuery, Request, State};
 use axum::response::{IntoResponse, Response};
-use t1scout_core::audit::AuditContext;
 use t1scout_core::auth::Permission;
 use t1scout_nightscout::legacy::{LegacyRouteError, LegacyRoutes, route};
-use t1scout_nightscout::v1::V1Body;
 
 use crate::AppState;
 use crate::auth::{V1Caller, audit_context_from_caller};
 use crate::client_ip::ResolvedClientIp;
+use crate::v1_write::checked_body;
 
 pub(crate) fn bind(
     routes: LegacyRoutes<AppState>,
@@ -134,26 +132,6 @@ async fn delete_by_id(
         .delete_by_id(ctx, &id, query.as_deref().unwrap_or(""))
         .await
         .into_response()
-}
-
-/// The v1 write check (`permission` and `profile:read`), then the buffered body and the audit context.
-async fn checked_body(
-    caller: V1Caller,
-    state: &AppState,
-    ip: Option<Extension<ResolvedClientIp>>,
-    req: Request,
-    permission: Permission,
-) -> Result<(AuditContext, Bytes), Response> {
-    if let Err(denied) = caller.require_v1_write(permission) {
-        return Err(denied.into_response());
-    }
-    let V1Body(body) = V1Body::from_request(req, state)
-        .await
-        .map_err(IntoResponse::into_response)?;
-    Ok((
-        audit_context_from_caller(caller.0, ip.map(|Extension(ip)| ip)),
-        body,
-    ))
 }
 
 #[cfg(test)]

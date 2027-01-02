@@ -171,6 +171,16 @@ pub mod route {
         method: Method::GET,
         path: "/api/v1/treatments",
     };
+    pub const V1_TREATMENTS_POST: LegacyRoute = LegacyRoute {
+        flag: Flag::V1TreatmentsWrite,
+        method: Method::POST,
+        path: "/api/v1/treatments",
+    };
+    pub const V1_TREATMENTS_PUT: LegacyRoute = LegacyRoute {
+        flag: Flag::V1TreatmentsWrite,
+        method: Method::PUT,
+        path: "/api/v1/treatments",
+    };
     pub const V1_TREATMENTS_DELETE: LegacyRoute = LegacyRoute {
         flag: Flag::V1TreatmentsWrite,
         method: Method::DELETE,
@@ -238,8 +248,12 @@ const V1_DEVICESTATUS_WRITE_ROUTES: &[LegacyRoute] = &[
     route::V1_DEVICESTATUS_ID_DELETE,
 ];
 const V1_TREATMENTS_READ_ROUTES: &[LegacyRoute] = &[route::V1_TREATMENTS_GET];
-const V1_TREATMENTS_WRITE_ROUTES: &[LegacyRoute] =
-    &[route::V1_TREATMENTS_DELETE, route::V1_TREATMENTS_ID_DELETE];
+const V1_TREATMENTS_WRITE_ROUTES: &[LegacyRoute] = &[
+    route::V1_TREATMENTS_POST,
+    route::V1_TREATMENTS_PUT,
+    route::V1_TREATMENTS_DELETE,
+    route::V1_TREATMENTS_ID_DELETE,
+];
 const V1_VERIFYAUTH_ROUTES: &[LegacyRoute] = &[route::V1_VERIFYAUTH_GET];
 const V1_EXPERIMENTS_TEST_ROUTES: &[LegacyRoute] = &[route::V1_EXPERIMENTS_TEST_GET];
 const V1_STATUS_ROUTES: &[LegacyRoute] = &[route::V1_STATUS_GET, route::V1_STATUS_JS_GET];

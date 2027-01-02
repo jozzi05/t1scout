@@ -268,4 +268,6 @@ fn log_pipeline_refusal(err: &PipelineError) {
 }
 
 #[cfg(test)]
+mod parity_tests;
+#[cfg(test)]
 mod tests;

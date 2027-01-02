@@ -1,7 +1,7 @@
-//! v1 treatments endpoints behind one facade: GET `/api/v1/treatments` (v1-treatments-001…010), DELETE
-//! `/api/v1/treatments` and `/api/v1/treatments/{id}` (v1-treatments-050…052); POST and PUT follow. The binary checks
-//! the caller and hands over the audit context, the raw query and the headers; storage, the renderer and the query
-//! collection stay private to this crate (ADR 0006 §1).
+//! v1 treatments endpoints behind one facade: GET `/api/v1/treatments` (v1-treatments-001…010), POST (020…035) and
+//! PUT (040…042) `/api/v1/treatments`, DELETE `/api/v1/treatments` and `/api/v1/treatments/{id}` (050…052). The
+//! binary checks the caller and hands over the audit context, the body, the raw query and the headers; storage, the
+//! renderer and the query collection stay private to this crate (ADR 0006 §1).
 //!
 //! A list is read in keyset pages of [`MAX_LIMIT`] rows on `(created_at, id)` through the shared page stream
 //! ([`super::stream`]: first page before the answer, the rest streamed, 30 s deadline), always as JSON whatever the
@@ -16,7 +16,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -36,11 +36,13 @@ use super::stream::{
     JsonArray, KeysetSource, PageError, PageWriter, Pages, READ_DEADLINE, budget, conditional,
     stream_body,
 };
-use super::{V1Error, V1Payload, query_refused};
+use super::{V1Error, V1Payload, pipeline_refused, query_refused};
 use crate::ids::NsIdSource;
-use crate::treatments::render::from_stored;
+use crate::treatments::render::{from_stored, from_written};
 use crate::treatments::{
-    NsTreatmentHit, NsTreatmentsError, TREATMENTS, TreatmentField, TreatmentsStore, V1_DEFAULT_SORT,
+    NsTreatmentHit, NsTreatmentsError, PrepareV1TreatmentsError, TREATMENTS, TreatmentField,
+    TreatmentsStore, V1_DEFAULT_SORT, WrittenTreatment, prepare_v1_treatment_put,
+    prepare_v1_treatments_post,
 };
 use crate::v1_query::{
     COUNT_CLAMP, Count, Deprecation, Method, ParseError, RawNode, V1Params, build_find,
@@ -51,6 +53,8 @@ use crate::v1_query::{
 const READ_FAILED: &str = "v1 treatments read failed";
 /// Storage-failure log message of a delete.
 const DELETE_FAILED: &str = "v1 treatments delete failed";
+/// Storage-failure log message of a POST or PUT.
+const WRITE_FAILED: &str = "v1 treatments write failed";
 
 /// v1-treatments-001: 100 rows without a `find`, 1 000 with one.
 const DEFAULT_COUNT: u32 = 100;
@@ -157,6 +161,30 @@ impl V1Treatments {
         };
         Ok(conditional(headers, newest, V1Payload::json_stream(body))
             .with_count_deprecation(deprecation))
+    }
+
+    /// POST `/api/v1/treatments` (v1-treatments-020…035): one object or an array, answered as a JSON array of the
+    /// stored documents in request order, each preBolus companion right after its parent. An empty array answers
+    /// `[]` with no transaction. `count` and `sort` are ignored (v1-query-033). The site has no display units yet,
+    /// so a kept `glucose` without `units` answers 400 (KD-92).
+    pub async fn post(&self, ctx: AuditContext, body: Bytes) -> Result<V1Payload, V1Error> {
+        let docs = prepare_v1_treatments_post(body, self.clock.now(), None).await?;
+        let written = self.store.write_v1(ctx, docs).await?;
+        Ok(V1Payload::json(Value::Array(
+            written.iter().map(from_written).collect(),
+        )))
+    }
+
+    /// PUT `/api/v1/treatments` (v1-treatments-040…042): one object (an array answers 400, KD-74), never split
+    /// (KD-72), replaced by `identifier` > `_id` > the fallback keys or inserted. Answered as one object.
+    pub async fn put(&self, ctx: AuditContext, body: Bytes) -> Result<V1Payload, V1Error> {
+        let doc = prepare_v1_treatment_put(body, self.clock.now(), None).await?;
+        let written = self.store.write_v1(ctx, vec![doc]).await?;
+        let [written] = <[WrittenTreatment; 1]>::try_from(written).map_err(|_| {
+            // `write_v1` answers one result per document.
+            storage_failure!(WRITE_FAILED, "Internal")
+        })?;
+        Ok(V1Payload::json(from_written(&written)))
     }
 
     /// DELETE `/api/v1/treatments?find…` (v1-treatments-051, 052): everything `find` matches.
@@ -350,6 +378,41 @@ fn query_error(variant: &'static str, code: Option<std::borrow::Cow<'_, str>>) -
         status: StatusCode::INTERNAL_SERVER_ERROR,
         message: "Query Error",
         description: Some("storage error"),
+    }
+}
+
+/// A POST / PUT storage failure. An engine cap answers 400 as on a read (the write builds no client filter, so it
+/// can't happen); every other error is a 500 `Mongo Error` (v1-treatments-033), logged once at `error` with the
+/// variant name and the SQLite result code. The whole request fails: nothing of the batch is stored.
+impl From<NsTreatmentsError> for V1Error {
+    fn from(err: NsTreatmentsError) -> Self {
+        match err {
+            NsTreatmentsError::Query(QueryError::Invalid(invalid)) => {
+                engine_refusal!(invalid, storage_failure!(WRITE_FAILED, "Query(Invalid)"))
+            }
+            other => storage_failure!(
+                WRITE_FAILED,
+                variant(&other),
+                db_error(&other).and_then(sqlite_code)
+            ),
+        }
+    }
+}
+
+/// A POST / PUT body refusal. Pipeline 400s are logged at `warn` with the variant, the document index and the field
+/// path, never values. A non-string `identifier` or `eventType` is Nightscout's failed Mongo query: 500 `Mongo Error`
+/// (v1-treatments-030), logged at `warn` because the client sent it. `Join` and `Clock` are server faults.
+impl From<PrepareV1TreatmentsError> for V1Error {
+    fn from(err: PrepareV1TreatmentsError) -> Self {
+        match err {
+            PrepareV1TreatmentsError::Pipeline(err) => pipeline_refused(err),
+            PrepareV1TreatmentsError::DedupFieldType { field, doc } => {
+                tracing::warn!(variant = "DedupFieldType", field, doc, "v1 body refused");
+                Self::Mongo
+            }
+            PrepareV1TreatmentsError::Join(_) => storage_failure!(WRITE_FAILED, "Join"),
+            PrepareV1TreatmentsError::Clock => storage_failure!(WRITE_FAILED, "Clock"),
+        }
     }
 }
 

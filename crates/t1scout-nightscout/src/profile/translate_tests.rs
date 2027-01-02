@@ -43,14 +43,14 @@ fn instant(ms: i64) -> DocInstant {
 fn ctx() -> V1WriteCtx {
     V1WriteCtx {
         now: instant(T),
-        site_units: GlucoseUnit::MmolL,
+        site_units: Some(GlucoseUnit::MmolL),
     }
 }
 
 fn ctx_mgdl() -> V1WriteCtx {
     V1WriteCtx {
         now: instant(T),
-        site_units: GlucoseUnit::MgDl,
+        site_units: Some(GlucoseUnit::MgDl),
     }
 }
 

@@ -8,10 +8,6 @@
 //! commits chunks of at most [`t1scout_core::query::MAX_DELETE_ROWS`] matching rows.
 
 pub(crate) mod doc;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
-)]
 mod plan;
 mod query;
 pub(crate) mod render;
@@ -19,14 +15,10 @@ pub(crate) mod render;
     not(test),
     expect(
         dead_code,
-        reason = "the write and v3 statements are first used by the v1 POST/PUT and v3 routes"
+        reason = "the v3 statements are first used by the v3 treatments routes (#149)"
     )
 )]
 mod sql;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the v1 treatments routes")
-)]
 mod v1;
 mod v1_norm;
 
@@ -54,8 +46,9 @@ use plan::{distinct_fallback_keys, distinct_rule1_identifiers, distinct_rule2_id
 pub(crate) use query::{
     NsTreatmentHit, NsTreatmentsExt, TREATMENTS, TreatmentField, V1_DEFAULT_SORT,
 };
-#[cfg(test)]
-pub(crate) use v1::prepare_v1_treatments_post_sync;
+pub(crate) use v1::{
+    PrepareV1TreatmentsError, prepare_v1_treatment_put, prepare_v1_treatments_post,
+};
 
 use crate::doc::V3Delete;
 use crate::ids::{NsIdSource, is_uuid, ns_id_lookup_key};
@@ -73,19 +66,11 @@ pub(crate) enum NsTreatmentsError {
     #[error("treatments storage failed")]
     Db(#[source] sqlx::Error),
     #[error("an ns treatments row to replace or read is missing")]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
-    )]
     MissingNsRow,
     /// Unreachable planner or result-mapping invariant. Logged as this variant, not as a missing row.
     #[error("treatments write invariant failed")]
     Internal,
     #[error("write planning failed")]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
-    )]
     Plan(#[source] tokio::task::JoinError),
     /// Invalid → later 400; Timeout / Db / Cursor → later 500.
     #[error(transparent)]
@@ -108,20 +93,8 @@ impl From<CommitError> for NsTreatmentsError {
 pub(crate) struct TreatmentsStore {
     pool: SqlitePool,
     clock: Clock,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
-    )]
     warner: Arc<DriftWarner>,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
-    )]
     ids: IdSource,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
-    )]
     ns_ids: NsIdSource,
     feed: ChangeFeed,
 }
@@ -147,10 +120,6 @@ impl TreatmentsStore {
 
     /// v1 POST and PUT storage: one `BEGIN IMMEDIATE`, all or nothing. Empty → `Ok(vec![])` with no BEGIN.
     /// `docs.len() > MAX_WRITE_TREATMENTS` → `Core(TooMany)` before BEGIN.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
-    )]
     pub(crate) async fn write_v1(
         &self,
         ctx: AuditContext,

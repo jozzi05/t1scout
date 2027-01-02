@@ -103,7 +103,7 @@ fn ns_row() -> NsTreatmentRow {
 fn ctx() -> V1WriteCtx {
     V1WriteCtx {
         now: at(T + 60_000),
-        site_units: GlucoseUnit::MgDl,
+        site_units: Some(GlucoseUnit::MgDl),
     }
 }
 

@@ -13,10 +13,6 @@ use crate::pipeline::extra::Extra;
 
 /// Which rule wrote this document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
-)]
 pub(crate) enum Rule {
     Identifier,
     ObjectId,
@@ -91,12 +87,15 @@ pub(crate) struct V1TreatmentDoc {
 
 /// Per posted document, in request order.
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by the v1 treatments route")
-)]
 pub(crate) struct WrittenTreatment {
     pub(crate) doc: V1TreatmentDoc,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only the store tests check which row a document hit"
+        )
+    )]
     pub(crate) row: CoreId,
     /// The row's `_id` after this document (the route decides whether to show it).
     pub(crate) ns_id: String,

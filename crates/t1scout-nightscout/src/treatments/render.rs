@@ -23,10 +23,6 @@ use crate::doc::{iso_utc, json_real, merge_extra, put, put_some};
 /// rendered, a sent `null` stays `null`, an absent field is omitted; `carbs` / `insulin` are not forced to `null`
 /// (recorded v1-treatments-021). `identifier` is the one after the carry. `_id` is shown for an inserted row and for
 /// an identifier or `_id` replace; a fallback replace without an identifier has none (v1-treatments-032).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
-)]
 pub(crate) fn from_written(written: &WrittenTreatment) -> Value {
     let WrittenTreatment {
         doc,

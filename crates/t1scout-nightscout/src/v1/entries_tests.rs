@@ -1,7 +1,6 @@
 //! `V1Entries` facade tests (#143 PR 1): DELETE spec parsing, POST parity with the recorded Nightscout bodies, the
 //! error map (status, body, log level) and the DELETE `count`/`type` rules.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::body::{Bytes, to_bytes};
@@ -21,6 +20,7 @@ use super::V1Entries;
 use crate::entries::{EntriesStore, NsEntriesError, PrepareV1Error};
 use crate::ids::NsIdSource;
 use crate::pipeline::extra::ExtraError;
+use crate::v1::parity_tests::{normalise, recorded_case};
 use crate::v1::{V1Error, V1Payload};
 
 pub(super) const T: i64 = 1_768_464_000_000;
@@ -130,85 +130,34 @@ fn mongo_body() -> Value {
 
 // ---- POST parity with the recorded Nightscout answers ----
 
-/// The recorded body with `<server-time>` for server stamps and `<id:N>` for ids the case did not send, in order.
-fn normalise(body: Value, sent_ids: &[&str]) -> Value {
-    let Value::Array(docs) = body else {
-        panic!("not an array: {body}")
-    };
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    Value::Array(
-        docs.into_iter()
-            .map(|mut doc| {
-                let map = doc.as_object_mut().expect("object");
-                for key in ["srvModified", "srvCreated"] {
-                    if map.contains_key(key) {
-                        map.insert(key.to_owned(), json!("<server-time>"));
-                    }
-                }
-                let id = map["_id"].as_str().expect("_id").to_owned();
-                if !sent_ids.contains(&id.as_str()) {
-                    let next = seen.len() + 1;
-                    let n = *seen.entry(id).or_insert(next);
-                    map.insert("_id".to_owned(), json!(format!("<id:{n}>")));
-                }
-                doc
-            })
-            .collect(),
-    )
-}
-
-async fn assert_parity(case: &str, recorded: &str, sent_ids: &[&str]) {
-    let case: Value = serde_json::from_str(case).expect("case");
-    let recorded: Value = serde_json::from_str(recorded).expect("recording");
+async fn assert_parity((case, recorded): (Value, Value)) {
     let fx = open().await;
     if let Some(setup) = case["setup"]["entries"].as_array() {
         fx.post(&Value::Array(setup.clone())).await;
     }
     let answer = fx.post(&case["request"]["body"]).await;
-    assert_eq!(normalise(answer, sent_ids), recorded["body"]);
+    assert_eq!(normalise(answer, &case), recorded["body"]);
     fx.db.close().await;
 }
 
 #[tokio::test]
 async fn post_matches_recorded_055() {
-    assert_parity(
-        include_str!("../../../../compat/cases/v1/entries/v1-entries-055.json"),
-        include_str!("../../../../compat/recorded/nightscout-15.0.9/v1-entries-055.json"),
-        &[],
-    )
-    .await;
+    assert_parity(recorded_case!("entries", "v1-entries-055")).await;
 }
 
 #[tokio::test]
 async fn post_matches_recorded_052_merge() {
-    assert_parity(
-        include_str!("../../../../compat/cases/v1/entries/v1-entries-052.json"),
-        include_str!("../../../../compat/recorded/nightscout-15.0.9/v1-entries-052.json"),
-        &[HEX],
-    )
-    .await;
+    assert_parity(recorded_case!("entries", "v1-entries-052")).await;
 }
 
 #[tokio::test]
 async fn post_matches_recorded_052_in_batch() {
-    assert_parity(
-        include_str!("../../../../compat/cases/v1/entries/v1-entries-052-in-batch.json"),
-        include_str!("../../../../compat/recorded/nightscout-15.0.9/v1-entries-052-in-batch.json"),
-        &[],
-    )
-    .await;
+    assert_parity(recorded_case!("entries", "v1-entries-052-in-batch")).await;
 }
 
 #[tokio::test]
 async fn post_matches_recorded_052_untyped_id() {
-    assert_parity(
-        include_str!("../../../../compat/cases/v1/entries/v1-entries-052-untyped-id.json"),
-        include_str!(
-            "../../../../compat/recorded/nightscout-15.0.9/v1-entries-052-untyped-id.json"
-        ),
-        &["e1000000120000000000ff02"],
-    )
-    .await;
+    assert_parity(recorded_case!("entries", "v1-entries-052-untyped-id")).await;
 }
 
 #[tokio::test]

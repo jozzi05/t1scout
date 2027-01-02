@@ -60,14 +60,14 @@ fn empty_extra() -> Extra {
 fn ctx() -> V1WriteCtx {
     V1WriteCtx {
         now: now(),
-        site_units: GlucoseUnit::MgDl,
+        site_units: Some(GlucoseUnit::MgDl),
     }
 }
 
 fn ctx_mmol() -> V1WriteCtx {
     V1WriteCtx {
         now: now(),
-        site_units: GlucoseUnit::MmolL,
+        site_units: Some(GlucoseUnit::MmolL),
     }
 }
 
@@ -702,6 +702,53 @@ fn v1_treatments_025_glucose_empty_units_pins_site() {
     );
 }
 
+/// KD-92: without site units a kept glucose needs `units`.
+fn refused_without_site_units(units: &str) -> PipelineError {
+    let body = format!(r#"[{{"created_at":{T}}},{{"created_at":{T},"glucose":5.5{units}}}]"#);
+    let ctx = V1WriteCtx {
+        now: now(),
+        site_units: None,
+    };
+    pipeline(prepare_v1_treatments_post_sync(body.as_bytes(), ctx).expect_err("no units"))
+}
+
+fn assert_missing_units(err: &PipelineError) {
+    let PipelineError::Field { path, reason } = err else {
+        panic!("expected Field, got {err:?}");
+    };
+    assert_eq!(path.to_string(), "field [1].units");
+    assert!(
+        matches!(reason, Reason::Missing { field } if field == "units"),
+        "{reason:?}"
+    );
+}
+
+#[test]
+fn glucose_unit_without_site_units_refuses_absent() {
+    assert_missing_units(&refused_without_site_units(""));
+}
+
+#[test]
+fn glucose_unit_without_site_units_refuses_null() {
+    assert_missing_units(&refused_without_site_units(r#","units":null"#));
+}
+
+#[test]
+fn glucose_unit_without_site_units_refuses_empty() {
+    assert_missing_units(&refused_without_site_units(r#","units":"""#));
+}
+
+#[test]
+fn glucose_unit_without_site_units_parses_mmol() {
+    let body = format!(r#"{{"created_at":{T},"glucose":5.5,"units":"mmol"}}"#);
+    let ctx = V1WriteCtx {
+        now: now(),
+        site_units: None,
+    };
+    let docs = prepare_v1_treatments_post_sync(body.as_bytes(), ctx).expect("units sent");
+    assert_eq!(docs[0].glucose, Some(glucose_mmol(5.5)));
+}
+
 #[test]
 fn v1_treatments_025_glucose_mmol_l_uppercase() {
     let got = one(&format!(
@@ -1167,7 +1214,7 @@ async fn async_post_matches_sync() {
     let prepared = prepare_v1_treatments_post(
         Bytes::from(body),
         EpochMillis::new(T + 1000),
-        GlucoseUnit::MgDl,
+        Some(GlucoseUnit::MgDl),
     )
     .await
     .expect("async");
@@ -1179,7 +1226,7 @@ async fn clock_outside_doc_instant() {
     let err = prepare_v1_treatments_post(
         Bytes::from_static(b"{}"),
         EpochMillis::new(i64::MAX),
-        GlucoseUnit::MgDl,
+        Some(GlucoseUnit::MgDl),
     )
     .await
     .expect_err("clock");
@@ -1449,7 +1496,7 @@ async fn async_put_matches_sync() {
     let prepared = prepare_v1_treatment_put(
         Bytes::from(body),
         EpochMillis::new(T + 1000),
-        GlucoseUnit::MgDl,
+        Some(GlucoseUnit::MgDl),
     )
     .await
     .expect("async");

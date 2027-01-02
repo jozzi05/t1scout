@@ -13,6 +13,7 @@ mod v1_entries;
 mod v1_profile;
 mod v1_status;
 mod v1_treatments;
+mod v1_write;
 
 use std::future::Future;
 use std::sync::Arc;
