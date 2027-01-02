@@ -21,10 +21,11 @@ use crate::AppState;
 use crate::auth::V1Caller;
 
 /// Served flags that accept v1 writes: `apiEnabled` reports whether any is on.
-const WRITE_FLAGS: [Flag; 3] = [
+const WRITE_FLAGS: [Flag; 4] = [
     Flag::V1EntriesWrite,
     Flag::V1ProfileWrite,
     Flag::V1DevicestatusWrite,
+    Flag::V1TreatmentsWrite,
 ];
 
 pub(crate) fn bind(
@@ -76,7 +77,7 @@ fn facts(state: &AppState) -> StatusFacts {
     let flags = state.legacy_flags();
     StatusFacts {
         api_enabled: WRITE_FLAGS.into_iter().any(|flag| flags.is_served(flag)),
-        // No legacy flag accepts treatment writes yet.
+        // No legacy flag creates treatments yet: `v1.treatments.write` only deletes them.
         careportal: false,
         public_read: state.public_read_role.is_some(),
     }

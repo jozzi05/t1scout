@@ -87,10 +87,10 @@ units are not set), KD-95 (badges answer 406, never a third-party redirect) and 
 | `status`, `name`, `version`, `runtimeState` | `"ok"`, `"nightscout"`, `"15.0.9"`, `"loaded"` |
 | `serverTime`, `serverTimeEpoch` | one reading of the server clock |
 | `apiEnabled` | a legacy flag that accepts v1 writes is served |
-| `careportalEnabled`, `boluscalcEnabled` | `apiEnabled` and treatment writes served (none yet); `false` |
+| `careportalEnabled`, `boluscalcEnabled` | `apiEnabled` and treatment creates served (none yet: `v1.treatments.write` only deletes); `false` |
 | `settings.units`, `thresholds`, `customTitle` | the site settings: `"mg/dl"` or `"mmol"`; mg/dL numbers; the site name or `"Nightscout"` |
 | `settings.authDefaultRoles` | `"readable"` with public read on, else `"denied"` |
-| `settings.enable` | `cors`, Nightscout's default features and `ar2` (`careportal` only with treatment writes) |
+| `settings.enable` | `cors`, Nightscout's default features and `ar2` (`careportal` only with treatment creates) |
 | other `settings` keys, `extendedSettings` | Nightscout's defaults |
 | `authorized` | always `null` |
 

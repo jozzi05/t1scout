@@ -1,19 +1,26 @@
-//! v1 treatments endpoints behind one facade. This change brings GET `/api/v1/treatments` (v1-treatments-001…010); the
-//! writes and deletes follow. The binary checks the caller and hands over the raw query and the headers; storage, the
-//! renderer and the query collection stay private to this crate (ADR 0006 §1).
+//! v1 treatments endpoints behind one facade: GET `/api/v1/treatments` (v1-treatments-001…010), DELETE
+//! `/api/v1/treatments` and `/api/v1/treatments/{id}` (v1-treatments-050…052); POST and PUT follow. The binary checks
+//! the caller and hands over the audit context, the raw query and the headers; storage, the renderer and the query
+//! collection stay private to this crate (ADR 0006 §1).
 //!
 //! A list is read in keyset pages of [`MAX_LIMIT`] rows on `(created_at, id)` through the shared page stream
 //! ([`super::stream`]: first page before the answer, the rest streamed, 30 s deadline), always as JSON whatever the
 //! suffix or `Accept` (v1-query-011). Every read is a database read: there is no in-memory shortcut
 //! (v1-treatments-004). `sort[created_at]` ascending answers the oldest rows oldest first, one page at most (KD-89).
+//!
+//! A DELETE validates `count` (v1-query-032) but never limits the delete with it, and matches soft-deleted rows
+//! (v1-query-091). `/{id}` without a `find` deletes that id (24-hex, UUID or other) in one transaction; with a `find`
+//! the id is set as `find[_id]` and ANDed with the other keys, as Nightscout does. `/*` and the collection path
+//! delete everything `find` matches, within the default 4-day window (v1-treatments-051).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, StatusCode};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::SqlitePool;
+use t1scout_core::audit::AuditContext;
 use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::id::IdSource;
@@ -24,7 +31,7 @@ use t1scout_core::time::EpochMillis;
 use t1scout_core::treatments::TreatmentsError;
 use tokio::time::Instant;
 
-use super::failure::{engine_refusal, log_storage_failure, sqlite_code};
+use super::failure::{engine_refusal, log_storage_failure, sqlite_code, storage_failure};
 use super::stream::{
     JsonArray, KeysetSource, PageError, PageWriter, Pages, READ_DEADLINE, budget, conditional,
     stream_body,
@@ -36,12 +43,14 @@ use crate::treatments::{
     NsTreatmentHit, NsTreatmentsError, TREATMENTS, TreatmentField, TreatmentsStore, V1_DEFAULT_SORT,
 };
 use crate::v1_query::{
-    COUNT_CLAMP, Count, Deprecation, Method, ParseError, V1Params, build_find, resolve_count,
-    resolve_sort,
+    COUNT_CLAMP, Count, Deprecation, Method, ParseError, RawNode, V1Params, build_find,
+    resolve_count, resolve_sort,
 };
 
 /// Storage-failure log message of a read.
 const READ_FAILED: &str = "v1 treatments read failed";
+/// Storage-failure log message of a delete.
+const DELETE_FAILED: &str = "v1 treatments delete failed";
 
 /// v1-treatments-001: 100 rows without a `find`, 1 000 with one.
 const DEFAULT_COUNT: u32 = 100;
@@ -58,6 +67,13 @@ pub struct V1Treatments {
 pub(crate) struct Selection {
     pub(crate) query: PageQuery<TreatmentField>,
     pub(crate) rows: u32,
+}
+
+/// What a DELETE removes: one id through the store's id path, or everything a filter matches.
+#[derive(Debug, PartialEq)]
+pub(crate) enum DeletePlan {
+    ById(String),
+    Filter(Filter<TreatmentField>),
 }
 
 impl V1Treatments {
@@ -142,6 +158,68 @@ impl V1Treatments {
         Ok(conditional(headers, newest, V1Payload::json_stream(body))
             .with_count_deprecation(deprecation))
     }
+
+    /// DELETE `/api/v1/treatments?find…` (v1-treatments-051, 052): everything `find` matches.
+    /// `{"acknowledged":true,"deletedCount":N,"n":N}`; `raw_query` is the query string without `?`.
+    pub async fn delete(&self, ctx: AuditContext, raw_query: &str) -> Result<V1Payload, V1Error> {
+        self.run_delete(ctx, raw_query, None).await
+    }
+
+    /// DELETE `/api/v1/treatments/{id}` (v1-treatments-050…052). `*` deletes what `find` matches, like the collection
+    /// path; any other id is deleted by id, or ANDed with a `find` when the query has one. Same answer as [`Self::delete`].
+    pub async fn delete_id(
+        &self,
+        ctx: AuditContext,
+        id: &str,
+        raw_query: &str,
+    ) -> Result<V1Payload, V1Error> {
+        self.run_delete(ctx, raw_query, Some(id.to_owned())).await
+    }
+
+    async fn run_delete(
+        &self,
+        ctx: AuditContext,
+        raw_query: &str,
+        id: Option<String>,
+    ) -> Result<V1Payload, V1Error> {
+        let (raw, now) = (raw_query.to_owned(), self.clock.now());
+        // `build_find` compiles user regexes (budget charged in the parser): off the async workers.
+        let plan = tokio::task::spawn_blocking(move || plan_delete(&raw, id.as_deref(), now))
+            .await
+            .map_err(|_| storage_failure!(DELETE_FAILED, "Join"))?
+            .map_err(query_refused)?;
+        let n = match plan {
+            DeletePlan::ById(id) => self.store.delete_v1_by_id(ctx, &id).await,
+            DeletePlan::Filter(filter) => self.store.delete_by_filter(ctx, &filter).await,
+        }
+        .map_err(delete_failure)?;
+        Ok(V1Payload::json(
+            json!({"acknowledged": true, "deletedCount": n, "n": n}),
+        ))
+    }
+}
+
+/// A DELETE's plan. `count` is validated only (v1-query-032: a bad one wins and answers 400). `id` is the path
+/// segment (`None` on the collection path). Like Nightscout's `req.query.find._id = id`: an id without a `find` is
+/// the id path; with one it replaces any sent `find[_id]` and is ANDed with the other keys, which lifts the default
+/// window; `*` removes `find[_id]` instead. `build_find` compiles user regexes: call this off the async workers.
+pub(crate) fn plan_delete(
+    raw_query: &str,
+    id: Option<&str>,
+    now: EpochMillis,
+) -> Result<DeletePlan, ParseError> {
+    let mut params = V1Params::decode(raw_query)?;
+    resolve_count(&params, Method::Delete)?;
+    let find_present = params.find_present();
+    let find = params.find_mut()?;
+    match id {
+        None => {}
+        Some("*") => find.remove_top("_id"),
+        Some(id) if !find_present => return Ok(DeletePlan::ById(id.to_owned())),
+        Some(id) => find.set_top("_id", RawNode::Leaf(id.to_owned())),
+    }
+    let (filter, _visibility) = build_find(find, &TREATMENTS, Method::Delete, now)?;
+    Ok(DeletePlan::Filter(filter))
 }
 
 /// `count` (a bad count wins), `sort[created_at]`, then `find`. `build_find` compiles user regexes (budget charged in
@@ -223,13 +301,43 @@ fn variant(err: &NsTreatmentsError) -> &'static str {
     }
 }
 
-/// The database error behind a store error, for its SQLite result code.
+/// The database error behind a store error, for its SQLite result code. Exhaustive, so a new variant carrying a
+/// database error can't lose its code quietly.
 fn db_error(err: &NsTreatmentsError) -> Option<&sqlx::Error> {
     match err {
         NsTreatmentsError::Query(QueryError::Db(db))
         | NsTreatmentsError::Db(db)
         | NsTreatmentsError::Core(TreatmentsError::Db(db)) => Some(db),
-        _ => None,
+        NsTreatmentsError::Query(
+            QueryError::Invalid(_) | QueryError::Timeout | QueryError::Cursor,
+        )
+        | NsTreatmentsError::Core(
+            TreatmentsError::TooMany | TreatmentsError::Missing | TreatmentsError::ClockExhausted,
+        )
+        | NsTreatmentsError::MissingNsRow
+        | NsTreatmentsError::Internal
+        | NsTreatmentsError::Plan(_) => None,
+    }
+}
+
+/// A DELETE failure. A failed delete-by-filter chunk (`Query(Timeout | Db | Cursor)`) was already logged at `error` by
+/// [`t1scout_core::query::delete_by_filter`] (collection, variant, `deleted_so_far`), so only a `debug` line is added.
+/// An engine cap the filter hits answers 400 as on a read. The id path's errors are logged once here, at `error` with
+/// the variant and the SQLite code. Every storage failure answers 500 `Mongo Error`.
+fn delete_failure(err: NsTreatmentsError) -> V1Error {
+    match err {
+        NsTreatmentsError::Query(QueryError::Invalid(invalid)) => {
+            engine_refusal!(invalid, storage_failure!(DELETE_FAILED, "Query(Invalid)"))
+        }
+        NsTreatmentsError::Query(QueryError::Timeout | QueryError::Db(_) | QueryError::Cursor) => {
+            tracing::debug!("v1 treatments delete failed (logged by delete-by-filter)");
+            V1Error::Mongo
+        }
+        other => storage_failure!(
+            DELETE_FAILED,
+            variant(&other),
+            db_error(&other).and_then(sqlite_code)
+        ),
     }
 }
 
