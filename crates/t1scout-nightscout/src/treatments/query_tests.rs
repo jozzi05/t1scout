@@ -1538,3 +1538,45 @@ async fn explain_plan_read_ascending() {
     )
     .await;
 }
+
+/// The filter the production `plan_delete` builds for `DELETE /treatments/{id}?find…` (D6: id ANDed with the keys).
+fn delete_filter(id: &str, raw: &str) -> Filter<TreatmentField> {
+    match crate::v1::treatments::plan_delete(raw, Some(id), read_now()).expect("plan") {
+        crate::v1::treatments::DeletePlan::Filter(filter) => filter,
+        other => panic!("expected a filter plan, got {other:?}"),
+    }
+}
+
+/// `DELETE /treatments/<uuid>?find[eventType]=Note`: the UUID `_id` rewrite (no window) ANDed with `event_type`, for a
+/// full chunk and a short one, before and after `ANALYZE`. SQLite drives the match from the `event_type` prefix of the
+/// composite index (equality, no `occurred_at` bound since the `_id` lifts the window) and checks the id on `n` by
+/// `treatment_id`: the rows of that one event type, never a table scan. Only the UUID shape loses the id lookup (a
+/// 24-hex id with a `find` still plans `ns_id_match=?`). Measured: 300 000 rows of one event type and a UUID that
+/// matches nothing took about 1.3 s in a debug build, inside one `BEGIN IMMEDIATE` chunk, against about 1.3 ms for
+/// the 24-hex shape. Accepted: no surveyed client sends this shape (Loop deletes by id without a `find`, which is the
+/// id path), and it runs under the statement deadline.
+#[tokio::test]
+async fn explain_plan_delete_uuid_id_with_event_type() {
+    let fx = seeded().await;
+    let filter = delete_filter(UUID_IDENT, "find[eventType]=Note");
+    assert_plan_before_after_analyze(fx.pool(), || async {
+        for rows in [MAX_DELETE_ROWS, 10] {
+            let plan = plan_delete(fx.pool(), &filter, rows).await;
+            assert!(
+                plan.contains(
+                    "SEARCH t USING COVERING INDEX treatments_event_type_occurred_at (event_type=?)"
+                ),
+                "{plan}"
+            );
+            assert!(
+                plan.contains(
+                    "SEARCH n USING INDEX sqlite_autoindex_ns_treatments_1 (treatment_id=?)"
+                ),
+                "{plan}"
+            );
+            assert_no_scan(&plan);
+        }
+    })
+    .await;
+    fx.db.close().await;
+}

@@ -50,7 +50,7 @@ pub struct Thresholds {
 pub struct StatusFacts {
     /// A served legacy flag accepts v1 writes.
     pub api_enabled: bool,
-    /// A served legacy flag accepts treatment writes.
+    /// A served legacy flag creates treatments.
     pub careportal: bool,
     /// Requests without a credential get the public-read role.
     pub public_read: bool,
@@ -265,7 +265,7 @@ const DEFAULT_FEATURES: [&str; 13] = [
     "careportal",
 ];
 
-/// `cors` (always on in t1scout), the default features, `ar2`; `careportal` only with treatment writes.
+/// `cors` (always on in t1scout), the default features, `ar2`; `careportal` only with treatment creates.
 fn enable(careportal: bool) -> Vec<&'static str> {
     std::iter::once("cors")
         .chain(

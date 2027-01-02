@@ -1,5 +1,6 @@
 //! `V1Treatments::list` tests (#144): `plan_read` (count defaults, `count=0`, ascending cap, refused operators), order,
-//! soft-deleted rows, keyset paging, the `Query Error` answers before the first byte and the aborted body after it.
+//! soft-deleted rows, keyset paging, the `Query Error` answers before the first byte and the aborted body after it;
+//! `plan_delete` (id path, id ANDed with `find`, `*`) and the DELETE failure answers.
 //! Synthetic values only.
 
 use std::sync::Arc;
@@ -18,7 +19,7 @@ use t1scout_core::query::{Dir, InvalidQuery, MAX_LIMIT, QueryError};
 use t1scout_core::test_db::{self, TestDb, capture_logs};
 use t1scout_core::time::{DocInstant, EpochMillis};
 
-use super::{V1Treatments, plan_read, read_failure};
+use super::{DeletePlan, V1Treatments, delete_failure, plan_delete, plan_read, read_failure};
 use crate::ids::NsIdSource;
 use crate::pipeline::field::V1WriteCtx;
 use crate::treatments::{NsTreatmentsError, TreatmentsStore, prepare_v1_treatments_post_sync};
@@ -396,5 +397,173 @@ async fn treatments_read_aborts_at_deadline() {
     );
     assert!(text.contains("collection=\"treatments\""), "{text}");
     tokio::time::resume();
+    fx.db.close().await;
+}
+
+// ---- plan_delete ----
+
+const HEX: &str = "65a4f00000000000000000b1";
+
+fn planned(raw: &str, id: Option<&str>) -> DeletePlan {
+    plan_delete(raw, id, now()).expect("plan")
+}
+
+/// The collection-path plan for `raw`: what `/{id}` with a `find` must equal once the id is set as `find[_id]`.
+fn collection_plan(raw: &str) -> DeletePlan {
+    planned(raw, None)
+}
+
+#[test]
+fn plan_delete_without_find_is_by_id() {
+    assert_eq!(planned("", Some(HEX)), DeletePlan::ById(HEX.to_owned()));
+    // `count` and `sort` alone are not a `find` (v1-query-032 validates `count` only).
+    assert_eq!(
+        planned("count=5&sort[created_at]=1", Some(HEX)),
+        DeletePlan::ById(HEX.to_owned())
+    );
+    assert_eq!(
+        plan_delete("count=0", Some(HEX), now()).expect_err("count=0"),
+        plan_delete("count=0", None, now()).expect_err("count=0")
+    );
+}
+
+/// D6: with a `find`, the id becomes `find[_id]` and is ANDed with the other keys; the `_id` lifts the default window.
+#[test]
+fn plan_delete_with_find_ands_the_id() {
+    let plan = planned("find[eventType]=Note", Some(HEX));
+    assert_eq!(
+        plan,
+        collection_plan(&format!("find[_id]={HEX}&find[eventType]=Note"))
+    );
+    let DeletePlan::Filter(filter) = plan else {
+        panic!("filter plan");
+    };
+    assert!(!format!("{filter:?}").contains("OccurredAt"), "{filter:?}");
+    assert_ne!(
+        collection_plan("find[eventType]=Note"),
+        collection_plan(&format!("find[_id]={HEX}&find[eventType]=Note"))
+    );
+}
+
+#[test]
+fn plan_delete_id_replaces_a_sent_find_id() {
+    let other = "65a4f00000000000000000ff";
+    assert_eq!(
+        planned(
+            &format!("find[_id]={other}&find[eventType]=Note"),
+            Some(HEX)
+        ),
+        collection_plan(&format!("find[_id]={HEX}&find[eventType]=Note"))
+    );
+}
+
+/// `/*` is the collection path, and a sent `find[_id]` is dropped, as Nightscout deletes the `*` it set as `_id`.
+#[test]
+fn plan_delete_star_drops_a_sent_find_id() {
+    assert_eq!(planned("", Some("*")), collection_plan(""));
+    assert_eq!(
+        planned(&format!("find[_id]={HEX}&find[eventType]=Note"), Some("*")),
+        collection_plan("find[eventType]=Note")
+    );
+}
+
+/// A refused operator in the other `find` keys answers 400 as on every DELETE.
+#[tokio::test]
+async fn plan_delete_refuses_not_operator() {
+    let err = plan_delete("find[eventType][$not]=Note", Some(HEX), now()).expect_err("$not");
+    let (status, body) = error_json(V1Error::Query(err)).await;
+    assert_eq!(status, 400);
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("Query operator $not is not supported")),
+        "{body}"
+    );
+}
+
+// ---- delete failures ----
+
+fn mongo_error_body() -> Value {
+    json!({"status": 500, "message": "Mongo Error", "description": "storage error"})
+}
+
+/// A failed delete-by-filter chunk answers 500 `Mongo Error`, logged at `error` once by delete-by-filter with the
+/// SQLite code; the facade adds only a `debug` line.
+#[tokio::test]
+async fn delete_storage_failure_is_500_mongo_error() {
+    let fx = open().await;
+    seed_minutes(&fx, 3).await;
+    sqlx::query(
+        "CREATE TRIGGER fail_delete BEFORE DELETE ON treatments BEGIN SELECT RAISE(ABORT, 't'); END",
+    )
+    .execute(&fx.db.pool)
+    .await
+    .expect("trigger");
+    let (logs, guard) = capture_logs();
+    let err = fx
+        .treatments
+        .delete(test_audit_context(), "find[eventType]=Note")
+        .await
+        .err()
+        .expect("trigger aborts");
+    drop(guard);
+    assert_eq!(error_json(err).await, (500, mongo_error_body()));
+    let text = logs.text();
+    assert_eq!(text.matches("ERROR").count(), 1, "{text}");
+    assert!(text.contains("delete-by-filter chunk failed"), "{text}");
+    assert!(text.contains("code="), "{text}");
+    assert!(
+        text.contains("v1 treatments delete failed (logged by delete-by-filter)"),
+        "{text}"
+    );
+    fx.db.close().await;
+}
+
+/// A client-caused engine cap on a DELETE filter answers 400 with a `warn`, never an `error`; the facade's own clamp
+/// (`DeleteRows`) is a bug and answers 500 `Mongo Error`.
+#[tokio::test]
+async fn delete_failure_answers_a_client_engine_cap_with_400() {
+    let (logs, guard) = capture_logs();
+    let error = delete_failure(NsTreatmentsError::Query(QueryError::Invalid(
+        InvalidQuery::TooManyBinds,
+    )));
+    drop(guard);
+    assert_eq!(error_json(error).await.0, 400);
+    let text = logs.text();
+    assert!(!text.contains("ERROR"), "{text}");
+    assert!(text.contains("v1 query refused"), "{text}");
+    let bug = delete_failure(NsTreatmentsError::Query(QueryError::Invalid(
+        InvalidQuery::DeleteRows,
+    )));
+    assert_eq!(error_json(bug).await, (500, mongo_error_body()));
+}
+
+/// The id path logs its own failure once, at `error` with the variant and the SQLite code, then 500 `Mongo Error`.
+#[tokio::test]
+async fn delete_id_storage_failure_is_500_mongo_error_logged_once() {
+    let fx = open().await;
+    sqlx::query("ALTER TABLE ns_treatments RENAME TO ns_treatments_gone")
+        .execute(&fx.db.pool)
+        .await
+        .expect("rename");
+    let (logs, guard) = capture_logs();
+    let err = fx
+        .treatments
+        .delete_id(test_audit_context(), HEX, "")
+        .await
+        .err()
+        .expect("500");
+    drop(guard);
+    assert_eq!(error_json(err).await, (500, mongo_error_body()));
+    let text = logs.text();
+    assert_eq!(text.matches("ERROR").count(), 1, "{text}");
+    assert!(text.contains("v1 treatments delete failed"), "{text}");
+    assert!(
+        text.contains("t1scout_nightscout::v1::treatments"),
+        "{text}"
+    );
+    assert!(text.contains("variant=\"Db\""), "{text}");
+    assert!(text.contains("code=\"1\""), "{text}");
+    assert!(!text.contains("ns_treatments"), "{text}");
     fx.db.close().await;
 }

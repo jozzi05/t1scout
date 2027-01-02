@@ -1,6 +1,7 @@
-//! Router tests for GET `/api/v1/treatments` on the production builder: flag gate, caller check before the query, and
-//! the follower and uploader read shapes from docs/api/clients (xDrip4iOS X7/X11, Trio T2, urchin U2/U5). Rows are
-//! seeded with SQL (the POST route arrives later). Generated values only.
+//! Router tests for GET and DELETE `/api/v1/treatments` on the production builder: flag gates, caller checks before the
+//! query and the path, the follower and uploader read shapes from docs/api/clients (xDrip4iOS X7/X11, Trio T2, urchin
+//! U2/U5), the delete shapes (Loop L5, Trio T7/T10) and their audit rows. Rows are seeded with SQL (the POST route
+//! arrives later). Generated values only.
 #![allow(
     clippy::expect_used,
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
@@ -31,6 +32,10 @@ use crate::{AppState, ClientIpSource};
 
 const READ: &str = "stub-read";
 const ENTRIES_READ: &str = "stub-entries-read";
+/// `treatments:delete` + `treatments:read`.
+const WRITE: &str = "stub-write";
+/// `treatments:delete` without `treatments:read`.
+const DELETE_ONLY: &str = "stub-delete-only";
 const JSON_UTF8: &str = "application/json; charset=utf-8";
 const T: i64 = 1_768_464_000_000;
 const MINUTE: i64 = 60_000;
@@ -62,6 +67,8 @@ struct Row {
     insulin: Option<f64>,
     author: Option<&'static str>,
     duration: Option<f64>,
+    /// Trio's `id`.
+    client_id: Option<&'static str>,
     ns_id: Option<&'static str>,
     identifier: Option<&'static str>,
     deleted: bool,
@@ -71,10 +78,11 @@ struct Harness {
     _dir: TempDir,
     store: Store,
     state: AppState,
+    tokens: HashMap<String, CoreId>,
 }
 
 impl Harness {
-    /// No API secret configured. `served` turns on the `v1` group and `v1.treatments.read`.
+    /// No API secret configured. `served` turns on the `v1` group, `v1.treatments.read` and `v1.treatments.write`.
     async fn open(served: bool) -> Self {
         let dir = TempDir::new().expect("temp dir");
         let store = Store::open(&dir.path().join(DATABASE_FILE_NAME))
@@ -91,10 +99,21 @@ impl Harness {
                 ENTRIES_READ,
                 PermissionSet::empty().with(Permission::EntriesRead),
             ),
+            (
+                WRITE,
+                PermissionSet::empty()
+                    .with(Permission::TreatmentsDelete)
+                    .with(Permission::TreatmentsRead),
+            ),
+            (
+                DELETE_ONLY,
+                PermissionSet::empty().with(Permission::TreatmentsDelete),
+            ),
         ] {
             let id: CoreId = token_with(&store, &ids, name, permissions).await;
             tokens.insert(name.to_owned(), id);
         }
+        let token_ids = tokens.clone();
         let state = AppState::load(
             store.clone(),
             test_mac(1),
@@ -115,6 +134,7 @@ impl Harness {
             for switch in [
                 Switch::Group(Group::V1),
                 Switch::Flag(Flag::V1TreatmentsRead),
+                Switch::Flag(Flag::V1TreatmentsWrite),
             ] {
                 state
                     .legacy_flags()
@@ -127,6 +147,7 @@ impl Harness {
             _dir: dir,
             store,
             state,
+            tokens: token_ids,
         }
     }
 
@@ -156,6 +177,30 @@ impl Harness {
         answer(send(self.app(), Method::GET, &uri, None).await).await
     }
 
+    /// DELETE `path?query&token=…` with the write token.
+    async fn delete(&self, path: &str, query: &str) -> Answer {
+        let uri = format!("{path}?{query}&token={WRITE}");
+        answer(send(self.app(), Method::DELETE, &uri, None).await).await
+    }
+
+    /// Treatments rows left, soft-deleted included.
+    async fn rows(&self) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM treatments")
+            .fetch_one(self.store.pool())
+            .await
+            .expect("count")
+    }
+
+    /// Treatments audit rows: the flag switches above record `legacy_flags` rows.
+    async fn audit(&self) -> Vec<(String, i64, String, Option<Vec<u8>>)> {
+        sqlx::query_as(
+            "SELECT action, count, actor_kind, actor_id FROM audit_log WHERE subject = 'treatments' ORDER BY id",
+        )
+        .fetch_all(self.store.pool())
+        .await
+        .expect("audit")
+    }
+
     async fn seed(&self, rows: &[Row]) {
         for row in rows {
             let id = format!("{:032x}", row.n);
@@ -180,11 +225,12 @@ impl Harness {
                 .ns_id
                 .map_or_else(|| format!("{:024x}", row.n), str::to_owned);
             sqlx::query(
-                "INSERT INTO ns_treatments (treatment_id, ns_id, id_kind, identifier) VALUES (unhex(?1), ?2, 0, ?3)",
+                "INSERT INTO ns_treatments (treatment_id, ns_id, id_kind, identifier, client_id) VALUES (unhex(?1), ?2, 0, ?3, ?4)",
             )
             .bind(&id)
             .bind(ns_id)
             .bind(row.identifier)
+            .bind(row.client_id)
             .execute(self.store.pool())
             .await
             .expect("seed ns treatment");
@@ -231,6 +277,17 @@ async fn treatments_flags_off_answer_like_an_unknown_route() {
         (Method::GET, "/api/v1/treatments.json"),
         (Method::HEAD, "/api/v1/treatments"),
         (Method::HEAD, "/api/v1/treatments.json"),
+        (Method::DELETE, "/api/v1/treatments"),
+        (Method::DELETE, "/api/v1/treatments.json"),
+        (
+            Method::DELETE,
+            "/api/v1/treatments/65a4f00000000000000000b1",
+        ),
+        (
+            Method::DELETE,
+            "/api/v1/treatments/65a4f00000000000000000b1.json",
+        ),
+        (Method::DELETE, "/api/v1/treatments/*"),
     ] {
         let gated = raw_parts(send(h.app(), method.clone(), uri, None).await).await;
         let unknown = raw_parts(send(h.unregistered(), method.clone(), uri, None).await).await;
@@ -633,4 +690,317 @@ async fn count_zero_has_deprecation_headers() {
     );
     let a = answer(response).await;
     assert_eq!(events(&a), ["Note"]);
+}
+
+// ---- DELETE: auth ----
+
+fn deleted(n: u64) -> Value {
+    json!({"acknowledged": true, "deletedCount": n, "n": n})
+}
+
+impl Harness {
+    /// The `delete` audit row of one write-token request deleting `n` rows by id.
+    fn delete_row(&self, action: &str, n: i64) -> (String, i64, String, Option<Vec<u8>>) {
+        (
+            action.to_owned(),
+            n,
+            "token".to_owned(),
+            Some(self.tokens[WRITE].as_bytes().to_vec()),
+        )
+    }
+}
+
+/// `treatments:delete` alone, `treatments:read` alone or no credential → 401, on both paths; nothing is deleted.
+#[tokio::test]
+async fn writes_need_the_write_and_the_read_permission() {
+    let h = Harness::open(true).await;
+    h.seed(&[note(1, now_ms())]).await;
+    let id = format!("{:024x}", 1);
+    for path in [
+        "/api/v1/treatments.json?find[eventType]=Note".to_owned(),
+        format!("/api/v1/treatments/{id}?x=1"),
+    ] {
+        for token in [Some(DELETE_ONLY), Some(READ), None] {
+            let uri = token.map_or_else(|| path.clone(), |t| format!("{path}&token={t}"));
+            let a = answer(send(h.app(), Method::DELETE, &uri, None).await).await;
+            assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{uri}");
+            assert_eq!(a.body, unauthorized(), "{uri}");
+        }
+    }
+    assert_eq!(h.rows().await, 1);
+    assert!(h.audit().await.is_empty());
+}
+
+/// The caller is checked before the path (`%FF` is not UTF-8: a path rejection) and before a bad `count`.
+#[tokio::test]
+async fn delete_id_caller_check_runs_before_the_path() {
+    let h = Harness::open(true).await;
+    let anonymous = answer(
+        send(
+            h.app(),
+            Method::DELETE,
+            "/api/v1/treatments/%FF?count=0",
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(anonymous.body, unauthorized());
+    let uri = format!("/api/v1/treatments/%FF?token={WRITE}");
+    let (status, _, _) = raw_parts(send(h.app(), Method::DELETE, &uri, None).await).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+// ---- DELETE /treatments/{id} ----
+
+#[tokio::test]
+async fn loop_l5_delete_by_24_hex_id() {
+    let h = Harness::open(true).await;
+    h.seed(&[
+        Row {
+            ns_id: Some(HEX),
+            ..note(1, now_ms())
+        },
+        note(2, now_ms()),
+    ])
+    .await;
+    // v1-treatments-050: either hex case matches.
+    let a = h
+        .delete(&format!("/api/v1/treatments/{}", HEX.to_uppercase()), "")
+        .await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(a.body, deleted(1));
+    assert_eq!(h.rows().await, 1);
+    assert_eq!(h.audit().await, [h.delete_row("delete", 1)]);
+}
+
+/// v1-treatments-050, KD-25: a UUID matches the stored `identifier`.
+#[tokio::test]
+async fn loop_l5_delete_by_uuid_matches_identifier() {
+    let h = Harness::open(true).await;
+    h.seed(&[
+        Row {
+            event: Some("Temporary Override"),
+            identifier: Some(UUID),
+            ..note(1, now_ms())
+        },
+        note(2, now_ms()),
+    ])
+    .await;
+    let a = h
+        .delete(&format!("/api/v1/treatments/{UUID}.json"), "")
+        .await;
+    assert_eq!(a.body, deleted(1));
+    assert_eq!(h.rows().await, 1);
+    assert_eq!(h.audit().await, [h.delete_row("delete", 1)]);
+}
+
+/// v1-treatments-052: Nightguard and Loop also delete ids that do not exist.
+#[tokio::test]
+async fn unknown_id_is_deleted_count_0_without_audit() {
+    let h = Harness::open(true).await;
+    h.seed(&[note(1, now_ms())]).await;
+    for id in [HEX, UUID, "not-an-object-id"] {
+        let a = h.delete(&format!("/api/v1/treatments/{id}"), "").await;
+        assert_eq!(a.status, StatusCode::OK, "{id}");
+        assert_eq!(a.body, deleted(0), "{id}");
+    }
+    assert_eq!(h.rows().await, 1);
+    assert!(h.audit().await.is_empty());
+}
+
+/// Without a `find` the id path has no window: a treatment older than 4 days is deleted, and `count` is not a `find`.
+#[tokio::test]
+async fn delete_id_without_find_uses_the_id_path() {
+    let h = Harness::open(true).await;
+    h.seed(&[Row {
+        ns_id: Some(HEX),
+        ..note(1, now_ms() - 10 * DAY)
+    }])
+    .await;
+    let a = h
+        .delete(&format!("/api/v1/treatments/{HEX}"), "count=5")
+        .await;
+    assert_eq!(a.body, deleted(1));
+    assert_eq!(h.rows().await, 0);
+    assert_eq!(h.audit().await, [h.delete_row("delete", 1)]);
+}
+
+/// D6: a `find` is ANDed with the id, like Nightscout's `find._id = id`.
+#[tokio::test]
+async fn delete_id_with_other_find_keys_ands_them() {
+    let h = Harness::open(true).await;
+    h.seed(&[
+        Row {
+            ns_id: Some(HEX),
+            ..note(1, now_ms() - 10 * DAY)
+        },
+        note(2, now_ms()),
+    ])
+    .await;
+    let path = format!("/api/v1/treatments/{HEX}");
+    let miss = h.delete(&path, "find[eventType]=Meal+Bolus").await;
+    assert_eq!(miss.body, deleted(0));
+    assert_eq!(h.rows().await, 2);
+    assert!(h.audit().await.is_empty());
+    // The id lifts the 4-day window, and the other Note is not matched.
+    let hit = h.delete(&path, "find[eventType]=Note").await;
+    assert_eq!(hit.body, deleted(1));
+    assert_eq!(h.rows().await, 1);
+    assert_eq!(h.audit().await, [h.delete_row("delete_by_filter", 1)]);
+}
+
+/// v1-query-032: a bad `count` answers 400 on the id path too, and nothing is deleted.
+#[tokio::test]
+async fn delete_id_bad_count_is_400() {
+    let h = Harness::open(true).await;
+    h.seed(&[Row {
+        ns_id: Some(HEX),
+        ..note(1, now_ms())
+    }])
+    .await;
+    let a = h
+        .delete(&format!("/api/v1/treatments/{HEX}"), "count=0")
+        .await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        a.body["description"],
+        "count must be a whole number of documents, 1 or greater"
+    );
+    assert_eq!(h.rows().await, 1);
+}
+
+// ---- DELETE /treatments?find… and /treatments/* ----
+
+#[tokio::test]
+async fn trio_t7_delete_by_client_id() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    h.seed(&[
+        Row {
+            client_id: Some("synthetic-trio-1"),
+            carbs: Some(20.0),
+            ..event(1, now, "Carb Correction")
+        },
+        Row {
+            client_id: Some("synthetic-trio-2"),
+            carbs: Some(10.0),
+            ..event(2, now, "Carb Correction")
+        },
+    ])
+    .await;
+    let a = h
+        .delete("/api/v1/treatments.json", "find[id][$eq]=synthetic-trio-1")
+        .await;
+    assert_eq!(a.body, deleted(1));
+    assert_eq!(h.rows().await, 1);
+    assert_eq!(h.audit().await, [h.delete_row("delete_by_filter", 1)]);
+}
+
+/// v1-treatments-051: `created_at` pins the date, so the default window does not apply.
+#[tokio::test]
+async fn trio_t10_delete_by_created_at_and_event_type() {
+    let h = Harness::open(true).await;
+    let at = now_ms() - 10 * DAY;
+    h.seed(&[
+        event(1, at, "Exercise"),
+        event(2, at, "Note"),
+        event(3, at + MINUTE, "Exercise"),
+    ])
+    .await;
+    let query = format!(
+        "find[created_at][$eq]={}&find[eventType][$eq]=Exercise",
+        iso(at)
+    );
+    let a = h.delete("/api/v1/treatments.json", &query).await;
+    assert_eq!(a.body, deleted(1));
+    assert_eq!(h.rows().await, 2);
+}
+
+/// `/*` deletes what `find` matches, within the 4-day window when `find` has no date (v1-treatments-051).
+#[tokio::test]
+async fn delete_star_uses_the_query_find() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    h.seed(&[
+        note(1, now),
+        event(2, now, "Exercise"),
+        note(3, now - 10 * DAY),
+    ])
+    .await;
+    let a = h
+        .delete("/api/v1/treatments/*", "find[eventType]=Note")
+        .await;
+    assert_eq!(a.body, deleted(1));
+    assert_eq!(h.rows().await, 2);
+    // Everything since 1970. A bare `1970` is a number below the smallest epoch-ms date and answers 400, so the bound is
+    // a date string.
+    let reset = h
+        .delete("/api/v1/treatments/*", "find[created_at][$gte]=1970-01-01")
+        .await;
+    assert_eq!(reset.body, deleted(2));
+    assert_eq!(h.rows().await, 0);
+}
+
+/// v1-query-091: DELETE is not filtered by `isValid`.
+#[tokio::test]
+async fn delete_includes_soft_deleted() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    h.seed(&[
+        note(1, now),
+        Row {
+            deleted: true,
+            ..note(2, now)
+        },
+    ])
+    .await;
+    let a = h.delete("/api/v1/treatments", "find[eventType]=Note").await;
+    assert_eq!(a.body, deleted(2));
+    assert_eq!(h.rows().await, 0);
+}
+
+#[tokio::test]
+async fn delete_refused_operator_and_bad_count_are_400() {
+    let h = Harness::open(true).await;
+    h.seed(&[note(1, now_ms())]).await;
+    for query in [
+        "find[eventType][$not]=Note",
+        "find[eventType][$where]=1",
+        "count=0&find[eventType]=Note",
+        "count=x&find[eventType]=Note",
+        "find[unmapped]=1",
+    ] {
+        let a = h.delete("/api/v1/treatments", query).await;
+        assert_eq!(a.status, StatusCode::BAD_REQUEST, "{query}");
+    }
+    assert_eq!(h.rows().await, 1);
+    assert!(h.audit().await.is_empty());
+}
+
+/// One audit row per committed chunk of 5 000 rows: 5 001 matching rows → 2 rows.
+#[tokio::test]
+async fn delete_by_find_records_one_audit_row_per_chunk() {
+    let h = Harness::open(true).await;
+    let now = now_ms();
+    sqlx::query(
+        "INSERT INTO treatments (id, modified_at, server_created_at, occurred_at, event_type)
+         WITH RECURSIVE seq(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM seq WHERE x + 1 < 5001)
+         SELECT unhex(printf('%032x', 100000 + x)), ?1, ?1, ?1 - x, 'Note' FROM seq",
+    )
+    .bind(now)
+    .execute(h.store.pool())
+    .await
+    .expect("seed treatments");
+    let a = h.delete("/api/v1/treatments", "find[eventType]=Note").await;
+    assert_eq!(a.body, deleted(5_001));
+    assert_eq!(
+        h.audit().await,
+        [
+            h.delete_row("delete_by_filter", 5_000),
+            h.delete_row("delete_by_filter", 1)
+        ]
+    );
 }
