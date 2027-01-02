@@ -1,0 +1,5 @@
+# Paths the pre-commit secret scan (scripts/hooks/secret-scan.sh) skips. See "Secret scan" in CONTRIBUTING.md.
+# One regex per line, matched against the repo-relative path (e.g. ^docs/examples/fake-token\.txt$).
+# Every entry needs a "# reason: <why this is not a secret>" line directly above it (checked by a test),
+# and every new entry needs the maintainer's approval. Prefer a `trufflehog:ignore` comment on the one line.
+# Comments must be on their own line: text after a regex would become part of the regex.
