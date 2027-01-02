@@ -1,4 +1,4 @@
-//! Nightscout activity store: v1 writes that replace by `_id`, and v1 hard delete by `_id`.
+//! Nightscout activity store: v1 writes that replace by `_id`, v1 hard delete by `_id`, and keyset reads.
 //!
 //! The store runs SQL only on `ns_activity` and reaches `activity` through `t1scout_core::activity`. A write
 //! is one [`WriteTx`] (`BEGIN IMMEDIATE`) holding the lookup, the clock tick, the core rows and the ns rows:
@@ -6,6 +6,8 @@
 
 mod doc;
 mod plan;
+pub(crate) mod query;
+pub(crate) mod render;
 mod sql;
 
 use std::sync::Arc;
@@ -17,14 +19,17 @@ use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::db::{CommitError, WriteTx};
 use t1scout_core::id::IdSource;
+use t1scout_core::query::{Cursor, Page, PageQuery, QueryError, search_page};
 
 pub(crate) use doc::{V1ActivityDoc, WrittenActivity};
 use plan::{distinct_posted_ids, plan_v1};
+use query::{NsActivityExt, NsActivityField, NsActivityHit};
 
 use crate::ids::{NsIdSource, ns_id_lookup_key};
 
-/// Errors of the activity store. Every variant is a 500. Logged at `error` with a fixed operation message
-/// and the variant name; `Db` also logs the SQLite result code. Never values, ids or health data.
+/// Errors of the activity store. Every variant is a 500 except `Query(Invalid)`, a later 400. Logged at `error` with a
+/// fixed operation message and the variant name (`Query(Invalid)` at `warn`); `Db` and `Query(Db)` also log the SQLite
+/// result code. Never values, ids or health data.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NsActivityError {
     #[error(transparent)]
@@ -37,6 +42,9 @@ pub(crate) enum NsActivityError {
     /// Unreachable planner or result-mapping invariant.
     #[error("activity write invariant failed")]
     Internal,
+    /// Invalid → later 400; Timeout / Db / Cursor → later 500.
+    #[error(transparent)]
+    Query(#[from] QueryError),
 }
 
 impl From<sqlx::Error> for NsActivityError {
@@ -61,6 +69,19 @@ impl NsActivityError {
             }
             Self::MissingNsRow => tracing::error!(variant = "MissingNsRow", "{message}"),
             Self::Internal => tracing::error!(variant = "Internal", "{message}"),
+            Self::Query(QueryError::Invalid(_)) => {
+                tracing::warn!(variant = "Query(Invalid)", "{message}");
+            }
+            Self::Query(QueryError::Timeout) => {
+                tracing::error!(variant = "Query(Timeout)", "{message}")
+            }
+            Self::Query(QueryError::Db(err)) => {
+                let code = err.as_database_error().and_then(|e| e.code());
+                tracing::error!(variant = "Query(Db)", code = code.as_deref(), "{message}");
+            }
+            Self::Query(QueryError::Cursor) => {
+                tracing::error!(variant = "Query(Cursor)", "{message}")
+            }
         }
     }
 }
@@ -183,7 +204,31 @@ impl ActivityStore {
         tx.commit().await?;
         Ok(1)
     }
+
+    /// Keyset page for v1 reads, one statement under `budget` (the request's remaining read time, at most
+    /// [`t1scout_core::query::DEFAULT_STATEMENT_BUDGET`]). The connection is released before the page is returned,
+    /// so none is held across client I/O. Does not log: the caller logs each failure once.
+    pub(crate) async fn search_page(
+        &self,
+        q: &PageQuery<NsActivityField>,
+        after: Option<&Cursor>,
+        budget: std::time::Duration,
+    ) -> Result<Page<NsActivityHit>, NsActivityError> {
+        let mut conn = self.pool.acquire().await?;
+        let page = search_page::<NsActivityExt>(&mut conn, q, after, budget).await?;
+        drop(conn);
+        Ok(Page {
+            rows: page.rows.into_iter().map(NsActivityHit::from_row).collect(),
+            next: page.next,
+        })
+    }
 }
 
+#[cfg(test)]
+mod explain_tests;
+#[cfg(test)]
+mod query_tests;
+#[cfg(test)]
+mod render_tests;
 #[cfg(test)]
 mod tests;

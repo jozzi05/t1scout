@@ -39,11 +39,16 @@ pub(crate) struct WrittenActivity {
 }
 
 /// The `ns_activity` columns of a stored activity; `extra` as JSON text.
+///
+/// Decoded from columns named `ext_<col>`: the search extension (`query::NsActivityExt`) and the test-only match
+/// lookup both select them under those names, so there is one decoder.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
-#[cfg(test)]
 pub(crate) struct NsActivityRow {
+    #[sqlx(rename = "ext_ns_id")]
     pub(crate) ns_id: String,
+    #[sqlx(rename = "ext_id_kind")]
     pub(crate) id_kind: i64,
+    #[sqlx(rename = "ext_extra")]
     pub(crate) extra: Option<String>,
 }
 

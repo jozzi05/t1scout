@@ -975,6 +975,7 @@ const ACTIVITY_FIELD_NAMES: &[(&str, ActivityColumn)] = &[
     ("heartrate", ActivityColumn::Heartrate),
     ("author", ActivityColumn::Author),
     ("deleted_at", ActivityColumn::DeletedAt),
+    ("is_live", ActivityColumn::IsLive),
 ];
 
 const ACTIVITY_FIELDS: FieldMap<ActivityColumn> = FieldMap::new(ACTIVITY_FIELD_NAMES);
@@ -1258,6 +1259,28 @@ async fn search_live_hides_deleted_all_and_count() {
     assert!(stored[0].deleted_at.is_some());
     assert_eq!(count_rows(&db.pool, &filter, Visibility::Live).await, 1);
     assert_eq!(count_rows(&db.pool, &filter, Visibility::All).await, 2);
+    db.close().await;
+}
+
+/// 4b. `IsLive = true` counts the live rows and `= false` the soft-deleted ones (the plan table marks every
+/// 50th row deleted: 400 of 20 000).
+#[tokio::test]
+async fn is_live_matches_deleted_at() {
+    let db = test_db::open().await;
+    seed_plan_table(&db.pool).await;
+    let is_live = |live: bool| Filter::Cmp {
+        col: Field::Core(ActivityColumn::IsLive),
+        op: CmpOp::Eq,
+        value: Value::Bool(live),
+    };
+    assert_eq!(
+        count_rows(&db.pool, &is_live(true), Visibility::All).await,
+        19_600
+    );
+    assert_eq!(
+        count_rows(&db.pool, &is_live(false), Visibility::All).await,
+        400
+    );
     db.close().await;
 }
 
