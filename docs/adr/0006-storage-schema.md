@@ -385,7 +385,8 @@ targets, raw values) are REAL; INTEGER only where Nightscout says integer. **A h
   `server_created_at` and `deleted_at` from the source (`import::restamp`, only for rows written in that
   transaction), raising the cursor to the largest imported `srvModified` and never lowering it. Imported
   `srvModified` stays below 2100-01-01 (`import::MAX_IMPORTED_STAMP`), so a full reservation still fits after the
-  raise and one absurd source stamp cannot stop later writes; the import treats a larger one as absent. One reservation is capped at 20 000 stamps (the largest per-request
+  raise and one absurd source stamp cannot stop later writes: the core refuses a larger one, and the import engine
+  imports it as absent and reports it. One reservation is capped at 20 000 stamps (the largest per-request
   row cap: treatments, two rows per v1 document); a larger count is a caller bug and fails the write (500) without
   moving the cursor.
 - **Ids.** Core ids are UUID v7. Nightscout ObjectIds come from the `bson` crate; v3 identifiers are UUID v5 in

@@ -62,7 +62,7 @@ impl Collection {
 }
 
 /// Document change. Soft delete is [`Op::Delete`], matching Nightscout `delete` for soft and
-/// permanent deletes.
+/// permanent deletes; an imported row that the source had soft-deleted is announced as [`Op::Delete`] too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Op {
     Create,

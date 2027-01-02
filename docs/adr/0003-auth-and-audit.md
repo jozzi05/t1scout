@@ -71,8 +71,11 @@ designed.
 
 A migration import records **one composite `import` entry per run** (count 1, target
 `run <id> <source>`, the run's actor and client IP), committed with the run's first transaction
-that writes a document, so imported data is never committed without its entry. The run's batches
-write no per-batch `write` rows; the run record the entry names holds its result and counts.
+that writes a document, so imported data is never committed without its entry. A run that wrote
+nothing records the entry when it ends, except a quiet sync round, which records none; a run that
+crashed before its first write gets its entry when it is recovered, with the actor stored on the
+run and no client IP. The run's batches write no per-batch `write` rows; the run record the entry
+names holds its result and counts.
 
 ## Amendment (2027-01-02): failed-authentication audit entries
 

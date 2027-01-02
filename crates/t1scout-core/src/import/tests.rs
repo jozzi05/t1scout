@@ -8,11 +8,15 @@ use crate::clock::tick;
 use crate::entries::{
     self, Change, Direction, Entry, EntryKind, EntryPatch, EntryValues, EntryWrite,
 };
+use crate::glucose::GlucoseUnit;
 use crate::id::IdSource;
 use crate::number::FiniteF64;
-use crate::profile::{self, ProfileValues, ProfileWrite};
+use crate::profile::{
+    self, ProfileSchedules, ProfileStore, ProfileValues, ProfileWrite, SchedulePoint, SecondOfDay,
+};
 use crate::row::Validity;
 use crate::test_db;
+use crate::text::BoundedText;
 use crate::time::DocInstant;
 
 const T: i64 = 1_768_464_000_000;
@@ -214,8 +218,55 @@ async fn restamp_deleted_at_soft_deletes_the_row() {
         deleted_at: Some(ms(SOURCE)),
         ..stamp(id, ImportModified::Set(Some(ms(SOURCE))))
     };
-    import_entries(&db.pool, &[id], &[deleted]).await;
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let mut tx = begin(&db.pool, &feed).await;
+    write_entries(&mut tx, &[insert(id)]).await;
+    restamp(
+        &mut tx,
+        ms(T),
+        &DriftWarner::new(),
+        Collection::Entries,
+        &[deleted],
+    )
+    .await
+    .expect("restamp");
+    tx.commit().await.expect("commit");
     assert_eq!(read(&db.pool, id).await.deleted_at, Some(ms(SOURCE)));
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(
+        batch.as_ref(),
+        [ChangeEvent {
+            collection: Collection::Entries,
+            op: Op::Delete,
+            id,
+            srv_modified: Some(ms(SOURCE)),
+        }]
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn restamp_row_deleted_in_this_transaction_is_missing() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    let feed = ChangeFeed::new();
+    let mut tx = begin(&db.pool, &feed).await;
+    write_entries(&mut tx, &[insert(id)]).await;
+    entries::delete(&mut tx, &[id]).await.expect("delete");
+    let result = restamp(
+        &mut tx,
+        ms(T),
+        &DriftWarner::new(),
+        Collection::Entries,
+        &[stamp(id, ImportModified::Set(Some(ms(SOURCE))))],
+    )
+    .await;
+    assert!(
+        matches!(result, Err(ImportStampError::Missing)),
+        "{result:?}"
+    );
+    tx.rollback().await.expect("rollback");
     db.close().await;
 }
 
@@ -260,19 +311,35 @@ async fn restamp_profile_row() {
     let id = ids().next_id();
     let feed = ChangeFeed::new();
     let mut tx = begin(&db.pool, &feed).await;
+    let store = ProfileStore {
+        name: BoundedText::new("Synthetic".to_owned()).expect("name"),
+        units: GlucoseUnit::MmolL,
+        dia: Some(FiniteF64::try_from(5.0).expect("finite")),
+        carbs_hr: None,
+        delay: None,
+        timezone: None,
+        schedules: ProfileSchedules {
+            basal: vec![SchedulePoint {
+                seconds: SecondOfDay::new(0).expect("seconds"),
+                value: FiniteF64::try_from(0.8).expect("finite"),
+            }],
+            ..ProfileSchedules::default()
+        },
+    };
+    let values = ProfileValues {
+        recorded_at: DocInstant::new(SOURCE).expect("instant"),
+        valid_from: Some(DocInstant::new(SOURCE).expect("instant")),
+        default_store: None,
+        units: GlucoseUnit::MmolL,
+        stores: vec![store],
+    };
     profile::write(
         &mut tx,
         ms(T),
         &DriftWarner::new(),
         &[ProfileWrite::Insert {
             id,
-            values: ProfileValues {
-                recorded_at: DocInstant::new(SOURCE).expect("instant"),
-                valid_from: Some(DocInstant::new(SOURCE).expect("instant")),
-                default_store: None,
-                units: crate::glucose::GlucoseUnit::MmolL,
-                stores: Vec::new(),
-            },
+            values: values.clone(),
             validity: Validity::Valid,
         }],
     )
@@ -293,6 +360,10 @@ async fn restamp_profile_row() {
         .await
         .expect("modified_at");
     assert_eq!(found, vec![(id, Some(ms(SOURCE)))]);
+    let stored = profile::get_many(&mut conn, &[id]).await.expect("get");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].values, values, "child rows are unchanged");
+    assert_eq!(stored[0].server_created_at, Some(ms(SOURCE - 1_000)));
     drop(conn);
     db.close().await;
 }
@@ -338,16 +409,38 @@ fn collection_table_matches_audit_subject() {
     }
 }
 
+#[test]
+fn collection_table_matches_the_query_table() {
+    use crate::query::Table;
+    assert_eq!(
+        Collection::Entries.table(),
+        crate::entries::EntryTable::TABLE
+    );
+    assert_eq!(
+        Collection::Treatments.table(),
+        crate::treatments::TreatmentTable::TABLE
+    );
+    assert_eq!(
+        Collection::DeviceStatus.table(),
+        crate::devicestatus::DeviceStatusTable::TABLE
+    );
+    assert_eq!(
+        Collection::Profile.table(),
+        crate::profile::ProfileTable::TABLE
+    );
+    assert_eq!(
+        Collection::Activity.table(),
+        crate::activity::ActivityTable::TABLE
+    );
+    assert_eq!(Collection::Food.table(), crate::food::FoodTable::TABLE);
+}
+
 #[tokio::test]
 async fn restamp_empty_runs_no_sql() {
     let db = test_db::open().await;
     let feed = ChangeFeed::new();
+    let before = last(&db.pool).await;
     let mut tx = begin(&db.pool, &feed).await;
-    // With the clock row gone, any statement of the restamp would fail.
-    sqlx::query("DELETE FROM change_clock")
-        .execute(&mut *tx)
-        .await
-        .expect("delete clock row");
     restamp(
         &mut tx,
         ms(T),
@@ -357,7 +450,9 @@ async fn restamp_empty_runs_no_sql() {
     )
     .await
     .expect("empty restamp");
-    tx.rollback().await.expect("rollback");
+    tx.commit().await.expect("commit");
+    assert_eq!(last(&db.pool).await, before);
+    assert_eq!(entry_count(&db.pool).await, 0);
     db.close().await;
 }
 
@@ -490,8 +585,8 @@ async fn restamp_duplicate_id_is_refused_before_sql() {
         &DriftWarner::new(),
         Collection::Entries,
         &[
-            stamp(id, ImportModified::Keep),
-            stamp(id, ImportModified::Keep),
+            stamp(id, ImportModified::Set(Some(ms(SOURCE)))),
+            stamp(id, ImportModified::Set(Some(ms(SOURCE)))),
         ],
     )
     .await;
@@ -762,8 +857,38 @@ async fn populate(pool: &SqlitePool, n: i64) {
     .expect("populate entries");
 }
 
-async fn analyze(pool: &SqlitePool) {
-    sqlx::query("ANALYZE").execute(pool).await.expect("ANALYZE");
+async fn analyze(conn: &mut SqliteConnection) {
+    sqlx::query("ANALYZE")
+        .execute(&mut *conn)
+        .await
+        .expect("ANALYZE");
+}
+
+/// Replaces the statistics of the seven core tables with those of a large table (100 000 rows, every secondary
+/// index matching 10 rows per key, the primary key one) and reloads them on `conn`: the planner then weighs every
+/// index as it would on a populated database, without inserting rows into each table.
+async fn large_table_stats(conn: &mut SqliteConnection) {
+    analyze(conn).await;
+    sqlx::query("DELETE FROM sqlite_stat1")
+        .execute(&mut *conn)
+        .await
+        .expect("clear stats");
+    sqlx::query(
+        "INSERT INTO sqlite_stat1 (tbl, idx, stat)
+         SELECT m.tbl_name, m.name,
+                CASE WHEN m.name LIKE 'sqlite_autoindex_%' THEN '100000 1'
+                     ELSE '100000' || (SELECT group_concat(' 10', '') FROM pragma_index_info(m.name)) END
+         FROM sqlite_schema m
+         WHERE m.type = 'index' AND m.tbl_name IN
+               ('entries', 'treatments', 'devicestatus', 'profile', 'activity', 'app_settings', 'food')",
+    )
+    .execute(&mut *conn)
+    .await
+    .expect("large stats");
+    sqlx::query("ANALYZE sqlite_schema")
+        .execute(&mut *conn)
+        .await
+        .expect("reload stats");
 }
 
 fn dummy_id(i: usize) -> CoreId {
@@ -773,13 +898,16 @@ fn dummy_id(i: usize) -> CoreId {
 }
 
 /// EXPLAIN QUERY PLAN of the production statement, every bind NULL (the plan does not depend on the values).
-async fn plan(pool: &SqlitePool, query: &QueryBuilder<Sqlite>, binds: usize) -> String {
+async fn plan(conn: &mut SqliteConnection, query: &QueryBuilder<Sqlite>, binds: usize) -> String {
     let sql = format!("EXPLAIN QUERY PLAN {}", query.sql().as_str());
     let mut explain = sqlx::query(sqlx::AssertSqlSafe(sql));
     for _ in 0..binds {
         explain = explain.bind(Option::<i64>::None);
     }
-    let rows = explain.fetch_all(pool).await.expect("EXPLAIN QUERY PLAN");
+    let rows = explain
+        .fetch_all(&mut *conn)
+        .await
+        .expect("EXPLAIN QUERY PLAN");
     let details: Vec<String> = rows
         .iter()
         .map(|row| sqlx::Row::get(row, "detail"))
@@ -787,35 +915,74 @@ async fn plan(pool: &SqlitePool, query: &QueryBuilder<Sqlite>, binds: usize) -> 
     details.join("\n")
 }
 
-fn assert_pk_search(plan: &str) {
+fn assert_pk_search(plan: &str, table: &str) {
+    let search = format!("SEARCH {table} USING ");
+    let key = format!("sqlite_autoindex_{table}_1 (id=?)");
     assert!(
         plan.lines()
-            .any(|line| line.starts_with("SEARCH entries USING ")
-                && line.ends_with("sqlite_autoindex_entries_1 (id=?)")),
+            .any(|line| line.starts_with(&search) && line.ends_with(&key)),
         "{plan}"
     );
+    let scan = format!("SCAN {table}");
     assert!(
-        !plan.lines().any(|line| line.starts_with("SCAN entries")),
+        !plan
+            .lines()
+            .any(|line| line == scan || line.starts_with(&format!("{scan} "))),
         "{plan}"
     );
+}
+
+fn restamp_plan_query(collection: Collection, rows: usize) -> QueryBuilder<Sqlite> {
+    let stamps: Vec<ImportStamp> = (0..rows)
+        .map(|i| stamp(dummy_id(i), ImportModified::Keep))
+        .collect();
+    restamp_query(collection, &stamps)
 }
 
 #[tokio::test]
 async fn restamp_plan_searches_the_primary_key() {
     let db = test_db::open().await;
     populate(&db.pool, 2_000).await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
     for analyzed in [false, true] {
         if analyzed {
-            analyze(&db.pool).await;
+            analyze(&mut conn).await;
         }
         for rows in [RESTAMP_ROWS_PER_CHUNK, 10, 1] {
-            let stamps: Vec<ImportStamp> = (0..rows)
-                .map(|i| stamp(dummy_id(i), ImportModified::Keep))
-                .collect();
-            let query = restamp_query(Collection::Entries, &stamps);
-            assert_pk_search(&plan(&db.pool, &query, rows * RESTAMP_BINDS_PER_ROW).await);
+            let query = restamp_plan_query(Collection::Entries, rows);
+            assert_pk_search(
+                &plan(&mut conn, &query, rows * RESTAMP_BINDS_PER_ROW).await,
+                "entries",
+            );
         }
     }
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn restamp_and_modified_at_plans_search_the_primary_key_of_every_table() {
+    let db = test_db::open().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    for large in [false, true] {
+        if large {
+            large_table_stats(&mut conn).await;
+        }
+        for collection in ALL {
+            let table = collection.table();
+            for rows in [RESTAMP_ROWS_PER_CHUNK, 1] {
+                let query = restamp_plan_query(collection, rows);
+                assert_pk_search(
+                    &plan(&mut conn, &query, rows * RESTAMP_BINDS_PER_ROW).await,
+                    table,
+                );
+            }
+            let ids: Vec<CoreId> = (0..10).map(dummy_id).collect();
+            let query = modified_at_query(collection, &ids);
+            assert_pk_search(&plan(&mut conn, &query, 1).await, table);
+        }
+    }
+    drop(conn);
     db.close().await;
 }
 
@@ -863,13 +1030,15 @@ async fn modified_at_null_is_none() {
 async fn modified_at_plan_searches_the_primary_key() {
     let db = test_db::open().await;
     populate(&db.pool, 2_000).await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
     for analyzed in [false, true] {
         if analyzed {
-            analyze(&db.pool).await;
+            analyze(&mut conn).await;
         }
         let ids: Vec<CoreId> = (0..10).map(dummy_id).collect();
         let query = modified_at_query(Collection::Entries, &ids);
-        assert_pk_search(&plan(&db.pool, &query, 1).await);
+        assert_pk_search(&plan(&mut conn, &query, 1).await, "entries");
     }
+    drop(conn);
     db.close().await;
 }

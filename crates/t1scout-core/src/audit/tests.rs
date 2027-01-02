@@ -891,7 +891,7 @@ async fn import_audit_with_explicit_entry_fails_commit() {
     let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
         .await
         .expect("begin");
-    import_row(&mut tx, 4).await;
+    // No change events: only the import rule can refuse the explicit entry.
     tx.set_import_audit(IMPORT_RUN);
     tx.set_legacy_flag_audit("v1.entries.read");
     let err = tx.commit().await.expect_err("conflicting audit");

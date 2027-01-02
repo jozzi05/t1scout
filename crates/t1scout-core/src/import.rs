@@ -3,8 +3,8 @@
 //!
 //! The collection services write imported rows as any other write, with a fresh stamp from [`crate::clock::tick`].
 //! [`restamp`] then sets the three bookkeeping columns from the source, in the same transaction, so no reader ever
-//! sees the intermediate stamp. It only accepts rows written in that transaction, so it can finish an import write
-//! but never rewrite the history of stored rows. The core knows nothing about Nightscout documents; it only learns
+//! sees the intermediate stamp. It only accepts rows this transaction inserted or updated, so it can finish an import
+//! write but not restamp any other stored row. The core knows nothing about Nightscout documents; it only learns
 //! "a row written in this transaction gets these three values".
 
 use std::collections::{HashMap, HashSet};
@@ -139,7 +139,9 @@ pub(crate) fn restamp_query(collection: Collection, chunk: &[ImportStamp]) -> Qu
 
 /// Sets `modified_at`, `server_created_at` and `deleted_at` of rows the caller wrote **in this transaction** through
 /// the collection's `write`, raises the change clock to the largest `Set(Some(_))` stamp, and rewrites the stamp of
-/// those rows' pending change events (`None` for NULL). `Keep` rows keep their stamp and event. Never commits.
+/// those rows' pending change events (`None` for NULL). `Keep` rows keep their event stamp. A row given a
+/// `deleted_at` is soft-deleted, so its pending event becomes [`Op::Delete`]; a second `restamp` of that id in the same
+/// transaction is then `NotWrittenHere`. Never commits.
 ///
 /// Every check runs before any SQL: at most [`MAX_RESTAMP_ROWS`] rows (`TooMany`), no id twice (`DuplicateId`), a
 /// `Set(Some(_))` in `0..MAX_IMPORTED_STAMP` and the other two in `0..HTTP_DATE_LIMIT` (`OutOfRange`), and a pending
@@ -201,19 +203,19 @@ pub async fn restamp(
             .map_err(ImportStampError::Db)?;
     }
 
-    let set: HashMap<CoreId, Option<EpochMillis>> = stamps
-        .iter()
-        .filter_map(|stamp| match stamp.modified_at {
-            ImportModified::Set(value) => Some((stamp.id, value)),
-            ImportModified::Keep => None,
-        })
-        .collect();
+    let by_id: HashMap<CoreId, &ImportStamp> =
+        stamps.iter().map(|stamp| (stamp.id, stamp)).collect();
     for event in tx.pending_mut() {
         if event.collection == collection
             && matches!(event.op, Op::Create | Op::Update)
-            && let Some(value) = set.get(&event.id)
+            && let Some(stamp) = by_id.get(&event.id)
         {
-            event.srv_modified = *value;
+            if let ImportModified::Set(value) = stamp.modified_at {
+                event.srv_modified = value;
+            }
+            if stamp.deleted_at.is_some() {
+                event.op = Op::Delete;
+            }
         }
     }
     Ok(())
