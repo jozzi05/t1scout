@@ -176,6 +176,11 @@ mode, `lib/types/json.js:40,85-91` of body-parser 1.20.6, the version 15.0.9 loc
 empty body parses to `{}` (`json.js:78-83`), and one leading BOM is ignored (iconv-lite 0.4.24
 `lib/bom-handling.js:39-40`).
 
+Top-level `token` and `secret` in a written document are body credentials ([auth-secret-007](../auth.md#api-secret),
+[auth-v1-002](../auth.md#api-v1-and-v1-under-apiv2)): t1scout never stores or returns them, in every document of a body and whatever
+the request's credential source; Nightscout strips only some of them ([ADR 0006](../../adr/0006-storage-schema.md)
+KD-97).
+
 t1scout's write errors (ADR 0006 §3 steps 1-6, [§8](../../adr/0006-storage-schema.md#8-known-differences-from-nightscout)
 KD-10…KD-16). `[i]` is the document's index in an array body; a single-object body has no index:
 
