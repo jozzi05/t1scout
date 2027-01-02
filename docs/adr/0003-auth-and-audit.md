@@ -67,3 +67,16 @@ or target; if the audit write fails startup stops with nothing stored and a rest
 Writes that need several audited changes in one transaction (token + roles in one step,
 migration import) must choose between one composite entry or several rows in one multi-row
 insert when they are designed.
+
+## Amendment (2026-12-31): access tokens (#146)
+
+- Creating a token with its roles is one `WriteTx` that writes several audit rows with **one multi-row INSERT**:
+  `insert_token`, then one `assign_role` per role (target = role id), all with the same `at`. This settles the
+  choice left open above for "token + roles in one step"; a composite entry would lose which roles were granted.
+  Other writes keep exactly one explicit entry.
+- Writes made by host commands (no request) use actor `system` with no client IP, like `secret_enable`.
+- Revoking a token deletes it (secret row and assignments cascade) and writes one `revoke_token` row. There is no
+  `revoked_at`; the resolver reads the database on every request, so the next request is refused.
+- Access tokens are stored as HMAC tags of the secret part and of the token's SHA-1 (table `token_secrets`) and found
+  by an indexed equality lookup on the tag. That is allowed for HMAC tags keyed with a secret held outside the
+  database; comparing a presented value with one stored value still uses a constant-time compare.

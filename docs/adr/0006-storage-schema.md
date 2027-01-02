@@ -128,8 +128,9 @@ Every child row that stands for an array element has a `position`; child rows re
 `roles`, `role_permissions`, `tokens` and `token_role_assignments` (#140) are core tables. They are not
 Nightscout collections: no `modified_at` and no change clock; their Nightscout `_id` round-trips later
 in `ns_tokens` / `ns_roles` (1:1 on the core id), not in a core column. Parent tables `tokens` and
-`roles` are not rebuilt. Later work is additive: #146 stores secrets in child table `token_secrets`;
-`revoked_at` and `expires_at` are nullable `ADD COLUMN`s; #167 adds `user_role_assignments`.
+`roles` are not rebuilt. Later work is additive: #146 stores secret tags in child table `token_secrets` and
+revokes a token by deleting it (cascade; no `revoked_at`, ADR 0003 amendment 2026-12-31); `expires_at` (D1)
+is a nullable `ADD COLUMN`; #167 adds `user_role_assignments`.
 
 `audit_log` (#161) is a core table that is not a collection: `id INTEGER PRIMARY KEY`, no `modified_at`,
 no clock tick, and no foreign key to `tokens` or `roles`. Insert-only (`BEFORE UPDATE` / `BEFORE DELETE`
