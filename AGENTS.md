@@ -67,7 +67,8 @@ Every change ships with tests that prove it, wherever a test makes sense (includ
 
 - **Prefer fast tests.** Rust unit/integration tests for server logic; API compatibility cases for API behaviour.
 - **UI: component tests first.** Vitest browser-mode specs against the mocked typed API client cover
-  components, pages, states and edge cases, and produce the screenshots.
+  components, pages, states and edge cases, and produce the screenshots a UI pull request shows, on demand
+  (`mise run screenshots:web`).
 - **End-to-end tests (Playwright, real backend) are few.** They only prove that API + frontend work together
   on a handful of key paths (sign-in, import, uploader → chart). Never use them for edge cases.
 - A PR says in its Testing section what was run and what's new. Untested behaviour needs a stated reason.

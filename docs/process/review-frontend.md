@@ -148,8 +148,8 @@ dependencies and tests. Check:
    text is specific to that place.
 6. **Tests:** behaviour only (see above): component states, page states (loading, empty, error) against the mocked
    API client through page objects (a simple spec may call `getByTestId` directly; elements found by test id,
-   accessibility asserted); pictures of the changed states in the PR (desktop light and phone dark, from `mise run screenshots:web`);
-   end-to-end only for API + UI paths.
+   accessibility asserted); pictures of the changed states in the PR (desktop light and phone dark, from
+   `mise run screenshots:web`); end-to-end only for API + UI paths.
 7. **Data graphics:** every chart is `aria-hidden`, backed by a text summary and a data table that agree with the
    plot (including meter vs sensor values). Marks are told apart by shape and colour, never colour alone, with a
    minimum drawn size of 10 CSS px and non-scaling strokes of at least 1.5 px (WCAG 1.4.11). Size and position
@@ -187,8 +187,9 @@ unit formatting outside `Intl` and the i18n library, no fetch or cache wrappers 
 handles, and no handling of edge cases the product does not face. Each is a major, with the replacement named.
 
 Then check every point above in the code and look at the pictures in the PR (made with `mise run screenshots:web
-<spec…>`, see [ui.md](ui.md)). They are a review aid; CI does not compare them (pixel comparison is flaky). Clipped or overflowing text is a finding; for
-layouts with long labels, check the Polish text by hand (it is often longer).
+<spec…>`, see [ui.md](ui.md)). They are a review aid; CI does not compare them (pixel comparison is flaky).
+Clipped or overflowing text is a finding; for layouts with long labels, check the Polish text by hand (it is
+often longer).
 
 For data graphics, also check:
 - Plot, text summary and data table agree, including meter vs sensor values, and the chart itself is `aria-hidden`.
