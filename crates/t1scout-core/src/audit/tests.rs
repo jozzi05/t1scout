@@ -10,11 +10,11 @@ use crate::app_settings::{self, AppKey, AppSettingsValues, AppSettingsWrite};
 use crate::change_feed::{ChangeEvent, ChangeFeed, Collection, Op};
 use crate::clock::DriftWarner;
 use crate::db::{CommitError, ImportAudit, WriteTx};
-use crate::import::ImportSource;
 use crate::devicestatus::{self, DeviceStatusValues, DeviceStatusWrite};
 use crate::entries::{self, Direction, EntryKind, EntryValues, EntryWrite};
 use crate::food::{self, FoodValues, FoodWrite};
 use crate::id::IdSource;
+use crate::import::ImportSource;
 use crate::profile::{self, ProfileValues, ProfileWrite};
 use crate::row::Validity;
 use crate::test_db;
@@ -895,7 +895,10 @@ async fn import_audit_with_explicit_entry_fails_commit() {
     tx.set_import_audit(IMPORT_RUN);
     tx.set_legacy_flag_audit("v1.entries.read");
     let err = tx.commit().await.expect_err("conflicting audit");
-    assert!(matches!(err, CommitError::Audit(AuditError::Invalid)), "{err:?}");
+    assert!(
+        matches!(err, CommitError::Audit(AuditError::Invalid)),
+        "{err:?}"
+    );
     assert_eq!(audit_count(&db.pool).await, 0);
     assert_eq!(entries_count(&db.pool).await, 0);
     db.close().await;
@@ -948,7 +951,10 @@ async fn import_audit_with_hard_delete_fails_commit() {
     entries::delete(&mut tx, &[id]).await.expect("delete");
     tx.set_import_audit(ImportAudit::Recorded);
     let err = tx.commit().await.expect_err("import with a hard delete");
-    assert!(matches!(err, CommitError::Audit(AuditError::Invalid)), "{err:?}");
+    assert!(
+        matches!(err, CommitError::Audit(AuditError::Invalid)),
+        "{err:?}"
+    );
     assert_eq!(audit_count(&db.pool).await, before);
     assert_eq!(entries_count(&db.pool).await, 1);
     db.close().await;
@@ -1021,7 +1027,10 @@ async fn second_set_import_audit_fails_commit() {
     tx.set_import_audit(ImportAudit::Recorded);
     tx.set_import_audit(IMPORT_RUN);
     let err = tx.commit().await.expect_err("two import audits");
-    assert!(matches!(err, CommitError::Audit(AuditError::Invalid)), "{err:?}");
+    assert!(
+        matches!(err, CommitError::Audit(AuditError::Invalid)),
+        "{err:?}"
+    );
     assert_eq!(audit_count(&db.pool).await, 0);
     assert_eq!(entries_count(&db.pool).await, 0);
     db.close().await;

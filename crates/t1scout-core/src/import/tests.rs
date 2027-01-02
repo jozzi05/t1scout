@@ -5,7 +5,9 @@ use sqlx::SqlitePool;
 use super::*;
 use crate::change_feed::{ChangeEvent, ChangeFeed};
 use crate::clock::tick;
-use crate::entries::{self, Change, Direction, Entry, EntryKind, EntryPatch, EntryValues, EntryWrite};
+use crate::entries::{
+    self, Change, Direction, Entry, EntryKind, EntryPatch, EntryValues, EntryWrite,
+};
 use crate::id::IdSource;
 use crate::number::FiniteF64;
 use crate::profile::{self, ProfileValues, ProfileWrite};
@@ -86,9 +88,15 @@ async fn import_entries(pool: &SqlitePool, ids: &[CoreId], stamps: &[ImportStamp
     let mut tx = begin(pool, &feed).await;
     let writes: Vec<EntryWrite> = ids.iter().copied().map(insert).collect();
     write_entries(&mut tx, &writes).await;
-    restamp(&mut tx, ms(T), &DriftWarner::new(), Collection::Entries, stamps)
-        .await
-        .expect("restamp");
+    restamp(
+        &mut tx,
+        ms(T),
+        &DriftWarner::new(),
+        Collection::Entries,
+        stamps,
+    )
+    .await
+    .expect("restamp");
     tx.commit().await.expect("commit");
 }
 
@@ -102,7 +110,14 @@ async fn try_restamp(
     let mut tx = begin(pool, &feed).await;
     let writes: Vec<EntryWrite> = ids.iter().copied().map(insert).collect();
     write_entries(&mut tx, &writes).await;
-    let result = restamp(&mut tx, ms(T), &DriftWarner::new(), Collection::Entries, stamps).await;
+    let result = restamp(
+        &mut tx,
+        ms(T),
+        &DriftWarner::new(),
+        Collection::Entries,
+        stamps,
+    )
+    .await;
     tx.rollback().await.expect("rollback");
     result
 }
@@ -138,7 +153,12 @@ async fn entry_count(pool: &SqlitePool) -> i64 {
 async fn restamp_sets_source_stamps_on_an_inserted_row() {
     let db = test_db::open().await;
     let id = ids().next_id();
-    import_entries(&db.pool, &[id], &[stamp(id, ImportModified::Set(Some(ms(SOURCE))))]).await;
+    import_entries(
+        &db.pool,
+        &[id],
+        &[stamp(id, ImportModified::Set(Some(ms(SOURCE))))],
+    )
+    .await;
     let row = read(&db.pool, id).await;
     assert_eq!(row.modified_at, Some(ms(SOURCE)));
     assert_eq!(row.server_created_at, Some(ms(SOURCE - 1_000)));
@@ -328,9 +348,15 @@ async fn restamp_empty_runs_no_sql() {
         .execute(&mut *tx)
         .await
         .expect("delete clock row");
-    restamp(&mut tx, ms(T), &DriftWarner::new(), Collection::Entries, &[])
-        .await
-        .expect("empty restamp");
+    restamp(
+        &mut tx,
+        ms(T),
+        &DriftWarner::new(),
+        Collection::Entries,
+        &[],
+    )
+    .await
+    .expect("empty restamp");
     tx.rollback().await.expect("rollback");
     db.close().await;
 }
@@ -343,7 +369,10 @@ async fn restamp_over_the_cap_is_too_many() {
         .map(|_| stamp(ids.next_id(), ImportModified::Keep))
         .collect();
     let result = try_restamp(&db.pool, &[], &stamps).await;
-    assert!(matches!(result, Err(ImportStampError::TooMany)), "{result:?}");
+    assert!(
+        matches!(result, Err(ImportStampError::TooMany)),
+        "{result:?}"
+    );
     db.close().await;
 }
 
@@ -351,8 +380,16 @@ async fn restamp_over_the_cap_is_too_many() {
 async fn restamp_negative_modified_is_out_of_range() {
     let db = test_db::open().await;
     let id = ids().next_id();
-    let result = try_restamp(&db.pool, &[id], &[stamp(id, ImportModified::Set(Some(ms(-1))))]).await;
-    assert!(matches!(result, Err(ImportStampError::OutOfRange)), "{result:?}");
+    let result = try_restamp(
+        &db.pool,
+        &[id],
+        &[stamp(id, ImportModified::Set(Some(ms(-1))))],
+    )
+    .await;
+    assert!(
+        matches!(result, Err(ImportStampError::OutOfRange)),
+        "{result:?}"
+    );
     db.close().await;
 }
 
@@ -366,7 +403,10 @@ async fn restamp_modified_at_the_import_ceiling_is_out_of_range() {
         &[stamp(id, ImportModified::Set(Some(ms(CEILING))))],
     )
     .await;
-    assert!(matches!(at_ceiling, Err(ImportStampError::OutOfRange)), "{at_ceiling:?}");
+    assert!(
+        matches!(at_ceiling, Err(ImportStampError::OutOfRange)),
+        "{at_ceiling:?}"
+    );
     try_restamp(
         &db.pool,
         &[id],
@@ -386,7 +426,10 @@ async fn restamp_created_at_http_date_limit_is_out_of_range() {
         ..stamp(id, ImportModified::Keep)
     };
     let result = try_restamp(&db.pool, &[id], &[at_limit]).await;
-    assert!(matches!(result, Err(ImportStampError::OutOfRange)), "{result:?}");
+    assert!(
+        matches!(result, Err(ImportStampError::OutOfRange)),
+        "{result:?}"
+    );
 
     // Above the import ceiling but below the HTTP limit: stored, and the clock does not move.
     let before = last(&db.pool).await;
@@ -395,8 +438,14 @@ async fn restamp_created_at_http_date_limit_is_out_of_range() {
         ..stamp(id, ImportModified::Set(Some(ms(SOURCE))))
     };
     import_entries(&db.pool, &[id], &[above_ceiling]).await;
-    assert_eq!(read(&db.pool, id).await.server_created_at, Some(ms(CEILING + 1)));
-    assert!(last(&db.pool).await < CEILING, "the clock must not follow srvCreated");
+    assert_eq!(
+        read(&db.pool, id).await.server_created_at,
+        Some(ms(CEILING + 1))
+    );
+    assert!(
+        last(&db.pool).await < CEILING,
+        "the clock must not follow srvCreated"
+    );
     assert!(last(&db.pool).await >= before);
     db.close().await;
 }
@@ -410,7 +459,10 @@ async fn restamp_deleted_at_http_date_limit_is_out_of_range() {
         ..stamp(id, ImportModified::Keep)
     };
     let result = try_restamp(&db.pool, &[id], &[at_limit]).await;
-    assert!(matches!(result, Err(ImportStampError::OutOfRange)), "{result:?}");
+    assert!(
+        matches!(result, Err(ImportStampError::OutOfRange)),
+        "{result:?}"
+    );
     let below = ImportStamp {
         deleted_at: Some(ms(LIMIT - 1)),
         ..stamp(id, ImportModified::Keep)
@@ -437,10 +489,16 @@ async fn restamp_duplicate_id_is_refused_before_sql() {
         ms(T),
         &DriftWarner::new(),
         Collection::Entries,
-        &[stamp(id, ImportModified::Keep), stamp(id, ImportModified::Keep)],
+        &[
+            stamp(id, ImportModified::Keep),
+            stamp(id, ImportModified::Keep),
+        ],
     )
     .await;
-    assert!(matches!(result, Err(ImportStampError::DuplicateId)), "{result:?}");
+    assert!(
+        matches!(result, Err(ImportStampError::DuplicateId)),
+        "{result:?}"
+    );
     tx.rollback().await.expect("rollback");
     db.close().await;
 }
@@ -455,8 +513,16 @@ async fn restamp_row_not_written_in_this_transaction_is_refused() {
     tx.commit().await.expect("commit");
     let original = read(&db.pool, id).await;
 
-    let result = try_restamp(&db.pool, &[], &[stamp(id, ImportModified::Set(Some(ms(SOURCE))))]).await;
-    assert!(matches!(result, Err(ImportStampError::NotWrittenHere)), "{result:?}");
+    let result = try_restamp(
+        &db.pool,
+        &[],
+        &[stamp(id, ImportModified::Set(Some(ms(SOURCE))))],
+    )
+    .await;
+    assert!(
+        matches!(result, Err(ImportStampError::NotWrittenHere)),
+        "{result:?}"
+    );
     assert_eq!(read(&db.pool, id).await, original);
     db.close().await;
 }
@@ -476,7 +542,10 @@ async fn restamp_row_of_another_collection_is_refused() {
         &[stamp(id, ImportModified::Keep)],
     )
     .await;
-    assert!(matches!(result, Err(ImportStampError::NotWrittenHere)), "{result:?}");
+    assert!(
+        matches!(result, Err(ImportStampError::NotWrittenHere)),
+        "{result:?}"
+    );
     tx.rollback().await.expect("rollback");
     db.close().await;
 }
@@ -504,7 +573,10 @@ async fn restamp_spanning_two_chunks_updates_every_row() {
     .await
     .expect("count");
     assert_eq!(restamped, ROWS as i64);
-    assert_eq!(read(&db.pool, ids[ROWS - 1]).await.modified_at, Some(ms(SOURCE + ROWS as i64 - 1)));
+    assert_eq!(
+        read(&db.pool, ids[ROWS - 1]).await.modified_at,
+        Some(ms(SOURCE + ROWS as i64 - 1))
+    );
     db.close().await;
 }
 
@@ -531,8 +603,10 @@ async fn restamp_rewrites_the_pending_event_stamp() {
     .expect("restamp");
     tx.commit().await.expect("commit");
     let batch = rx.try_recv().expect("batch");
-    let stamps: Vec<(CoreId, Option<EpochMillis>)> =
-        batch.iter().map(|event| (event.id, event.srv_modified)).collect();
+    let stamps: Vec<(CoreId, Option<EpochMillis>)> = batch
+        .iter()
+        .map(|event| (event.id, event.srv_modified))
+        .collect();
     assert_eq!(stamps, [(with_stamp, Some(ms(SOURCE))), (without, None)]);
     db.close().await;
 }
@@ -584,7 +658,10 @@ async fn restamp_raises_the_clock_to_the_largest_source_stamp() {
     let mut tx = begin(&db.pool, &feed).await;
     let next = write_entries(&mut tx, &[insert(id)]).await;
     tx.commit().await.expect("commit");
-    assert!(next[0].get() > ahead, "the next write must sort after the import");
+    assert!(
+        next[0].get() > ahead,
+        "the next write must sort after the import"
+    );
     db.close().await;
 }
 
@@ -594,7 +671,12 @@ async fn restamp_never_lowers_the_clock() {
     let id = ids().next_id();
     let cursor = T + 10_000_000;
     set_last(&db.pool, cursor).await;
-    import_entries(&db.pool, &[id], &[stamp(id, ImportModified::Set(Some(ms(SOURCE))))]).await;
+    import_entries(
+        &db.pool,
+        &[id],
+        &[stamp(id, ImportModified::Set(Some(ms(SOURCE))))],
+    )
+    .await;
     // The entries write itself ticked once above the cursor.
     assert_eq!(last(&db.pool).await, cursor + 1);
     db.close().await;
@@ -707,11 +789,15 @@ async fn plan(pool: &SqlitePool, query: &QueryBuilder<Sqlite>, binds: usize) -> 
 
 fn assert_pk_search(plan: &str) {
     assert!(
-        plan.lines().any(|line| line.starts_with("SEARCH entries USING ")
-            && line.ends_with("sqlite_autoindex_entries_1 (id=?)")),
+        plan.lines()
+            .any(|line| line.starts_with("SEARCH entries USING ")
+                && line.ends_with("sqlite_autoindex_entries_1 (id=?)")),
         "{plan}"
     );
-    assert!(!plan.lines().any(|line| line.starts_with("SCAN entries")), "{plan}");
+    assert!(
+        !plan.lines().any(|line| line.starts_with("SCAN entries")),
+        "{plan}"
+    );
 }
 
 #[tokio::test]
@@ -738,7 +824,12 @@ async fn modified_at_returns_stamps_and_skips_unknown_ids() {
     let db = test_db::open().await;
     let source = ids();
     let (known, unknown) = (source.next_id(), source.next_id());
-    import_entries(&db.pool, &[known], &[stamp(known, ImportModified::Set(Some(ms(SOURCE))))]).await;
+    import_entries(
+        &db.pool,
+        &[known],
+        &[stamp(known, ImportModified::Set(Some(ms(SOURCE))))],
+    )
+    .await;
     let mut conn = db.pool.acquire().await.expect("acquire");
     let found = modified_at(&mut conn, Collection::Entries, &[unknown, known])
         .await

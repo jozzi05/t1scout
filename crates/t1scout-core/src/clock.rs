@@ -324,11 +324,12 @@ pub(crate) async fn raise_to(
     stamp: EpochMillis,
     warner: &DriftWarner,
 ) -> Result<(), sqlx::Error> {
-    let last: Option<i64> =
-        sqlx::query_scalar("UPDATE change_clock SET last = max(last, ?1) WHERE id = 1 RETURNING last")
-            .bind(stamp.get())
-            .fetch_optional(conn)
-            .await?;
+    let last: Option<i64> = sqlx::query_scalar(
+        "UPDATE change_clock SET last = max(last, ?1) WHERE id = 1 RETURNING last",
+    )
+    .bind(stamp.get())
+    .fetch_optional(conn)
+    .await?;
     let last = last.ok_or(sqlx::Error::RowNotFound)?;
     warner.maybe_warn(EpochMillis::new(last), now);
     Ok(())
