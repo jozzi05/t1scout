@@ -17,11 +17,11 @@ use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
-use axum::middleware::from_fn;
+use axum::middleware::{from_fn, map_response_with_state};
 use axum::routing::{any, get};
 use axum::{Json, Router};
 use serde::Serialize;
-use t1scout_core::clock::DriftWarner;
+use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::id::CoreId;
 use t1scout_nightscout::legacy::{
     Flag, LegacyFlags, LegacyFlagsError, LegacyRouteError, LegacyRoutes, route,
@@ -40,7 +40,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 use utoipa::ToSchema;
 
-use crate::auth::{ApiSecretState, CredentialMac, CredentialResolver};
+use crate::auth::{ApiSecretState, CredentialMac, CredentialResolver, FailedAuthRecorder};
 use crate::store::Store;
 
 pub use crate::serve::{HEADER_READ_TIMEOUT, SHUTDOWN_GRACE, serve_with};
@@ -57,6 +57,8 @@ pub struct AppState {
     v1_entries: V1Entries,
     v1_profile: V1Profile,
     v1_devicestatus: V1Devicestatus,
+    /// Failed authentication attempts since the last flush; written by [`auth::spawn_failure_flush`]'s task.
+    auth_failures: FailedAuthRecorder,
 }
 
 impl AppState {
@@ -99,6 +101,7 @@ impl AppState {
             v1_entries,
             v1_profile,
             v1_devicestatus,
+            auth_failures: FailedAuthRecorder::new(Clock::System),
         })
     }
 
@@ -335,6 +338,8 @@ pub(crate) fn build_router(
         &state,
         namespaces,
     )
+    // Inside the outer layers, so the hook sees `ResolvedClientIp`.
+    .layer(map_response_with_state(state.clone(), auth::count_denied))
     .with_state(state)
     .fallback_service(ui);
     Ok(with_trailing_slash_trim(with_v1_suffix(with_outer_layers(

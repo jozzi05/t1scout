@@ -536,3 +536,86 @@ fn graceful_shutdown_on_sigterm_exits_zero() {
         wal_path.display()
     );
 }
+
+/// The failed-authentication counters live in memory until their window ends; a graceful stop writes the
+/// open window before the database closes.
+#[cfg(unix)]
+#[test]
+fn sigterm_writes_the_pending_failed_auth_row() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime should build");
+    let mut server = spawn_server(|_, data_dir| {
+        // Serve `/api/v1/verifyauth`, so a request with a credential reaches authentication.
+        let db_path = data_dir.path().join(DATABASE_FILE_NAME);
+        rt.block_on(async {
+            let store = Store::open(&db_path).await.expect("store should open");
+            store.close().await;
+            let options = SqliteConnectOptions::new().filename(&db_path);
+            let mut conn = SqliteConnection::connect_with(&options)
+                .await
+                .expect("raw connection should open");
+            sqlx::query(
+                "INSERT INTO ns_legacy_flags (id, enabled, changed_at, changed_by)
+                 VALUES ('v1', 1, 0, 'seed'), ('v1.verifyauth', 1, 0, 'seed')
+                 ON CONFLICT (id) DO UPDATE SET enabled = 1",
+            )
+            .execute(&mut conn)
+            .await
+            .expect("flags should be set");
+            conn.close().await.expect("connection should close");
+        });
+    });
+    let line = wait_for_info_listening(&mut server.child);
+    let addr = extract_bound_addr(&line);
+
+    let mut stream = TcpStream::connect(addr).expect("should connect to listening server");
+    stream
+        .write_all(
+            b"GET /api/v1/verifyauth?token=not-a-token HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .expect("should write HTTP request");
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .expect("should read HTTP response");
+    assert!(
+        response.starts_with("HTTP/1.1 200 OK\r\n"),
+        "expected 200 OK, got: {response}"
+    );
+
+    let pid = server.child.id();
+    let kill_status = Command::new("sh")
+        .args(["-c", &format!("kill -TERM {pid}")])
+        .status()
+        .expect("sh kill -TERM should run");
+    assert!(kill_status.success(), "kill -TERM should succeed");
+    let (status, _, _) = wait_for_exit(&mut server.child);
+    assert!(status.success(), "expected exit 0 on SIGTERM, got {status}");
+
+    let db_path = server.data_dir.path().join(DATABASE_FILE_NAME);
+    let rows: Vec<(String, String, i64, String)> = rt.block_on(async {
+        let options = SqliteConnectOptions::new().filename(&db_path);
+        let mut conn = SqliteConnection::connect_with(&options)
+            .await
+            .expect("raw connection should open");
+        let rows = sqlx::query_as(
+            "SELECT actor_kind, client_ip, count, target FROM audit_log WHERE action = 'auth_failed'",
+        )
+        .fetch_all(&mut conn)
+        .await
+        .expect("audit rows should load");
+        conn.close().await.expect("connection should close");
+        rows
+    });
+    assert_eq!(
+        rows,
+        [(
+            "anonymous".to_owned(),
+            "127.0.0.1".to_owned(),
+            1,
+            "token".to_owned()
+        )]
+    );
+}

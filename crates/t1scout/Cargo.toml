@@ -69,5 +69,5 @@ serde_json = "1"
 # Shared test helpers (`t1scout_core::test_db`), including log capture.
 t1scout-core = { path = "../t1scout-core", features = ["test-support"] }
 tempfile = "3.27"
-tokio = { version = "1", features = ["io-util"] }
+tokio = { version = "1", features = ["io-util", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
