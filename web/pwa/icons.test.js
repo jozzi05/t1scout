@@ -56,3 +56,39 @@ test('every generated PNG exists', () => {
   });
   assert.deepEqual(missing, []);
 });
+
+const TOKENS = { primary: '#112233', 'on-primary': '#ffffff' };
+
+test('resolveSource removes comments and the whitespace after them', () => {
+  assert.equal(
+    resolveSource('<svg>\n  <!-- a\n b -->\n  <rect/></svg>', TOKENS),
+    '<svg>\n  <rect/></svg>',
+  );
+});
+
+test('resolveSource leaves no comment opener when comments overlap', () => {
+  const resolved = resolveSource('<svg><!<!--- -->-- x --><rect/></svg>', TOKENS);
+  assert.equal(resolved, '<svg><rect/></svg>');
+  assert.ok(!resolved.includes('<!--'));
+});
+
+test('resolveSource rejects an unterminated comment', () => {
+  assert.throws(
+    () => resolveSource('<svg><!-- open <rect/></svg>', TOKENS),
+    /unterminated comment/,
+  );
+});
+
+test('resolveSource replaces placeholders with token values', () => {
+  assert.equal(
+    resolveSource('<rect fill="{{primary}}" stroke="{{on-primary}}"/>', TOKENS),
+    '<rect fill="#112233" stroke="#ffffff"/>',
+  );
+});
+
+test('resolveSource throws on an unknown placeholder', () => {
+  assert.throws(
+    () => resolveSource('<rect fill="{{nope}}"/>', TOKENS),
+    /unknown placeholder \{\{nope\}\}/,
+  );
+});
