@@ -71,6 +71,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d761dedb4a6ebd8f78249d583f78d08476d4adc601f5698ebdfe621edff4734"
 dependencies = [
  "apalis-core",
+ "futures-util",
  "pin-project",
  "thiserror",
  "tower",
@@ -2726,6 +2727,7 @@ name = "t1scout"
 version = "0.1.0"
 dependencies = [
  "apalis",
+ "apalis-core",
  "apalis-cron",
  "apalis-sqlite",
  "axum",

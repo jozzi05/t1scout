@@ -19,7 +19,7 @@ jobs-trial = ["dep:apalis", "dep:apalis-cron", "dep:apalis-sqlite", "dep:jiff-cr
 [dependencies]
 axum = "0.8"
 # Trial only (#523, never merged): background jobs saved in SQLite, and schedules.
-apalis = { version = "1.5.0", default-features = false, features = ["retry", "limit", "tracing"], optional = true }
+apalis = { version = "1.5.0", default-features = false, features = ["catch-panic", "retry", "limit", "tracing"], optional = true }
 # `jiff` instead of the default `cron` feature: `cron` pulls chrono and chrono-tz (RUSTSEC-2026-0543, -0555: unmaintained).
 apalis-cron = { version = "1.6.0", default-features = false, features = ["jiff", "serde"], optional = true }
 # `migrate` is required: 1.5.0 does not compile without it (`TryNewBackend` calls `setup` unconditionally).
@@ -68,8 +68,9 @@ utoipa = { version = "6", features = ["axum_extras"] }
 utoipa-axum = "0.3"
 
 [dev-dependencies]
+apalis-core = { version = "1.5.0", default-features = false }
 # Trial only (#523): the crate migrator for the schema parity test; jiff-cron for the DST check.
-apalis = { version = "1.5.0", default-features = false, features = ["retry", "limit", "tracing"] }
+apalis = { version = "1.5.0", default-features = false, features = ["catch-panic", "retry", "limit", "tracing"] }
 apalis-cron = { version = "1.6.0", default-features = false, features = ["jiff", "serde"] }
 apalis-sqlite = { version = "1.5.0", default-features = false, features = ["json", "migrate"] }
 jiff-cron = "0.3.0"

@@ -507,53 +507,40 @@ pub async fn serve_with_trial_jobs(
         Ok(())
     }
 
-    let (tx, rx) = tokio::sync::watch::channel(false);
-    let stopped = move |mut rx: tokio::sync::watch::Receiver<bool>| async move {
-        rx.wait_for(|stop| *stop).await.map(|_| ()).map_err(std::io::Error::other)
-    };
-    let mut stop = rx.clone();
-    let pool = store.pool().clone();
-    let jobs = WorkerBuilder::new("t1scout-jobs")
-        .backend(
-            SqliteStorage::<u64>::new(&pool)
-                .with_config(Config::default().queue("jobs"))
-                .poll_with_strategy(Strategy::new().interval(std::time::Duration::from_secs(1))),
-        )
-        .build(noop)
-        .run_until(stopped(rx.clone()));
-    let schedule = std::str::FromStr::from_str("0 0 * * * *").map_err(std::io::Error::other)?;
-    let cron = WorkerBuilder::new("t1scout-hourly")
-        .backend(CronScheduler::<jiff_cron::Schedule>::new(schedule).with_timezone(TimeZone::UTC).pipe_to(
-            SqliteStorage::<Tick>::new(&pool).with_config(Config::default().queue("hourly")),
-        ))
-        .build(hourly)
-        .run_until(stopped(rx));
-    let mut workers = tokio::spawn(async move { tokio::join!(jobs, cron) });
-    let server = async move {
-        serve(listener, app, async move {
-            shutdown.await;
-            let _ = tx.send(true);
+    let schedule: jiff_cron::Schedule = "0 0 * * * *".parse().map_err(std::io::Error::other)?;
+    let (jobs_pool, cron_pool) = (store.pool().clone(), store.pool().clone());
+    let poll = || Strategy::new().interval(std::time::Duration::from_secs(1));
+    let monitor = Monitor::new()
+        .shutdown_timeout(SHUTDOWN_GRACE)
+        .should_restart(|_, _| true)
+        .register(move |_| {
+            let storage = SqliteStorage::<u64>::new(&jobs_pool).with_config(Config::default().queue("jobs"));
+            WorkerBuilder::new("t1scout-jobs")
+                .backend(storage.poll_with_strategy(poll()))
+                .catch_panic()
+                .build(noop)
         })
-        .await
-    };
-    let stop_workers = async move {
-        // The grace period counts from the signal (or from the server's end, which drops tx).
-        let _ = stop.wait_for(|stop| *stop).await;
-        match tokio::time::timeout(SHUTDOWN_GRACE, &mut workers).await {
-            Ok(Ok((a, b))) => {
-                for result in [a, b] {
-                    if let Err(err) = result {
-                        tracing::error!(error = %err, "job worker stopped with an error");
-                    }
-                }
-            }
-            Ok(Err(err)) => tracing::error!(error = %err, "job worker task failed"),
-            Err(_) => {
-                workers.abort();
-                tracing::warn!("job workers did not stop within the grace period");
-            }
-        }
-    };
-    let (result, ()) = tokio::join!(server, stop_workers);
+        .register(move |_| {
+            let storage = SqliteStorage::<Tick>::new(&cron_pool).with_config(Config::default().queue("hourly"));
+            WorkerBuilder::new("t1scout-hourly")
+                .backend(CronScheduler::new(schedule.clone()).with_timezone(TimeZone::UTC).pipe_to(storage.poll_with_strategy(poll())))
+                .catch_panic()
+                .concurrency(1)
+                .build(hourly)
+        });
+    let (tx, mut rx) = tokio::sync::watch::channel(false);
+    let server = serve(listener, app, async move {
+        shutdown.await;
+        tx.send_replace(true);
+    });
+    let workers = monitor.run_with_signal(async move {
+        // An error means the server ended and dropped the sender: stop too.
+        rx.wait_for(|stop| *stop).await.ok();
+        Ok(())
+    });
+    let (result, workers) = tokio::join!(server, workers);
+    if let Err(err) = workers {
+        tracing::error!(error = %err, "job workers stopped with an error");
+    }
     result
 }
