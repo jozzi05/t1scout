@@ -10,15 +10,18 @@ use t1scout_core::profile::{
     self as core, Profile, ProfileColumn, ProfileTable, ProfileWrite, Validity,
 };
 use t1scout_core::query::test_support::{
-    assert_extension_contract, assert_table_contract, explain_search,
+    assert_extension_contract, assert_field_map_names_unique, assert_table_contract, explain_search,
 };
-use t1scout_core::query::{DEFAULT_STATEMENT_BUDGET, Dir, FieldMap, Filter, Visibility};
+use t1scout_core::query::{
+    DEFAULT_STATEMENT_BUDGET, Dir, Field, FieldMap, Filter, QueryExtension, Table, Visibility,
+};
 use t1scout_core::time::EpochMillis;
 
-use super::query::{NsProfileColumn, NsProfileExt};
+use super::query::{NsProfileColumn, NsProfileExt, PROFILE_FIELDS};
 use super::tests::{AAAA, BBBB, CCCC, Fx, T, fx, instant, oid, values, write_with};
 use super::*;
 use crate::doc::NsId;
+use crate::v1_query::{Method, V1Params, build_find};
 
 fn text_id(text: &str) -> NsId {
     NsId::text(text.to_owned()).expect("string _id")
@@ -311,5 +314,154 @@ async fn list_tie_set_plan_searches_valid_from() {
     assert_tie_plans(&fx).await;
     analyze(&fx).await;
     assert_tie_plans(&fx).await;
+    fx.close().await;
+}
+
+// ---- GET /profiles: field map and plans ----
+
+/// Nightscout allow-list names are unique; every target is a listed column.
+#[test]
+fn profile_fields_names_unique_and_targets_listed() {
+    assert_field_map_names_unique(&PROFILE_FIELDS);
+    for name in PROFILE_FIELDS.names() {
+        match PROFILE_FIELDS.get(name).expect("mapped") {
+            Field::Core(col) => assert!(ProfileTable::columns().contains(&col), "{name}"),
+            Field::Ext(col) => assert!(NsProfileExt::columns().contains(&col), "{name}"),
+        }
+    }
+}
+
+/// Every modelled Nightscout name is filterable; unmodelled ones are unknown (v1-profile-007 differs, §9).
+#[test]
+fn profile_fields_map_only_modelled_names() {
+    for name in [
+        "_id",
+        "identifier",
+        "startDate",
+        "created_at",
+        "defaultProfile",
+        "units",
+        "srvModified",
+        "srvCreated",
+        "isValid",
+        "app",
+        "subject",
+        "modifiedBy",
+        "isReadOnly",
+        "readOnly",
+        "readonly",
+    ] {
+        assert!(PROFILE_FIELDS.get(name).is_ok(), "{name}");
+    }
+    for name in [
+        "loopSettings.dosingEnabled",
+        "utcOffset",
+        "dateString",
+        "enteredBy",
+        "store.Default.dia",
+    ] {
+        assert!(PROFILE_FIELDS.get(name).is_err(), "{name}");
+    }
+}
+
+/// The 4-day window bound lands inside the seeded rows.
+const PLAN_NOW: i64 = T + 4 * 86_400_000 + 1_500;
+
+/// The `/profiles` page search for `raw` find, as the facade builds it.
+fn profiles_page(raw: &str, dir: Dir) -> t1scout_core::query::Query<query::ProfileField> {
+    let params = V1Params::decode(raw).expect("decode");
+    let (filter, visibility) = build_find(
+        params.find().expect("find"),
+        &PROFILES,
+        Method::Read,
+        EpochMillis::new(PLAN_NOW),
+    )
+    .expect("find");
+    list_page_query(filter, visibility, dir, 10)
+}
+
+async fn assert_window_plans(fx: &Fx) {
+    for dir in [Dir::Desc, Dir::Asc] {
+        let page = profiles_page("", dir);
+        for plan in [
+            plan(fx, &page).await,
+            plan(fx, &list_tie_query(page.clone(), Some(instant(SHARED)))).await,
+        ] {
+            assert!(
+                plan.starts_with("SEARCH p USING INDEX profile_visible_valid_from (valid_from"),
+                "{plan}"
+            );
+            assert_ns_searched(&plan);
+            assert_no_temp_sort(&plan);
+        }
+    }
+}
+
+#[tokio::test]
+async fn profiles_window_plan_searches_valid_from() {
+    let fx = fx().await;
+    seed_plans(&fx).await;
+    let plan = plan(&fx, &profiles_page("", Dir::Desc)).await;
+    assert!(plan.contains("(valid_from>?)"), "{plan}");
+    assert_window_plans(&fx).await;
+    analyze(&fx).await;
+    assert_window_plans(&fx).await;
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn profiles_ascending_plan_uses_the_same_index() {
+    let fx = fx().await;
+    seed_plans(&fx).await;
+    for _ in 0..2 {
+        let plan = plan(&fx, &profiles_page("", Dir::Asc)).await;
+        assert!(
+            plan.starts_with("SEARCH p USING INDEX profile_visible_valid_from (valid_from>?)"),
+            "{plan}"
+        );
+        assert_no_temp_sort(&plan);
+        analyze(&fx).await;
+    }
+    fx.close().await;
+}
+
+#[tokio::test]
+async fn profiles_id_plan_searches_ns_profile_ns_id() {
+    let fx = fx().await;
+    seed_plans(&fx).await;
+    for _ in 0..2 {
+        let page = profiles_page("find[_id]=65A000000000000000000001", Dir::Desc);
+        let plan = plan(&fx, &page).await;
+        let lines: Vec<&str> = plan.lines().collect();
+        assert!(
+            lines[0].starts_with("SEARCH n USING INDEX ns_profile_ns_id (ns_id_match=?)"),
+            "{plan}"
+        );
+        assert!(
+            lines[1].starts_with("SEARCH p USING") && lines[1].contains("(id=?)"),
+            "{plan}"
+        );
+        analyze(&fx).await;
+    }
+    fx.close().await;
+}
+
+/// Client-chosen and not a hot path: `identifier` has no index, so a UUID `_id` (rewritten to `identifier`,
+/// v1-query-071) walks every visible profile. Recorded, not optimised.
+#[tokio::test]
+async fn profiles_uuid_plan_is_recorded() {
+    let fx = fx().await;
+    seed_plans(&fx).await;
+    for _ in 0..2 {
+        let page = profiles_page("find[_id]=0b3c5a5e-1d2f-4a6b-8c9d-0e1f2a3b4c5d", Dir::Desc);
+        let plan = plan(&fx, &page).await;
+        // `identifier` has no index: the walk goes down `profile_visible_valid_from` and probes `ns_profile` per row.
+        assert!(
+            plan.starts_with("SCAN p USING INDEX profile_visible_valid_from"),
+            "{plan}"
+        );
+        assert_ns_searched(&plan);
+        analyze(&fx).await;
+    }
     fx.close().await;
 }

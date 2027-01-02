@@ -1,8 +1,8 @@
-//! v1 profile (#153): GET `/api/v1/profile` and `/api/v1/profile/current` behind the `v1.profile.read` flag, POST
-//! and PUT `/api/v1/profile` behind `v1.profile.write`. The suffix rewrite has already turned `/api/v1/profile.json`
-//! into `/api/v1/profile`. Each handler checks the caller first, so a missing credential answers 401 before any 400.
-//! POST and PUT take the raw request last and read the body only after the check, so an unauthorised caller's body is
-//! never buffered.
+//! v1 profile (#153): GET `/api/v1/profile`, `/api/v1/profile/current` and `/api/v1/profiles` behind the
+//! `v1.profile.read` flag, POST and PUT `/api/v1/profile` behind `v1.profile.write`. The suffix rewrite has already
+//! turned `/api/v1/profile.json` into `/api/v1/profile`. Each handler checks the caller first, so a missing credential
+//! answers 401 before any 400. POST and PUT take the raw request last and read the body only after the check, so an
+//! unauthorised caller's body is never buffered.
 
 use axum::Extension;
 use axum::body::Bytes;
@@ -23,6 +23,7 @@ pub(crate) fn bind(
     routes
         .handle(route::V1_PROFILE_GET, list)?
         .handle(route::V1_PROFILE_CURRENT_GET, current)?
+        .handle(route::V1_PROFILES_GET, list_query)?
         .handle(route::V1_PROFILE_POST, post)?
         .handle(route::V1_PROFILE_PUT, put)
 }
@@ -39,6 +40,22 @@ async fn list(
     state
         .v1_profile
         .list(query.as_deref().unwrap_or(""))
+        .await
+        .into_response()
+}
+
+/// GET `/api/v1/profiles` (HEAD too): `count`, `sort[startDate]` and `find`.
+async fn list_query(
+    caller: V1Caller,
+    State(state): State<AppState>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if let Err(denied) = caller.require(Permission::ProfileRead) {
+        return denied.into_response();
+    }
+    state
+        .v1_profile
+        .list_query(query.as_deref().unwrap_or(""))
         .await
         .into_response()
 }

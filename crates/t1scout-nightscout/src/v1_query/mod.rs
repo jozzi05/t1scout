@@ -29,7 +29,7 @@ pub(crate) use dates::InstantSrc;
 pub(crate) use error::ParseError;
 pub(crate) use find::{V1Collection, build as build_find};
 pub(crate) use qs::{RawFind, RawNode};
-pub(crate) use sort::resolve as resolve_sort;
+pub(crate) use sort::{resolve as resolve_sort, resolve_profile as resolve_profile_sort};
 
 use crate::querystring::{self, QsError};
 

@@ -1,5 +1,6 @@
 //! `V1Profile` facade tests (#153): the POST answer built from the stored rows, the request clock, all-or-nothing
-//! batches, the document cap, the `/profile/current` error body, and the `/profile` cap, `null` answer and bytes.
+//! batches, the document cap, the `/profile/current` error body, the `/profile` cap, `null` answer and bytes, and the
+//! `/profiles` error split and tie direction.
 
 use std::sync::Arc;
 
@@ -15,14 +16,17 @@ use t1scout_core::glucose::GlucoseUnit;
 use t1scout_core::id::CoreId;
 use t1scout_core::id::IdSource;
 use t1scout_core::profile::{self as core, ProfileValues, ProfileWrite, Validity};
-use t1scout_core::query::{DEFAULT_STATEMENT_BUDGET, Dir, Filter, Visibility};
+use t1scout_core::query::{
+    DEFAULT_STATEMENT_BUDGET, Dir, Filter, InvalidQuery, QueryError, Visibility,
+};
 use t1scout_core::test_db::{self, TestDb};
 use t1scout_core::time::{DocInstant, EpochMillis};
 
-use super::{V1Profile, v1_document, write_documents};
+use super::{V1Profile, profiles_read_error, v1_document, write_documents};
 use crate::ids::NsIdSource;
-use crate::profile::NsProfileStore;
+use crate::profile::{NsProfileError, NsProfileStore};
 use crate::v1::{V1Error, V1Payload};
+use crate::v1_query::ParseError;
 
 /// 2026-01-15T08:00:00.000Z.
 const T: i64 = 1_768_464_000_000;
@@ -351,5 +355,129 @@ async fn list_answer_is_the_stored_documents_newest_first() {
         .expect("list");
     let values = Value::Array(stored.iter().map(v1_document).collect());
     assert_eq!(fx.list("").await, values);
+    fx.db.close().await;
+}
+
+// ---- GET /profiles ----
+
+impl Fx {
+    async fn list_query(&self, raw_query: &str) -> Result<Value, V1Error> {
+        let (status, json) = payload_json(self.profile.list_query(raw_query).await?).await;
+        assert_eq!(status, 200);
+        Ok(json)
+    }
+}
+
+fn unable_to_read_profiles() -> (u16, Value) {
+    (
+        500,
+        json!({"status": 500, "message": "Unable to read profiles"}),
+    )
+}
+
+#[tokio::test]
+async fn profiles_storage_failure_is_500_unable_to_read_profiles() {
+    let fx = open().await;
+    fx.pool().close().await;
+    let err = fx.list_query("").await.expect_err("closed pool");
+    assert_eq!(err.status_and_body(), unable_to_read_profiles());
+}
+
+#[tokio::test]
+async fn profiles_bad_date_operand_is_400() {
+    let fx = open().await;
+    let err = fx
+        .list_query("find[startDate][$gte]=not-a-date")
+        .await
+        .expect_err("bad date");
+    assert_eq!(
+        err.status_and_body(),
+        V1Error::Query(ParseError::BadDate).status_and_body()
+    );
+    fx.db.close().await;
+}
+
+/// The find builder refuses an over-long list before the store runs (`query_refused`). The store's own
+/// `QueryError::Invalid` branch is covered by `profiles_limit_clamp_bug_is_500`.
+#[tokio::test]
+async fn profiles_builder_list_cap_is_400() {
+    let fx = open().await;
+    // List indexes 0..=100: one item over the engine's `MAX_LIST_ITEMS`.
+    let query: Vec<String> = (0..=100)
+        .map(|i| format!("find[app][$in][{i}]=app{i}"))
+        .collect();
+    let err = fx
+        .list_query(&query.join("&"))
+        .await
+        .expect_err("over the list cap");
+    assert_eq!(
+        err.status_and_body(),
+        V1Error::Query(ParseError::Invalid(InvalidQuery::ListTooLong)).status_and_body()
+    );
+    assert_eq!(err.status_and_body().0, 400);
+    fx.db.close().await;
+}
+
+#[test]
+fn profiles_limit_clamp_bug_is_500() {
+    for invalid in [InvalidQuery::Limit, InvalidQuery::DeleteRows] {
+        let err = profiles_read_error(NsProfileError::Query(QueryError::Invalid(invalid)));
+        assert_eq!(err.status_and_body(), unable_to_read_profiles());
+    }
+    let refused = profiles_read_error(NsProfileError::Query(QueryError::Invalid(
+        InvalidQuery::TooManyBinds,
+    )));
+    assert_eq!(
+        refused.status_and_body(),
+        V1Error::Query(ParseError::Invalid(InvalidQuery::TooManyBinds)).status_and_body()
+    );
+    assert_eq!(refused.status_and_body().0, 400);
+}
+
+/// `sort[startDate]=1` reverses the whole order, ties included (`_id` ascending). Core order (insertion) differs from
+/// `_id` order, and each page of 3 ends inside the tie set of 4, so the tie-set search decides the cut. (String `_id`s
+/// cannot be posted; their reversed place is the `rank` unit test's.)
+#[tokio::test]
+async fn profiles_tie_set_follows_the_requested_direction() {
+    let fx = open().await;
+    let mut docs: Vec<Value> = ["2", "4", "3", "1"]
+        .into_iter()
+        .map(|last| {
+            let mut doc = loop_profile();
+            doc["_id"] = json!(format!("65a00000000000000000000{last}"));
+            doc
+        })
+        .collect();
+    let mut older = loop_profile();
+    older["startDate"] = json!("2026-01-15T06:00:00Z");
+    older["_id"] = json!("65a000000000000000000009");
+    docs.push(older);
+    fx.post(&Value::Array(docs)).await.expect("post");
+    let ids = |answer: Value| -> Vec<String> {
+        answer
+            .as_array()
+            .expect("array")
+            .iter()
+            .map(|doc| doc["_id"].as_str().expect("_id").to_owned())
+            .collect()
+    };
+    let asc = fx.list_query("count=3&sort[startDate]=1").await;
+    assert_eq!(
+        ids(asc.expect("asc")),
+        [
+            "65a000000000000000000009",
+            "65a000000000000000000001",
+            "65a000000000000000000002"
+        ]
+    );
+    let desc = fx.list_query("count=3").await;
+    assert_eq!(
+        ids(desc.expect("desc")),
+        [
+            "65a000000000000000000004",
+            "65a000000000000000000003",
+            "65a000000000000000000002"
+        ]
+    );
     fx.db.close().await;
 }

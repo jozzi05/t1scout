@@ -7,32 +7,50 @@
 use sqlx::sqlite::SqliteRow;
 use sqlx::{FromRow, Row};
 use t1scout_core::profile::{ProfileColumn, ProfileTable};
-use t1scout_core::query::{Column, ColumnDef, Field, Join, QueryExtension, Shape, ValueType};
+use t1scout_core::query::{
+    Column, ColumnDef, Field, FieldMap, Join, QueryExtension, Shape, ValueType, Visibility,
+};
 
 use super::NsProfileRow;
+use crate::v1_query::{InstantSrc, V1Collection};
 
-/// Filterable `ns_profile` columns: the `_id` order keys of the Nightscout tie rule.
+/// Filterable `ns_profile` columns. Nightscout names live in [`PROFILE_FIELDS`]. `ns_id` and `id_kind` are the `_id`
+/// order keys of the Nightscout tie rule; they have no Nightscout API name of their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NsProfileColumn {
+    NsIdMatch,
     NsId,
     IdKind,
+    Identifier,
+    UnitsText,
+    App,
+    Subject,
+    ModifiedBy,
+    IsReadOnly,
+    ReadOnly,
+    Readonly,
 }
 
 impl Column for NsProfileColumn {
     fn def(self) -> ColumnDef {
-        match self {
-            Self::NsId => ColumnDef {
-                sql: "n.ns_id",
-                ty: ValueType::Text,
-                nullable: false,
-                shape: Shape::Plain,
-            },
-            Self::IdKind => ColumnDef {
-                sql: "n.id_kind",
-                ty: ValueType::Integer,
-                nullable: false,
-                shape: Shape::Plain,
-            },
+        let (sql, ty, nullable) = match self {
+            Self::NsIdMatch => ("n.ns_id_match", ValueType::Text, false),
+            Self::NsId => ("n.ns_id", ValueType::Text, false),
+            Self::IdKind => ("n.id_kind", ValueType::Integer, false),
+            Self::Identifier => ("n.identifier", ValueType::Text, true),
+            Self::UnitsText => ("n.units_text", ValueType::Text, true),
+            Self::App => ("n.app", ValueType::Text, true),
+            Self::Subject => ("n.subject", ValueType::Text, true),
+            Self::ModifiedBy => ("n.modified_by", ValueType::Text, true),
+            Self::IsReadOnly => ("n.is_read_only", ValueType::Bool, true),
+            Self::ReadOnly => ("n.read_only", ValueType::Bool, true),
+            Self::Readonly => ("n.readonly", ValueType::Bool, true),
+        };
+        ColumnDef {
+            sql,
+            ty,
+            nullable,
+            shape: Shape::Plain,
         }
     }
 }
@@ -40,7 +58,19 @@ impl Column for NsProfileColumn {
 /// `LEFT JOIN ns_profile` on the core profile id.
 pub(crate) struct NsProfileExt;
 
-const NS_COLUMNS: [NsProfileColumn; 2] = [NsProfileColumn::NsId, NsProfileColumn::IdKind];
+const NS_COLUMNS: [NsProfileColumn; 11] = [
+    NsProfileColumn::NsIdMatch,
+    NsProfileColumn::NsId,
+    NsProfileColumn::IdKind,
+    NsProfileColumn::Identifier,
+    NsProfileColumn::UnitsText,
+    NsProfileColumn::App,
+    NsProfileColumn::Subject,
+    NsProfileColumn::ModifiedBy,
+    NsProfileColumn::IsReadOnly,
+    NsProfileColumn::ReadOnly,
+    NsProfileColumn::Readonly,
+];
 
 impl QueryExtension for NsProfileExt {
     type Base = ProfileTable;
@@ -79,3 +109,44 @@ impl<'r> FromRow<'r, SqliteRow> for NsProfileJoinRow {
 
 /// Core or ns field of a Nightscout profile query.
 pub(crate) type ProfileField = Field<ProfileColumn, NsProfileColumn>;
+
+/// Nightscout API names → [`ProfileField`], modelled columns only (ADR 0006 decision 4). Exact, case-sensitive.
+/// `loopSettings.*`, `utcOffset`, `dateString`, `enteredBy`, `store.*` and every other `extra` key are unknown →
+/// [`t1scout_core::query::InvalidQuery::UnknownField`]. `isValid` maps to the live expression; naming it also
+/// turns off the default hiding of soft-deleted rows. `units` is the value as sent, as Nightscout compares it.
+pub(crate) const PROFILE_FIELDS: FieldMap<ProfileField> = FieldMap::new(&[
+    ("startDate", Field::Core(ProfileColumn::ValidFrom)),
+    ("created_at", Field::Core(ProfileColumn::RecordedAt)),
+    ("defaultProfile", Field::Core(ProfileColumn::DefaultStore)),
+    ("srvModified", Field::Core(ProfileColumn::ModifiedAt)),
+    ("srvCreated", Field::Core(ProfileColumn::ServerCreatedAt)),
+    ("isValid", Field::Core(ProfileColumn::IsLive)),
+    ("_id", Field::Ext(NsProfileColumn::NsIdMatch)),
+    ("identifier", Field::Ext(NsProfileColumn::Identifier)),
+    ("units", Field::Ext(NsProfileColumn::UnitsText)),
+    ("app", Field::Ext(NsProfileColumn::App)),
+    ("subject", Field::Ext(NsProfileColumn::Subject)),
+    ("modifiedBy", Field::Ext(NsProfileColumn::ModifiedBy)),
+    ("isReadOnly", Field::Ext(NsProfileColumn::IsReadOnly)),
+    ("readOnly", Field::Ext(NsProfileColumn::ReadOnly)),
+    ("readonly", Field::Ext(NsProfileColumn::Readonly)),
+]);
+
+/// `/profiles` `find` (v1-profile-005…008): the 4-day window on `startDate` unless `startDate` or `_id` is
+/// constrained, a UUID `_id` rewritten to `identifier` (v1-query-071), soft-deleted rows hidden unless `isValid` asks.
+pub(crate) const PROFILES: V1Collection<ProfileField> = V1Collection {
+    fields: &PROFILE_FIELDS,
+    slash_regex: &[],
+    default_visibility: Visibility::Live,
+    date_field: "startDate",
+    date_col: Field::Core(ProfileColumn::ValidFrom),
+    date_string_field: None,
+    id_col: Field::Ext(NsProfileColumn::NsIdMatch),
+    identifier_col: Some(Field::Ext(NsProfileColumn::Identifier)),
+    instant_src: &[
+        ("startDate", InstantSrc::NsDate),
+        ("created_at", InstantSrc::NsDate),
+        ("srvModified", InstantSrc::NsNumber),
+        ("srvCreated", InstantSrc::NsNumber),
+    ],
+};
