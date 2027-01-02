@@ -26,7 +26,7 @@ if (/(?:^|[^A-Za-z0-9_])LEFTHOOK(?:_EXCLUDE|_SKIP|_BIN)?=/.test(cmd))
 // Setting core.hooksPath to any value is blocked. Reads and unsets are allowed:
 // `mise run setup` unsets it so git uses the default hooks dir, where lefthook installs.
 if (/core\.hooksPath\s*=/i.test(cmd) || /core\.hooksPath\s+[^\s;&|]/i.test(cmd))
-  block("changing core.hooksPath is not allowed (it disables the secret scan).");
+  block("changing core.hooksPath is not allowed (it disables the git hooks).");
 const push = /\bgit\b[^|;&]*\bpush\b([^|;&]*)/.exec(cmd);
 if (push && /(^|[\s:+])(main|staging)(\s|$)/.test(push[1]))
   block("pushing directly to main/staging is not allowed; open a PR from a feature branch.");
