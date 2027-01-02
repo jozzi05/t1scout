@@ -6,7 +6,7 @@ import { Icon } from '../Icon/Icon';
 export const fieldWrapperClasses = 'flex w-full flex-col gap-1.5';
 
 export const inputSurfaceClasses =
-  'min-h-11 w-full rounded-md border border-border bg-surface-raised px-3 text-base text-on-surface data-disabled:cursor-not-allowed data-disabled:bg-surface data-disabled:text-muted data-invalid:border-2 data-invalid:border-danger data-readonly:bg-surface';
+  'min-h-input w-full rounded-input border-input border-border bg-surface-raised px-input text-base text-on-surface data-disabled:cursor-not-allowed data-disabled:bg-surface data-disabled:text-muted data-invalid:border-2 data-invalid:border-danger data-readonly:bg-surface';
 
 export const choiceRowBaseClasses =
   'inline-flex min-h-11 w-fit cursor-pointer items-start gap-3 py-2.5 select-none data-disabled:cursor-not-allowed';

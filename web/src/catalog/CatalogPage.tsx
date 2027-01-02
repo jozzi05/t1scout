@@ -25,6 +25,8 @@ export function CatalogPage({ entries = discoveredEntries }: CatalogPageProps) {
     { id: 'calm', label: t('catalog.theme.calm') },
     { id: 'signal', label: t('catalog.theme.signal') },
     { id: 'warm', label: t('catalog.theme.warm') },
+    { id: 'example', label: t('catalog.theme.example') },
+    { id: 'round-buttons', label: t('catalog.theme.roundButtons') },
   ];
   const sortedEntries = [...entries].sort((a, b) => a.name.localeCompare(b.name, 'en'));
 

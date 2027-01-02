@@ -22,8 +22,12 @@ tokens our theme defines:
   `muted`, `border`, `focus-ring`, `danger`/`warning`/`success`, and `glucose-urgent-low`, `glucose-low`,
   `glucose-in-range`, `glucose-high`, `glucose-urgent-high`, and `stale`;
 - radius, shadow and text size as a small neutral scale (`rounded-sm|md|lg|full`, `shadow-sm|md|lg`,
-  `text-sm|base|lg|xl…`) whose values live in the theme. Tokens are never named after components: the component
-  (a card, a button) chooses from the scale.
+  `text-sm|base|lg|xl…`) whose values live in the theme;
+- component variables (`rounded-button`, `shadow-card`, `min-h-input`): a short second layer that defaults to the
+  shared tokens, so a theme can restyle one kind of component. Only the owning component uses them, and a new one
+  needs a reason why a theme would change it (`README.md` "Component variables"). A component colour comes with its
+  contrast pairs in `theme.test.js`. A variable that refers to another one is declared in the
+  `:where(:root, [data-theme])` rule, never in plain `@theme`.
 
 Never palette colours (`bg-blue-500`), arbitrary values (`p-[7px]`, `rounded-[7px]`, `bg-[#fff]`) or inline
 `style`. Lint rejects classes the theme doesn't define in `src/**/*.{ts,tsx}`. Name class-map variables

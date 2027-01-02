@@ -16,7 +16,7 @@ export interface CardProps {
 }
 
 const cardClasses =
-  'flex flex-col gap-3 rounded-lg border border-border bg-surface-raised p-4 text-on-surface shadow-sm';
+  'flex flex-col gap-3 rounded-card border-card border-border bg-surface-raised p-4 text-on-surface shadow-card';
 
 const headerWithHeadingClasses = 'flex items-start justify-between gap-2';
 const headerActionsOnlyClasses = 'flex justify-end';

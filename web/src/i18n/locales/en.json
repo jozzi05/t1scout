@@ -133,11 +133,13 @@
     "previewNotFound": "No catalog component state matches this address.",
     "backToCatalog": "Back to the component catalog",
     "theme": {
-      "label": "Design direction",
-      "description": "Restyles the whole catalog and the prototype screens. Kept in the address as ?theme=.",
+      "label": "Theme",
+      "description": "Restyles the whole catalog and the prototype screens: the design directions, an example theme built from component variables, and a demo that only rounds every button. Kept in the address as ?theme=.",
       "calm": "Calm (default)",
       "signal": "Signal",
-      "warm": "Warm"
+      "warm": "Warm",
+      "example": "Example theme (component variables)",
+      "roundButtons": "Demo: round buttons only"
     },
     "prototype": {
       "addTreatment": "Add treatment",
@@ -252,6 +254,11 @@
         "legacyFollowersHelp": "Lets follower apps read readings and treatments with a device token.",
         "publicRead": "Readable without signing in",
         "publicReadHelp": "Anyone with the address can read all data. Off unless you turn it on."
+      },
+      "themeSample": {
+        "title": "Theme sample",
+        "current": "In the chosen theme",
+        "subtree": "In the example theme (this section only)"
       }
     },
     "sample": {

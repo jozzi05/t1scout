@@ -125,7 +125,7 @@ only values that exist. Lint rejects anything else, including arbitrary values (
 | `glucose-urgent-low`, `glucose-low`, `glucose-in-range`, `glucose-high`, `glucose-urgent-high` | glucose ranges, as text or marks on surfaces; always with a label or symbol too |
 | `stale`                                                                                        | values that are too old to trust                                                |
 
-**Shape and type** (neutral scales; pick a step, never add a component-specific token):
+**Shape and type** (shared scales; pick a step):
 
 | Kind                         | Utilities                                                                                         |
 | ---------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -137,6 +137,45 @@ only values that exist. Lint rejects anything else, including arbitrary values (
 | Spacing, breakpoints         | Tailwind's scale (`p-4`, `gap-2`, `md:`)                                                          |
 | Overlay width                | `min-w-trigger` (keeps a portalled overlay at least as wide as its trigger via `--trigger-width`) |
 
+The radius steps come from one base value: `--corner-md` (`--corner-sm` and `--corner-lg` are derived from it). The
+shadow steps are `--elevation-sm`, `--elevation-md` and `--elevation-lg`.
+
+### Component variables
+
+A second, short layer on top of the shared tokens. Each variable belongs to one component and defaults to a shared
+value, so a theme that overrides it restyles that kind of component everywhere and nothing else. `--button-radius`,
+for example, reaches every `Button`, also inside `Dialog`, `Alert`, `Toast` and `ErrorState`.
+
+| Variable                                   | Default                            | Utility (used only by its component)   | Component                                                | Why a theme changes it                                   |
+| ------------------------------------------ | ---------------------------------- | -------------------------------------- | -------------------------------------------------------- | -------------------------------------------------------- |
+| `--button-radius`                          | `--corner-md`                      | `rounded-button`                       | `Button`                                                 | round or square buttons without touching cards or inputs |
+| `--button-height`                          | 2.75rem (44 px)                    | `min-h-button`, `min-w-button`         | `Button`                                                 | larger targets for unsteady or numb fingers              |
+| `--button-padding-x`                       | 1rem                               | `px-button`                            | `Button`                                                 | round or tall buttons need more room at the sides        |
+| `--button-shadow`, `--button-shadow-hover` | `--elevation-sm`, `--elevation-md` | `shadow-button`, `shadow-button-hover` | `Button` (filled variants)                               | flat buttons next to raised cards, or the reverse        |
+| `--input-radius`                           | `--corner-md`                      | `rounded-input`                        | `TextField`, `NumberField`, `Select` trigger             | fields that look different from buttons                  |
+| `--input-height`                           | 2.75rem (44 px)                    | `min-h-input`                          | same                                                     | goes with a larger `--button-height`                     |
+| `--input-padding-x`                        | 0.75rem                            | `px-input`                             | same                                                     | goes with the height                                     |
+| `--input-border-width`                     | 1px                                | `border-input`                         | same                                                     | heavier field outlines for low vision                    |
+| `--card-radius`                            | `--corner-lg`                      | `rounded-card`                         | `Card`                                                   | surfaces shaped apart from controls                      |
+| `--card-border-width`                      | 1px                                | `border-card`                          | `Card`                                                   | outlined instead of shadowed cards                       |
+| `--card-shadow`                            | `--elevation-sm`                   | `shadow-card`                          | `Card`                                                   | flat or raised cards                                     |
+| `--dialog-radius`, `--dialog-shadow`       | `--corner-lg`, `--elevation-lg`    | `rounded-dialog`, `shadow-dialog`      | `Dialog`, and so `ConfirmDialog` and the `AppShell` menu | windows that stand out from the cards behind them        |
+| `--popover-radius`, `--popover-shadow`     | `--corner-md`, `--elevation-lg`    | `rounded-popover`, `shadow-popover`    | `Select` list                                            | the same for the open list                               |
+| `--alert-radius`                           | `--corner-md`                      | `rounded-alert`                        | `Alert`                                                  | banners shaped apart from cards                          |
+| `--toast-radius`, `--toast-shadow`         | `--corner-md`, `--elevation-md`    | `rounded-toast`, `shadow-toast`        | `Toast`                                                  | floating messages                                        |
+| `--pill-radius`                            | `--corner-lg`                      | `rounded-pill`                         | `Pill`                                                   | round or square status chips                             |
+
+- Components without their own variables (`Badge`, `Checkbox`, `Switch`, `Tabs`, …) use the shared tokens, so a theme
+  still restyles them through `--corner-*`, `--elevation-*` and the colours.
+- The `Select` trigger has the field look and the `Disclosure` heading trigger has its own; neither follows
+  `--button-*`.
+- There are no component colours: a colour needs its contrast pair in `theme.test.js`. If a component ever needs one,
+  name it `--color-<component>-<part>`, default it to a role and add its pairs to the test in the same change.
+- To add a variable: declare it in the `:where(:root, [data-theme])` rule of `styles.css`, map it to a utility in
+  `@theme inline`, use that utility only in the owning component, and add a row here with the reason.
+  `theme.test.js` checks the first three. Never put a `var()` in plain `@theme`: it would be resolved on `:root`, out
+  of reach of a theme on a subtree.
+
 ## Themes
 
 Colours follow the system light/dark setting; `data-color-scheme="light|dark"` forces one for a subtree.
@@ -145,23 +184,44 @@ Choosing the system setting removes the key. If storage is blocked, changes last
 Only `public/color-scheme.js` sets the initial scheme on `html`, before paint; the hook applies changes
 from the user and other tabs.
 
-The default theme is the "Calm" design direction ([docs/design/README.md](../../../docs/design/README.md)).
-The other candidate directions ("Signal", "Warm") live in `src/catalog/directions.css`, imported only by the
-development catalog, and are picked there with the "Design direction" switch (`?theme=signal`). They are not
-product themes and never reach a production build; after the maintainer picks a direction, the losing blocks are
-deleted. Shadows are themed through `--elevation-sm/md/lg`: Tailwind copies a `--shadow-*` value into its
-utility, so `--shadow-*` points at `--elevation-*` and a theme overrides those (a flat theme sets
-`0 0 #0000`, never `none`).
+The default theme's values are in `src/styles.css`. Earlier design directions
+([docs/design/README.md](../../../docs/design/README.md)) live in `src/catalog/directions.css`, imported only by the
+development catalog and shown with its "Theme" switch (`?theme=signal`). They are not product themes and never reach
+a production build. `src/catalog/example-theme.css` (also catalog only) has an example theme that changes shape and colours, and
+`round-buttons`, which changes only `--button-radius`. Compare them on the `ThemeSample` prototype.
+
+A theme overrides `--color-*`, `--corner-*`, `--elevation-*` and component variables, never the Tailwind keys
+(`--radius-*`, `--shadow-*`), which only point at them. A flat theme sets a shadow to `0 0 #0000`, never `none`.
+
+To restyle one kind of component, override its variable:
+
+```css
+@layer theme {
+  :root[data-theme='round-buttons'],
+  [data-theme='round-buttons'] {
+    --button-radius: 9999px;
+  }
+}
+```
 
 To add a theme (high contrast, colour-vision friendly, …):
 
-1. In `src/styles.css`, add a block that overrides only the colours that change, each as
-   `light-dark(oklch(<light>), oklch(<dark>))`:
+1. In `src/styles.css`, add a block in `@layer theme` (so the `prefers-contrast` block still wins) that overrides only
+   what changes, colours as `light-dark(oklch(<light>), oklch(<dark>))`:
    ```css
-   [data-theme='high-contrast'] {
-     --color-muted: light-dark(oklch(0.21 0.02 260), oklch(0.96 0.005 260));
+   @layer theme {
+     :root[data-theme='high-contrast'],
+     [data-theme='high-contrast'] {
+       --color-muted: light-dark(oklch(0.21 0.02 260), oklch(0.96 0.005 260));
+       --input-border-width: 2px;
+     }
    }
    ```
-2. Select it with `data-theme="<name>"` on `<html>` (or a media query, like the `prefers-contrast` block).
+   Component border widths are at least 1px (forced colours remove shadows, so the border keeps the edge) and control
+   heights at least 2.75rem. Invalid fields always have a 2px border: with a 2px or thicker `--input-border-width`
+   only the danger colour and the error text mark them.
+2. Select it with `data-theme="<name>"` on `<html>` (or a media query, like the `prefers-contrast` block). A subtree
+   works too, but dialogs, toasts and open `Select` lists are rendered at the end of `<body>` and follow the theme on
+   `<html>`. Themes inside other themes are not supported.
 3. Run `mise run test:web`: `theme.test.js` checks the new block's contrast, gamut and glucose colour
    separation like the default theme. No component changes.

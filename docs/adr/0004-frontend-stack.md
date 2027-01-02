@@ -77,20 +77,40 @@ Tailwind's default palette and its radius, shadow, font, font-weight and text-si
   `primary`/`on-primary`, `secondary`/`on-secondary`, `accent`/`on-accent`, `danger`/`warning`/`success` with
   their `on-*`, glucose `glucose-urgent-low`, `glucose-low`, `glucose-in-range`, `glucose-high`,
   `glucose-urgent-high`, and `stale`.
-- **Neutral scales, not component names:** radius `sm`/`md`/`lg`/`full`, shadow `sm`/`md`/`lg`, text size
+- **Shared scales:** radius `sm`/`md`/`lg`/`full`, shadow `sm`/`md`/`lg`, text size
   `sm`/`base`/`lg`/`xl`/`2xl`/`3xl` (each with its line height), weight `normal`/`medium`/`semibold`, font
-  roles `body`/`heading`/`mono`. Components pick a step (`rounded-md`); a component never gets its own token.
+  roles `body`/`heading`/`mono`. The `sm` and `lg` radius steps derive from one base value, `--corner-md`.
+- **Component variables** on top of the shared scales: see below.
 - Breakpoints and the spacing scale are Tailwind's. All sizes are in `rem`, so they follow the browser's
   font size setting.
 
-Colour themes:
+Component variables (added 2027-01-02, #514; before that, a component never got its own token):
+
+- A short second layer, `--<component>-<property>` (`--button-radius`, `--card-shadow`), used as `rounded-button`
+  or `shadow-card`. Each defaults to today's shared value, so **one variable restyles one kind of component
+  everywhere** and the others stay as they are. This makes themes with a different shape possible, and later lets
+  people adjust the UI to their needs (larger buttons, heavier outlines).
+- Only what a theme would reasonably change: radius, border width, shadow, control height and padding. The list,
+  with a reason for each, is in `web/src/components/README.md` ("Component variables"). Only the component that owns
+  a variable uses it; everything else uses the shared scales.
+- **No component colours.** Every colour a component draws belongs to a role pair whose contrast the theme test
+  checks. If a component ever needs its own, it is named `--color-<component>-<part>`, defaults to a role, and its
+  pairs join the theme test in the same change.
+- **A variable that refers to another one must resolve where `data-theme` is set.** A `var()` inside a custom
+  property is resolved on the element that declares it, so a plain `@theme { --radius-button: var(--radius-md) }`
+  would be fixed on `:root` and a theme on a subtree could never change it. Therefore `@theme` holds raw values
+  only, all references sit in one rule for `:where(:root, [data-theme])` (specificity 0: any theme block wins), and
+  `@theme inline` maps them to utilities.
+
+Themes:
 
 - Each colour is `light-dark(<light>, <dark>)`. The page follows the system setting by default
   (`color-scheme: light dark`); `data-color-scheme="light|dark"` forces one for a subtree. The `dark:` variant
   follows the same rules but is rarely needed: dark mode is a token swap.
-- **Another theme (high contrast, a colour-vision friendly set, …) is just another block of `--color-*`
-  overrides**, selected by `data-theme="<name>"` or a media query; components don't change. The
-  `prefers-contrast: more` block is the first example. How to add one: `web/src/components/README.md`.
+- **Another theme (high contrast, a colour-vision friendly set, …) is just another block of CSS variables**
+  (`--color-*`, `--corner-*`, `--elevation-*`, component variables), selected by
+  `data-theme="<name>"` or a media query; components don't change. Theme blocks sit in `@layer theme`, so the
+  unlayered `prefers-contrast: more` block wins over every theme. How to add one: `web/src/components/README.md`.
 - The base CSS respects `prefers-reduced-motion` (no animation or smooth scrolling), `forced-colors` (system
   colours for focus) and gives everything a visible `:focus-visible` outline in `focus-ring`.
 
@@ -107,7 +127,10 @@ Enforced, not just agreed:
   every colour stays in the sRGB gamut, every `on-*` pair and every text colour on `surface`/`surface-raised`
   meets **WCAG AA** contrast (4.5:1 text, 3:1 borders and focus ring), and the five glucose colours stay
   apart (OKLab distance ≥ 0.05) under simulated protan, deutan and tritan vision. Glucose ranges and status
-  are still never shown by colour alone: always with text or a symbol.
+  are still never shown by colour alone: always with text or a symbol. The test also checks the component
+  variables: references resolve on a subtree, only the owning component uses a variable, no component names a
+  theme, and no theme sets a component border below 1 px (forced colours remove shadows, so the border keeps the
+  edge) or a control height below 2.75 rem (44 px at the default text size).
 
 ### Icons
 
@@ -333,7 +356,9 @@ same directive order, in `crates/t1scout/tests/ui.rs` and `web/e2e/csp-smoke.tes
 - **Default Tailwind scales with a "use tokens" convention:** less setup, but nothing stops `bg-blue-500` or
   `rounded-lg` from creeping in, and then a restyle means editing components. Rejected: cleared scales plus lint.
 - **Component-named tokens (`rounded-card`, `shadow-dialog`):** read nicely, but every new component adds a
-  token and the theme turns into a list of components. Rejected for neutral scales.
+  token and the theme turns into a list of components. First rejected; accepted in #514 as a short second layer on
+  top of the shared scales, because with shared scales alone a theme can't restyle buttons without also changing
+  inputs and alerts.
 - **React Router (v7):** mature, but route params and search params are typed less tightly than TanStack
   Router's, and its framework mode pulls toward server rendering we don't need.
 - **Plain `fetch` + effects / SWR:** fewer dependencies, but loading/error/stale handling would be rewritten per

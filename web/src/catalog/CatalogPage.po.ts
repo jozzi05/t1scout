@@ -105,7 +105,8 @@ export class CatalogPageObject extends ComponentObject {
     });
   }
 
-  /** Asserts the switcher: a horizontal radio group with its name, description and three directions. */
+  /** Asserts the switcher: a horizontal radio group with its name, description, three directions and
+   * the two component-variable demos. */
   async expectThemeSwitcher(checked: CatalogTheme): Promise<void> {
     const switcher = this.themeSwitcher();
     await switcher.expectAccessible({
@@ -123,6 +124,14 @@ export class CatalogPageObject extends ComponentObject {
     await switcher.expectOptionAccessible('warm', {
       name: en('catalog.theme.warm'),
       checked: checked === 'warm',
+    });
+    await switcher.expectOptionAccessible('example', {
+      name: en('catalog.theme.example'),
+      checked: checked === 'example',
+    });
+    await switcher.expectOptionAccessible('round-buttons', {
+      name: en('catalog.theme.roundButtons'),
+      checked: checked === 'round-buttons',
     });
   }
 
