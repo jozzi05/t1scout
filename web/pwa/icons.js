@@ -50,15 +50,25 @@ export function inputsHash({ tokens, sources }) {
   return hash.digest('hex');
 }
 
+/** `source` without its `<!-- … -->` comments; throws if an unterminated `<!--` is left. */
+function stripComments(source) {
+  // Removing one comment can join the text around it into a new one, so repeat until nothing changes.
+  let stripped = source;
+  let previous;
+  do {
+    previous = stripped;
+    stripped = stripped.replace(/<!--[\s\S]*?-->\s*/g, '');
+  } while (stripped !== previous);
+  if (stripped.includes('<!--')) throw new Error('unterminated comment <!-- in icon source');
+  return stripped;
+}
+
 /** A source with its placeholders replaced and its comments removed. */
 export function resolveSource(source, tokens) {
-  const resolved = source
-    .replace(/<!--[\s\S]*?-->\s*/g, '')
-    .replace(/\{\{([a-z-]+)\}\}/g, (match, name) => {
-      if (!(name in tokens)) throw new Error(`unknown placeholder ${match}`);
-      return tokens[name];
-    });
-  return resolved;
+  return stripComments(source).replace(/\{\{([a-z-]+)\}\}/g, (match, name) => {
+    if (!(name in tokens)) throw new Error(`unknown placeholder ${match}`);
+    return tokens[name];
+  });
 }
 
 async function generate() {
