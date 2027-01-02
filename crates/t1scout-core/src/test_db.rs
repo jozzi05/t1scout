@@ -135,6 +135,12 @@ mod capture {
         capture_logs_with(EnvFilter::new("debug"))
     }
 
+    /// Plain-text logs of every level (TRACE up) written on this thread while the returned guard is alive. For
+    /// "this value is never logged" checks in crates without `tracing-subscriber`.
+    pub fn capture_trace_logs() -> (Capture, tracing::subscriber::DefaultGuard) {
+        capture_logs_with(EnvFilter::new("trace"))
+    }
+
     /// Plain-text logs written on this thread while the returned guard is alive, filtered by `filter`.
     pub fn capture_logs_with(filter: EnvFilter) -> (Capture, tracing::subscriber::DefaultGuard) {
         LazyLock::force(&KEEP_REBUILDER);
@@ -154,4 +160,4 @@ mod capture {
 }
 
 #[cfg(feature = "test-support")]
-pub use capture::{Capture, capture_logs, capture_logs_with};
+pub use capture::{Capture, capture_logs, capture_logs_with, capture_trace_logs};
