@@ -22,6 +22,7 @@ fn the_profile_pipeline_logs_and_errors_carry_no_credentials() {
     bad["startDate"] = json!("not a date");
 
     let (logs, guard) = capture_trace_logs();
+    tracing::trace!("capture-marker-537");
     let ok = prepare(
         json!([doc.clone(), doc.clone()]).to_string().as_bytes(),
         now,
@@ -30,6 +31,10 @@ fn the_profile_pipeline_logs_and_errors_carry_no_credentials() {
     let put = prepare_one(doc.to_string().as_bytes(), now).expect("prepare PUT");
     let err = prepare(json!([doc, bad]).to_string().as_bytes(), now).expect_err("bad startDate");
     drop(guard);
+    assert!(
+        logs.text().contains("capture-marker-537"),
+        "the capture saw nothing"
+    );
 
     assert_eq!(ok.len(), 2);
     let stored = format!("{ok:?} {put:?}");

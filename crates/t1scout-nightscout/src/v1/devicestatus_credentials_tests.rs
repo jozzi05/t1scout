@@ -86,6 +86,7 @@ async fn a_status_stored_before_the_fix_is_read_without_them() {
 fn the_pipeline_logs_and_errors_carry_no_credentials() {
     let now = DocInstant::new(NOW).expect("now");
     let (logs, guard) = capture_trace_logs();
+    tracing::trace!("capture-marker-537");
     let ok = Value::Array(vec![
         status("synthetic-a", T - 300_000),
         status("synthetic-b", T),
@@ -98,6 +99,10 @@ fn the_pipeline_logs_and_errors_carry_no_credentials() {
     let err = prepare_v1_devicestatus_post_sync(failing.to_string().as_bytes(), now)
         .expect_err("bad _id");
     drop(guard);
+    assert!(
+        logs.text().contains("capture-marker-537"),
+        "the capture saw nothing"
+    );
     assert_eq!(prepared.len(), 2);
     assert_clean(&format!("{err} {err:?}"), "error");
     assert_clean(&logs.text(), "logs");
