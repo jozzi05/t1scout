@@ -139,8 +139,8 @@ turned off (`api-secret.header`, `api-secret.query`) logs `legacy credential sou
 follower that polls every few seconds gives one warning per 15 minutes instead of one per request.
 The line carries the flag id and the request's client address, never the value. The addresses
 already warned about live in the same window as the counter: they use the same grouping and cap
-(256 addresses, then one shared entry per source) and are cleared when the window is written, or at
-restart. Every such request is still counted as `api_secret`; only the log is quieter.
+(256 entries, then one shared entry per source) and are cleared when the window is written, or at
+restart. Counting is unchanged (see **What counts**); only the log is quieter.
 
 **Bounds.** At most 256 groups with an address are kept per window. Attempts from further addresses
 are not dropped: they are counted in one overflow group per kind, stored with `client_ip` NULL, and

@@ -586,9 +586,21 @@ async fn disabled_source_warns_per_client() {
     get_from(&h, OTHER_PEER, ENTRIES, &[("api-secret", S32_SHA1)]).await;
     get_from(&h, PEER, ENTRIES, &[("api-secret", S32_SHA1)]).await;
     get_from(&h, OTHER_PEER, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    let text = buf.text();
     assert_eq!(
-        disabled_lines(&buf.text()),
+        disabled_lines(&text),
         [HEADER_WARN, HEADER_WARN, HEADER_DEBUG, HEADER_DEBUG]
+    );
+    // The warning names the client through the request span, so the owner can tell which device it is.
+    let warns: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains(DISABLED) && line.contains(" WARN "))
+        .collect();
+    assert_eq!(warns.len(), 2, "{text}");
+    assert!(warns[0].contains(&format!("client_ip={PEER}")), "{text}");
+    assert!(
+        warns[1].contains(&format!("client_ip={OTHER_PEER}")),
+        "{text}"
     );
 }
 
