@@ -95,7 +95,7 @@ pub(super) fn insert_skips_query(
             .push_bind(skip.collection)
             .push_bind(skip.kind)
             .push_bind(skip.reason)
-            .push_bind(skip.ns_id.as_ref().map(|id| id.as_str().to_owned()))
+            .push_bind(skip.ns_id.as_ref().map(BoundedText::as_str))
             .push_bind(i64::try_from(skip.position).unwrap_or(i64::MAX))
             .push_bind(skip.field)
             .push_bind(skip.detail);
@@ -275,10 +275,7 @@ pub(crate) async fn read(
         ImportSource::from_stored(&row.source_kind),
         Actor::from_stored(&row.actor_kind, row.actor_id.as_deref()),
     ) else {
-        tracing::error!(
-            run = row.id,
-            "import run has an undecodable source or actor"
-        );
+        // Every caller logs `Internal` with the run id.
         return Err(ImportError::Internal);
     };
     Ok(Some(RunReport {

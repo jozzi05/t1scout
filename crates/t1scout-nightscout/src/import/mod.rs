@@ -234,22 +234,34 @@ impl ImportEngine {
 
     /// `recover` while the caller holds the permit.
     async fn recover_held(&self) -> Result<Option<RunId>, ImportError> {
-        let mut conn = self.pool.acquire().await?;
-        let stale = match run::running(&mut conn).await {
-            Ok(Some(stale)) => stale,
+        let stale = match self.read_running().await {
+            Ok(Some(run::Stale::Decoded(stale))) => stale,
             Ok(None) => return Ok(None),
+            Ok(Some(run::Stale::Undecodable(id))) => {
+                let err = ImportError::Internal;
+                err.log(
+                    "import run recovery failed: undecodable source or actor",
+                    Some(id),
+                );
+                return Err(err);
+            }
             Err(err) => {
+                let err = ImportError::from(err);
                 err.log("import run recovery failed", None);
                 return Err(err);
             }
         };
-        drop(conn);
         let result = self.end_interrupted(stale).await;
         match &result {
             Ok(()) => tracing::info!(run = stale.id.get(), "interrupted import run recovered"),
             Err(err) => err.log("import run recovery failed", Some(stale.id)),
         }
         result.map(|()| Some(stale.id))
+    }
+
+    async fn read_running(&self) -> Result<Option<run::Stale>, sqlx::Error> {
+        let mut conn = self.pool.acquire().await?;
+        run::running(&mut conn).await
     }
 
     async fn end_interrupted(&self, stale: run::Running) -> Result<(), ImportError> {
@@ -384,10 +396,12 @@ impl ImportEngine {
         after: i64,
         limit: u16,
     ) -> Result<Vec<SkipRow>, ImportError> {
-        let mut conn = self.pool.acquire().await?;
-        let result = report::skips(&mut conn, run, after, limit)
-            .await
-            .map_err(ImportError::from);
+        let result = async {
+            let mut conn = self.pool.acquire().await?;
+            report::skips(&mut conn, run, after, limit).await
+        }
+        .await
+        .map_err(ImportError::from);
         if let Err(err) = &result {
             err.log("import skips read failed", Some(run));
         }
@@ -420,8 +434,8 @@ async fn settle(
 }
 
 /// The live run, owned by the task that drives the source. Not `Clone`; holds the engine's one permit until it
-/// is finished or dropped. Dropped without [`Self::finish`], its record stays `running` until `recover`.
-#[derive(Debug)]
+/// is finished or dropped. Dropped without [`Self::finish`], its record stays `running` until `recover`. `Debug`
+/// shows the id only: checkpoints are never logged.
 pub(crate) struct ImportRun {
     id: RunId,
     source: ImportSource,
@@ -507,6 +521,14 @@ impl ImportRun {
                 .await?
                 .ok_or(ImportError::Internal),
         }
+    }
+}
+
+impl std::fmt::Debug for ImportRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImportRun")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
     }
 }
 

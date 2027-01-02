@@ -88,29 +88,29 @@ pub(crate) struct Running {
 pub(super) const RUNNING_SQL: &str = "SELECT id, source_kind, actor_kind, actor_id FROM ns_import_runs \
      WHERE state = 'running'";
 
-/// The one `running` row, if any. A stored pair no Rust type decodes (a `user` actor) is `Internal`.
-pub(crate) async fn running(conn: &mut SqliteConnection) -> Result<Option<Running>, ImportError> {
+/// The `running` row `recover` found.
+pub(crate) enum Stale {
+    Decoded(Running),
+    /// A stored source or actor no Rust type decodes (a `user` actor): the caller fails with `Internal`.
+    Undecodable(RunId),
+}
+
+/// The one `running` row, if any.
+pub(crate) async fn running(conn: &mut SqliteConnection) -> Result<Option<Stale>, sqlx::Error> {
     let row: Option<(i64, String, String, Option<Vec<u8>>)> =
         sqlx::query_as(RUNNING_SQL).fetch_optional(conn).await?;
-    let Some((id, source, actor_kind, actor_id)) = row else {
-        return Ok(None);
-    };
-    let source = ImportSource::from_stored(&source);
-    let actor = Actor::from_stored(&actor_kind, actor_id.as_deref());
-    match (source, actor) {
-        (Some(source), Some(actor)) => Ok(Some(Running {
-            id: RunId(id),
-            source,
-            actor,
-        })),
-        _ => {
-            tracing::error!(
-                run = id,
-                "running import run has an undecodable source or actor"
-            );
-            Err(ImportError::Internal)
+    Ok(row.map(|(id, source, actor_kind, actor_id)| {
+        let source = ImportSource::from_stored(&source);
+        let actor = Actor::from_stored(&actor_kind, actor_id.as_deref());
+        match (source, actor) {
+            (Some(source), Some(actor)) => Stale::Decoded(Running {
+                id: RunId(id),
+                source,
+                actor,
+            }),
+            _ => Stale::Undecodable(RunId(id)),
         }
-    }
+    }))
 }
 
 /// The newest run record, as `start { resume: true }` compares it (§4.4). No `Debug`: it holds the source key.

@@ -866,7 +866,9 @@ async fn a_batch_that_commits_after_the_run_was_dropped_is_seen_by_recover() {
     let run = fx.engine.start(ctx, quiet_run()).await.expect("start");
     let id = run.id();
     // The driver dropped the run while its last batch was still committing: the permit is free and the batch
-    // lands afterwards, writing documents and the run's entry.
+    // lands afterwards, writing documents and the run's entry. This checks the outcome only; that `recover`
+    // cannot decide on a stale pooled read is by construction: `run::Running` carries no `quiet` or `written`,
+    // so the decision comes from the guard read inside recover's own transaction.
     drop(run);
     fx.batch(
         id,
@@ -1477,5 +1479,74 @@ async fn report_json_has_only_the_documented_keys() {
             "seq"
         ]
     );
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn resume_after_a_crash_continues_the_interrupted_run() {
+    let fx = fx().await;
+    let run = fx
+        .engine
+        .start(token_ctx(), start_run())
+        .await
+        .expect("start");
+    let crashed = run.id();
+    fx.batch(
+        crashed,
+        ImportCollection::Entries,
+        written(2),
+        Some("line 2"),
+        false,
+        &[],
+    )
+    .await;
+    drop(run);
+    let resumed = fx
+        .engine
+        .start(token_ctx(), resume_run())
+        .await
+        .expect("resume");
+    assert_eq!(
+        fx.state(crashed).await,
+        ("failed".to_owned(), Some("interrupted".to_owned()))
+    );
+    assert_eq!(
+        resumed.checkpoint(ImportCollection::Entries),
+        Some("line 2")
+    );
+    // `Debug` of the live run names it by id only, never its checkpoints.
+    let debug = format!("{resumed:?}");
+    assert!(!debug.contains("line 2"), "{debug}");
+    drop(resumed);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn end_refuses_a_state_and_cause_the_checks_refuse_before_sql() {
+    let fx = fx().await;
+    let run = fx
+        .engine
+        .start(token_ctx(), start_run())
+        .await
+        .expect("start");
+    let now = fx.clock.now();
+    let mut conn = fx.db.pool.acquire().await.expect("conn");
+    for (state, failure) in [
+        (RunState::Failed, None),
+        (RunState::Complete, Some(FailureCause::Internal)),
+        (RunState::Cancelled, Some(FailureCause::Unreachable)),
+        (RunState::Running, None),
+    ] {
+        let err = run::end(&mut conn, run.id(), state, failure, now)
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(err, ImportError::Internal),
+            "{state:?} {failure:?}"
+        );
+    }
+    drop(conn);
+    assert_eq!(fx.state(run.id()).await, ("running".to_owned(), None));
+    drop(run);
     fx.db.close().await;
 }
