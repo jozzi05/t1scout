@@ -147,3 +147,67 @@ async fn the_migration_removes_stored_credentials_from_every_table() {
         .await
         .expect("fk back on");
 }
+
+async fn execute(conn: &mut SqliteConnection, sql: &'static str) {
+    sqlx::raw_sql(sql).execute(&mut *conn).await.expect(sql);
+}
+
+/// The main database file, after moving the whole WAL into it.
+async fn checkpointed_file(conn: &mut SqliteConnection) -> Vec<u8> {
+    let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+        .fetch_one(&mut *conn)
+        .await
+        .expect("checkpoint");
+    assert_eq!(busy, 0, "checkpoint did not finish");
+    let path: String =
+        sqlx::query_scalar("SELECT file FROM pragma_database_list WHERE name = 'main'")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("database path");
+    std::fs::read(path).expect("database file")
+}
+
+fn holds(file: &[u8], needle: &[u8]) -> bool {
+    file.windows(needle.len()).any(|window| window == needle)
+}
+
+/// Shortening a row only frees its bytes; `secure_delete` in the migration overwrites them. The seed runs with it on
+/// too: page splits during plain inserts leave stray copies in free space, which only a `VACUUM` cleans.
+#[tokio::test]
+async fn the_migration_leaves_no_credential_bytes_in_the_database_file() {
+    let db = test_db::open().await;
+    let mut conn = db.pool.acquire().await.expect("connection");
+    execute(&mut conn, "PRAGMA foreign_keys = OFF").await;
+    execute(&mut conn, "PRAGMA secure_delete = ON").await;
+    execute(
+        &mut conn,
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) \
+         INSERT INTO ns_entries (entry_id, ns_id, id_kind, extra) \
+         SELECT CAST(printf('%016d', i) AS BLOB), printf('%016d', i), 1, \
+                jsonb_object('token', 'tok-canary-' || i, 'kept', 'kept-' || i, 'secret', 'sec-canary-' || i) \
+           FROM n",
+    )
+    .await;
+    execute(&mut conn, "PRAGMA secure_delete = OFF").await;
+    let before = checkpointed_file(&mut conn).await;
+    assert!(holds(&before, b"tok-canary-") && holds(&before, b"sec-canary-"));
+
+    // In a transaction, as sqlx runs it.
+    execute(&mut conn, "BEGIN").await;
+    run_migration(&mut conn).await;
+    execute(&mut conn, "COMMIT").await;
+
+    let after = checkpointed_file(&mut conn).await;
+    assert!(!holds(&after, b"tok-canary-"), "token bytes left");
+    assert!(!holds(&after, b"sec-canary-"), "secret bytes left");
+    assert!(holds(&after, b"kept-2000"));
+    let secure_delete: i64 = sqlx::query_scalar("PRAGMA secure_delete")
+        .fetch_one(&mut *conn)
+        .await
+        .expect("secure_delete");
+    assert_eq!(
+        secure_delete, 0,
+        "the setting must not outlive the migration"
+    );
+    execute(&mut conn, "PRAGMA foreign_keys = ON").await;
+}
