@@ -143,19 +143,3 @@ pub(super) async fn get(
     };
     Ok(Some(ns_row(&row)?))
 }
-
-/// Core id of the row whose `ns_id_match` is `key`, if any.
-pub(super) async fn lookup_one(
-    conn: &mut SqliteConnection,
-    key: &str,
-) -> Result<Option<CoreId>, sqlx::Error> {
-    let Some(row) =
-        sqlx::query("SELECT devicestatus_id FROM ns_devicestatus WHERE ns_id_match = ?1")
-            .bind(key)
-            .fetch_optional(conn)
-            .await?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(row.try_get::<CoreId, _>("devicestatus_id")?))
-}

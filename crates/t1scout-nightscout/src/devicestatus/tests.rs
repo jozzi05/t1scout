@@ -11,15 +11,21 @@ use sqlx::{Row, SqlitePool};
 use t1scout_core::change_feed::{ChangeFeed, Collection, Op};
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::db;
+use t1scout_core::devicestatus::DeviceStatusColumn;
 use t1scout_core::devicestatus::{self as core, MAX_WRITE_DEVICESTATUS};
 use t1scout_core::id::IdSource;
+use t1scout_core::query::{
+    CmpOp, DEFAULT_STATEMENT_BUDGET, Field, Filter, PageQuery, Value as QueryValue, Visibility,
+};
 use t1scout_core::test_db::{self, TestDb, apply_sql_file, capture_logs, migration_files};
-use t1scout_core::time::{DocInstant, EpochMillis};
+use t1scout_core::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
 
+use super::query::{DevicestatusField, NsDevicestatusColumn, V1_DEFAULT_SORT};
 use super::sql::{GET_SQL, build_lookup_query, insert_rows_per_chunk};
 use super::*;
 use crate::ids::NsIdSource;
-use crate::pipeline::field::V1WriteCtx;
+use crate::pipeline::caps::CapError;
+use crate::pipeline::error::PipelineError;
 
 const T: i64 = 1_768_464_000_000;
 const ID_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -30,19 +36,12 @@ fn now() -> DocInstant {
     DocInstant::new(T + 1000).expect("now in range")
 }
 
-fn ctx() -> V1WriteCtx {
-    V1WriteCtx {
-        now: now(),
-        site_units: t1scout_core::glucose::GlucoseUnit::MgDl,
-    }
-}
-
 fn prepare(body: &str) -> Vec<V1DevicestatusDoc> {
-    prepare_v1_devicestatus_post_sync(body.as_bytes(), ctx()).expect("prepare")
+    prepare_v1_devicestatus_post_sync(body.as_bytes(), now()).expect("prepare")
 }
 
 fn prepare_err(body: &str) -> PrepareV1DevicestatusError {
-    prepare_v1_devicestatus_post_sync(body.as_bytes(), ctx()).expect_err("prepare error")
+    prepare_v1_devicestatus_post_sync(body.as_bytes(), now()).expect_err("prepare error")
 }
 
 struct Fx {
@@ -784,10 +783,13 @@ async fn one_bad_document_in_batch() {
     let err = prepare_v1_devicestatus_post_sync(
         format!(r#"[{{"_id":"{ID_A}","created_at":{T}}},{{"_id":"{UUID}","created_at":{T}}}]"#)
             .as_bytes(),
-        ctx(),
+        now(),
     )
     .expect_err("uuid");
-    assert!(matches!(err, PrepareV1DevicestatusError::Pipeline(_)));
+    assert!(matches!(
+        err,
+        PrepareV1DevicestatusError::InvalidId { doc: Some(1) }
+    ));
     fx.db.close().await;
 }
 
@@ -854,9 +856,12 @@ fn created_at_missing_becomes_now() {
 }
 
 #[test]
-fn v1_non_hex_id_is_rejected() {
+fn post_uuid_id_is_invalid_id() {
     let err = prepare_err(&format!(r#"{{"_id":"{UUID}","created_at":{T}}}"#));
-    assert!(matches!(err, PrepareV1DevicestatusError::Pipeline(_)));
+    assert!(matches!(
+        err,
+        PrepareV1DevicestatusError::InvalidId { doc: None }
+    ));
 }
 
 #[test]
@@ -1053,24 +1058,30 @@ async fn get_by_ns_id_finds_either_hex_case_and_includes_deleted() {
 }
 
 #[tokio::test]
-async fn delete_v1_by_id_cascades_ns_and_children() {
+async fn delete_by_filter_cascades_children_and_ns_row() {
     let fx = fx().await;
     fx.post(&format!(
-        r#"{{"_id":"{ID_A}","created_at":{T},"uploader":{{"battery":80}},"pump":{{}},"loop":{{}},"openaps":{{}}}}"#
+        r#"[{{"_id":"{ID_A}","created_at":{T},"uploader":{{"battery":80}},"pump":{{}},"loop":{{}},"openaps":{{}}}},
+            {{"_id":"{ID_B}","created_at":{T},"uploader":{{"battery":70}},"pump":{{}},"loop":{{}},"openaps":{{}}}}]"#
     ))
     .await;
     let n = fx
         .store
-        .delete_v1_by_id(t1scout_core::audit::test_audit_context(), ID_A)
+        .delete_by_filter(t1scout_core::audit::test_audit_context(), &id_filter(ID_A))
         .await
         .expect("delete");
     assert_eq!(n, 1);
-    assert_eq!(fx.rows().await, 0);
-    assert_eq!(
-        fx.scalar("SELECT count(*) FROM devicestatus_uploader")
-            .await,
-        0
-    );
+    assert_eq!(fx.rows().await, 1);
+    for sql in [
+        "SELECT count(*) FROM devicestatus_uploader",
+        "SELECT count(*) FROM devicestatus_pump",
+        "SELECT count(*) FROM devicestatus_loop",
+        "SELECT count(*) FROM devicestatus_openaps",
+    ] {
+        assert_eq!(fx.scalar(sql).await, 1, "{sql}");
+    }
+    assert!(fx.store.get_by_ns_id(ID_A).await.expect("get").is_none());
+    assert!(fx.store.get_by_ns_id(ID_B).await.expect("get").is_some());
     fx.db.close().await;
 }
 
@@ -1342,7 +1353,7 @@ fn prepare_aaps_docs(start: i64, n: usize, points: usize, chunk: usize) -> Vec<V
             .collect();
         let body = format!("[{}]", docs.join(","));
         out.extend(
-            prepare_v1_devicestatus_post_sync(body.as_bytes(), ctx()).expect("prepare chunk"),
+            prepare_v1_devicestatus_post_sync(body.as_bytes(), now()).expect("prepare chunk"),
         );
         done += take;
     }
@@ -1386,7 +1397,7 @@ async fn write_v1_benchmark_on_100k_rows() {
             .map(|i| aaps_doc(T + (seeded + i) as i64, 48, None))
             .collect();
         let body = format!("[{}]", docs.join(","));
-        let prepared = prepare_v1_devicestatus_post_sync(body.as_bytes(), ctx()).expect("seed");
+        let prepared = prepare_v1_devicestatus_post_sync(body.as_bytes(), now()).expect("seed");
         store
             .write_v1(t1scout_core::audit::test_audit_context(), prepared)
             .await
@@ -1460,34 +1471,50 @@ async fn v1_devicestatus_post_emits_create() {
 }
 
 #[tokio::test]
-async fn v1_devicestatus_delete_by_id_emits_delete() {
+async fn delete_by_filter_emits_one_delete_event_per_row() {
     let fx = fx().await;
     let mut rx = fx.feed.subscribe();
     let written = fx
-        .post(&format!(r#"{{"_id":"{ID_A}","created_at":{T}}}"#))
+        .post(&format!(
+            r#"[{{"_id":"{ID_A}","created_at":{T}}},{{"_id":"{ID_B}","created_at":{T}}}]"#
+        ))
         .await;
     let _created = rx.try_recv().expect("create");
-    let row = written.first().expect("written");
-    let stored = fx
-        .store
-        .get_by_ns_id(ID_A)
-        .await
-        .expect("get")
-        .expect("stored");
+    let mut stored = Vec::new();
+    for id in [ID_A, ID_B] {
+        let row = fx.store.get_by_ns_id(id).await.expect("get").expect("row");
+        stored.push((row.core.id, row.core.modified_at));
+    }
+    let filter = Filter::Cmp {
+        col: Field::Core(DeviceStatusColumn::RecordedAt),
+        op: CmpOp::Gte,
+        value: QueryValue::Instant(EpochMillis::new(T)),
+    };
     assert_eq!(
         fx.store
-            .delete_v1_by_id(t1scout_core::audit::test_audit_context(), ID_A)
+            .delete_by_filter(t1scout_core::audit::test_audit_context(), &filter)
             .await
             .expect("delete"),
-        1
+        2
     );
     let batch = rx.try_recv().expect("delete batch");
-    assert_eq!(batch.len(), 1);
-    let event = batch.first().expect("delete");
-    assert_eq!(event.collection, Collection::DeviceStatus);
-    assert_eq!(event.op, Op::Delete);
-    assert_eq!(event.id, row.row);
-    assert_eq!(event.srv_modified, stored.core.modified_at);
+    assert!(rx.try_recv().is_err(), "one chunk, one batch");
+    let mut events: Vec<_> = batch
+        .iter()
+        .map(|event| {
+            assert_eq!(event.collection, Collection::DeviceStatus);
+            assert_eq!(event.op, Op::Delete);
+            (event.id, event.srv_modified)
+        })
+        .collect();
+    events.sort_by_key(|(id, _)| *id);
+    stored.sort_by_key(|(id, _)| *id);
+    assert_eq!(events, stored);
+    assert!(
+        written
+            .iter()
+            .all(|w| stored.iter().any(|(id, _)| *id == w.row))
+    );
     fx.db.close().await;
 }
 
@@ -1515,5 +1542,305 @@ async fn v1_devicestatus_resent_id_emits_no_create() {
     fx.post(&format!(r#"[{{"_id":"{ID_A}","created_at":{T}}}]"#))
         .await;
     assert!(rx.try_recv().is_err());
+    fx.db.close().await;
+}
+
+// ---- query surface, sanitising, utcOffset, isValid and server stamps (#145) ----
+
+fn id_filter(id: &str) -> Filter<DevicestatusField> {
+    Filter::Cmp {
+        col: Field::Ext(NsDevicestatusColumn::NsIdMatch),
+        op: CmpOp::Eq,
+        value: QueryValue::Text(id.to_owned()),
+    }
+}
+
+fn since_t() -> Filter<DevicestatusField> {
+    Filter::Cmp {
+        col: Field::Core(DeviceStatusColumn::RecordedAt),
+        op: CmpOp::Gte,
+        value: QueryValue::Instant(EpochMillis::new(T)),
+    }
+}
+
+fn page_query(visibility: Visibility, limit: u32) -> PageQuery<DevicestatusField> {
+    PageQuery {
+        filter: since_t(),
+        visibility,
+        sort: vec![V1_DEFAULT_SORT],
+        limit,
+        residual_leading_sort: false,
+    }
+}
+
+fn offset(doc: &V1DevicestatusDoc) -> Option<i16> {
+    doc.utc_offset.map(UtcOffsetMinutes::get)
+}
+
+async fn audit_delete_rows(fx: &Fx) -> i64 {
+    fx.scalar(
+        "SELECT count(*) FROM audit_log WHERE action = 'delete_by_filter' AND subject = 'devicestatus'",
+    )
+    .await
+}
+
+#[test]
+fn post_sanitises_markup_in_original() {
+    let docs = prepare(&format!(
+        r#"{{"created_at":{T},"loop":{{"failureReason":"<script>x</script>ok"}},"reason":"temp 0.8 < 1.2U/hr"}}"#
+    ));
+    let original = original_json(&docs[0]);
+    assert_eq!(original["loop"]["failureReason"], json!("ok"));
+    assert_eq!(original["reason"], json!("temp 0.8 < 1.2U/hr"));
+    let typed = docs[0]
+        .values
+        .loop_status
+        .as_ref()
+        .and_then(|l| l.failure_reason.as_ref())
+        .map(|t| t.as_str().to_owned());
+    assert_eq!(typed.as_deref(), Some("ok"));
+}
+
+#[test]
+fn post_markup_budget_is_per_request() {
+    let markup = format!("<b>{}</b>", "x".repeat(40 * 1024));
+    let one = format!(r#"{{"created_at":{T},"note":"{markup}"}}"#);
+    assert_eq!(prepare(&one).len(), 1);
+    let err = prepare_err(&format!("[{one},{one}]"));
+    assert!(
+        matches!(
+            err,
+            PrepareV1DevicestatusError::Pipeline(PipelineError::Cap {
+                doc: Some(1),
+                cap: CapError::MarkupTooLong
+            })
+        ),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn post_non_hex_id_is_invalid_id() {
+    for id in [r#""abc""#, "5", r#""zzzzzzzzzzzzzzzzzzzzzzzz""#] {
+        let err = prepare_err(&format!(r#"{{"_id":{id},"created_at":{T}}}"#));
+        assert!(
+            matches!(err, PrepareV1DevicestatusError::InvalidId { doc: None }),
+            "{id}: {err:?}"
+        );
+        assert_eq!(err.to_string(), "Invalid _id format");
+    }
+}
+
+#[test]
+fn created_at_missing_has_utc_offset_0() {
+    let docs = prepare(r#"{"device":"synthetic-uploader"}"#);
+    assert_eq!(offset(&docs[0]), Some(0));
+    assert_eq!(docs[0].values.utc_offset, docs[0].utc_offset);
+}
+
+#[test]
+fn created_at_with_plus_02_has_utc_offset_120() {
+    let docs = prepare(r#"{"created_at":"2026-01-15T10:00:00+02:00"}"#);
+    assert_eq!(offset(&docs[0]), Some(120));
+    assert_eq!(docs[0].created_at.get().get(), 1_768_464_000_000);
+}
+
+#[test]
+fn created_at_without_zone_has_utc_offset_0() {
+    for created_at in [r#""2026-01-15T08:00:00""#, &T.to_string()] {
+        let docs = prepare(&format!(r#"{{"created_at":{created_at}}}"#));
+        assert_eq!(offset(&docs[0]), Some(0), "{created_at}");
+    }
+}
+
+#[test]
+fn sent_utc_offset_is_ignored_for_created_at_zone() {
+    let docs = prepare(r#"{"created_at":"2026-01-15T08:00:00Z","utcOffset":120}"#);
+    assert_eq!(offset(&docs[0]), Some(0));
+    assert!(original_json(&docs[0]).get("utcOffset").is_none());
+    let docs = prepare(r#"{"created_at":"2026-01-15T10:00:00+02:00","utcOffset":-300}"#);
+    assert_eq!(offset(&docs[0]), Some(120));
+}
+
+#[test]
+fn bad_sent_utc_offset_is_not_a_400() {
+    for sent in [r#""x""#, "99999"] {
+        let docs = prepare(&format!(
+            r#"{{"created_at":"2026-01-15T10:00:00+02:00","utcOffset":{sent}}}"#
+        ));
+        assert_eq!(offset(&docs[0]), Some(120), "{sent}");
+        assert!(original_json(&docs[0]).get("utcOffset").is_none(), "{sent}");
+    }
+}
+
+#[tokio::test]
+async fn post_is_valid_false_is_stored_soft_deleted() {
+    let docs = prepare(&format!(
+        r#"{{"_id":"{ID_A}","created_at":{T},"isValid":false}}"#
+    ));
+    assert_eq!(docs[0].validity, core::Validity::Deleted);
+    assert_eq!(original_json(&docs[0])["isValid"], json!(false));
+    assert_eq!(
+        prepare(&format!(r#"{{"created_at":{T},"isValid":true}}"#))[0].validity,
+        core::Validity::Valid
+    );
+    assert!(matches!(
+        prepare_err(&format!(r#"{{"created_at":{T},"isValid":"no"}}"#)),
+        PrepareV1DevicestatusError::Pipeline(_)
+    ));
+    let fx = fx().await;
+    fx.ok(docs).await;
+    let stored = fx
+        .store
+        .get_by_ns_id(ID_A)
+        .await
+        .expect("get")
+        .expect("row");
+    assert!(stored.core.deleted_at.is_some());
+    fx.db.close().await;
+}
+
+#[test]
+fn post_sent_srv_stamps_are_dropped() {
+    let docs = prepare(&format!(
+        r#"{{"created_at":{T},"srvModified":1,"srvCreated":2,"device":"synthetic-uploader"}}"#
+    ));
+    let original = original_json(&docs[0]);
+    assert!(original.get("srvModified").is_none());
+    assert!(original.get("srvCreated").is_none());
+    assert_eq!(original["device"], json!("synthetic-uploader"));
+}
+
+#[tokio::test]
+async fn search_page_returns_core_head_and_ns_row() {
+    let fx = fx().await;
+    let written = fx
+        .post(&format!(
+            r#"{{"_id":"{ID_A}","created_at":"2026-01-15T10:00:00+02:00","device":"synthetic-uploader"}}"#
+        ))
+        .await;
+    let page = fx
+        .store
+        .search_page(
+            &page_query(Visibility::Live, 10),
+            None,
+            DEFAULT_STATEMENT_BUDGET,
+        )
+        .await
+        .expect("page");
+    assert!(page.next.is_none());
+    let [hit] = page.rows.as_slice() else {
+        panic!("one hit: {:?}", page.rows);
+    };
+    let row = written.first().expect("written");
+    assert_eq!(hit.core.id, row.row);
+    assert_eq!(hit.core.recorded_at.get().get(), T);
+    assert_eq!(hit.core.utc_offset.map(UtcOffsetMinutes::get), Some(120));
+    assert_eq!(hit.core.modified_at, row.modified_at);
+    assert_eq!(hit.core.server_created_at, row.server_created_at);
+    assert_eq!(hit.core.deleted_at, None);
+    let ns = hit.ns.as_ref().expect("ns row");
+    assert_eq!(ns.ns_id, ID_A);
+    assert_eq!(original_json_value(&ns.original), original_json(&row.doc));
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn search_page_keyset_ties_on_recorded_at_no_drop_or_repeat() {
+    let fx = fx().await;
+    let body: Vec<String> = (0..5).map(|_| format!(r#"{{"created_at":{T}}}"#)).collect();
+    let written = fx.post(&format!("[{}]", body.join(","))).await;
+    let q = page_query(Visibility::Live, 2);
+    let mut seen = Vec::new();
+    let mut after = None;
+    let mut pages = 0;
+    loop {
+        let page = fx
+            .store
+            .search_page(&q, after.as_ref(), DEFAULT_STATEMENT_BUDGET)
+            .await
+            .expect("page");
+        pages += 1;
+        seen.extend(page.rows.iter().map(|hit| hit.core.id));
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(pages, 3);
+    let mut expected: Vec<_> = written.iter().map(|w| w.row).collect();
+    expected.sort_unstable();
+    expected.reverse();
+    assert_eq!(seen, expected, "newest id first, each row once");
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn search_page_hides_soft_deleted_by_default() {
+    let fx = fx().await;
+    fx.post(&format!(
+        r#"[{{"_id":"{ID_A}","created_at":{T}}},{{"_id":"{ID_B}","created_at":{T},"isValid":false}}]"#
+    ))
+    .await;
+    let live = fx
+        .store
+        .search_page(
+            &page_query(Visibility::Live, 10),
+            None,
+            DEFAULT_STATEMENT_BUDGET,
+        )
+        .await
+        .expect("live");
+    let ids: Vec<_> = live
+        .rows
+        .iter()
+        .filter_map(|hit| hit.ns.as_ref().map(|ns| ns.ns_id.clone()))
+        .collect();
+    assert_eq!(ids, vec![ID_A.to_owned()]);
+    let all = fx
+        .store
+        .search_page(
+            &page_query(Visibility::All, 10),
+            None,
+            DEFAULT_STATEMENT_BUDGET,
+        )
+        .await
+        .expect("all");
+    assert_eq!(all.rows.len(), 2);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn delete_by_filter_one_audit_row_per_chunk() {
+    let mut fx = fx().await;
+    fx.store.delete_chunk_rows = 2;
+    let body: Vec<String> = (0..5).map(|_| format!(r#"{{"created_at":{T}}}"#)).collect();
+    fx.post(&format!("[{}]", body.join(","))).await;
+    let n = fx
+        .store
+        .delete_by_filter(t1scout_core::audit::test_audit_context(), &since_t())
+        .await
+        .expect("delete");
+    assert_eq!(n, 5);
+    assert_eq!(fx.rows().await, 0);
+    assert_eq!(audit_delete_rows(&fx).await, 3);
+    fx.db.close().await;
+}
+
+#[tokio::test]
+async fn delete_by_filter_includes_soft_deleted() {
+    let fx = fx().await;
+    fx.post(&format!(
+        r#"[{{"_id":"{ID_A}","created_at":{T}}},{{"_id":"{ID_B}","created_at":{T},"isValid":false}}]"#
+    ))
+    .await;
+    let n = fx
+        .store
+        .delete_by_filter(t1scout_core::audit::test_audit_context(), &since_t())
+        .await
+        .expect("delete");
+    assert_eq!(n, 2);
+    assert_eq!(fx.rows().await, 0);
+    assert_eq!(audit_delete_rows(&fx).await, 1);
     fx.db.close().await;
 }

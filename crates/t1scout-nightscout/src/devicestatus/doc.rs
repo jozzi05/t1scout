@@ -1,7 +1,7 @@
 //! The v1 device-status document as the write path hands it to the store, and what a write answers.
 
 use bson::oid::ObjectId;
-use t1scout_core::devicestatus::{DeviceStatus, DeviceStatusValues};
+use t1scout_core::devicestatus::{DeviceStatus, DeviceStatusValues, Validity};
 use t1scout_core::id::CoreId;
 use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis, UtcOffsetMinutes};
@@ -26,6 +26,8 @@ pub(crate) struct V1DevicestatusDoc {
     pub(crate) readonly: Option<bool>,
     pub(crate) uploader_battery: Option<i64>,
     pub(crate) values: DeviceStatusValues,
+    /// `isValid: false` → [`Validity::Deleted`]: stored soft-deleted (v1-query-090).
+    pub(crate) validity: Validity,
     pub(crate) original: Original,
 }
 

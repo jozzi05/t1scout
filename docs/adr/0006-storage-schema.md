@@ -114,7 +114,7 @@ Native column names, no Nightscout spelling. The key columns this ADR fixes; the
 |---|---|---|
 | `entries` (#126) | `measured_at` (`date`), `kind` (sgv, mbg, cal, other; NULL = untyped, v1-entries-011), `sgv_mgdl` and `mbg_mgdl` REAL (one column per documented field: a row can carry both after a `$set` merge, and `find[sgv]`/`find[mbg]` map one to one), `direction` (known spellings; anything else is `other` with the original text kept, never 400), `trend`, `noise`, raw values, `rssi`, `device` | `(measured_at, id)` (`entries_measured_at`); `(kind, measured_at, id)` (`entries_kind_measured_at`); `(modified_at, id)` (`entries_modified_at`). #126 creates these three indexes. |
 | `treatments` (#127) | `occurred_at` (`created_at`), `utc_offset_min`, `event_type` (free text, may be missing, v1-treatments-030; ≤ 1 024), `insulin`, `carbs`, `fat`, `protein`, `duration_min`, `rate`, `percent`, `absolute`, `relative` (all REAL), `notes` (≤ 16 384), `author` (`enteredBy`, ≤ 1 024), `glucose` + `glucose_unit` + `glucose_source`, `target_top` / `target_bottom` + `target_unit`, `profile_name` (≤ 256) | `(event_type, occurred_at, id)`; `(occurred_at, id)` (`treatments_occurred_at`); `(modified_at, id)` (`treatments_modified_at`). The `modified_at` index also serves `MAX(modified_at)` for v3 lastModified (v3-history-022). `uuid` (xDrip+ X5) filters always run inside the 4-day created_at window (v1-treatments-003); `treatments_occurred_at` serves them, no client-uuid index. `id` (Trio T7) DELETE runs inside the 4-day `created_at` window (v1-treatments-051); `treatments_occurred_at` serves that statement; no `ns_treatments_client_id`. |
-| `devicestatus` (#128) | `recorded_at` (`created_at`), `utc_offset_min`, `device` (≤ 1 024); child tables `devicestatus_uploader` (`battery` INTEGER), `devicestatus_pump` (`reservoir` REAL, `battery_percent` INTEGER, `clock_at` instant), `devicestatus_loop` (`iob` REAL, `cob` REAL, `enacted` INTEGER 0/1, `enacted_at` instant, `failure_reason` TEXT ≤ 16 384), `devicestatus_openaps` (`iob` REAL), each `STRICT, WITHOUT ROWID` with `parent_id` primary key, present exactly when that subtree object was stored. Predictions and `pump.extended` stay JSON only. The Nightscout row will hold the full original document. | `(recorded_at, id)` (`devicestatus_recorded_at`), created by #428 for the chunked age delete |
+| `devicestatus` (#128) | `recorded_at` (`created_at`), `utc_offset_min`, `device` (≤ 1 024); child tables `devicestatus_uploader` (`battery` INTEGER), `devicestatus_pump` (`reservoir` REAL, `battery_percent` INTEGER, `clock_at` instant), `devicestatus_loop` (`iob` REAL, `cob` REAL, `enacted` INTEGER 0/1, `enacted_at` instant, `failure_reason` TEXT ≤ 16 384), `devicestatus_openaps` (`iob` REAL), each `STRICT, WITHOUT ROWID` with `parent_id` primary key, present exactly when that subtree object was stored. Predictions and `pump.extended` stay JSON only. The Nightscout row holds the full original document. Queries reach the child fields through fixed correlated predicates on the child primary key (§4; #145), with no schema change. | `(recorded_at, id)` (`devicestatus_recorded_at`), created by #428 for the chunked age delete |
 | `profile` (#129) | `recorded_at`, `valid_from` (`startDate`), `default_store`, `units` (pinned, §5); child `profile_store` (name, position, units, `dia`, `carbs_hr`, `delay`, `timezone`); child `profile_schedule` (kind basal/carbratio/sens/target_low/target_high, position, seconds, value) | `(valid_from, id)`; `(recorded_at, id)`. #129 creates `profile_visible_valid_from` only (`valid_from`, `id` WHERE `deleted_at IS NULL`); `recorded_at` and `modified_at` arrive with the first query that uses them |
 | `food` (#130) | `occurred_at` (`created_at`; always filled: from `date` when `created_at` is absent; a document with neither is skipped and reported on import, KD-78), `utc_offset_min`, `kind` (`type`), `name`, `category`, `subcategory`, `portion`, `unit`, `carbs`, `fat`, `protein`, `energy`, `gi`, `hidden`, `hide_after_use`, `position`. Nightscout `_id` and v3 dedup live on `ns_food`. Quickpick `foods` stays in `extra`. `food` is an FK parent (`ns_food`); its NOT NULL/CHECKs are final; later changes are nullable ADD COLUMNs. | PK; `(occurred_at, id)` (`food_occurred_at`) for the v3 fallback lookup |
 | `activity` (#132) | `occurred_at` (`created_at`), `kind` (`type`, free text, ≤ 1 024), `bpm`, `steps`, `accuracy`, `heartrate` (all REAL), `author` (`enteredBy`, ≤ 1 024). POST-equivalent replace by core id (Nightscout `replaceOne` by `_id`). Default v1 read returns `isValid: false` (v1-activity-005). Core search supports `Live` and `All`. `deleted_at` stores `isValid: false`; no activity `soft_delete`. v1 hard DELETE by `_id` is `activity::delete`. #134 delete-by-filter remains the filter path if a later API needs it. Index `(occurred_at, id)` (`activity_occurred_at_id`). A `kind` filter with an `occurred_at` range searches that index and applies `kind` to the rows in range. A `kind`-only filter walks the index: about 75 ms per year of 1/min data. | `(occurred_at, id)` (`activity_occurred_at_id`); PK autoindex |
@@ -168,9 +168,9 @@ tables. Each holds what only Nightscout needs:
 - **`ns_devicestatus`** (#128) is 1:1 with `devicestatus` (`ON DELETE CASCADE`). It holds `ns_id` / `id_kind` /
   `ns_id_match`, `identifier`, `subject`, `modifiedBy`, `app`, the read-only flags, top-level `uploaderBattery`,
   and `original` (JSONB, NOT NULL): the complete document after parse, caps and predBGs truncation. Companion
-  `extra` rows are not created for this collection. Index: unique `ns_id_match` only. `original` is not
-  sanitised yet; the write-time markup sanitiser (#125) must run on device-status writes before any route
-  serves `original`.
+  `extra` rows are not created for this collection. Index: unique `ns_id_match` only. String leaves of
+  `original` are sanitised at write by the shared markup step (§3 step 2, one budget per request), so no route
+  serves unsanitised markup (#145).
 - **`ns_app_settings`** (#131) is 1:1 with `app_settings` (`ON DELETE CASCADE`). It holds `ns_id` / `id_kind` /
   `ns_id_match`, `identifier` (NULL = absent and JSON `null`; `""` is stored as sent), `subject`, `modifiedBy`,
   `app`, the read-only flags and `extra`. Indexes: unique `ns_id_match`, and `identifier`. PUT lookup reads
@@ -482,6 +482,14 @@ touches.
   settings, which include units): it passes the site units into the profile translation, then the §5 pin applies
   (KD-54 unchanged). Covered by `post_without_units_is_400` and
   `post_profile_level_units_absent_store_units_present_is_400` (`crates/t1scout/src/v1_profile_tests.rs`).
+- **KD-93** A v1 devicestatus query accepts only the mapped names (`DEVICESTATUS_FIELDS` in
+  `crates/t1scout-nightscout/src/devicestatus/query.rs`). Unmapped names (`pump.clock`, `loop.enacted.timestamp`,
+  `isCharging`, every key only in `original`) answer 400; Nightscout compares them as strings or as stored. Typed child
+  fields compare typed at every depth. A KD-39 NULL column does not match `$exists` (KD-43). Nightscout
+  `find[openaps.iob.iob]` matches any element of an `openaps.iob` array; t1scout compares the KD-42 column, which
+  holds `openaps.iob[0].iob` only (`openaps_iob_array_filters_first_element_only`). A storage failure on GET answers
+  500 `Query Error`, as the other v1 collections, where Nightscout answers 500 `[]`; no surveyed client parses that
+  body. Covered by the tests in `crates/t1scout-nightscout/src/devicestatus/query_tests.rs`.
 - Dotted filters only for modelled nested fields; JavaScript-only regex syntax answers 400.
 - Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500; the `extra` caps, which
   Nightscout doesn't have, answer 400 too.
@@ -628,11 +636,11 @@ touches.
   `loop.cob.cob` (REAL), `loop.enacted` present (INTEGER 0/1) and `loop.enacted.timestamp` (instant),
   `loop.failureReason` (TEXT ≤ 16 384). Predictions and `pump.extended` stay JSON only. Top-level `uploaderBattery`
   stays a Nightscout column on `ns_devicestatus` (ADR §2). The Nightscout row also stores `original`: the complete
-  document after parse, caps and predBGs truncation, JSONB, capped at 512 KiB and 256 keys per object. String
-  leaves will be sanitised by the shared pipeline step once it lands (#125); no route serves `original` before
-  that. Truncated predictions are how `original` differs from the bytes sent until sanitising lands; after that,
-  sanitised markup is the other difference. Typed columns are the query and core-service source; `original` is the
-  reconciliation copy. Nothing filters, sorts or indexes on `original`. Casts of typed device leaves follow KD-39.
+  document after parse, caps, sanitising and predBGs truncation, JSONB, capped at 512 KiB and 256 keys per object.
+  String leaves are sanitised by the shared pipeline step before any typed leaf is read, so the typed text columns
+  (`loop.failureReason`) hold the sanitised text too. Truncated predictions and sanitised markup are how `original`
+  differs from the bytes sent; a sent `utcOffset`, `srvModified` or `srvCreated` is not kept (KD-44). Typed
+  columns are the query and core-service source; `original` is the reconciliation copy. Nothing filters, sorts or indexes on `original`. Casts of typed device leaves follow KD-39.
   This is the recorded exception to decision 3 (`extra` holds only unmodelled fields) for this write-once
   collection. Dropping the Nightscout layer drops `original` and keeps the typed core columns. One AAPS user at a
   5-minute cadence stores about 3 KB per typical document (4×48-point `predBGs`) and about 11 KB at the 288-point
@@ -641,8 +649,13 @@ touches.
   non-object value lives in `original` and does not match presence. A KD-39 NULL column does not match `$exists`.
   The query slice implements the filter; this store writes presence this way.
 - **KD-44** A v1 devicestatus write is all or nothing (one transaction) for conversion failures that still reject
-  (`_id`, `created_at`, parent `device` / `utcOffset`, Nightscout identity fields, `original` caps). Nightscout
-  `insertMany` can keep earlier documents of a failing batch. A KD-39 NULL column does not fail the batch.
+  (`_id`, `created_at`, parent `device`, a non-boolean `isValid`, Nightscout identity fields, `original` caps).
+  Nightscout `insertMany` can keep earlier documents of a failing batch. A KD-39 NULL column does not fail the batch.
+  `utcOffset` never rejects: as Nightscout (`lib/server/devicestatus.js`), it is the zone of `created_at`, 0 when
+  `created_at` is missing, JS-falsy, a number or has no zone; a sent value is dropped from the typed path and from
+  `original`. (`created_at: 0` becomes now in t1scout and 1970-01-01 in Nightscout; the offset is 0 either way.)
+  `isValid: false` stores the document soft-deleted (hidden from a read that does not name `isValid`). Client-sent
+  `srvModified` / `srvCreated` are dropped; the stamps come from the row.
 - **KD-45** `original` over 512 KiB or 256 keys in one object answers 400. Nightscout has no such cap.
 - **KD-50** a profile write of more than 10 000 documents answers 400. Nightscout has no such cap. The JSON-values
   cap of 1 048 576 allows about 350 000 schedule items and about 1 s of writer lock (review measurement); there is
