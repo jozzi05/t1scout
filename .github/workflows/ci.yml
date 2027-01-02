@@ -48,7 +48,7 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
-          install_args: node pnpm
+          install_args: node pnpm lefthook aqua:trufflesecurity/trufflehog
       - run: pnpm install --frozen-lockfile
       - run: mise run test:tooling
 

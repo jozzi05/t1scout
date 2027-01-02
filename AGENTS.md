@@ -75,7 +75,7 @@ Every change ships with tests that prove it, wherever a test makes sense (includ
 ## Commands
 
 - `mise run setup`: once per clone or worktree (toolchain + git hooks).
-- `mise run test:tooling`: tests for the git guard hook, commitlint config and Docker volume helper.
+- `mise run test:tooling`: tests for the git guard hook, commitlint config, git hooks (incl. the secret scan) and Docker volume helper.
 - `mise run lint:repo`: actionlint for GitHub workflows and shellcheck for shell scripts.
 - `mise run lint:web`, `mise run test:web` (or `mise run test:web:docker`), `mise run audit:web`: the web UI.
 - `mise run build`: release binary with the UI embedded; then `mise run test:server:embedded` and

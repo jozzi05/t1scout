@@ -4,7 +4,7 @@
 
 1. Install [mise](https://mise.jdx.dev), then in the repo run `mise run setup`.
    Run it in each worktree to install the pinned toolchain and root dependencies and enable
-   lefthook (commitlint).
+   lefthook (secret scan, commitlint).
 2. Docker is needed for integration and compatibility tests.
 3. Web UI (`web/`): `mise run dev:web`, `mise run lint:web`, `mise run test:web`, `mise run audit:web`.
    The component tests run in headless Chromium, which needs system libraries: install them once with
@@ -57,6 +57,23 @@ The `commit-msg` hook and CI use the same [commitlint rules](commitlint.config.m
 (`build(deps): bump …`, `ci(deps): bump …`) skip these checks because Dependabot writes them.
 **PR titles must follow the same format**, because PRs are squash-merged and the PR title becomes
 the commit header on `staging`.
+
+## Secret scan
+
+Before each commit, the `pre-commit` hook scans the staged changes with TruffleHog, the same scanner and
+version CI uses (pinned in `mise.toml`). It runs offline and takes a few seconds. It reports every match
+without checking whether the value is live, and **only warns**: the commit always goes ahead. If it flags a
+real secret, remove it and rotate it before you push. CI's `secret-scan` job still fails a PR on verified live
+credentials.
+
+For a made-up value that is flagged (a test fixture, a documented example):
+
+- Prefer a `trufflehog:ignore` comment on that line.
+- Otherwise add the path to [`.trufflehog-exclude-paths`](.trufflehog-exclude-paths): one regex per line,
+  matched against the repo-relative path, with a `# reason: <why it is not a secret>` line directly above it.
+  `mise run test:tooling` fails on an entry without a reason.
+- **Every new exclusion needs the maintainer's approval.** The PR that adds one waits for their OK and says in its
+  body what was flagged (detector and file, never the value) and why it is not a secret.
 
 ## Pull requests
 

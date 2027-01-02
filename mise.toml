@@ -8,6 +8,8 @@ lefthook = "2.3.3"
 "aqua:mozilla/sccache" = "0.22.0"
 "aqua:rhysd/actionlint" = "1.7.12"
 "aqua:koalaman/shellcheck" = "0.12.0"
+# Same version as the secret-scan job in .github/workflows/ci.yml (a test checks they match).
+"aqua:trufflesecurity/trufflehog" = "3.101.0"
 
 [env]
 # Shared compile cache so parallel agent worktrees don't each rebuild everything.
@@ -24,15 +26,16 @@ run = [
   "pnpm install --frozen-lockfile",
   "git config unset core.hooksPath || true",
   "lefthook install",
-  "echo 'git hooks installed (lefthook): commitlint'",
+  "echo 'git hooks installed (lefthook): secret scan (warn only), commitlint'",
 ]
 
 [tasks."test:tooling"]
-description = "Tests for repo tooling: git guard hook, commitlint config, git hooks config, and docker volume helper"
+description = "Tests for repo tooling: git guard hook, commitlint config, git hooks config and secret scan, and docker volume helper"
 run = [
   "node --test '.claude/hooks/*.test.mjs' scripts/commitlint-config.test.mjs",
   "scripts/test-web-docker.test.sh",
   "scripts/hooks/lefthook.test.sh",
+  "scripts/hooks/secret-scan.test.sh",
 ]
 
 [tasks."dev:web"]
