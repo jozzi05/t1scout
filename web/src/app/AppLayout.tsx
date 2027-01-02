@@ -1,5 +1,5 @@
 import { Outlet, useRouter, useRouterState } from '@tanstack/react-router';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { RouterProvider } from 'react-aria-components';
 import { useTranslation } from 'react-i18next';
 
@@ -16,6 +16,7 @@ import {
 } from './links';
 import { RouteErrorContext } from './routeErrorContext';
 import { useOnline } from './useOnline';
+import { useServerStatus } from './useServerStatus';
 
 type DocumentTitleKey = PageTitleKey | 'notFound.title' | 'routeError.title';
 
@@ -31,6 +32,7 @@ export function AppLayout() {
   const [scheme, setScheme] = useColorScheme();
   const [hasRouteError, setHasRouteError] = useState(false);
   const online = useOnline();
+  const server = useServerStatus();
   const router = useRouter();
 
   const navigate = useCallback(
@@ -102,6 +104,28 @@ export function AppLayout() {
     };
   }, [resolvedPathname]);
 
+  // Device offline first: the server check does not run then, so only the device can be the cause.
+  let status: ReactNode;
+  if (!online) {
+    status = (
+      <Alert tone="warning" data-testid="offline-alert" title={t('offline.title')}>
+        {t('offline.body')}
+      </Alert>
+    );
+  } else if (!server.reachable) {
+    status = (
+      <Alert
+        tone="warning"
+        data-testid="server-unreachable-alert"
+        title={t('serverUnreachable.title')}
+      >
+        {server.lastAnsweredAt === undefined
+          ? t('serverUnreachable.body')
+          : t('serverUnreachable.bodySince', { time: server.lastAnsweredAt })}
+      </Alert>
+    );
+  }
+
   const navItems: AppShellNavItem[] = [
     { id: 'dashboard', label: t('nav.dashboard'), href: HOME_LINK.to },
     { id: 'treatments', label: t('nav.treatments'), href: TREATMENTS_LINK.to },
@@ -118,13 +142,7 @@ export function AppLayout() {
             {...(currentNavId !== undefined && { currentNavId })}
             colorScheme={scheme}
             onColorSchemeChange={setScheme}
-            {...(!online && {
-              status: (
-                <Alert tone="warning" data-testid="offline-alert" title={t('offline.title')}>
-                  {t('offline.body')}
-                </Alert>
-              ),
-            })}
+            {...(status !== undefined && { status })}
           >
             <Outlet />
           </AppShell>

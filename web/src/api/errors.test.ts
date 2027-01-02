@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 
-import { ApiError, apiErrorKey } from './errors';
+import { ApiError, apiErrorKey, isUnreachable } from './errors';
 import { defaultShouldRetry } from './queryClient';
 
 describe('apiErrorKey', () => {
@@ -13,6 +13,11 @@ describe('apiErrorKey', () => {
     {
       label: 'TypeError (network)',
       error: new TypeError('Failed to fetch'),
+      expectedKey: 'api.error.network',
+    },
+    {
+      label: 'TimeoutError',
+      error: new DOMException('Timed out', 'TimeoutError'),
       expectedKey: 'api.error.network',
     },
     { label: 'plain Error', error: new Error('Unexpected JSON'), expectedKey: 'api.error.unknown' },
@@ -43,5 +48,31 @@ describe('ApiError', () => {
     expect(error.status).toBe(503);
     expect(error.message).toBe('HTTP 503');
     expect(error.toString()).toBe('ApiError: HTTP 503');
+  });
+});
+
+describe('isUnreachable', () => {
+  test.each([
+    { label: 'TypeError (network)', error: new TypeError('Failed to fetch'), expected: true },
+    {
+      label: 'TimeoutError',
+      error: new DOMException('Timed out', 'TimeoutError'),
+      expected: true,
+    },
+    {
+      label: 'AbortError (cancelled)',
+      error: new DOMException('Cancelled', 'AbortError'),
+      expected: false,
+    },
+    { label: '500', error: new ApiError(500), expected: true },
+    { label: '502', error: new ApiError(502), expected: true },
+    { label: '503', error: new ApiError(503), expected: true },
+    { label: '504', error: new ApiError(504), expected: true },
+    { label: '401', error: new ApiError(401), expected: false },
+    { label: '403', error: new ApiError(403), expected: false },
+    { label: '404', error: new ApiError(404), expected: false },
+    { label: 'plain Error', error: new Error('Missing body'), expected: false },
+  ])('$label is unreachable: $expected', ({ error, expected }) => {
+    expect(isUnreachable(error)).toBe(expected);
   });
 });

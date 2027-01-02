@@ -67,7 +67,8 @@ export interface RenderAppOptions extends RenderWithProvidersOptions {
 
 /**
  * Renders the full `App` with an isolated memory-history TanStack Router instance starting at
- * `initialPath` (default `'/'`), inside `AppProviders`.
+ * `initialPath` (default `'/'`), inside `AppProviders`. The default mocked API client answers `GET /healthz`
+ * with 200 (the layout's server check); a spec passing its own `apiClient` mocks `/healthz` too.
  */
 export async function renderApp(options: RenderAppOptions = {}) {
   const previousTitle = document.title;
@@ -83,7 +84,11 @@ export async function renderApp(options: RenderAppOptions = {}) {
     ...(options.importers !== undefined && { importers: options.importers }),
     ...(options.onRenderRetry !== undefined && { onRenderRetry: options.onRenderRetry }),
   });
-  const screen = await renderWithProviders(<App router={router} />, options);
+  // AppLayout checks `/healthz` (useServerStatus); by default the server answers.
+  const apiClient =
+    options.apiClient ??
+    createMockApiClient({ '/healthz': { get: () => ({ status: 200, body: { status: 'ok' } }) } });
+  const screen = await renderWithProviders(<App router={router} />, { ...options, apiClient });
   return {
     ...screen,
     router,
