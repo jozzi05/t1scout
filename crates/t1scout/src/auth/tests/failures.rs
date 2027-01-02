@@ -30,6 +30,10 @@ fn app(h: &Harness) -> Router {
 }
 
 fn request(uri: &str, headers: &[(&str, &str)]) -> Request<Body> {
+    request_from(PEER, uri, headers)
+}
+
+fn request_from(peer: IpAddr, uri: &str, headers: &[(&str, &str)]) -> Request<Body> {
     let mut builder = Request::builder().uri(uri);
     for (name, value) in headers {
         builder = builder.header(*name, *value);
@@ -37,7 +41,7 @@ fn request(uri: &str, headers: &[(&str, &str)]) -> Request<Body> {
     let mut request = builder.body(Body::empty()).expect("request");
     request
         .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::new(PEER, 50_000)));
+        .insert(ConnectInfo(SocketAddr::new(peer, 50_000)));
     request
 }
 
@@ -164,13 +168,19 @@ async fn v3_bad_authorization_is_counted_as_token() {
     assert_eq!(counted(&h), [(Some(PEER), AuthFailureKind::Token, 3)]);
 }
 
+/// Also #547 AC 2: a valid token without a secret counts nothing, including the "no secret" values clients
+/// send (`null`, empty).
 #[tokio::test]
 async fn no_credential_and_valid_credentials_are_not_counted() {
     let h = Harness::new(PublicRead::Read, FlagsOn::default_secret()).await;
     assert_ok(get(&h, ENTRIES, &[]).await);
     assert_ok(get(&h, "/api/v1/verifyauth-probe", &[]).await);
     assert_ok(get(&h, ENTRIES, &[("api-secret", S32_SHA1)]).await);
-    assert_ok(get(&h, &format!("{ENTRIES}?token=stub-tok-read"), &[]).await);
+    let token = format!("{ENTRIES}?token=stub-tok-read");
+    assert_ok(get(&h, &token, &[]).await);
+    assert_ok(get(&h, &token, &[("api-secret", "null")]).await);
+    assert_ok(get(&h, &token, &[("api-secret", "")]).await);
+    assert_ok(get(&h, ENTRIES, &[("authorization", "Bearer stub-jwt-read")]).await);
     assert_ok(
         get(
             &h,
@@ -193,17 +203,107 @@ async fn no_credential_and_valid_credentials_are_not_counted() {
     assert_eq!(counted(&h), []);
 }
 
-/// Known limit: the request authenticated, so the wrong secret next to the valid token leaves no trace.
+/// #547 AC 1: the request is served through the token exactly as without the secret, and the wrong secret
+/// counts once, on the flush only.
 #[tokio::test]
-async fn wrong_secret_with_a_valid_token_is_not_counted() {
+async fn wrong_secret_with_a_valid_token_is_counted_and_served_as_today() {
+    let mut h = closed().await;
+    h.state.auth_failures = FailedAuthRecorder::new(Clock::fixed(EpochMillis::new(T)));
+    let uri = format!("{ENTRIES}?token=stub-tok-read");
+    let fixed_id = ("x-request-id", "547");
+    let rows_before = audit_row_count(&h).await;
+
+    let without_secret = send(app(&h), &uri, &[fixed_id]).await;
+    let with_secret = send(app(&h), &uri, &[fixed_id, ("api-secret", WRONG_SHA1)]).await;
+    assert_ok(with_secret.0);
+    assert_eq!(with_secret, without_secret);
+    // Nothing is written on the request path.
+    assert_eq!(audit_row_count(&h).await, rows_before);
+
+    flush(&h).await;
+    assert_eq!(
+        auth_failed_rows(&h).await,
+        [[
+            T.to_string(),
+            "'anonymous'".to_owned(),
+            "NULL".to_owned(),
+            "'203.0.113.9'".to_owned(),
+            "'auth_failed'".to_owned(),
+            "NULL".to_owned(),
+            "NULL".to_owned(),
+            "1".to_owned(),
+            "'api_secret'".to_owned(),
+            T.to_string(),
+            T.to_string(),
+        ]]
+    );
+}
+
+#[tokio::test]
+async fn wrong_secret_with_a_valid_bearer_is_counted() {
     let h = closed().await;
-    let status = get(
-        &h,
-        &format!("{ENTRIES}?token=stub-tok-read"),
-        &[("api-secret", WRONG_SHA1)],
-    )
-    .await;
-    assert_ok(status);
+    let headers = [
+        ("authorization", "Bearer stub-jwt-read"),
+        ("api-secret", WRONG_SHA1),
+    ];
+    assert_ok(get(&h, ENTRIES, &headers).await);
+    assert_eq!(counted(&h), [(Some(PEER), AuthFailureKind::ApiSecret, 1)]);
+}
+
+#[tokio::test]
+async fn disabled_secret_source_with_a_valid_token_is_counted() {
+    let h = closed().await;
+    // The right secret, through the query source that is turned off, next to a valid token.
+    let uri = format!("{ENTRIES}?secret={S32_SHA1}&token=stub-tok-read");
+    assert_ok(get(&h, &uri, &[]).await);
+    assert_eq!(counted(&h), [(Some(PEER), AuthFailureKind::ApiSecret, 1)]);
+}
+
+#[tokio::test]
+async fn secret_slot_that_authenticates_counts_nothing() {
+    let h = closed().await;
+    let token = format!("{ENTRIES}?token=stub-tok-read");
+    assert_ok(get(&h, &token, &[("api-secret", S32_SHA1)]).await);
+    // An access token in the secret slot (auth-secret-010) resolves the request itself.
+    assert_ok(get(&h, &token, &[("api-secret", "stub-tok-read")]).await);
+    assert_eq!(counted(&h), []);
+}
+
+/// Nightscout never tries the secret slot as an access token once a bearer JWT resolved
+/// (auth-secret-010), so a token there is a secret that did not match.
+#[tokio::test]
+async fn access_token_in_secret_slot_next_to_a_valid_bearer_is_counted() {
+    let h = closed().await;
+    let headers = [
+        ("authorization", "Bearer stub-jwt-read"),
+        ("api-secret", "stub-tok-read"),
+    ];
+    assert_ok(get(&h, ENTRIES, &headers).await);
+    assert_eq!(counted(&h), [(Some(PEER), AuthFailureKind::ApiSecret, 1)]);
+}
+
+/// The failed secret is counted; the refusal of the token is then not counted again as a denial.
+#[tokio::test]
+async fn wrong_secret_with_a_token_lacking_the_permission_counts_once() {
+    let h = closed().await;
+    let uri = format!("{ENTRIES}?token=stub-tok-none");
+    let fixed_id = ("x-request-id", "547");
+    let denied = send(app(&h), &uri, &[fixed_id]).await;
+    assert_eq!(counted(&h), [(Some(PEER), AuthFailureKind::Denied, 1)]);
+
+    let with_secret = send(app(&h), &uri, &[fixed_id, ("api-secret", WRONG_SHA1)]).await;
+    assert_v1_401(with_secret.0, &with_secret.2);
+    assert_eq!(with_secret, denied);
+    assert_eq!(counted(&h), [(Some(PEER), AuthFailureKind::ApiSecret, 1)]);
+}
+
+#[tokio::test]
+async fn wrong_secret_with_a_token_on_storage_failure_is_not_counted() {
+    let h = closed().await;
+    h.store.close().await;
+    let uri = format!("{ENTRIES}?token=stub-tok-read");
+    let status = get(&h, &uri, &[("api-secret", WRONG_SHA1)]).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(counted(&h), []);
 }
 
@@ -431,6 +531,7 @@ async fn repeated_failures_give_one_row_per_window_with_count() {
 async fn presented_secrets_are_never_stored() {
     const TOKEN_MARKER: &str = "marker-query-token-486";
     const BEARER_MARKER: &str = "marker-bearer-486";
+    const SECRET_MARKER: &str = "marker-api-secret-547";
     let mut h = closed().await;
     h.state.auth_failures = FailedAuthRecorder::new(Clock::fixed(EpochMillis::new(T)));
     let (logs, _guard) = capture_logs_with(EnvFilter::new("trace"));
@@ -443,6 +544,13 @@ async fn presented_secrets_are_never_stored() {
     get(&h, ENTRIES, &[("authorization", &bearer)]).await;
     get(&h, "/api/v3/entries", &[("authorization", &bearer)]).await;
     get(&h, ENTRIES, &[]).await;
+    // A wrong secret next to a valid token (#547).
+    get(
+        &h,
+        &format!("{ENTRIES}?token=stub-tok-read"),
+        &[("api-secret", SECRET_MARKER)],
+    )
+    .await;
     flush(&h).await;
 
     // The rows hold exactly this: nothing of a presented value, not even a prefix or a length.
@@ -468,7 +576,7 @@ async fn presented_secrets_are_never_stored() {
         rows,
         [
             row("1", "'denied'"),
-            row("2", "'api_secret'"),
+            row("3", "'api_secret'"),
             row("3", "'token'"),
         ]
     );
@@ -477,7 +585,13 @@ async fn presented_secrets_are_never_stored() {
     let text = logs.text();
     for haystack in [stored.as_str(), text.as_str()] {
         assert_no_secret_material(haystack);
-        for marker in [WRONG_SHA1, TOKEN_MARKER, BEARER_MARKER] {
+        for marker in [
+            WRONG_SHA1,
+            TOKEN_MARKER,
+            BEARER_MARKER,
+            SECRET_MARKER,
+            "stub-tok-read",
+        ] {
             let hex: String = marker.bytes().map(|b| format!("{b:02x}")).collect();
             for needle in [
                 marker.to_owned(),
@@ -489,4 +603,153 @@ async fn presented_secrets_are_never_stored() {
             }
         }
     }
+}
+
+const DISABLED: &str = "legacy credential source is disabled";
+const OTHER_PEER: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
+
+/// A v1 site with both API secret sources turned off.
+async fn sources_off() -> Harness {
+    Harness::new(
+        PublicRead::Off,
+        FlagsOn {
+            header: false,
+            query: false,
+            group: true,
+        },
+    )
+    .await
+}
+
+async fn get_from(h: &Harness, peer: IpAddr, uri: &str, headers: &[(&str, &str)]) -> StatusCode {
+    app(h)
+        .oneshot(request_from(peer, uri, headers))
+        .await
+        .expect("oneshot")
+        .status()
+}
+
+/// `(level, flag id)` of each disabled-source line, in log order.
+fn disabled_lines(text: &str) -> Vec<(&'static str, &'static str)> {
+    text.lines()
+        .filter(|line| line.contains(DISABLED))
+        .map(|line| {
+            let level = if line.contains(" WARN ") {
+                "WARN"
+            } else if line.contains("DEBUG ") {
+                "DEBUG"
+            } else {
+                "other"
+            };
+            let flag = if line.contains("api-secret.header") {
+                "api-secret.header"
+            } else if line.contains("api-secret.query") {
+                "api-secret.query"
+            } else {
+                "other"
+            };
+            (level, flag)
+        })
+        .collect()
+}
+
+const HEADER_WARN: (&str, &str) = ("WARN", "api-secret.header");
+const HEADER_DEBUG: (&str, &str) = ("DEBUG", "api-secret.header");
+const QUERY_WARN: (&str, &str) = ("WARN", "api-secret.query");
+
+#[tokio::test]
+async fn disabled_source_warns_once_per_client_in_a_window() {
+    let h = sources_off().await;
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("debug"));
+    for _ in 0..3 {
+        let status = get(&h, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(
+        disabled_lines(&buf.text()),
+        [HEADER_WARN, HEADER_DEBUG, HEADER_DEBUG]
+    );
+    // The log is quieter, the audit count is not: every request is still counted.
+    assert_eq!(counted(&h), [(Some(PEER), AuthFailureKind::ApiSecret, 3)]);
+}
+
+#[tokio::test]
+async fn disabled_source_warns_again_after_the_window() {
+    let h = sources_off().await;
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("debug"));
+    get(&h, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    get(&h, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    // What the flush task does when a window ends.
+    h.state.auth_failures.drain();
+    get(&h, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    assert_eq!(
+        disabled_lines(&buf.text()),
+        [HEADER_WARN, HEADER_DEBUG, HEADER_WARN]
+    );
+}
+
+#[tokio::test]
+async fn disabled_source_warns_per_client() {
+    let h = sources_off().await;
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("debug"));
+    get_from(&h, PEER, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    get_from(&h, OTHER_PEER, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    get_from(&h, PEER, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    get_from(&h, OTHER_PEER, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    let text = buf.text();
+    assert_eq!(
+        disabled_lines(&text),
+        [HEADER_WARN, HEADER_WARN, HEADER_DEBUG, HEADER_DEBUG]
+    );
+    // The warning names the client through the request span, so the owner can tell which device it is.
+    let warns: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains(DISABLED) && line.contains(" WARN "))
+        .collect();
+    assert_eq!(warns.len(), 2, "{text}");
+    assert!(warns[0].contains(&format!("client_ip={PEER}")), "{text}");
+    assert!(
+        warns[1].contains(&format!("client_ip={OTHER_PEER}")),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn disabled_source_warns_per_source() {
+    let h = sources_off().await;
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("debug"));
+    get(&h, &format!("{ENTRIES}?secret={S32_SHA1}"), &[]).await;
+    get(&h, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    assert_eq!(disabled_lines(&buf.text()), [QUERY_WARN, HEADER_WARN]);
+}
+
+#[tokio::test]
+async fn disabled_source_log_never_contains_the_secret() {
+    let h = sources_off().await;
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("trace"));
+    for value in [S32, S32_SHA1, WRONG_SHA1] {
+        get(&h, &format!("{ENTRIES}?secret={value}"), &[]).await;
+        get(&h, ENTRIES, &[("api-secret", value)]).await;
+        get_from(&h, OTHER_PEER, &format!("{ENTRIES}?secret={value}"), &[]).await;
+    }
+    let text = buf.text();
+    assert_eq!(text.matches(DISABLED).count(), 9, "{text}");
+    for needle in [S32, S32_SHA1, WRONG_SHA1, "secret="] {
+        assert!(!text.contains(needle), "leaked {needle} in {text}");
+    }
+}
+
+#[tokio::test]
+async fn disabled_source_ignores_forwarding_headers_by_default() {
+    let h = sources_off().await;
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("debug"));
+    for forwarded in ["192.0.2.1", "192.0.2.2"] {
+        get(
+            &h,
+            ENTRIES,
+            &[("api-secret", S32_SHA1), ("x-forwarded-for", forwarded)],
+        )
+        .await;
+    }
+    assert_eq!(disabled_lines(&buf.text()), [HEADER_WARN, HEADER_DEBUG]);
 }

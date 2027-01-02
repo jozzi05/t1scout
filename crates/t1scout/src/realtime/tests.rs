@@ -574,3 +574,40 @@ async fn connect_with_bad_secret_is_counted_once() {
         (Some(PEER), AuthFailureKind::ApiSecret, 1)
     );
 }
+
+/// A wrong secret next to a valid token: the CONNECT is accepted under the token as before, and the failed
+/// secret is counted once (#547).
+#[tokio::test]
+async fn connect_with_valid_token_and_wrong_secret_is_counted_once() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use axum::extract::ConnectInfo;
+    use t1scout_core::audit::AuthFailureKind;
+
+    const PEER: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
+    let h = Harness::stubs(false, true, false).await;
+    let slot = Arc::new(Mutex::new(None));
+    let app = h
+        .probe(slot.clone())
+        .layer(axum::Extension(ConnectInfo(SocketAddr::new(PEER, 50_000))));
+    let wrong = "486a486a486a486a486a486a486a486a486a486a";
+    let (_, body) = connect_probe(
+        &app,
+        &format!("token={TOKEN}"),
+        &[("api-secret", wrong)],
+        "",
+    )
+    .await;
+    assert!(body.contains("0/__auth_probe"), "{body}");
+    assert!(matches!(
+        stored(&slot).expect("caller").identity,
+        Identity::Token(_)
+    ));
+
+    let groups = h.state.auth_failures.drain();
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    assert_eq!(
+        (groups[0].client_ip, groups[0].kind, groups[0].count),
+        (Some(PEER), AuthFailureKind::ApiSecret, 1)
+    );
+}

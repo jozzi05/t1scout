@@ -1042,3 +1042,17 @@ async fn modified_at_plan_searches_the_primary_key() {
     drop(conn);
     db.close().await;
 }
+
+#[test]
+fn import_source_from_stored_round_trips_and_refuses_other_text() {
+    for source in [
+        ImportSource::Api,
+        ImportSource::V1Json,
+        ImportSource::MongoExport,
+        ImportSource::MongoDb,
+    ] {
+        assert_eq!(ImportSource::from_stored(source.as_str()), Some(source));
+    }
+    assert_eq!(ImportSource::from_stored("MongoDB"), None);
+    assert_eq!(ImportSource::from_stored(""), None);
+}

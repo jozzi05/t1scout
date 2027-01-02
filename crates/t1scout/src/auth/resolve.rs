@@ -170,6 +170,16 @@ impl StubTable {
     }
 }
 
+/// The resolved caller, and whether the API secret slot held a value that did not authenticate the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Resolved {
+    pub caller: Caller,
+    /// The secret slot was presented (a value, or one that is unusable or from a disabled source) and neither
+    /// matched the API secret nor resolved as an access token. Also true when another credential resolved the
+    /// request: the caller is the same, only the failed secret is counted (#547). Always false on v3.
+    pub secret_failed: bool,
+}
+
 /// Resolve `presented` into a [`Caller`]. Unresolved credentials are [`Identity::Unresolved`],
 /// not an error. Storage failures are [`ResolveError::Storage`].
 pub(crate) async fn resolve(
@@ -178,9 +188,12 @@ pub(crate) async fn resolve(
     resolver: &CredentialResolver,
     pool: &SqlitePool,
     public_read: Option<CoreId>,
-) -> Result<Caller, ResolveError> {
+) -> Result<Resolved, ResolveError> {
     match surface {
-        ApiSurface::V3 => resolve_v3(presented, resolver, pool).await,
+        ApiSurface::V3 => Ok(Resolved {
+            caller: resolve_v3(presented, resolver, pool).await?,
+            secret_failed: false,
+        }),
         ApiSurface::V1 => resolve_v1(presented, resolver, pool, public_read).await,
     }
 }
@@ -199,24 +212,34 @@ async fn resolve_v3(
     }
 }
 
+/// Lookup order as Nightscout (auth-secret-009/010): the secret, a bearer JWT, the secret as an access token,
+/// then `?token=`. Once a bearer JWT resolved, the secret slot is never tried as an access token, so a secret
+/// next to it that is not the API secret counts as failed.
 async fn resolve_v1(
     presented: Presented,
     resolver: &CredentialResolver,
     pool: &SqlitePool,
     public_read: Option<CoreId>,
-) -> Result<Caller, ResolveError> {
-    let mut presented_any = false;
+) -> Result<Resolved, ResolveError> {
+    let secret_presented = !matches!(presented.secret, Slot::Absent);
+    // Every return except the two where the secret slot itself authenticated.
+    let other = |caller| Resolved {
+        caller,
+        secret_failed: secret_presented,
+    };
+    let by_secret = |caller| Resolved {
+        caller,
+        secret_failed: false,
+    };
+    let mut presented_any = secret_presented;
 
-    if let Slot::Value(secret) = &presented.secret {
-        presented_any = true;
-        if resolver.check_api_secret(secret).await? {
-            return Ok(Caller {
-                permissions: PermissionSet::nightscout_admin(),
-                identity: Identity::ApiSecret,
-            });
-        }
-    } else if matches!(presented.secret, Slot::Unresolved) {
-        presented_any = true;
+    if let Slot::Value(secret) = &presented.secret
+        && resolver.check_api_secret(secret).await?
+    {
+        return Ok(by_secret(Caller {
+            permissions: PermissionSet::nightscout_admin(),
+            identity: Identity::ApiSecret,
+        }));
     }
 
     let bearer_blocks_query = matches!(
@@ -227,7 +250,9 @@ async fn resolve_v1(
         presented_any = true;
         if let Some(id) = resolver.verify_jwt(jwt).await? {
             match token_caller(pool, id).await? {
-                caller if matches!(caller.identity, Identity::Token(_)) => return Ok(caller),
+                caller if matches!(caller.identity, Identity::Token(_)) => {
+                    return Ok(other(caller));
+                }
                 _ => {}
             }
         }
@@ -241,7 +266,7 @@ async fn resolve_v1(
         && let Some(caller) = resolver.find_access_token(pool, secret).await?
         && matches!(caller.identity, Identity::Token(_))
     {
-        return Ok(caller);
+        return Ok(by_secret(caller));
     }
 
     if !bearer_blocks_query {
@@ -251,7 +276,7 @@ async fn resolve_v1(
                 if let Some(id) = resolver.verify_jwt(token).await? {
                     match token_caller(pool, id).await? {
                         caller if matches!(caller.identity, Identity::Token(_)) => {
-                            return Ok(caller);
+                            return Ok(other(caller));
                         }
                         _ => {}
                     }
@@ -259,7 +284,7 @@ async fn resolve_v1(
                 if let Some(caller) = resolver.find_access_token(pool, token).await?
                     && matches!(caller.identity, Identity::Token(_))
                 {
-                    return Ok(caller);
+                    return Ok(other(caller));
                 }
             }
             Slot::Unresolved => presented_any = true,
@@ -273,10 +298,10 @@ async fn resolve_v1(
             outcome = "unresolved",
             "credential did not resolve"
         );
-        return Ok(unresolved());
+        return Ok(other(unresolved()));
     }
 
-    public_read_caller(pool, public_read).await
+    public_read_caller(pool, public_read).await.map(other)
 }
 
 async fn acquire(
