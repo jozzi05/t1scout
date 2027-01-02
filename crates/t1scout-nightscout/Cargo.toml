@@ -18,8 +18,8 @@ headers-accept = "0.3.0"
 # requires `mediatype ^0.21.0` and the types must unify; latest mediatype is 0.23.0.
 mediatype = "=0.21.0"
 # HTML sanitiser for markup-bearing Nightscout string leaves (ADR 0006 §3 step 2). Only this crate may depend on
-# ammonia (deny.toml). 4.2.7 patches RUSTSEC-2026-0716.
-ammonia = "4.2.7"
+# ammonia (deny.toml). 4.2.9 patches RUSTSEC-2026-0716 and RUSTSEC-2026-0756.
+ammonia = "4.2.9"
 # Nightscout ObjectIds (ADR 0006 §6). Only this crate may depend on bson (deny.toml).
 bson = { version = "3.1.0", default-features = false, features = ["compat-3-0-0"] }
 # Keep-rule HTML-entity decode matching Nightscout's `entities` decodeHTML (legacy semicolonless refs).
