@@ -34,6 +34,7 @@ IDs like `v1-treatments-052` refer to the v1 endpoint spec in `docs/api/v1/` (is
 | Garmin xDrip+/Nightscout face | `swissalpine/Garmin-xDrip-Watchface` @ `206f617` | v1 | `?token=` | none | `entries/sgv.json?count=11` | none | ~5 min, aligned to readings | [garmin-xdrip-watchface.md](garmin-xdrip-watchface.md) |
 | ZightScout (Zepp OS) | `marcioamaro/ZightScout` @ `11e65e1` | v1 | `?token=` + `api-secret` SHA-1 of the token + `Bearer <raw token>`, all at once | treatments (one `Note` "verify" per token check) | `entries.json` (`count` 144 or 2, `_` cache buster), `status` (no suffix) | none | 5 min (0–60 configurable) | [zightscout.md](zightscout.md) |
 | Garmin, Fitbit closed source | public docs, read 2026-12-20 | unknown | readable access token (CGM+ GB) | unknown | unknown | unknown | unknown | [watch-closed-source.md](watch-closed-source.md) |
+| LoopFollow | `loopandlearn/LoopFollow` @ `d17ae39` (`v9.1.0`) | v1 reads, v2 subjects (token creation), `/api/v2/properties/dbsize` | `?token=` (raw access token); API secret only to create a token, which it **calculates itself** | none (v2 subject `LoopFollow`, `readable`, when creating a token) | `entries.json`, `devicestatus.json` (`$or` of `$exists`), `treatments.json` (`created_at` windows, `eventType`), `profiles.json` (`find[startDate][$lte]`), `status.json` (`?token=`, empty when none) | socket.io `/` (`authorize` with `secret`, `dataUpdate`; on by default) | glucose and loop status timed to the reading age; treatments 2 min, profile 10 min (longer while the socket is up) | [loopfollow.md](loopfollow.md) |
 
 The six rows from xDrip4iOS to Gluroo come from issue #13 (other widely used clients). They were picked by how often
 people point them at Nightscout. Signals used: listed on Nightscout's own follower and watch pages
@@ -51,11 +52,14 @@ not a Nightscout client**: it gets data from xDrip+ and AAPS on the phone (see
 less actively than the phone apps (last commits: Glance 2024-11, nsfitbit 2024-10, NightWear 2022-11,
 urchin 2016-11, cgm-pebble 2015-11); the Garmin face and ZightScout are current.
 
+The LoopFollow row comes from issue #557: a follower used by many caregivers of Loop and Trio users, missing from the
+earlier rounds.
+
 Follow-up candidates, not surveyed here:
 
 - **Sugarmate** (closed source): no public documentation of its Nightscout connection was found. Nightscout's docs
   only say it adds Nightscout as a data source by URL and does not work when `bridge` is in `ENABLE`.
-- **Shuggah** (closed source), **Loop Follow**, **Nightscout X**, **Nightscouter**, **Nightwatch**, **AAPSClient**
+- **Shuggah** (closed source), **Nightscout X**, **Nightscouter**, **Nightwatch**, **AAPSClient**
   (an AAPS build, so [aaps.md](aaps.md) likely covers it).
 - **Closed-source watch apps:** Garmin CGM+ GB, CGM Connect, NightscoutWatch2/Data2, CGM Gauge; Fitbit Sentinel.
   Only a capture against a test site would show their requests (U-watch-1…3).
@@ -140,6 +144,16 @@ Outside `/api`, **`GET /pebble`**: Glance (main read, `count=47`, `?token=`), ur
 auth), cgm-pebble (the only read, URL typed in full). All read `bgs[]` and the extra fields on `bgs[0]` (`bgdelta`,
 `iob`, `cob`, `battery`).
 
+API v1, LoopFollow (issue #557), all with `?token=`. See [loopfollow.md](loopfollow.md#endpoints).
+
+| Endpoint | LoopFollow | Notes |
+|---|---|---|
+| `GET /api/v1/status.json` | R (connection check; `?token=` **empty** when no token is set; 401 = token required or invalid) | reads `authorized` (optional) |
+| `GET /api/v1/entries.json` | R (`count` = days × 1152, `find[date][$gte]`, `find[type][$ne]=cal`; statistics add `find[date][$lte]`; watch `count=400`) | |
+| `GET /api/v1/devicestatus.json` | R (`created_at` window, `find[$or][0][loop][$exists]`, `find[$or][1][openaps][$exists]`, `count=1`; then plain `count=1`; history pages of 100 with `$lt`) | |
+| `GET /api/v1/treatments.json` | R (`created_at` `$gte`/`$lte` without `Z`, `count` ≥ 5000; `find[eventType]` + `count=1` for site, sensor and insulin age; list pages of 100 with `$lt`) | route: issue #144 |
+| `GET /api/v1/profiles.json` | R (`count=1`, `find[startDate][$lte]`; diagnostics `count=1000`) | `/profiles` honours `find` (`v1-profile-004`) |
+
 ### API v2
 
 | Endpoint | AAPS | Juggluco (v3 mode) | NG |
@@ -161,6 +175,12 @@ request, with the **SHA-1 of the access token** as the path value (`auth-token-0
 NightscoutKit contains `POST /api/v2/notifications/loop`, but the Loop app never calls it. It is the caregiver
 side of remote commands (see [loop.md](loop.md#source)).
 
+LoopFollow uses `GET`/`POST /api/v2/authorization/subjects` with `api-secret`, only to create a `readable` subject
+named `LoopFollow`; it then calculates the token from the secret and the new `_id` instead of reading it back, which
+t1scout does not support (see [loopfollow.md](loopfollow.md#creating-a-token-from-the-api-secret)). It also reads
+`GET /api/v2/properties/dbsize` (optional; the database size pill is hidden without it). Its code for
+`POST /api/v2/notifications/loop` has no caller: remote commands go to Apple's push service directly.
+
 ### API v3
 
 | Collection | AAPS | Juggluco (v3 mode) | NG |
@@ -179,9 +199,11 @@ upload), W (POST, one per reading, sent in parallel; needs **201**, so a dedupli
 
 ### Realtime
 
-Only AAPS uses socket.io (client library 2.1.2: Socket.IO protocol v5). Namespaces `/storage` and `/alarm`; see
-[aaps.md](aaps.md#realtime-socketio). xDrip+, Juggluco, Loop, Trio and Nightguard do not use socket.io, nor do
-the clients from issue #13 or the watch clients from issue #67.
+AAPS uses socket.io (client library 2.1.2: Socket.IO protocol v5). Namespaces `/storage` and `/alarm`; see
+[aaps.md](aaps.md#realtime-socketio). **LoopFollow** uses the legacy `/` namespace (`socket.io-client-swift` 16.1.1,
+on by default): `authorize` with the access token as `secret`, then `connected` and `dataUpdate`, which only tells it
+which REST reads to run now ([loopfollow.md](loopfollow.md#socketio-lf18)). xDrip+, Juggluco, Loop, Trio and
+Nightguard do not use socket.io, nor do the clients from issue #13 or the watch clients from issue #67.
 
 ## Consequences for t1scout
 
@@ -251,6 +273,15 @@ the clients from issue #13 or the watch clients from issue #67.
      string requires **every** expansion (`auth-perm-002`), so a token needs both `api:pebble:read` and
      `api:entries:read` (the `readable` role has both). This contradicts the "either" reading in U-gdh-2, which a
      case should settle.
+10. **Added by LoopFollow** (issue #557):
+    - **Every `find` it sends is mapped** (`date`, `type` with `$ne`; `created_at`, `loop`/`openaps` `$exists` in a
+      top-level `$or`; `eventType`; `startDate`), so t1scout's 400 for unknown filters doesn't affect it. Its
+      treatment reads are served behind `v1.treatments.read` (#144).
+    - **`status.json?token=` with an empty value** must count as no credential (401 on a private site).
+    - **Calculated tokens are not accepted**: the user creates a read-only token in t1scout and pastes it (#164).
+      LoopFollow recognises tokens only as `<name>-<16 hex>` (U-loopfollow-3).
+    - **The legacy socket.io `/` namespace** is optional for it: without it LoopFollow polls at its normal rate.
+    - **Sub-paths:** data reads drop them, the status check keeps them.
 
 ## Recommendation: `/pebble` and `/api/v2/properties`
 

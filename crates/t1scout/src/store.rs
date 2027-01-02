@@ -1,7 +1,7 @@
 //! SQLite storage handle and schema migrations.
 //!
 //! Opens a single SQLite database file with the connection and pool settings from `t1scout_core::db`
-//! (WAL, `synchronous = NORMAL`, `foreign_keys = ON`, busy timeout, REGEXP, a small pool), the same
+//! (WAL, `synchronous = FULL`, `foreign_keys = ON`, busy timeout, REGEXP, a small pool), the same
 //! settings the core tests use.
 //!
 //! Repository methods (ADR 0001) hang off [`Store`]. Any write transaction on SQLite must start with
@@ -228,7 +228,7 @@ mod tests {
             .expect("PRAGMA journal_size_limit should succeed");
 
         assert_eq!(foreign_keys, 1);
-        assert_eq!(synchronous, 1, "expected synchronous = NORMAL (1)");
+        assert_eq!(synchronous, 2, "expected synchronous = FULL (2)");
         assert_eq!(busy_timeout, 5000);
         assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
         assert_eq!(journal_size_limit, 67108864);

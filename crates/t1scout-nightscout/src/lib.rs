@@ -20,6 +20,11 @@ pub(crate) mod entries;
 pub(crate) mod food;
 mod http_date;
 pub(crate) mod ids;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the import routes (#212)")
+)]
+pub(crate) mod import;
 pub(crate) mod pipeline;
 pub(crate) mod profile;
 #[cfg_attr(

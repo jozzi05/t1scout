@@ -7,7 +7,7 @@ that nothing was lost ([principle 3](README.md#principles)), so its counts are t
 
 | ID | Behaviour | Why / source |
 |---|---|---|
-| mig-rep-001 | Every run (first run, re-run, sync round with changes, cutover) produces a report. The wizard shows it, it can be downloaded as JSON, and it is kept with the import. | #203 (a report per collection) |
+| mig-rep-001 | Every run (first run, re-run, sync round with changes, cutover) produces a report. The wizard shows it, it can be downloaded as JSON, and it is kept with the import. A sync round that wrote no document keeps no run record at all, whatever its result (its report is returned once and then gone); its run id is never given to another run. | #203 (a report per collection) |
 | mig-rep-002 | The preview (mig-run-002 step 3) is a report too: the same structure, with planned rather than performed writes. | Owner confirms before writing. |
 | mig-rep-003 | Viewing or downloading a report needs `import:run`. | ADR 0005 §1 |
 
@@ -37,7 +37,7 @@ that nothing was lost ([principle 3](README.md#principles)), so its counts are t
 
 | ID | Behaviour | Why / source |
 |---|---|---|
-| mig-rep-040 | Each run records **one** audit entry for the data (who, when, source kind, result, counts per collection), not one per document. Sync rounds that changed nothing record none; the sync status shows them (mig-sync-005). | ADR 0003 (imports are audited); a round every few minutes must not flood the log. |
+| mig-rep-040 | Each run records **one** audit entry for the data, not one per document: action `import`, who, when and the target `run <id> <source kind>`. The entry is written with the run's first imported document, so imported data is never committed without it; a run that writes nothing records it when the run ends, and a run interrupted before its first write gets it when t1scout recovers the run (with the run's actor and no client IP). Result and counts per collection are in the run record the entry names, not in the append-only log. Sync rounds that changed nothing record none; the sync status shows them (mig-sync-005). | ADR 0003 (imports are audited); a round every few minutes must not flood the log. |
 | mig-rep-041 | Each role, token, credential and settings change made by migration records its own audit entry (mig-cred-007, mig-set-006), linked to the run's entry. | ADR 0003, ADR 0005 §2 |
 | mig-rep-042 | Turning sync on or off, cutover, and every read of the stored sync credential are audited (mig-sync-003, mig-cut-001). | D3 (reads of encrypted credentials are audited) |
 | mig-rep-043 | Audit entries follow mig-rep-030. | |

@@ -99,7 +99,7 @@ cause one database write per request.
 | Column | Value |
 |---|---|
 | `action` | `auth_failed` |
-| actor | `anonymous`, also when the refused caller held a valid token: the row says that an address was refused, not who it was |
+| actor | `anonymous`, also when the refused caller held a valid token and when a request with a failed secret was served under a valid token: the row says that an address failed, not who it was |
 | `client_ip` | the client address from `ResolvedClientIp`: an IPv4 address, or the /64 network address of an IPv6 client; NULL for the overflow group (below) |
 | `target` | the kind: `api_secret`, `token` or `denied` |
 | `count` | failed attempts of that kind from that address in the window |
@@ -111,27 +111,41 @@ in one transaction with one multi-row insert. A window without failed attempts w
 
 **What counts.** One request counts once.
 
-- `api_secret`: a v1 request whose API secret slot held a value and that did not authenticate. This
-  includes the right secret sent through a source that is turned off. The secret is checked first, so
-  a request with a wrong secret and a wrong token is `api_secret`.
+- `api_secret`: a v1 request whose API secret slot held a value that neither matched the API secret
+  nor resolved as an access token. This includes the right secret sent through a source that is
+  turned off. The secret is checked first, so a request with a wrong secret and a wrong token is
+  `api_secret`. It also counts when a valid token in another place resolved the request (#547): the
+  request is still served under that token, answered and permitted exactly as without the secret, so
+  guessing the secret behind a valid token leaves a row. Once a bearer JWT resolved, the secret slot
+  is not tried as an access token (auth-secret-010), so an access token there counts as a failed
+  secret.
 - `token`: a v1 request with a token or JWT that does not resolve and no secret, and a v3 request
   whose bearer value does not resolve or whose `Authorization` header is unusable (sent twice,
   oversized, or not printable ASCII).
 - `denied`: a v1 request answered 401 for lack of permission without a bad credential, that is with
-  no credential at all or with a valid one that lacks the permission. This is the permission denial
-  the Decision section stores as a failed authentication.
+  no credential at all or with a valid one that lacks the permission, and no failed secret. This is
+  the permission denial the Decision section stores as a failed authentication.
 - `GET /api/v1/verifyauth` with a bad credential counts although it answers 200, and so does a refused
-  Socket.IO CONNECT.
+  Socket.IO CONNECT. A wrong secret next to a valid token counts there too, also on a CONNECT that is
+  accepted under the token.
 
 Not counted: a request without any credential that is allowed; a v3 request without a bearer
 credential (no `Authorization`, or one that is not `Bearer <value>`); a v3 403, which is an
-authenticated token without the permission; a storage failure (500). Two known limits: a wrong API
-secret sent together with a valid token leaves no row, because the request authenticated; and a
+authenticated token without the permission; a storage failure (500). One known limit: a
 credential sent to a path no route serves (an unknown path or a legacy route that is turned off) is
 never looked at.
 
 **Nothing of the presented credential is stored or logged:** no value, digest, prefix or length. The
 counter is keyed by address and kind only.
+
+**A disabled credential source is logged once per window.** A secret sent through a source that is
+turned off (`api-secret.header`, `api-secret.query`) logs `legacy credential source is disabled` at
+`warn` the first time per source and client address in a window, and at `debug` after that, so a
+follower that polls every few seconds gives one warning per 15 minutes instead of one per request.
+The line carries the flag id and the request's client address, never the value. The addresses
+already warned about live in the same window as the counter: they use the same grouping and cap
+(256 entries, then one shared entry per source) and are cleared when the window is written, or at
+restart. Counting is unchanged (see **What counts**); only the log is quieter.
 
 **Bounds.** At most 256 groups with an address are kept per window. Attempts from further addresses
 are not dropped: they are counted in one overflow group per kind, stored with `client_ip` NULL, and
@@ -154,6 +168,7 @@ window after the server stopped and before the database closes, waiting at most 
   still being closed after the grace period.
 
 Behind a reverse proxy the client address is only meaningful with `T1SCOUT_CLIENT_IP_SOURCE` set;
-without it every attempt is recorded under the proxy's address.
+without it every attempt is recorded under the proxy's address, and a disabled source warns once per
+window for all clients together.
 
 Blocking or slowing down clients that keep failing is a separate decision (rate limiting, above).

@@ -109,9 +109,10 @@ there (see [Keys](#keys)). After a complete checkpoint, SQLite trims the WAL sid
 - **Permissions:** directories and database files created by t1scout are owner-only (`0700` for
   directories, `0600` for files; SQLite applies the same mode to `-wal` and `-shm`). Existing paths
   keep their permissions.
-- **Durability:** t1scout runs SQLite in WAL mode with `synchronous=NORMAL`, which can lose the
-  last few committed transactions on a sudden OS crash or power loss but never corrupts the
-  database.
+- **Durability:** t1scout runs SQLite in WAL mode with `synchronous=FULL`: every write is flushed
+  to disk before the client gets its response, so an upload that was confirmed survives a sudden
+  OS crash or power loss. This relies on the disk honouring flushes; a drive or virtual disk that
+  ignores them can still lose recent writes.
 - **Backups:** the distroless image has no `sqlite3` binary. Stop the container cleanly
   (`docker compose down` or `docker stop`, which checkpoints the WAL into `t1scout.sqlite`), then
   copy the volume. Back up `.env` **separately**, to a different place than the database backups
