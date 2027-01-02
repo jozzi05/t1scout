@@ -22,11 +22,11 @@ use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::id::IdSource;
 use t1scout_core::profile::ProfileError;
-use t1scout_core::query::{Dir, Filter, InvalidQuery, MAX_LIMIT, QueryError, Visibility};
+use t1scout_core::query::{Dir, Filter, MAX_LIMIT, QueryError, Visibility};
 use t1scout_core::time::{DocInstant, EpochMillis};
 use tokio::time::Instant;
 
-use super::failure::{engine_refusal, log_storage_failure, storage_failure};
+use super::failure::{engine_refusal, log_storage_failure, sqlite_code, storage_failure};
 use super::stream::{READ_DEADLINE, budget};
 use super::{V1Error, V1Payload, pipeline_refused, query_refused};
 use crate::ids::{NsIdSource, parse_object_id};
@@ -45,7 +45,7 @@ use crate::v1_query::{
 
 /// Storage-failure log message for this facade.
 const FAILED: &str = "v1 profile request failed";
-/// Read-failure log message for GET `/profile` and `/profile/current`.
+/// Read-failure log message for GET `/profile`, `/profile/current` and `/profiles`.
 const READ_FAILED: &str = "v1 profile read failed";
 /// Fixed v1-profile-021 description (KD-57: Nightscout's `Got: <value>` is omitted).
 const INVALID_ID_DESCRIPTION: &str = "Must be 24-character hex string or omit for auto-generation.";
@@ -294,22 +294,21 @@ fn rows(count: Count) -> u32 {
     .min(MAX_LIMIT)
 }
 
-/// A query the engine refuses (bind, depth or list caps) is a 400 through `From`; our own clamp and every other
-/// store failure are [`profiles_failed`].
+/// An engine refusal of a client cap (bind, depth or list) is a 400 at `warn` (`engine_refusal!`); our own clamp and
+/// every other store failure are [`profiles_failed`].
 fn profiles_read_error(err: NsProfileError) -> V1Error {
     match err {
-        NsProfileError::Query(QueryError::Invalid(
-            InvalidQuery::Limit | InvalidQuery::DeleteRows,
-        )) => profiles_failed(variant(&err), None),
-        NsProfileError::Query(QueryError::Invalid(_)) => V1Error::from(err),
-        _ => profiles_failed(variant(&err), db_code(&err)),
+        NsProfileError::Query(QueryError::Invalid(invalid)) => {
+            engine_refusal!(invalid, profiles_failed("Query(Invalid)", None))
+        }
+        other => profiles_failed(variant(&other), db_code(&other)),
     }
 }
 
 /// v1-profile-006: a failed `/profiles` read answers 500 `Unable to read profiles`, logged at `error` with the
 /// variant name and SQLite code only.
 fn profiles_failed(variant: &'static str, code: Option<Cow<'_, str>>) -> V1Error {
-    tracing::error!(variant, code = code.as_deref(), "v1 profile read failed");
+    log_storage_failure!(READ_FAILED, variant, code);
     V1Error::Status {
         status: StatusCode::INTERNAL_SERVER_ERROR,
         message: "Unable to read profiles",
@@ -330,9 +329,7 @@ fn db_code(err: &NsProfileError) -> Option<Cow<'_, str>> {
         NsProfileError::Db(db)
         | NsProfileError::Core(ProfileError::Db(db))
         | NsProfileError::Query(QueryError::Db(db))
-        | NsProfileError::PruneDelete(QueryError::Db(db)) => {
-            db.as_database_error().and_then(|e| e.code())
-        }
+        | NsProfileError::PruneDelete(QueryError::Db(db)) => sqlite_code(db),
         _ => None,
     }
 }
