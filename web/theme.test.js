@@ -3,7 +3,10 @@
 // - every colour is defined for light and dark and stays inside the sRGB gamut;
 // - the pairs the UI draws on top of each other meet WCAG AA contrast;
 // - glucose range colours stay distinguishable under simulated protan, deutan and tritan colour vision.
+// - the chart's insulin (`primary`) and carbs (`accent`) colours stay apart from every glucose colour.
 // A restyle edits only the theme file; this test keeps it accessible. Runs with `node --test`.
+// The candidate design directions (src/catalog/directions.css, dev catalog only; docs/design/README.md) are
+// checked like any other theme, alone and together with `prefers-contrast`.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -17,6 +20,10 @@ import {
 } from './pwa/oklch.js';
 
 const css = readFileSync(new URL('src/styles.css', import.meta.url), 'utf8');
+const directionsCss = readFileSync(new URL('src/catalog/directions.css', import.meta.url), 'utf8');
+
+/** The candidate design directions: the `data-theme` names that src/catalog/directions.css must define. */
+const DIRECTIONS = ['signal', 'warm'];
 
 const clamp = (v) => Math.min(1, Math.max(0, v));
 
@@ -115,10 +122,26 @@ const PAIRS = [
 const [[, defaultBlock], ...overrideBlocks] = colorBlocks(css);
 const defaults = parseColorTokens(defaultBlock);
 
-/** The default theme and every override block applied on top of it, as `[label, tokens]`. */
+const directionBlocks = colorBlocks(directionsCss);
+
+/**
+ * The default theme, every override block of styles.css on top of it (`prefers-contrast`), every design
+ * direction, and every direction with each styles.css override on top: the unlayered `prefers-contrast`
+ * block wins over a direction, which sits in `@layer theme`. As `[label, tokens]`.
+ */
 const themes = [
   ['default', defaults],
   ...overrideBlocks.map(([header, body]) => [header, { ...defaults, ...parseColorTokens(body) }]),
+  ...directionBlocks.flatMap(([header, body]) => {
+    const direction = { ...defaults, ...parseColorTokens(body) };
+    return [
+      [header, direction],
+      ...overrideBlocks.map(([overrideHeader, overrideBody]) => [
+        `${header} + ${overrideHeader}`,
+        { ...direction, ...parseColorTokens(overrideBody) },
+      ]),
+    ];
+  }),
 ];
 
 test('contrast() matches known WCAG ratios', () => {
@@ -159,10 +182,22 @@ test('finds the default tokens and the override blocks', () => {
   );
 });
 
-test('every colour declaration is a light-dark() pair of oklch() colours', () => {
-  const declared = [...css.matchAll(/--color-[a-z-]+:(?!\s*initial)/g)].length;
-  assert.equal([...css.matchAll(TOKEN)].length, declared);
+test('finds every design direction in src/catalog/directions.css', () => {
+  assert.deepEqual(
+    directionBlocks.map(([header]) => header),
+    DIRECTIONS.map((name) => `:root[data-theme='${name}']`),
+  );
 });
+
+for (const [file, source] of [
+  ['src/styles.css', css],
+  ['src/catalog/directions.css', directionsCss],
+]) {
+  test(`${file}: every colour declaration is a light-dark() pair of oklch() colours`, () => {
+    const declared = [...source.matchAll(/--color-[a-z-]+:(?!\s*initial)/g)].length;
+    assert.equal([...source.matchAll(TOKEN)].length, declared);
+  });
+}
 
 test('every checked token exists', () => {
   for (const name of PAIRS.flat().filter((v) => typeof v === 'string')) {
@@ -203,6 +238,25 @@ for (const [label, tokens] of themes) {
           }
         });
       }
+      assert.deepEqual(failures, []);
+    });
+  }
+}
+
+// The chart draws insulin in `primary` and carbs in `accent` next to the glucose colours, and links and
+// buttons use `primary` beside glucose values: neither may be mistaken for a glucose range or for the other.
+for (const [label, tokens] of themes) {
+  for (const scheme of ['light', 'dark']) {
+    test(`${label}, ${scheme}: primary and accent stay apart from the glucose colours and each other`, () => {
+      const failures = [];
+      const check = (x, y) => {
+        const d = perceivedDistance(tokens[x][scheme], tokens[y][scheme], 'typical');
+        if (d < DISTINCT) failures.push(`${x} / ${y}: ${d.toFixed(3)}`);
+      };
+      for (const role of ['primary', 'accent']) {
+        for (const glucose of GLUCOSE) check(role, glucose);
+      }
+      check('primary', 'accent');
       assert.deepEqual(failures, []);
     });
   }
