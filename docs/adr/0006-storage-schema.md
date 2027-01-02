@@ -893,3 +893,23 @@ TMPDIR=/path/on/sd-card/bench-tmp cargo test --release -p t1scout-nightscout syn
 ```
 
 Every line prints the directory used. On tmpfs (often `/tmp`) a flush does nothing and both settings look alike.
+
+## Amendment (2027-01-02): copy before migrations
+
+`Store::open` copies the database before it applies pending migrations to one that already has a schema. New
+databases, normal starts and databases from a newer version (which sqlx refuses) get no copy. There is no setting.
+
+- **How:** SQLite's `VACUUM INTO` on a pooled connection, into a `.partial` file with the database's file mode. The file is
+  flushed, opened read-only for `PRAGMA integrity_check`, its applied migrations are compared with the source's, and
+  only then is it renamed. SQLite's online backup API was rejected: sqlx does not wrap it, so it needs `unsafe` calls.
+- **If the copy fails**, no migration runs and the server exits. Free space is not checked beforehand (std can't);
+  a full disk makes `VACUUM INTO` fail, which has the same effect.
+- **Name:** `<file>.before-upgrade-schema-<version>-<UTC time>`, where the version is the highest applied migration.
+  Copies are ordered by version, then time, because a board without a battery-backed clock can start with a wrong time.
+- **Removing old copies** happens only after a successful upgrade, which keeps the copy it just made and the newest
+  other one. Each migration file commits on its own, so a failed upgrade can leave the database half-upgraded, and a
+  container that restarts in a loop would otherwise replace the only good copy with half-upgraded ones.
+- **Cap:** with five copies present, a start with pending migrations stops before copying, so that loop can't fill the disk.
+
+The owner's steps are in [docs/deploy/docker.md](../deploy/docker.md#upgrades-and-going-back). Copies share the disk with
+the database and are not backups.

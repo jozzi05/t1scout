@@ -117,6 +117,61 @@ there (see [Keys](#keys)). After a complete checkpoint, SQLite trims the WAL sid
   (`docker compose down` or `docker stop`, which checkpoints the WAL into `t1scout.sqlite`), then
   copy the volume. Back up `.env` **separately**, to a different place than the database backups
   (see [Keys](#keys)).
+  The copies t1scout makes before an upgrade (see [Upgrades and going back](#upgrades-and-going-back)) are on
+  the same disk, so they don't replace a backup.
+
+## Upgrades and going back
+
+A new version may change the database when it first starts. Before it does, t1scout copies the database, checks the
+copy, and only then makes the changes. A start that changes nothing makes no copy.
+
+- **Where:** next to the database, with the same file permissions, for example
+  `t1scout.sqlite.before-upgrade-schema-20270102143205-20270210T081500.123Z`. The first number is the database's
+  schema number (the last change applied to it), the second part is the UTC time of the copy. The log names the
+  file: `copied the database before upgrading`.
+- **Space:** the copy needs about as much free space as `t1scout.sqlite` and `t1scout.sqlite-wal` together. If it
+  can't be made, for example because the disk is full, t1scout stops with a message and leaves the database as it was.
+  Free some space and start again, or start the previous version.
+- **Time:** on a large database or slow storage such as an SD card, copying can take minutes. The server answers
+  requests only afterwards.
+- **How many are kept:** after a successful upgrade, the copy just made and one older copy; older ones are removed. Plan
+  for about three times the size of the database. You can delete copies yourself while the server is stopped.
+- **Repeated failures:** a failed upgrade never removes a copy. With `restart: unless-stopped` Docker starts the
+  container again and each attempt adds a copy. Once there are five, t1scout stops before copying or changing anything
+  and lists them.
+
+### Going back after a failed upgrade
+
+The old version can't open a database that a newer version has changed, so restore the copy **and** start the
+previous version together.
+
+1. Stop the server: `docker compose down`.
+2. Find the right copy: **the first one made after the new version was started**, whatever its schema number. Look for
+   the first `copied the database before upgrading` line in the log after you changed versions, or compare the times in
+   the file names with the time of the upgrade. Copies from earlier successful upgrades are older. Copies from later
+   failed starts can have a higher schema number, because the database was already half-upgraded.
+3. In the data directory (for the named volume, `docker volume inspect` shows the path), move the changed database away
+   with its two sidecar files and put the copy in its place:
+
+   ```sh
+   cd /path/to/the/data/directory
+   mkdir failed-upgrade
+   for f in t1scout.sqlite t1scout.sqlite-wal t1scout.sqlite-shm; do
+     if [ -e "$f" ]; then mv "$f" failed-upgrade/; fi
+   done
+   cp <the copy> t1scout.sqlite
+   chown 65532:65532 t1scout.sqlite
+   chmod 600 t1scout.sqlite
+   ```
+
+   Never leave an old `-wal` or `-shm` file next to a restored database.
+4. Start the **previous** version (the image you ran before).
+5. When everything works, delete `failed-upgrade` and the copies you no longer need.
+
+Everything written after the copy is missing from the restored database: new readings and treatments are gone, and
+documents deleted since then are back. Uploaders that already sent their data may not send it again. Keys are not in
+the database and stay as they are. Follower apps keep syncing, unless the server's clock is now set earlier than the
+last change in the copy.
 
 ## Keys
 
