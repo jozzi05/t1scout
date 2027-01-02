@@ -2147,3 +2147,19 @@ async fn put_lookup_drops_json_null_on_extra_text_paths() {
     assert_eq!(got.ns.extra_modified_by, None);
     fx.close().await;
 }
+
+/// KD-97: a settings document with top-level `token` / `secret` is stored without them; other unknown keys stay.
+#[tokio::test]
+async fn put_drops_credentials_sent_as_fields() {
+    let fx = fx().await;
+    let mut doc = aaps_body();
+    doc["token"] = json!("tok-canary-537");
+    doc["secret"] = json!("sec-canary-537");
+    fx.put("aaps", doc).await.expect("put");
+    let ns = ns_by_identifier(fx.pool(), "aaps").await;
+    let extra = extra_json(&ns.extra);
+    assert!(!extra.to_string().contains("canary-537"), "{extra}");
+    assert_eq!(extra["schemaVersion"], json!(2));
+    assert_eq!(extra["signed"], json!("synthetic"));
+    fx.close().await;
+}

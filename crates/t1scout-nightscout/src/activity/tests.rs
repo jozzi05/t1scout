@@ -1107,3 +1107,28 @@ async fn write_v1_10000_inserts_and_replaces_timing() {
 
     fx.db.close().await;
 }
+
+/// KD-97: an activity whose unknown fields held `token` / `secret` is stored without them, for every record of
+/// the batch; other unknown fields are stored and rendered unchanged.
+#[tokio::test]
+async fn credentials_sent_as_fields_are_not_stored() {
+    let fx = fx().await;
+    let with = |created: i64| V1ActivityDoc {
+        extra: extra(
+            json!({"token": "tok-canary-537", "timeStamp": created, "secret": "sec-canary-537"}),
+        ),
+        ..doc(created)
+    };
+    let written = fx.ok(T + 1000, vec![with(T - 60_000), with(T)]).await;
+    assert_eq!(written.len(), 2);
+    for (written, created) in written.iter().zip([T - 60_000, T]) {
+        let row = get_by_ns_id(&fx.store, &written.ns_id)
+            .await
+            .expect("stored");
+        assert_eq!(extra_json(&row.ns.extra), json!({"timeStamp": created}));
+        let doc = super::render::from_stored(&row.core, Some(&row.ns));
+        assert!(!doc.to_string().contains("canary-537"), "{doc}");
+        assert_eq!(doc["timeStamp"], json!(created));
+    }
+    fx.db.close().await;
+}

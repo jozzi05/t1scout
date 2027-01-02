@@ -191,3 +191,12 @@ fn row_without_ns_companion_has_no_id() {
     let doc = from_stored(&bare(T), None);
     assert_eq!(keys(&doc), vec!["created_at"]);
 }
+
+/// KD-97: a row stored before the fix may hold `token` / `secret` in `extra`; the read never shows them.
+#[test]
+fn stored_credentials_are_not_rendered() {
+    let extra = json!({"token": "tok-canary-537", "timeStamp": 5, "secret": "sec-canary-537"});
+    let doc = from_stored(&bare(T), Some(&ns(Some(extra))));
+    assert!(!doc.to_string().contains("canary-537"), "{doc}");
+    assert_eq!(doc["timeStamp"], json!(5));
+}
