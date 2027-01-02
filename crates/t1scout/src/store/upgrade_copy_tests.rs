@@ -162,7 +162,7 @@ async fn pending_migrations_copy_first() {
     db.upgrade(&new_version(&[(MARKER, MARKER_SQL)]), NOW).await;
 
     let copy = name_at(old_schema(), NOW_TEXT);
-    assert_eq!(db.copy_files(), [copy.clone()]);
+    assert_eq!(db.copy_files(), std::slice::from_ref(&copy));
     assert!(has_marker(&db.path).await);
     assert!(
         !has_marker(&db.file(&copy)).await,

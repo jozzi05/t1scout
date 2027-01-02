@@ -49,10 +49,10 @@ pub enum StoreError {
         #[source]
         source: sqlx::Error,
     },
-    #[error("database migration failed for '{}'{}", path.display(), copies_note(copies.as_ref()))]
+    #[error("database migration failed for '{}'{}", path.display(), copies_note(copies.as_deref()))]
     Migrate {
         path: PathBuf,
-        copies: Option<UpgradeCopies>,
+        copies: Option<Box<UpgradeCopies>>,
         #[source]
         source: MigrateError,
     },
@@ -202,7 +202,7 @@ impl Store {
             pool.close().await;
             return Err(StoreError::Migrate {
                 path: path.to_path_buf(),
-                copies,
+                copies: copies.map(Box::new),
                 source,
             });
         }
