@@ -74,7 +74,6 @@ describe('CatalogStatePreview', () => {
     await preview.expectNotFound();
 
     await expectNoAxeViolations();
-    await screenshot();
   });
 
   test('inline state shows a not-found message', async () => {
@@ -86,6 +85,5 @@ describe('CatalogStatePreview', () => {
     await preview.expectNotFound();
 
     await expectNoAxeViolations();
-    await screenshot();
   });
 });

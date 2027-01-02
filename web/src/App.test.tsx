@@ -112,7 +112,6 @@ describe('App', () => {
     );
 
     await expectNoAxeViolations();
-    await screenshot();
   });
 
   test('phone menu link navigates, closes menu and keeps focus on main after a further animation frame', async () => {
@@ -177,7 +176,6 @@ describe('App', () => {
     await app.expectCurrentNav('dashboard');
 
     await expectNoAxeViolations();
-    await screenshot();
   });
 
   test('skip link with Enter focuses main without changing path or page', async () => {
@@ -205,7 +203,6 @@ describe('App', () => {
     );
 
     await expectNoAxeViolations();
-    await screenshot();
   });
 
   test('applies and saves dark immediately, then removes the device override', async () => {
@@ -240,7 +237,6 @@ describe('App', () => {
     expect(localStorage.getItem(colorSchemeKey)).toBeNull();
     expect(document.documentElement.dataset.colorScheme).toBeUndefined();
     await expectNoAxeViolations();
-    await screenshot();
   });
 
   test('unknown top-level path renders 404 inside the shell with no current navigation link', async () => {
@@ -274,7 +270,6 @@ describe('App', () => {
     );
 
     await expectNoAxeViolations();
-    await screenshot();
   });
 
   test('404 home link navigates to the dashboard, focuses main and updates title', async () => {
@@ -299,7 +294,6 @@ describe('App', () => {
     );
 
     await expectNoAxeViolations();
-    await screenshot();
   });
 
   test('pending importer shows route-loading Skeleton then renders the page', async () => {
@@ -335,7 +329,6 @@ describe('App', () => {
       en('pages.settings.placeholder'),
     );
     await expectNoAxeViolations();
-    await screenshot();
   });
 
   test('rejecting importer shows RouteErrorFallback without raw error text and Retry calls onRenderRetry', async () => {
@@ -396,7 +389,6 @@ describe('App', () => {
     );
 
     await expectNoAxeViolations();
-    await screenshot();
   });
 
   test('switching i18n language updates document.title to the active language', async () => {
@@ -423,7 +415,6 @@ describe('App', () => {
     );
 
     await expectNoAxeViolations();
-    await screenshot();
   });
 
   test('rendered while already offline shows the offline alert in the status region', async () => {
@@ -472,7 +463,6 @@ describe('App', () => {
     await alert.expectBody(en('offline.body'));
 
     await expectNoAxeViolations();
-    await screenshot();
   });
 
   test('online event removes the offline alert from the status region', async () => {
@@ -495,7 +485,6 @@ describe('App', () => {
     await app.shell.expectStatusEmpty();
 
     await expectNoAxeViolations();
-    await screenshot();
   });
 
   test('offline at /: heading renders and alert is in status region', async () => {
@@ -520,7 +509,6 @@ describe('App', () => {
     await alert.expectTitle('warning', en('offline.title'));
 
     await expectNoAxeViolations();
-    await screenshot();
   });
 
   test('offline shell in Polish at 320px width has no horizontal overflow or axe violations', async () => {

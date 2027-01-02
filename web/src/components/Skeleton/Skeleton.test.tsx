@@ -37,7 +37,6 @@ describe('Skeleton', () => {
     await skeleton.expectSingleStatus();
     await skeleton.expectLineCount(1);
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('clamps NaN lines to one line', async () => {
@@ -48,7 +47,6 @@ describe('Skeleton', () => {
     await skeleton.expectSingleStatus();
     await skeleton.expectLineCount(1);
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('renders block shape with a single status and hidden bar', async () => {

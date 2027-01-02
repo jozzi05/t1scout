@@ -185,7 +185,6 @@ describe('Dialog', () => {
     const dialogWithDesc = DialogObject.find(page, { title, description });
     await dialogWithDesc.expectOpen();
     await expectNoAxeViolations();
-    await screenshot();
   });
 
   test('D3: focuses dialog on open and traps Tab / Shift+Tab inside', async () => {

@@ -41,7 +41,6 @@ describe('Badge', () => {
     await badge.expectAccessible();
     await badge.expectAccessibleText(unreadLabel);
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('reads the visible text when there is no label', async () => {
@@ -51,7 +50,6 @@ describe('Badge', () => {
     await badge.expectAccessible();
     await badge.expectAccessibleText(highlightText);
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('finds two badges by their test ids', async () => {
@@ -71,6 +69,5 @@ describe('Badge', () => {
     await highlight.expectAccessible();
     await highlight.expectAccessibleText(highlightText);
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 });

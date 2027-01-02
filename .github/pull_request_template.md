@@ -26,7 +26,8 @@ Closes #
 
 ## Screenshots
 
-<!-- Required for UI changes: before/after, light/dark, English/Polish, mobile/desktop as relevant. Delete if no UI change. -->
+<!-- Required for UI changes: pictures of the changed states (before/after, desktop light and phone dark), made with
+`mise run screenshots:web <spec…>` (docs/process/ui.md). No UI change: one line "No visual change: <why>". -->
 
 ## Security and privacy
 
