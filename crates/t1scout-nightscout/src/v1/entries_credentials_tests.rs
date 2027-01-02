@@ -38,6 +38,7 @@ async fn the_entries_pipeline_and_write_log_and_error_no_credentials() {
     bad["sgv"] = json!("not a number");
 
     let (logs, guard) = capture_trace_logs();
+    tracing::trace!("capture-marker-537");
     let docs = prepare_v1_entries_sync(
         json!([record(120, T - 60_000), record(121, T)])
             .to_string()
@@ -65,6 +66,10 @@ async fn the_entries_pipeline_and_write_log_and_error_no_credentials() {
     )
     .expect_err("bad sgv");
     drop(guard);
+    assert!(
+        logs.text().contains("capture-marker-537"),
+        "the capture saw nothing"
+    );
 
     assert!(debug.contains("xDripCustom"), "{debug}");
     for (what, text) in [

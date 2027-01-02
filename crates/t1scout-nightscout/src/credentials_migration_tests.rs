@@ -142,4 +142,8 @@ async fn the_migration_removes_stored_credentials_from_every_table() {
             .as_deref(),
         Some(MIXED_AFTER)
     );
+    sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&mut *conn)
+        .await
+        .expect("fk back on");
 }

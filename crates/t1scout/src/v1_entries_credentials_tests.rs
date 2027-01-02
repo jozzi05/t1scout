@@ -217,6 +217,7 @@ async fn credentials_reach_no_log_error_audit_row_or_change_event() {
     let h = Harness::open(true).await;
     let mut feed = h.store.change_feed().subscribe();
     let (logs, guard) = capture_trace_logs();
+    tracing::trace!("capture-marker-537");
     let now = now_ms();
     let ok = h
         .post(FULL, &json!([record(120, now - 60_000), record(121, now)]))
@@ -229,6 +230,10 @@ async fn credentials_reach_no_log_error_audit_row_or_change_event() {
         .await;
     assert_eq!(failed.status, StatusCode::BAD_REQUEST);
     drop(guard);
+    assert!(
+        logs.text().contains("capture-marker-537"),
+        "the capture saw nothing"
+    );
 
     let error = failed.body.to_string();
     assert!(!error.contains(TOKEN) && !error.contains(SECRET), "{error}");

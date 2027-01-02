@@ -107,7 +107,10 @@ async fn a_put_is_stored_and_read_without_credentials() {
 #[tokio::test]
 async fn a_profile_stored_before_the_fix_is_read_without_them() {
     let h = Harness::open(true).await;
-    let posted = h.post(&loop_profile(&days_ago(1.0))).await;
+    let mut body = loop_profile(&days_ago(1.0));
+    // An unknown item field gives the first basal item its own `ns_profile_schedule` row.
+    body["store"]["Default"]["basal"][0]["note"] = json!("synthetic");
+    let posted = h.post(&body).await;
     assert_eq!(posted.status, StatusCode::OK);
     sqlx::query(
         "UPDATE ns_profile SET extra = jsonb(json_object('token', ?1, 'customFlag', \
@@ -118,5 +121,25 @@ async fn a_profile_stored_before_the_fix_is_read_without_them() {
     .execute(h.store.pool())
     .await
     .expect("pre-fix row");
+    // The store and schedule-item levels render their own extras.
+    for table in ["ns_profile_store", "ns_profile_schedule"] {
+        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET extra = jsonb(json_object('token', ?1, 'levelFlag', 1, 'secret', ?2))"
+        )))
+        .bind(TOKEN)
+        .bind(SECRET)
+        .execute(h.store.pool())
+        .await
+        .expect("pre-fix level rows");
+        assert_eq!(done.rows_affected(), 1, "{table}");
+    }
     h.read_all_clean(true).await;
+    for uri in READS {
+        let read = h.current(uri).await.body;
+        let doc = if read.is_array() { &read[0] } else { &read };
+        let store = &doc["store"]["Default"];
+        assert_eq!(store["levelFlag"], 1, "{uri}: {doc}");
+        assert_eq!(store["basal"][0]["levelFlag"], 1, "{uri}: {doc}");
+        assert!(store["basal"][0].get("token").is_none(), "{uri}");
+    }
 }
