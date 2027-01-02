@@ -12,6 +12,7 @@ pub mod entries;
 pub mod food;
 pub mod glucose;
 pub mod id;
+pub mod import;
 pub mod number;
 pub mod profile;
 pub mod query;

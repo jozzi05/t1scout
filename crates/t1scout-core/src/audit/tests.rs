@@ -9,7 +9,8 @@ use crate::activity::{self, ActivityValues, ActivityWrite};
 use crate::app_settings::{self, AppKey, AppSettingsValues, AppSettingsWrite};
 use crate::change_feed::{ChangeEvent, ChangeFeed, Collection, Op};
 use crate::clock::DriftWarner;
-use crate::db::{CommitError, WriteTx};
+use crate::db::{CommitError, ImportAudit, WriteTx};
+use crate::import::ImportSource;
 use crate::devicestatus::{self, DeviceStatusValues, DeviceStatusWrite};
 use crate::entries::{self, Direction, EntryKind, EntryValues, EntryWrite};
 use crate::food::{self, FoodValues, FoodWrite};
@@ -792,5 +793,236 @@ async fn soft_delete_is_action_soft_delete() {
         .expect("soft");
     tx.commit().await.expect("commit");
     assert_eq!(last_action(&db.pool).await.0, "soft_delete");
+    db.close().await;
+}
+
+const IMPORT_RUN: ImportAudit = ImportAudit::Record {
+    run: 7,
+    source: ImportSource::MongoDb,
+};
+
+/// Inserts one entries row in `tx` and records its Create event, as a collection write does.
+async fn import_row(tx: &mut WriteTx, n: u8) {
+    tx.record(event(Collection::Entries, Op::Create, n));
+    sqlx::query("INSERT INTO entries (id, measured_at) VALUES (?1, 0)")
+        .bind([n; 16].as_slice())
+        .execute(&mut **tx)
+        .await
+        .expect("insert");
+}
+
+async fn entries_count(pool: &sqlx::SqlitePool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM entries")
+        .fetch_one(pool)
+        .await
+        .expect("count")
+}
+
+#[tokio::test]
+async fn import_audit_record_writes_one_import_row_and_no_write_row() {
+    let db = test_db::open().await;
+    let ctx = AuditContext {
+        actor: Actor::Token(crate::id::CoreId::from_bytes([9; 16])),
+        client_ip: Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10))),
+    };
+    let mut tx = WriteTx::begin(&db.pool, ChangeFeed::new(), ctx, EpochMillis::new(T))
+        .await
+        .expect("begin");
+    import_row(&mut tx, 1).await;
+    import_row(&mut tx, 2).await;
+    tx.set_import_audit(IMPORT_RUN);
+    tx.commit().await.expect("commit");
+    assert_eq!(audit_count(&db.pool).await, 1);
+    let row = sqlx::query(
+        "SELECT at, actor_kind, actor_id, client_ip, action, subject, document_ids, count, target FROM audit_log",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("row");
+    assert_eq!(row.get::<i64, _>("at"), T);
+    assert_eq!(row.get::<String, _>("actor_kind"), "token");
+    assert_eq!(row.get::<Vec<u8>, _>("actor_id"), vec![9; 16]);
+    assert_eq!(row.get::<String, _>("client_ip"), "192.0.2.10");
+    assert_eq!(row.get::<String, _>("action"), "import");
+    assert!(row.get::<Option<String>, _>("subject").is_none());
+    assert!(row.get::<Option<Vec<u8>>, _>("document_ids").is_none());
+    assert_eq!(row.get::<i64, _>("count"), 1);
+    assert_eq!(row.get::<String, _>("target"), "run 7 mongodb");
+    db.close().await;
+}
+
+#[tokio::test]
+async fn import_audit_recorded_writes_no_audit_row_and_sends_events() {
+    let db = test_db::open().await;
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+        .await
+        .expect("begin");
+    import_row(&mut tx, 3).await;
+    tx.set_import_audit(ImportAudit::Recorded);
+    tx.commit().await.expect("commit");
+    assert_eq!(audit_count(&db.pool).await, 0);
+    assert_eq!(entries_count(&db.pool).await, 1);
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(&*batch, &[event(Collection::Entries, Op::Create, 3)]);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn import_audit_record_without_events_writes_the_row() {
+    let db = test_db::open().await;
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
+    tx.set_import_audit(ImportAudit::Record {
+        run: 12,
+        source: ImportSource::Api,
+    });
+    tx.commit().await.expect("commit");
+    let (action, count, ids) = last_action(&db.pool).await;
+    assert_eq!((action.as_str(), count, ids.len()), ("import", 1, 0));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn import_audit_with_explicit_entry_fails_commit() {
+    let db = test_db::open().await;
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
+    import_row(&mut tx, 4).await;
+    tx.set_import_audit(IMPORT_RUN);
+    tx.set_legacy_flag_audit("v1.entries.read");
+    let err = tx.commit().await.expect_err("conflicting audit");
+    assert!(matches!(err, CommitError::Audit(AuditError::Invalid)), "{err:?}");
+    assert_eq!(audit_count(&db.pool).await, 0);
+    assert_eq!(entries_count(&db.pool).await, 0);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn import_audit_with_hard_delete_fails_commit() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
+    entries::write(
+        &mut tx,
+        EpochMillis::new(T),
+        &DriftWarner::new(),
+        &[EntryWrite::Insert {
+            id,
+            values: EntryValues {
+                measured_at: instant(T),
+                utc_offset: None,
+                kind: Some(EntryKind::Sgv),
+                sgv_mgdl: None,
+                mbg_mgdl: None,
+                direction: Some(Direction::Flat),
+                trend: None,
+                trend_rate: None,
+                delta: None,
+                noise: None,
+                raw_filtered: None,
+                raw_unfiltered: None,
+                rssi: None,
+                device: None,
+                cal_slope: None,
+                cal_intercept: None,
+                cal_scale: None,
+                is_calibration: None,
+            },
+            validity: Validity::Valid,
+        }],
+    )
+    .await
+    .expect("write");
+    tx.commit().await.expect("commit");
+    let before = audit_count(&db.pool).await;
+
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
+    entries::delete(&mut tx, &[id]).await.expect("delete");
+    tx.set_import_audit(ImportAudit::Recorded);
+    let err = tx.commit().await.expect_err("import with a hard delete");
+    assert!(matches!(err, CommitError::Audit(AuditError::Invalid)), "{err:?}");
+    assert_eq!(audit_count(&db.pool).await, before);
+    assert_eq!(entries_count(&db.pool).await, 1);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn import_target_text_passes_the_target_check() {
+    let entry = AuditEntry {
+        action: AuditAction::Import,
+        subject: None,
+        document_ids: Vec::new(),
+        count: 1,
+        target: Some(AuditTarget::ImportRun {
+            run: i64::MAX,
+            source: ImportSource::MongoExport,
+        }),
+    };
+    validate(TEST_AUDIT_AT, &entry).expect("valid");
+    assert_eq!(
+        entry.target.as_ref().map(AuditTarget::as_text).as_deref(),
+        Some("run 9223372036854775807 mongoexport")
+    );
+    for (source, text) in [
+        (ImportSource::Api, "run 1 api"),
+        (ImportSource::V1Json, "run 1 v1_json"),
+        (ImportSource::MongoExport, "run 1 mongoexport"),
+        (ImportSource::MongoDb, "run 1 mongodb"),
+    ] {
+        assert_eq!(AuditTarget::ImportRun { run: 1, source }.as_text(), text);
+    }
+    // The table CHECK accepts the action and the longest target.
+    let db = test_db::open().await;
+    let mut conn = db.pool.acquire().await.expect("acquire");
+    insert(&mut conn, test_audit_context(), TEST_AUDIT_AT, entry)
+        .await
+        .expect("the CHECKs accept an import entry");
+    drop(conn);
+    assert_eq!(last_action(&db.pool).await.0, "import");
+    db.close().await;
+}
+
+#[tokio::test]
+async fn dropped_commit_future_still_commits_an_import_batch() {
+    let db = test_db::open().await;
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+        .await
+        .expect("begin");
+    import_row(&mut tx, 5).await;
+    tx.set_import_audit(IMPORT_RUN);
+    let _timed = tokio::time::timeout(Duration::ZERO, tx.commit()).await;
+    let batch = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("recv wait")
+        .expect("batch");
+    assert_eq!(&*batch, &[event(Collection::Entries, Op::Create, 5)]);
+    assert_eq!(entries_count(&db.pool).await, 1);
+    assert_eq!(last_action(&db.pool).await.0, "import");
+    db.close().await;
+}
+
+#[tokio::test]
+async fn second_set_import_audit_fails_commit() {
+    let db = test_db::open().await;
+    let mut tx = WriteTx::begin_for_tests(&db.pool, ChangeFeed::new())
+        .await
+        .expect("begin");
+    import_row(&mut tx, 6).await;
+    tx.set_import_audit(ImportAudit::Recorded);
+    tx.set_import_audit(IMPORT_RUN);
+    let err = tx.commit().await.expect_err("two import audits");
+    assert!(matches!(err, CommitError::Audit(AuditError::Invalid)), "{err:?}");
+    assert_eq!(audit_count(&db.pool).await, 0);
+    assert_eq!(entries_count(&db.pool).await, 0);
     db.close().await;
 }

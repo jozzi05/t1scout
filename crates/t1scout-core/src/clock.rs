@@ -311,6 +311,29 @@ pub(crate) async fn tick(
     Ok(stamps)
 }
 
+/// Raises the change cursor to `stamp` when it is below: `last = max(last, stamp)`. Never lowers it (mig-doc-007),
+/// so the next [`tick`] starts above every imported `srvModified`. Runs inside the caller's write transaction and
+/// commits or rolls back with it. Exactly one row must answer, else [`sqlx::Error::RowNotFound`].
+///
+/// `stamp` is below [`crate::import::MAX_IMPORTED_STAMP`], checked by [`crate::import::restamp`], the only caller:
+/// a full [`tick`] of [`MAX_STAMPS_PER_TICK`] still fits afterwards. The new cursor and `now` go to `warner`: a
+/// source whose clock ran ahead is what the operator should hear about.
+pub(crate) async fn raise_to(
+    conn: &mut SqliteConnection,
+    now: EpochMillis,
+    stamp: EpochMillis,
+    warner: &DriftWarner,
+) -> Result<(), sqlx::Error> {
+    let last: Option<i64> =
+        sqlx::query_scalar("UPDATE change_clock SET last = max(last, ?1) WHERE id = 1 RETURNING last")
+            .bind(stamp.get())
+            .fetch_optional(conn)
+            .await?;
+    let last = last.ok_or(sqlx::Error::RowNotFound)?;
+    warner.maybe_warn(EpochMillis::new(last), now);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
