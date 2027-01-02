@@ -133,6 +133,15 @@ never looked at.
 **Nothing of the presented credential is stored or logged:** no value, digest, prefix or length. The
 counter is keyed by address and kind only.
 
+**A disabled credential source is logged once per window.** A secret sent through a source that is
+turned off (`api-secret.header`, `api-secret.query`) logs `legacy credential source is disabled` at
+`warn` the first time per source and client address in a window, and at `debug` after that, so a
+follower that polls every few seconds gives one warning per 15 minutes instead of one per request.
+The line carries the flag id and the request's client address, never the value. The addresses
+already warned about live in the same window as the counter: they use the same grouping and cap
+(256 addresses, then one shared entry per source) and are cleared when the window is written, or at
+restart. Every such request is still counted as `api_secret`; only the log is quieter.
+
 **Bounds.** At most 256 groups with an address are kept per window. Attempts from further addresses
 are not dropped: they are counted in one overflow group per kind, stored with `client_ip` NULL, and
 the server logs one warning for that window. So a window writes at most 259 rows, and memory stays
@@ -154,6 +163,7 @@ window after the server stopped and before the database closes, waiting at most 
   still being closed after the grace period.
 
 Behind a reverse proxy the client address is only meaningful with `T1SCOUT_CLIENT_IP_SOURCE` set;
-without it every attempt is recorded under the proxy's address.
+without it every attempt is recorded under the proxy's address, and a disabled source warns once per
+window for all clients together.
 
 Blocking or slowing down clients that keep failing is a separate decision (rate limiting, above).

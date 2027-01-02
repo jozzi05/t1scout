@@ -308,7 +308,7 @@ t1scout request authentication (issue #141) adds these differences on top of the
 - Query arrays and duplicate keys (`?token=a&token=b`, `?token[]=`, `?token[0]=`, and the same forms for `secret`) are a presented credential that does not resolve. Duplicate `api-secret` headers are the same.
 - More than one `Authorization` header is a presented credential that does not resolve on v1, and `Bad access token or JWT` on v3.
 - A presented credential longer than 4096 bytes does not resolve and is not hashed or looked up.
-- The `api-secret` header is read only while `api-secret.header` is served. Query `?secret=` is read only while `api-secret.query` is served (default off). A value from a disabled source is a failed credential.
+- The `api-secret` header is read only while `api-secret.header` is served. Query `?secret=` is read only while `api-secret.query` is served (default off). A value from a disabled source is a failed credential. The server logs a warning for it once per source and client address per 15-minute window, and the repeats at debug ([ADR 0003](../adr/0003-auth-and-audit.md#amendment-2027-01-02-failed-authentication-audit-entries)).
 - Body `secret` and body `token` are not read yet (#374). Until that lands, v1 write parsing must drop those keys.
 - `permissions_of_token` / role load `Corrupt` or `Db` answers **500**, never an empty permission set and never public read. v1/v2 body: `{"error":{"message":"Internal Server Error","status":500}}`. v3 body: `{"status":500,"message":"Internal Server Error"}`. `Content-Type` is `application/json`.
 - API v3 never uses public read.
