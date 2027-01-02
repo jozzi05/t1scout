@@ -29,6 +29,53 @@ No PUT. Auth details: [auth.md](../auth.md).
 | v1-devicestatus-006 | Refused operator → 400 ([v1-query-042](query.md#find-filters)). Any other failure (including an unparsable date operand) → **500 with body `[]`**. | `api/devicestatus:129-134` |
 | v1-devicestatus-007 | No `Last-Modified`/304 support. | `api/devicestatus:81-138` |
 
+### t1scout notes on GET
+
+GET is served behind `v1.devicestatus.read` ([legacy-flags.md](../legacy-flags.md)), with any suffix and a trailing
+slash, and needs `api:devicestatus:read`; the caller is checked before the query string, so a missing credential
+answers 401 before any 400.
+
+- The answer is the stored document as sent (sanitised at write), with `_id`, `created_at` (normalised UTC ISO with
+  milliseconds), `utcOffset`, `srvModified` and `srvCreated` from the stored row. A soft-deleted status answers
+  `isValid: false`. Tests: `stored_overlays_id_created_at_offset_and_stamps`, `stored_keeps_predbgs_and_extended`,
+  `stored_soft_deleted_has_is_valid_false`, `nightguard_n13_returns_pump_extended_from_original`.
+- No in-memory shortcut (002): every read runs on the database, so the answer is what Nightscout's database path
+  answers. No `deNormalizeDates` (005): t1scout behaves as that setting's default, off.
+- Default 10 rows (001), newest `created_at` first, equal times by newest id; 4-day window unless `find` constrains
+  `created_at` or `_id` (003). Tests: `plan_read_default_count_is_10`, `plan_read_adds_4_day_window`,
+  `plan_read_find_id_has_no_window`, `list_is_newest_created_at_first_ties_by_id`,
+  `xdrip4ios_x13_no_suffix_answers_json_default_10`.
+- Only `sort[created_at]` is accepted, with the MongoDB driver's directions (`1`, `asc`, `ascending`, `-1`, `desc`,
+  `descending`, any case); any other key, direction or a second key answers 400 ([query.md](query.md#sorting)). As there
+  is no `Last-Modified` (007), an ascending read streams oldest first and is not capped (KD-89 is about entries only).
+  Tests: `plan_read_sort_created_at_both_directions`, `plan_read_sort_other_field_is_400`,
+  `plan_read_ascending_is_not_capped`, `sort_created_at_ascending_oldest_first`,
+  `no_last_modified_header_and_if_modified_since_ignored`.
+- `find` takes `created_at`, `_id`, `identifier`, `device`, `isValid`, `uploaderBattery`, `uploader`,
+  `uploader.battery`, `pump`, `pump.reservoir`, `pump.battery.percent`, `openaps`, `openaps.iob.iob`, `loop`,
+  `loop.enacted`, `loop.failureReason`, `loop.iob.iob` and `loop.cob.cob`, compared typed (004). Any other field, such
+  as `isCharging` or `pump.clock`, answers 400 (KD-93). `$not` answers 400, as Nightscout (pebble watchfaces'
+  `find[loop.failureReason][$not][$exists]=true` included). Default reads hide soft-deleted statuses; naming
+  `find[isValid]` turns that off (v1-query-090). Tests: `typed_find_uploader_battery_integer`,
+  `pebble_u3_or_exists_matches_either`, `find_is_charging_is_400`, `pebble_u6_loop_failure_reason_not_is_400`,
+  `list_hides_soft_deleted_unless_is_valid_named`.
+- A storage failure before the answer starts answers 500
+  `{"status":500,"message":"Query Error","description":"storage error"}`, where Nightscout answers 500 `[]` (006,
+  KD-93); no surveyed client reads that body. Tests: `list_storage_failure_before_first_byte_is_500_query_error`,
+  `list_timeout_before_first_byte_is_500_query_error`.
+
+**Large reads and operational limits.** A read is done in pages of 100 statuses on `(created_at, id)`: one stored
+status may hold up to 512 KiB (KD-45), so a page holds at most about 50 MB of stored JSON, more while it is parsed and
+written out (3–11 KB per status is typical). The first page is read before the answer starts; the others are streamed,
+each on its own pooled connection, as for
+entries ([entries.md](entries.md), "Large reads"). A request has 30 s: a month of statuses at a 5-minute cadence
+(about 8 600) takes about 2.5 s, while a very large read (about 100 000 statuses of 10 KB) can reach the limit, and the
+body is then cut off (an aborted transfer, logged with `collection=devicestatus`). `find[_id]=<UUID>` reads every
+status (about 1.3 ms per 1 000 rows), as the identifier has no index until the v3 API adds one; a 24-hex `_id` uses its
+index. Tests: `list_streams_several_pages_as_one_array`, `list_aborts_after_first_byte_on_page_failure`,
+`list_aborts_at_deadline`, `reporter_r8_two_sided_count_100000_streams_all`, and the EXPLAIN tests `explain_*` in
+`crates/t1scout-nightscout/src/v1/devicestatus_tests.rs`.
+
 ## POST `/devicestatus`
 
 | ID | Behaviour | Source |

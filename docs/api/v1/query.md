@@ -132,6 +132,11 @@ or a second `sort` key, answers **400** (Nightscout: 200, sorted by that field).
 (KD-89). Tests: `sort_date_accepts_every_driver_spelling_in_any_case`, `sort_refuses_other_directions_fields_and_shapes`,
 `ascending_selects_the_oldest_and_answers_newest_first`, `ascending_is_one_page_at_most`, `bad_sort_is_a_400`.
 
+t1scout on devicestatus reads: only `sort[created_at]` is accepted, with the same driver directions; any other
+direction, any other `sort` key or a second one answers **400**. Ascending answers oldest first and is not capped
+(devicestatus has no `Last-Modified`, v1-devicestatus-007). Tests: `plan_read_sort_created_at_both_directions`,
+`plan_read_sort_other_field_is_400`, `plan_read_ascending_is_not_capped`, `sort_created_at_ascending_oldest_first`.
+
 t1scout on `/profiles`: only `sort[startDate]` is accepted, read as Nightscout's `query_sort` does: exactly `1` is
 ascending, any other value descending (v1-profile-004). Any other `sort` key, a nested key or a second `sort` key
 answers **400** `sort supports only one sort[startDate] key` (Nightscout: 200, sorted by that field). Ascending
@@ -235,8 +240,8 @@ permission as well as the write one** (e.g. `lib/api/entries/index.js:58`).
 
 ## t1scout query language
 
-These notes apply to every v1 route that calls the `find` parser (entries GET and DELETE, GET `/profiles`).
-Nightscout rows above stay the compatibility baseline.
+These notes apply to every v1 route that calls the `find` parser (entries GET and DELETE, devicestatus GET, GET
+`/profiles`). Nightscout rows above stay the compatibility baseline.
 
 - `+` in a query value is decoded as a space (Trio `Temporary+Target`, urchin `Temp+Basal`).
 - A stray `'` in a value is kept. `find[device]=a'` does not match `a`.

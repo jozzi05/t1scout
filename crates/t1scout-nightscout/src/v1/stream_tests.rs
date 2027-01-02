@@ -101,7 +101,7 @@ impl KeysetSource for TimesOut {
         Err(PageError::Timeout)
     }
 
-    fn render(&self, _hits: &[()]) -> Vec<Value> {
+    fn render(&self, _hits: Vec<()>) -> Vec<Value> {
         Vec::new()
     }
 }
@@ -185,7 +185,7 @@ impl KeysetSource for TimesOutAtDeadline {
         Err(PageError::Timeout)
     }
 
-    fn render(&self, _hits: &[()]) -> Vec<Value> {
+    fn render(&self, _hits: Vec<()>) -> Vec<Value> {
         Vec::new()
     }
 }

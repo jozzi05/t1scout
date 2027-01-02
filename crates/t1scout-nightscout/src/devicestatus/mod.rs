@@ -11,6 +11,7 @@
 mod doc;
 mod original;
 pub(crate) mod query;
+pub(crate) mod render;
 mod sql;
 #[cfg_attr(
     not(test),
@@ -343,7 +344,7 @@ fn distinct_lookup_keys(docs: &[V1DevicestatusDoc]) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod explain_tests;
+pub(crate) mod explain_tests;
 #[cfg(test)]
 mod query_tests;
 #[cfg(test)]

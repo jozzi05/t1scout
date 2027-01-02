@@ -139,7 +139,7 @@ impl V1Entries {
             store: self.store.clone(),
             fill: selection.fill,
         };
-        let docs = source.render(&hits);
+        let docs = source.render(hits);
         let newest = docs.first().and_then(newest_of);
         let rows_left = selection
             .rows
@@ -254,8 +254,8 @@ impl KeysetSource for EntriesPages {
         Ok(self.store.search_page(query, after, budget).await?)
     }
 
-    fn render(&self, hits: &[NsEntryHit]) -> Vec<Value> {
-        hits.iter()
+    fn render(&self, hits: Vec<NsEntryHit>) -> Vec<Value> {
+        hits.into_iter()
             .map(|hit| from_stored(&hit.core, hit.ns.as_ref(), self.fill.as_deref()))
             .collect()
     }
