@@ -530,9 +530,9 @@ touches.
   t1scout drops both from the top level of every document, whatever the credential source: v1 writes of every
   collection, the stores the v3 facades use, device status's original copy (KD-42) and imports. `Extra::check` and
   `Original::check`, the only ways to store a record's free-form JSON, do it, so no collection can skip it;
-  `Extra::check` drops them at nested unknown-field levels too (profile stores and schedule items). Reads skip them
-  in rows stored earlier, and migration `20270102162224_drop_record_credentials` removes them from stored rows. Body
-  credentials are not read as credentials yet (#374). No client reads them back from a record.
+  `Extra::check` drops them at nested unknown-field levels too (profile stores and schedule items). Rows stored
+  earlier keep them in the database; every read skips them, so they are never returned. Body credentials are
+  not read as credentials yet (#374). No client reads them back from a record.
 - Dotted filters only for modelled nested fields; JavaScript-only regex syntax answers 400.
 - Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500; the `extra` caps, which
   Nightscout doesn't have, answer 400 too.
