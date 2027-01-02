@@ -6,6 +6,7 @@ import { Text } from '../components/Text/Text';
 import { entries as discoveredEntries } from './entries';
 import { toKebabCase, type CatalogEntry } from './entry';
 import { CATALOG_PATH } from './route';
+import { useCatalogTheme } from './theme';
 
 export interface CatalogStatePreviewProps {
   entrySlug: string;
@@ -25,6 +26,8 @@ export function CatalogStatePreview({
   entries = discoveredEntries,
 }: CatalogStatePreviewProps) {
   const { t } = useTranslation();
+  // Applies the design direction named in the address (`?theme=`) to the document.
+  useCatalogTheme();
   const entry = entries.find((candidate) => toKebabCase(candidate.name) === entrySlug);
   const state = entry?.states.find((candidate) => candidate.id === stateId);
 

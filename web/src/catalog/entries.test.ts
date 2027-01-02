@@ -67,7 +67,40 @@ describe('collectEntries', () => {
   );
 });
 
+describe('collectEntries with prototypes', () => {
+  test('accepts a prototype screen under catalog/prototypes', () => {
+    const result = collectEntries({
+      './prototypes/GlucoseScreen/GlucoseScreen.catalog.tsx': stubEntry('GlucoseScreen'),
+    });
+
+    expect(result.map((entry) => entry.name)).toEqual(['GlucoseScreen']);
+  });
+
+  test('throws naming the file when a prototype sits in another folder', () => {
+    const path = './screens/GlucoseScreen/GlucoseScreen.catalog.tsx';
+    expect(() => collectEntries({ [path]: stubEntry('GlucoseScreen') })).toThrow(path);
+  });
+
+  test('throws naming the file when a prototype file name does not match its folder', () => {
+    const path = './prototypes/GlucoseScreen/Other.catalog.tsx';
+    expect(() => collectEntries({ [path]: stubEntry('GlucoseScreen') })).toThrow(path);
+  });
+});
+
 describe('discovered catalog entries', () => {
+  test('includes the four prototype screens, every state full-page', () => {
+    const prototypes = entries.filter((entry) => entry.name.endsWith('Screen'));
+    const states = prototypes.flatMap((entry) => entry.states);
+
+    expect(prototypes.map((entry) => entry.name)).toEqual([
+      'GlucoseScreen',
+      'ReportScreen',
+      'SettingsScreen',
+      'TreatmentsScreen',
+    ]);
+    expect(states.filter((state) => state.fullPage !== true)).toEqual([]);
+  });
+
   test('includes Badge, Button, Card and Pill with kebab-case state ids', () => {
     expect(entries.map((entry) => entry.name)).toEqual(
       expect.arrayContaining(['Badge', 'Button', 'Card', 'Pill']),

@@ -1,11 +1,36 @@
-import { expect } from 'vitest';
+import { expect, onTestFinished } from 'vitest';
 import type { Locator } from 'vitest/browser';
 import { page } from 'vitest/browser';
 
 import { LinkObject } from '../components/Link/Link.po';
+import { RadioGroupObject } from '../components/RadioGroup/RadioGroup.po';
 import { ComponentObject, type Container } from '../test/component-object';
 import { en } from '../test/render';
 import { catalogStatePreviewPath, toKebabCase } from './entry';
+import { applyCatalogTheme, withCatalogTheme, type CatalogTheme } from './theme';
+
+/**
+ * Starts the test at an address with `search` (for example `?theme=warm`), as a catalog link would. The address
+ * and the document's direction are restored when the test ends.
+ */
+export function startCatalogAt(search: string): void {
+  const previous = window.location.href;
+  window.history.replaceState(window.history.state, '', search);
+  onTestFinished(() => {
+    window.history.replaceState(window.history.state, '', previous);
+    applyCatalogTheme('calm');
+  });
+}
+
+/** Asserts the direction selected on `<html>` (`undefined`: the default, which sets no attribute). */
+export function expectDocumentTheme(theme: Exclude<CatalogTheme, 'calm'> | undefined): void {
+  expect(document.documentElement.dataset.theme).toBe(theme);
+}
+
+/** Asserts the address carries `?theme=<theme>`, or no theme for `undefined`. */
+export function expectAddressTheme(theme: Exclude<CatalogTheme, 'calm'> | undefined): void {
+  expect(new URLSearchParams(window.location.search).get('theme')).toBe(theme ?? null);
+}
 
 /** Page object for the dev-only `CatalogPage` (`/dev/components`). */
 export class CatalogPageObject extends ComponentObject {
@@ -60,12 +85,44 @@ export class CatalogPageObject extends ComponentObject {
     await this.expectPartText(this.stateContent(name, id), text);
   }
 
-  /** Locates the full-page preview link for a full-page state of a component entry. */
-  fullPagePreviewLink(name: string, id: string): LinkObject {
+  /**
+   * Locates the full-page preview link for a full-page state of a component entry; it carries the design
+   * direction (`theme`, default `calm`).
+   */
+  fullPagePreviewLink(name: string, id: string, theme: CatalogTheme = 'calm'): LinkObject {
     return LinkObject.find(this.root, {
       testId: `catalog-open-full-page-${toKebabCase(name)}-${id}`,
       name: en('catalog.openFullPagePreview'),
-      href: catalogStatePreviewPath(name, id),
+      href: withCatalogTheme(catalogStatePreviewPath(name, id), theme),
+    });
+  }
+
+  /** The design-direction switcher at the top of the page. */
+  themeSwitcher(): RadioGroupObject {
+    return RadioGroupObject.find(this.root, {
+      testId: 'catalog-theme',
+      label: en('catalog.theme.label'),
+    });
+  }
+
+  /** Asserts the switcher: a horizontal radio group with its name, description and three directions. */
+  async expectThemeSwitcher(checked: CatalogTheme): Promise<void> {
+    const switcher = this.themeSwitcher();
+    await switcher.expectAccessible({
+      orientation: 'horizontal',
+      description: en('catalog.theme.description'),
+    });
+    await switcher.expectOptionAccessible('calm', {
+      name: en('catalog.theme.calm'),
+      checked: checked === 'calm',
+    });
+    await switcher.expectOptionAccessible('signal', {
+      name: en('catalog.theme.signal'),
+      checked: checked === 'signal',
+    });
+    await switcher.expectOptionAccessible('warm', {
+      name: en('catalog.theme.warm'),
+      checked: checked === 'warm',
     });
   }
 
