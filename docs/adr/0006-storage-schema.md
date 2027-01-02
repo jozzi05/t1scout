@@ -380,8 +380,13 @@ targets, raw values) are REAL; INTEGER only where Nightscout says integer. **A h
   a 5 000-entry POST; documents of one request that update one row share its stamp), and after an import continues
   above the largest imported `srvModified` (mig-doc-007). A write request reserves the stamps of all its rows in
   **one statement** (a block `max(now, last + 1) ..= max(now, last + 1) + n − 1`), not one statement per row. Stamps stay below 10000-01-01 (v3 history sends
-  them as HTTP dates); exhausting the clock is a write error (500), never a wrap or clamp, and the import must keep
-  imported `srvModified` below the same limit. One reservation is capped at 20 000 stamps (the largest per-request
+  them as HTTP dates); exhausting the clock is a write error (500), never a wrap or clamp. An import writes its rows through the
+  collection services like any write and then, in the same transaction, sets their `modified_at`,
+  `server_created_at` and `deleted_at` from the source (`import::restamp`, only for rows written in that
+  transaction), raising the cursor to the largest imported `srvModified` and never lowering it. Imported
+  `srvModified` stays below 2100-01-01 (`import::MAX_IMPORTED_STAMP`), so a full reservation still fits after the
+  raise and one absurd source stamp cannot stop later writes: the core refuses a larger one, and the import engine
+  imports it as absent and reports it. One reservation is capped at 20 000 stamps (the largest per-request
   row cap: treatments, two rows per v1 document); a larger count is a caller bug and fails the write (500) without
   moving the cursor.
 - **Ids.** Core ids are UUID v7. Nightscout ObjectIds come from the `bson` crate; v3 identifiers are UUID v5 in
