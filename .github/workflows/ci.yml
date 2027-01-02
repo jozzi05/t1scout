@@ -29,11 +29,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      # TruffleHog scans the commits of the PR (base..head) or of the push (before..after) and
+      # fails only on verified credentials: ones the provider confirms are live. Made-up test
+      # values never match, so there is no allowlist to maintain. The action always passes --fail.
+      - uses: trufflesecurity/trufflehog@3dc82c45120c916f3c5bbc5d56f4a75bbb70cb47 # v3.101.0
         with:
-          install_args: gitleaks
-      # Whole history, not just the PR's commits: cheap at this size and catches anything missed.
-      - run: gitleaks git --redact --no-banner --exit-code 1 .
+          # The action runs ghcr.io/trufflesecurity/trufflehog:<version>; pin the image digest too.
+          version: 3.101.0@sha256:690ced359cf0dbb746e191ec3e418e0624aeb7af919944128137ce5220e0bdbf
+          extra_args: --results=verified
 
   tooling:
     name: tooling
