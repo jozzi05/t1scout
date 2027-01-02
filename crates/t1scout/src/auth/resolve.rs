@@ -39,8 +39,8 @@ pub(crate) struct CredentialResolver(Arc<Inner>);
 struct Inner {
     /// Shared by every stored-credential check; API-secret and token tags use their own labels.
     mac: CredentialMac,
-    /// Loaded once at startup. Nothing writes the row at runtime yet; #162 / #171 must swap this in commit order
-    /// (or restart) when they add a writer.
+    /// Loaded once at startup. `t1scout admin reset-secret` replaces the row from another process and takes effect
+    /// at the next start; #171 must swap this in commit order when it adds an in-process writer.
     api_secret: Option<ApiSecretTags>,
     #[cfg(test)]
     stubs: Option<StubTable>,

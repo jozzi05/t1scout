@@ -64,6 +64,8 @@ authentication is not written on the request path; it is aggregated as described
 
 Storing the secret on first start writes one `secret_enable` row with actor `system` and no subject
 or target; if the audit write fails startup stops with nothing stored and a restart retries.
+The host command `t1scout admin reset-secret` writes one `reset_secret` row with actor `system`, no subject or
+target.
 
 Writes that need several audited changes in one transaction (token + roles in one step)
 must choose between one composite entry or several rows in one multi-row insert when they are

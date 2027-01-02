@@ -14,13 +14,20 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sqlx::SqlitePool;
-use sqlx::migrate::MigrateError;
+use sqlx::migrate::{Migrate, MigrateError, Migrator};
 use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{self, ClockHealth};
 use t1scout_core::db;
 use t1scout_core::time::EpochMillis;
 
 const PING_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The embedded schema migrations. The server applies them in [`Store::open`]; host commands only check them
+/// ([`Store::open_existing`]).
+static MIGRATOR: Migrator = sqlx::migrate!("../../migrations");
+
+/// sqlx's migration table (its default name; not read from the `#[doc(hidden)]` `Migrator::table_name`).
+const MIGRATIONS_TABLE: &str = "_sqlx_migrations";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -44,6 +51,22 @@ pub enum StoreError {
     },
     #[error("database migration failed for '{}'", path.display())]
     Migrate {
+        path: PathBuf,
+        #[source]
+        source: MigrateError,
+    },
+    #[error("database '{}' does not exist: check T1SCOUT_DATA_DIR / T1SCOUT_DATABASE_PATH", path.display())]
+    Missing { path: PathBuf },
+    #[error("database '{}' is not fully migrated: start the server once to migrate the database", path.display())]
+    NotMigrated { path: PathBuf },
+    #[error("database '{}' was migrated by a newer t1scout (migration {version} is unknown to this binary)", path.display())]
+    NewerDatabase { path: PathBuf, version: i64 },
+    #[error("database '{}' has a failed migration {version}: restore a backup", path.display())]
+    DirtyMigration { path: PathBuf, version: i64 },
+    #[error("database '{}' has migration {version} with a different checksum than this binary", path.display())]
+    ChecksumMismatch { path: PathBuf, version: i64 },
+    #[error("cannot read the migration state of '{}'", path.display())]
+    MigrationState {
         path: PathBuf,
         #[source]
         source: MigrateError,
@@ -134,7 +157,7 @@ impl Store {
                 source,
             })?;
 
-        if let Err(source) = sqlx::migrate!("../../migrations").run(&pool).await {
+        if let Err(source) = MIGRATOR.run(&pool).await {
             pool.close().await;
             return Err(StoreError::Migrate {
                 path: path.to_path_buf(),
@@ -142,6 +165,42 @@ impl Store {
             });
         }
 
+        Ok(Self {
+            pool,
+            feed: ChangeFeed::new(),
+        })
+    }
+
+    /// Open an existing database for a host command (`t1scout admin …`), with the shared connection settings but
+    /// without creating it, changing file modes or migrating. Refuses a database whose applied migrations are not
+    /// exactly the embedded ones (the server migrates; a side command must not), and closes the pool then.
+    pub async fn open_existing(path: &Path) -> Result<Self, StoreError> {
+        Self::open_existing_with(path, db::sqlite_pool_options()).await
+    }
+
+    pub(crate) async fn open_existing_with(
+        path: &Path,
+        options: sqlx::sqlite::SqlitePoolOptions,
+    ) -> Result<Self, StoreError> {
+        let missing = || StoreError::Missing {
+            path: path.to_path_buf(),
+        };
+        // `create_if_missing(false)` refuses a missing file too; this check only gives it a clearer message. An error
+        // here (such as no permission) falls through to the open, which reports it.
+        if matches!(tokio::fs::try_exists(path).await, Ok(false)) {
+            return Err(missing());
+        }
+        let pool = options
+            .connect_with(db::sqlite_connect_options(path).create_if_missing(false))
+            .await
+            .map_err(|source| StoreError::Open {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        if let Err(err) = check_migrations(&pool, path).await {
+            pool.close().await;
+            return Err(err);
+        }
         Ok(Self {
             pool,
             feed: ChangeFeed::new(),
@@ -185,6 +244,68 @@ async fn ensure_owner_only_paths(path: &Path) -> Result<(), StoreError> {
             source,
         }),
     }
+}
+
+/// The applied migrations must be exactly the embedded up-migrations, with the same checksums and none failed. Two
+/// reads; never `ensure_migrations_table` (that would create the table). sqlx has no validate-only API.
+async fn check_migrations(pool: &SqlitePool, path: &Path) -> Result<(), StoreError> {
+    let state = |source: MigrateError| StoreError::MigrationState {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|source| state(MigrateError::Execute(source)))?;
+    let has_table: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+    )
+    .bind(MIGRATIONS_TABLE)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|source| state(MigrateError::Execute(source)))?;
+    if !has_table {
+        return Err(StoreError::NotMigrated {
+            path: path.to_path_buf(),
+        });
+    }
+    if let Some(version) = conn.dirty_version(MIGRATIONS_TABLE).await.map_err(state)? {
+        return Err(StoreError::DirtyMigration {
+            path: path.to_path_buf(),
+            version,
+        });
+    }
+    let applied = conn
+        .list_applied_migrations(MIGRATIONS_TABLE)
+        .await
+        .map_err(state)?;
+    let embedded: Vec<_> = MIGRATOR
+        .iter()
+        .filter(|migration| !migration.migration_type.is_down_migration())
+        .collect();
+    for migration in &applied {
+        match embedded.iter().find(|m| m.version == migration.version) {
+            None => {
+                return Err(StoreError::NewerDatabase {
+                    path: path.to_path_buf(),
+                    version: migration.version,
+                });
+            }
+            Some(known) if known.checksum != migration.checksum => {
+                return Err(StoreError::ChecksumMismatch {
+                    path: path.to_path_buf(),
+                    version: migration.version,
+                });
+            }
+            Some(_) => {}
+        }
+    }
+    if applied.len() != embedded.len() {
+        return Err(StoreError::NotMigrated {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -279,5 +400,150 @@ mod tests {
 
         drop(conn);
         store.close().await;
+    }
+
+    /// A database migrated by the server, closed again; `change` then edits its migration table.
+    async fn migrated(dir: &TempDir, change: &'static str) -> PathBuf {
+        let path = dir.path().join(DATABASE_FILE_NAME);
+        let store = Store::open(&path).await.expect("store should open");
+        if !change.is_empty() {
+            sqlx::query(change)
+                .execute(&store.pool)
+                .await
+                .expect("migration table edit");
+        }
+        store.close().await;
+        path
+    }
+
+    async fn migrations_table_exists(path: &Path) -> bool {
+        let pool = SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(false),
+        )
+        .await
+        .expect("plain connection");
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = '_sqlx_migrations')",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("schema query");
+        pool.close().await;
+        exists
+    }
+
+    #[tokio::test]
+    async fn open_existing_accepts_a_fully_migrated_database() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = migrated(&dir, "").await;
+        let store = Store::open_existing(&path)
+            .await
+            .expect("migrated database");
+        store.ping().await.expect("ping");
+        store.close().await;
+    }
+
+    #[tokio::test]
+    async fn open_existing_refuses_a_missing_file_and_creates_nothing() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().join(DATABASE_FILE_NAME);
+        let err = Store::open_existing(&path).await.expect_err("missing file");
+        assert!(matches!(err, StoreError::Missing { .. }), "{err:?}");
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert!(left.is_empty(), "nothing created: {left:?}");
+    }
+
+    #[tokio::test]
+    async fn open_existing_refuses_a_database_with_a_pending_migration() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = migrated(
+            &dir,
+            "DELETE FROM _sqlx_migrations WHERE version = (SELECT MAX(version) FROM _sqlx_migrations)",
+        )
+        .await;
+        let err = Store::open_existing(&path).await.expect_err("pending");
+        assert!(matches!(err, StoreError::NotMigrated { .. }), "{err:?}");
+        assert!(
+            err.to_string()
+                .contains("start the server once to migrate the database"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn open_existing_refuses_a_changed_checksum() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = migrated(
+            &dir,
+            "UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = (SELECT MIN(version) FROM _sqlx_migrations)",
+        )
+        .await;
+        let err = Store::open_existing(&path).await.expect_err("checksum");
+        assert!(
+            matches!(err, StoreError::ChecksumMismatch { .. }),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn open_existing_refuses_a_failed_migration() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = migrated(
+            &dir,
+            "UPDATE _sqlx_migrations SET success = false WHERE version = (SELECT MAX(version) FROM _sqlx_migrations)",
+        )
+        .await;
+        let err = Store::open_existing(&path).await.expect_err("dirty");
+        assert!(matches!(err, StoreError::DirtyMigration { .. }), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn open_existing_names_a_database_from_a_newer_binary() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = migrated(
+            &dir,
+            "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+             VALUES (99991231000000, 'from the future', true, x'00', 0)",
+        )
+        .await;
+        let err = Store::open_existing(&path).await.expect_err("newer");
+        assert!(
+            matches!(
+                err,
+                StoreError::NewerDatabase {
+                    version: 99991231000000,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("newer t1scout"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn open_existing_refuses_a_database_without_migrations_and_does_not_create_the_table() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().join(DATABASE_FILE_NAME);
+        let pool = SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true),
+        )
+        .await
+        .expect("plain database");
+        sqlx::query("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .expect("table");
+        pool.close().await;
+
+        let err = Store::open_existing(&path).await.expect_err("not migrated");
+        assert!(matches!(err, StoreError::NotMigrated { .. }), "{err:?}");
+        assert!(!migrations_table_exists(&path).await);
     }
 }

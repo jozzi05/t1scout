@@ -129,7 +129,7 @@ invalid, t1scout names the variable (never the value) and exits before opening t
 
 | Variable | Used for | Effect of changing it |
 |---|---|---|
-| `T1SCOUT_PEPPER` | Keyed hashes (HMAC-SHA256) of the stored API secret and of every token. | The stored API-secret hash and every token hash stop matching: every uploader and follower app fails until the secret is reset on the host (#162 `t1scout admin reset-secret`, or the steps in [Changing or recovering the API secret](#changing-or-recovering-the-api-secret) until then) and new tokens are issued to each device. For now t1scout cannot tell that the pepper changed: it starts without any message and every device just gets 401. Rotate it in a maintenance window. |
+| `T1SCOUT_PEPPER` | Keyed hashes (HMAC-SHA256) of the stored API secret and of every token. | The stored API-secret hash and every token hash stop matching: every uploader and follower app fails until the secret is reset on the host (see [Changing or recovering the API secret](#changing-or-recovering-the-api-secret)) and new tokens are issued to each device. For now t1scout cannot tell that the pepper changed: it starts without any message and every device just gets 401. Rotate it in a maintenance window. |
 | `T1SCOUT_ENCRYPTION_KEY` | Encrypted copies of tokens that clients read back (`GET /api/v2/authorization/subjects`). | Those copies can't be decrypted any more; the affected tokens must be issued again. |
 | `T1SCOUT_JWT_KEY` | Signing the JWTs t1scout issues. | Issued JWTs stop verifying; clients exchange their token for a new JWT and people sign in again. |
 
@@ -168,25 +168,35 @@ not stored again, and a value that differs from the stored secret is ignored wit
 
 ### Changing or recovering the API secret
 
-Use these steps for a typo in the first value, a leaked secret, or a changed or lost `T1SCOUT_PEPPER` (the stored
-secret can't be matched any more). #162 adds `t1scout admin reset-secret`, which replaces these steps. Removing the old
-secret by hand is **not** recorded in the audit log; storing the new one at the next start records a `secret_enable` entry.
+Use `t1scout admin reset-secret` for a typo in the first value, a leaked secret, or a changed or lost
+`T1SCOUT_PEPPER` (the stored secret can't be matched any more). It stores a new random secret (48 characters) in
+place of the old one, prints it once and records a `reset_secret` entry in the audit log.
 
-1. Stop the server: `docker compose down` (this checkpoints the WAL into `t1scout.sqlite`).
-2. Back up the data volume (see [Data volume and backups](#data-volume-and-backups)).
-3. Delete the stored secret with the `sqlite3` CLI on the host, against the stopped database. For the named
-   volume, find it with `docker volume ls` (Compose names it `<project>_t1scout-data`); with a bind mount, use the
-   host directory:
+If you changed `.env` (for example a new `T1SCOUT_PEPPER`), recreate the container first with `docker compose up -d`,
+so that the command and the server use the same keys. Otherwise every device is refused after the reset.
+
+1. Run it inside the container, so that it has the server's environment and user:
 
    ```sh
-   db="$(docker volume inspect --format '{{ .Mountpoint }}' <project>_t1scout-data)/t1scout.sqlite"
-   sudo sqlite3 "$db" 'DELETE FROM api_secret;'
-   sudo chown 65532:65532 "$db"*
+   docker compose exec t1scout t1scout admin reset-secret
    ```
 
-4. Put the new secret (32+ characters) in `API_SECRET_FILE` or `API_SECRET` and start: `docker compose up -d`.
-5. Check that the log has the line `API secret stored from …`: `docker compose logs t1scout | grep "API secret"`.
-6. Enter the new secret in every uploader and follower app.
+   If the server is stopped, use `docker compose run --rm t1scout admin reset-secret`. Copy the secret now: only
+   its keyed hashes are stored, so it can't be shown again.
+2. Restart the server: `docker compose restart t1scout`. **Until then it still accepts the old secret** and refuses
+   the new one.
+3. Remove `API_SECRET` or `API_SECRET_FILE` from the environment if it is still set, and recreate the container
+   (`docker compose up -d`). Its value no longer matches the stored secret, so each start ignores it with a warning.
+4. Enter the new secret in every uploader and follower app.
+
+The command needs the same settings as the server, including all three [keys](#keys), and a database the server has
+already created and migrated; after an update, start the server once first. It never creates or migrates a database.
+On any problem it prints the cause, exits with status 1 and shows no secret:
+
+- `database is locked`: another write held the database for more than 5 seconds. Nothing changed; run it again.
+- `the new API secret was stored` (or `may have been stored`) `but could not be shown`: run it again to get another one.
+
+Access tokens don't depend on the API secret and keep working after a reset.
 
 ## Environment variables
 

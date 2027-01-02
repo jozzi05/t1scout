@@ -14,6 +14,9 @@ pub const TAG_LEN: usize = 32;
 const LOAD_SQL: &str = "SELECT sha1_tag, sha512_tag FROM api_secret WHERE id = 1";
 const INSERT_SQL: &str =
     "INSERT INTO api_secret (id, sha1_tag, sha512_tag, created_at) VALUES (1, ?1, ?2, ?3)";
+/// `REPLACE` deletes the old row and inserts a new one, so every column not listed here starts from its default.
+const REPLACE_SQL: &str =
+    "REPLACE INTO api_secret (id, sha1_tag, sha512_tag, created_at) VALUES (1, ?1, ?2, ?3)";
 
 /// HMAC-SHA256 tags of the API secret's SHA-1 and SHA-512 digests. Opaque to the core. `Debug` prints no bytes.
 #[derive(Clone, PartialEq, Eq)]
@@ -65,6 +68,33 @@ pub async fn insert_api_secret(
         .map_err(AccessModelError::Db)?;
     tx.set_audit_entry(AuditEntry {
         action: AuditAction::SecretEnable,
+        subject: None,
+        document_ids: Vec::new(),
+        count: 1,
+        target: None,
+    });
+    Ok(())
+}
+
+/// Host recovery (`t1scout admin reset-secret`): stores `tags` as the only row, whether or not one exists, in one
+/// statement. Needs the caller's [`WriteTx`]. Never commits. `created_at` is [`WriteTx::at`]. Records one
+/// `reset_secret` audit entry (no subject, no target, count 1, no document ids).
+///
+/// A reset clears every other column on purpose: after a leak, nothing of the old secret (such as a future overlap
+/// window) may stay valid.
+pub async fn replace_api_secret(
+    tx: &mut WriteTx,
+    tags: &ApiSecretTags,
+) -> Result<(), AccessModelError> {
+    sqlx::query(REPLACE_SQL)
+        .bind(tags.sha1.as_slice())
+        .bind(tags.sha512.as_slice())
+        .bind(tx.at().get())
+        .execute(&mut **tx)
+        .await
+        .map_err(AccessModelError::Db)?;
+    tx.set_audit_entry(AuditEntry {
+        action: AuditAction::ResetSecret,
         subject: None,
         document_ids: Vec::new(),
         count: 1,
@@ -201,6 +231,104 @@ mod tests {
             assert!(message.contains(expected), "id {id}: {message}");
         }
         assert_eq!(secret_count(&db.pool).await, 0);
+        db.close().await;
+    }
+
+    fn other_tags() -> ApiSecretTags {
+        ApiSecretTags {
+            sha1: [0x44; TAG_LEN],
+            sha512: [0x55; TAG_LEN],
+        }
+    }
+
+    async fn stored_tags(pool: &sqlx::SqlitePool) -> Option<ApiSecretTags> {
+        let mut conn = pool.acquire().await.expect("acquire");
+        load_api_secret(&mut conn).await.expect("load")
+    }
+
+    async fn assert_one_reset_secret_row(pool: &sqlx::SqlitePool, at: i64) {
+        assert_eq!(audit_count(pool).await, 1);
+        let row = sqlx::query(
+            "SELECT at, actor_kind, actor_id, client_ip, action, subject, document_ids, count, target
+             FROM audit_log",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("audit row");
+        assert_eq!(row.get::<i64, _>("at"), at);
+        assert_eq!(row.get::<String, _>("actor_kind"), "system");
+        assert_eq!(row.get::<Option<Vec<u8>>, _>("actor_id"), None);
+        assert_eq!(row.get::<Option<String>, _>("client_ip"), None);
+        assert_eq!(row.get::<String, _>("action"), "reset_secret");
+        assert_eq!(row.get::<Option<String>, _>("subject"), None);
+        assert_eq!(row.get::<Option<Vec<u8>>, _>("document_ids"), None);
+        assert_eq!(row.get::<i64, _>("count"), 1);
+        assert_eq!(row.get::<Option<String>, _>("target"), None);
+    }
+
+    /// Stores `tags()` directly, without an audit row, as a previous start would have.
+    async fn seed_secret(pool: &sqlx::SqlitePool) {
+        sqlx::query(INSERT_SQL)
+            .bind(tags().sha1.as_slice())
+            .bind(tags().sha512.as_slice())
+            .bind(T - 1)
+            .execute(pool)
+            .await
+            .expect("seed");
+    }
+
+    #[tokio::test]
+    async fn replace_api_secret_on_an_empty_table_stores_the_row_and_one_reset_secret_entry() {
+        let db = test_db::open().await;
+        let mut tx = begin(&db.pool).await;
+        let at = tx.at();
+        replace_api_secret(&mut tx, &tags()).await.expect("replace");
+        tx.commit().await.expect("commit");
+
+        assert_eq!(stored_tags(&db.pool).await, Some(tags()));
+        let created_at: i64 = sqlx::query_scalar("SELECT created_at FROM api_secret")
+            .fetch_one(&db.pool)
+            .await
+            .expect("created_at");
+        assert_eq!(created_at, at.get());
+        assert_one_reset_secret_row(&db.pool, at.get()).await;
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn replace_api_secret_replaces_the_stored_row() {
+        let db = test_db::open().await;
+        seed_secret(&db.pool).await;
+        let mut tx = begin(&db.pool).await;
+        let at = tx.at();
+        replace_api_secret(&mut tx, &other_tags())
+            .await
+            .expect("replace");
+        tx.commit().await.expect("commit");
+
+        assert_eq!(secret_count(&db.pool).await, 1);
+        assert_eq!(stored_tags(&db.pool).await, Some(other_tags()));
+        let created_at: i64 = sqlx::query_scalar("SELECT created_at FROM api_secret")
+            .fetch_one(&db.pool)
+            .await
+            .expect("created_at");
+        assert_eq!(created_at, at.get());
+        assert_one_reset_secret_row(&db.pool, at.get()).await;
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn replace_api_secret_rollback_keeps_the_old_tags_and_writes_no_audit_row() {
+        let db = test_db::open().await;
+        seed_secret(&db.pool).await;
+        let mut tx = begin(&db.pool).await;
+        replace_api_secret(&mut tx, &other_tags())
+            .await
+            .expect("replace");
+        tx.rollback().await.expect("rollback");
+
+        assert_eq!(stored_tags(&db.pool).await, Some(tags()));
+        assert_eq!(audit_count(&db.pool).await, 0);
         db.close().await;
     }
 }

@@ -20,9 +20,10 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
 use t1scout_core::audit::{Actor, AuditContext};
 use t1scout_core::auth::{self as core_auth, AccessModelError, ApiSecretTags, TAG_LEN};
-use t1scout_core::db::WriteTx;
+use t1scout_core::db::{CommitError, WriteTx};
 use t1scout_core::time::EpochMillis;
 
+use super::random::{RandomError, random_lower_hex};
 use crate::keys::{Key, KeyInput};
 use crate::store::Store;
 
@@ -303,6 +304,62 @@ pub async fn bootstrap_api_secret(
         .map_err(|err| storage(err.into_sqlx_error()))?;
     tracing::info!("API secret stored from {var}");
     Ok(ApiSecretState(Some(tags)))
+}
+
+/// Random bytes in a secret made by [`reset_api_secret`]: 192 bits, 48 hex characters.
+const RESET_SECRET_BYTES: usize = 24;
+const _: () = assert!(2 * RESET_SECRET_BYTES >= MIN_SECRET_CHARS);
+
+#[derive(Debug, thiserror::Error)]
+pub enum ResetSecretError {
+    #[error("cannot reset the API secret")]
+    Random(#[source] RandomError),
+    /// Before COMMIT (including a database locked past the busy timeout): nothing was stored.
+    #[error("cannot reset the API secret")]
+    Storage(#[source] AccessModelError),
+    /// The COMMIT itself failed or its outcome is unknown: the new secret may be stored.
+    #[error(
+        "the new API secret may have been stored but could not be shown; run the command again"
+    )]
+    CommitUnknown(#[source] sqlx::Error),
+}
+
+/// Host recovery (D2, `t1scout admin reset-secret`): a new random secret replaces the stored one, with one
+/// `reset_secret` audit entry (actor system) in the same `BEGIN IMMEDIATE` transaction. Returns the new secret, to
+/// be shown once; only its tags are stored. The running server keeps the tags it loaded until it restarts.
+pub async fn reset_api_secret(
+    store: &Store,
+    mac: &CredentialMac,
+    now: EpochMillis,
+) -> Result<SecretString, ResetSecretError> {
+    let secret = random_lower_hex::<RESET_SECRET_BYTES>().map_err(ResetSecretError::Random)?;
+    let digests = digests(&secret);
+    let tags = ApiSecretTags {
+        sha1: mac.tag(LABEL_SHA1, digests.sha1.expose_secret()),
+        sha512: mac.tag(LABEL_SHA512, digests.sha512.expose_secret()),
+    };
+    let mut tx = WriteTx::begin(
+        store.pool(),
+        store.change_feed(),
+        AuditContext {
+            actor: Actor::System,
+            client_ip: None,
+        },
+        now,
+    )
+    .await
+    .map_err(|err| ResetSecretError::Storage(AccessModelError::Db(err)))?;
+    core_auth::replace_api_secret(&mut tx, &tags)
+        .await
+        .map_err(ResetSecretError::Storage)?;
+    tx.commit().await.map_err(|err| match err {
+        CommitError::Audit(_) => {
+            ResetSecretError::Storage(AccessModelError::Db(err.into_sqlx_error()))
+        }
+        CommitError::Db(source) => ResetSecretError::CommitUnknown(source),
+    })?;
+    tracing::info!("API secret reset");
+    Ok(secret)
 }
 
 /// Whether `presented` is the stored secret's SHA-1 hex (any case) or SHA-512 hex (lower case). Branches only on

@@ -5,6 +5,7 @@
 //! through `token`; JWTs are filled in by a later issue and stay unresolved until then.
 
 mod failures;
+mod random;
 mod reject;
 mod resolve;
 mod secret;
@@ -36,12 +37,14 @@ pub(crate) use resolve::StubTable;
 pub(crate) use resolve::{CredentialResolver, Resolved, resolve};
 pub use secret::{
     ApiSecretError, ApiSecretInput, ApiSecretSources, ApiSecretState, CredentialMac,
-    ENV_API_SECRET, ENV_API_SECRET_FILE, bootstrap_api_secret,
+    ENV_API_SECRET, ENV_API_SECRET_FILE, ResetSecretError, bootstrap_api_secret, reset_api_secret,
 };
 #[cfg(test)]
-pub(crate) use secret::{test_mac, test_values};
+pub(crate) use secret::{matches, test_mac, test_values};
 #[cfg(test)]
 pub(crate) use tests::env_input;
+#[cfg(test)]
+pub(crate) use token::lookup_tag;
 pub use token::{TokenGenerateError, generate_token, token_tags};
 pub(crate) use verify::{experiments_test, verifyauth};
 
