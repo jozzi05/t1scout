@@ -43,13 +43,13 @@ impl RawSort {
 }
 
 /// The selection direction of a v1 read sorted on `field`: newest first unless `sort[<field>]` asks for ascending.
-pub(crate) fn resolve(params: &V1Params, field: &str) -> Result<Dir, ParseError> {
+pub(crate) fn resolve(params: &V1Params, field: &'static str) -> Result<Dir, ParseError> {
     let sort = params.sort();
     let Some((sorted, value)) = &sort.first else {
         return Ok(Dir::Desc);
     };
     if sort.keys > 1 || sorted.as_deref() != Some(field) {
-        return Err(ParseError::BadSort);
+        return Err(ParseError::BadSort { field });
     }
     // ASCII case folding equals JS `toLowerCase` for these words: no other character lowercases into them.
     let is = |word: &str| value.eq_ignore_ascii_case(word);
@@ -58,7 +58,7 @@ pub(crate) fn resolve(params: &V1Params, field: &str) -> Result<Dir, ParseError>
     } else if is("-1") || is("desc") || is("descending") {
         Ok(Dir::Desc)
     } else {
-        Err(ParseError::BadSort)
+        Err(ParseError::BadSort { field })
     }
 }
 

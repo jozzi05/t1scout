@@ -1319,3 +1319,222 @@ async fn explain_history_uses_modified_at() {
     .await;
     fx.db.close().await;
 }
+
+// ---- v1 reads (#144): the statements the production `plan_read` builds from each surveyed client query ----
+
+const OCCURRED_AT_INDEX: &str = "SEARCH t USING INDEX treatments_occurred_at (occurred_at>";
+const EVENT_TYPE_INDEX: &str =
+    "SEARCH t USING INDEX treatments_event_type_occurred_at (event_type=? AND occurred_at>";
+
+fn read_now() -> EpochMillis {
+    EpochMillis::new(SERIES_END + 1)
+}
+
+fn iso(ms: i64) -> String {
+    crate::doc::iso_utc(ms)
+}
+
+/// `plan_read`'s page query with its first-page limit.
+fn read_page(raw: &str) -> PageQuery<TreatmentField> {
+    let (selection, _) = crate::v1::treatments::plan_read(raw, read_now()).expect("plan");
+    let mut q = selection.query;
+    q.limit = selection.rows.min(MAX_LIMIT);
+    q
+}
+
+/// The statements of one client read as executed: its first page, a partial page (limit 10) and, when the read is
+/// longer than one page, page 2 at its real cursor. Each is checked before and after `ANALYZE`. True when page 2 was planned.
+async fn assert_read_plans(raw: &str, check: impl Fn(&str)) -> bool {
+    let fx = seeded().await;
+    let full = read_page(raw);
+    let mut partial = full.clone();
+    partial.limit = 10;
+    let first = fx
+        .store
+        .search_page(&full, None, t1scout_core::query::DEFAULT_STATEMENT_BUDGET)
+        .await
+        .expect("page 1");
+    let cursor = first.next;
+    for analyzed in [false, true] {
+        if analyzed {
+            analyze(fx.pool()).await;
+        }
+        for (q, after) in [(&full, None), (&partial, None), (&full, cursor.as_ref())] {
+            let mut conn = fx.pool().acquire().await.expect("acquire");
+            let plan = explain_search_page::<NsTreatmentsExt>(&mut conn, q, after).await;
+            drop(conn);
+            check(&plan);
+        }
+    }
+    fx.db.close().await;
+    cursor.is_some()
+}
+
+/// Index-ordered top-N on `index`: no temp B-tree, no scan, the ns row joined by its key.
+fn ordered_on(index: &'static str) -> impl Fn(&str) {
+    move |plan: &str| {
+        assert!(plan.contains(index), "{plan}");
+        assert!(
+            plan.contains("SEARCH n USING INDEX sqlite_autoindex_ns_treatments_1 (treatment_id=?"),
+            "{plan}"
+        );
+        assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+        assert_no_scan(plan);
+    }
+}
+
+/// xDrip4iOS X7 / F3 and nsfitbit F2: no `find`, the 4-day window alone.
+#[tokio::test]
+async fn explain_plan_read_xdrip4ios_x7() {
+    assert_read_plans("", ordered_on(OCCURRED_AT_INDEX)).await;
+    assert_read_plans("count=120", ordered_on(OCCURRED_AT_INDEX)).await;
+}
+
+/// xDrip+ X10: `find[created_at][$gte]` one day back.
+#[tokio::test]
+async fn explain_plan_read_xdrip_x10() {
+    let raw = format!(
+        "find[created_at][$gte]={}",
+        SERIES_END - 24 * 60 * 60 * 1_000
+    );
+    assert_read_plans(&raw, ordered_on(OCCURRED_AT_INDEX)).await;
+}
+
+/// Nightguard N12 fallback: an ISO `created_at` bound and `count=500`.
+#[tokio::test]
+async fn explain_plan_read_nightguard_n12_fallback() {
+    let raw = format!(
+        "find[created_at][$gte]={}&count=500",
+        iso(SERIES_END - 24 * 60 * 60 * 1_000)
+    );
+    assert_read_plans(&raw, ordered_on(OCCURRED_AT_INDEX)).await;
+}
+
+/// xDrip4iOS X5: `find[uuid]` inside the window the parser adds.
+#[tokio::test]
+async fn explain_plan_read_xdrip4ios_x5() {
+    let uuid = {
+        let fx = seeded().await;
+        let uuid = in_window_uuid(fx.pool()).await;
+        fx.db.close().await;
+        uuid
+    };
+    assert_read_plans(&format!("find[uuid]={uuid}"), ordered_on(OCCURRED_AT_INDEX)).await;
+}
+
+/// urchin U5: `find[insulin][$exists]=true&count=n`.
+#[tokio::test]
+async fn explain_plan_read_urchin_u5() {
+    assert_read_plans(
+        "find[insulin][$exists]=true&count=30",
+        ordered_on(OCCURRED_AT_INDEX),
+    )
+    .await;
+}
+
+/// Trio T2: carbs `$exists`, a top-level `$and` of `enteredBy` `$ne`, and a `created_at` `$gt`.
+#[tokio::test]
+async fn explain_plan_read_trio_t2() {
+    let raw = format!(
+        "find[carbs][$exists]=true&find[$and][0][enteredBy][$ne]=Trio\
+         &find[$and][1][enteredBy][$ne]=synthetic-a&find[$and][2][enteredBy][$ne]=synthetic-b\
+         &find[$and][3][enteredBy][$ne]=synthetic-c&find[$and][4][enteredBy][$ne]=synthetic-d\
+         &find[created_at][$gt]={}",
+        iso(SERIES_END - 24 * 60 * 60 * 1_000)
+    );
+    assert_read_plans(&raw, ordered_on(OCCURRED_AT_INDEX)).await;
+}
+
+/// Nightguard N10: one `eventType`, a `created_at` bound and `count=1`.
+#[tokio::test]
+async fn explain_plan_read_nightguard_n10() {
+    let raw = format!(
+        "find[eventType]=Temporary+Target&find[created_at][$gte]={}&count=1",
+        iso(SERIES_END - 2 * FOUR_DAY_MS)
+    );
+    assert_read_plans(&raw, ordered_on(EVENT_TYPE_INDEX)).await;
+}
+
+/// Trio T3: `eventType`, `duration` `$exists`, a `$and` of `enteredBy` `$ne` and a `created_at` `$gt`.
+#[tokio::test]
+async fn explain_plan_read_trio_t3() {
+    let raw = format!(
+        "find[eventType]=Temporary+Target&find[duration][$exists]=true\
+         &find[$and][0][enteredBy][$ne]=Trio&find[created_at][$gt]={}",
+        iso(SERIES_END - 2 * FOUR_DAY_MS)
+    );
+    assert_read_plans(&raw, ordered_on(EVENT_TYPE_INDEX)).await;
+}
+
+/// urchin U2: `find[eventType]=Temp+Basal&count=n` in the default window.
+#[tokio::test]
+async fn explain_plan_read_urchin_u2() {
+    assert_read_plans(
+        "find[eventType]=Temp+Basal&count=30",
+        ordered_on(EVENT_TYPE_INDEX),
+    )
+    .await;
+}
+
+/// Nightscout Reporter R3: `Profile Switch` since a date, `profilePlugin` `$ne`, `count=10000` (paged).
+#[tokio::test]
+async fn explain_plan_read_reporter_r3() {
+    let raw = format!(
+        "find[created_at][$gte]={}&find[eventType]=Profile+Switch\
+         &find[profilePlugin][$ne]=synthetic.LocalProfilePlugin&count=10000",
+        iso(FIXTURE_T)
+    );
+    assert_read_plans(&raw, ordered_on(EVENT_TYPE_INDEX)).await;
+}
+
+/// Nightscout Reporter R7: a two-sided `created_at` range over the whole fixture, `count=100000` (paged).
+#[tokio::test]
+async fn explain_plan_read_reporter_r7() {
+    let raw = format!(
+        "find[created_at][$gte]={}&find[created_at][$lt]={}&count=100000",
+        iso(FIXTURE_T),
+        iso(SERIES_END + 1)
+    );
+    assert!(
+        assert_read_plans(&raw, ordered_on(OCCURRED_AT_INDEX)).await,
+        "R7 reads more than one page"
+    );
+}
+
+/// Nightscout Reporter R12: an `eventType` `$regex` residual on a two-sided range.
+#[tokio::test]
+async fn explain_plan_read_reporter_r12() {
+    let raw = format!(
+        "find[eventType][$regex]=Change&find[created_at][$gte]={}&find[created_at][$lt]={}&count=100000",
+        iso(FIXTURE_T),
+        iso(SERIES_END + 1)
+    );
+    assert_read_plans(&raw, ordered_on(OCCURRED_AT_INDEX)).await;
+}
+
+/// xDrip4iOS X11: a 24-hex `find[_id]` lifts the window; the sorted input is the tie set of one `_id`.
+#[tokio::test]
+async fn explain_plan_read_xdrip4ios_x11() {
+    assert_read_plans(
+        &format!("find[_id]={HEX24_NS_ID}&count=1"),
+        assert_ns_id_plan,
+    )
+    .await;
+}
+
+/// A UUID `find[_id]` (v1-query-071, Loop L5 ids): the rewrite to `identifier OR _id` keeps its MULTI-INDEX OR; a lost
+/// OR would scan the whole table, since the `_id` lifts the window.
+#[tokio::test]
+async fn explain_plan_read_uuid_find_id() {
+    assert_read_plans(&format!("find[_id]={UUID_IDENT}"), assert_uuid_rewrite_plan).await;
+}
+
+/// `sort[created_at]=1` in the default window: the index in ascending order, one page.
+#[tokio::test]
+async fn explain_plan_read_ascending() {
+    assert_read_plans(
+        "count=100&sort[created_at]=1",
+        ordered_on(OCCURRED_AT_INDEX),
+    )
+    .await;
+}
