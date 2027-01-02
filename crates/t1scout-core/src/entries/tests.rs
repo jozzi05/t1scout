@@ -1705,3 +1705,256 @@ async fn stored_device_over_char_cap_is_column_decode() {
     drop(conn);
     db.close().await;
 }
+
+fn replace(id: CoreId, values: EntryValues, validity: Validity) -> EntryWrite {
+    EntryWrite::Replace {
+        id,
+        values,
+        validity,
+    }
+}
+
+/// mig-id-014: fields the replacement lacks are NULL afterwards, `server_created_at` stays.
+#[tokio::test]
+async fn replace_sets_every_column_and_keeps_server_created_at() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, full_values())])
+        .await
+        .expect("insert");
+    let bare = EntryValues {
+        measured_at: instant(T + 60_000),
+        utc_offset: None,
+        kind: None,
+        sgv_mgdl: None,
+        mbg_mgdl: None,
+        direction: None,
+        trend: None,
+        trend_rate: None,
+        delta: None,
+        noise: None,
+        raw_filtered: None,
+        raw_unfiltered: None,
+        rssi: None,
+        device: None,
+        cal_slope: None,
+        cal_intercept: None,
+        cal_scale: None,
+        is_calibration: None,
+    };
+    let stamps = write_at(
+        &db.pool,
+        T + 5,
+        &[replace(id, bare.clone(), Validity::Valid)],
+    )
+    .await
+    .expect("replace by a bare row");
+    assert_eq!(stamps, vec![T + 5]);
+    let entry = read(&db.pool, id).await.expect("stored");
+    assert_eq!(entry.values, bare);
+    assert_eq!(entry.modified_at, Some(EpochMillis::new(T + 5)));
+    assert_eq!(entry.server_created_at, Some(EpochMillis::new(T)));
+
+    write_at(
+        &db.pool,
+        T + 10,
+        &[replace(id, full_values(), Validity::Valid)],
+    )
+    .await
+    .expect("replace by a full row");
+    let entry = read(&db.pool, id).await.expect("stored");
+    assert_eq!(entry.values, full_values());
+    assert_eq!(entry.server_created_at, Some(EpochMillis::new(T)));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn replace_maps_validity_to_deleted_at() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, values(100.0))])
+        .await
+        .expect("insert");
+    write_at(
+        &db.pool,
+        T + 10,
+        &[replace(id, values(101.0), Validity::Deleted)],
+    )
+    .await
+    .expect("replace by a deleted row");
+    assert_eq!(
+        read(&db.pool, id).await.expect("stored").deleted_at,
+        Some(EpochMillis::new(T + 10))
+    );
+    write_at(
+        &db.pool,
+        T + 20,
+        &[replace(id, values(102.0), Validity::Deleted)],
+    )
+    .await
+    .expect("replace a deleted row");
+    assert_eq!(
+        read(&db.pool, id).await.expect("stored").deleted_at,
+        Some(EpochMillis::new(T + 10)),
+        "the first deletion time stays"
+    );
+    write_at(
+        &db.pool,
+        T + 30,
+        &[replace(id, values(103.0), Validity::Valid)],
+    )
+    .await
+    .expect("restore");
+    assert_eq!(read(&db.pool, id).await.expect("stored").deleted_at, None);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn replace_of_a_missing_row_rolls_back() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let (stored, missing) = (ids.next_id(), ids.next_id());
+    write_at(&db.pool, T, &[insert(stored, values(100.0))])
+        .await
+        .expect("insert");
+    let result = write_at(
+        &db.pool,
+        T + 10,
+        &[
+            replace(stored, values(101.0), Validity::Valid),
+            replace(missing, values(102.0), Validity::Valid),
+        ],
+    )
+    .await;
+    assert!(matches!(result, Err(EntriesError::Missing)), "{result:?}");
+    assert_eq!(
+        read(&db.pool, stored).await.expect("stored").values,
+        values(100.0)
+    );
+    assert!(read(&db.pool, missing).await.is_none());
+    assert_eq!(last(&db.pool).await, T);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn replace_sends_an_update_event() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, values(100.0))])
+        .await
+        .expect("insert");
+    let feed = ChangeFeed::new();
+    let mut rx = feed.subscribe();
+    let mut tx = WriteTx::begin_for_tests(&db.pool, feed.clone())
+        .await
+        .expect("begin");
+    write(
+        &mut tx,
+        EpochMillis::new(T + 5),
+        &DriftWarner::new(),
+        &[replace(id, values(101.0), Validity::Valid)],
+    )
+    .await
+    .expect("replace");
+    tx.commit().await.expect("commit");
+    let batch = rx.try_recv().expect("batch");
+    assert_eq!(batch.len(), 1);
+    let event = batch.first().expect("event");
+    assert_eq!(event.op, Op::Update);
+    assert_eq!(event.id, id);
+    assert_eq!(event.srv_modified, Some(EpochMillis::new(T + 5)));
+    db.close().await;
+}
+
+/// The rows of the Insert and the Patch are the same whether or not a Replace is in the write.
+#[tokio::test]
+async fn insert_and_patch_are_unchanged_next_to_a_replace() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let (fresh, patched, replaced) = (ids.next_id(), ids.next_id(), ids.next_id());
+    write_at(
+        &db.pool,
+        T,
+        &[
+            insert(patched, full_values()),
+            insert(replaced, full_values()),
+        ],
+    )
+    .await
+    .expect("insert");
+    let stamps = write_at(
+        &db.pool,
+        T + 10,
+        &[
+            insert(fresh, full_values()),
+            replace(replaced, values(101.0), Validity::Valid),
+            EntryWrite::Patch {
+                id: patched,
+                patch: EntryPatch {
+                    sgv_mgdl: Change::Set(finite(140.0)),
+                    ..EntryPatch::default()
+                },
+                validity: Validity::Valid,
+            },
+        ],
+    )
+    .await
+    .expect("mixed write");
+    assert_eq!(stamps, vec![T + 10, T + 11, T + 12]);
+
+    let fresh = read(&db.pool, fresh).await.expect("inserted");
+    assert_eq!(fresh.values, full_values());
+    assert_eq!(fresh.server_created_at, Some(EpochMillis::new(T + 10)));
+    let patched = read(&db.pool, patched).await.expect("patched");
+    assert_eq!(
+        patched.values,
+        EntryValues {
+            sgv_mgdl: finite(140.0),
+            ..full_values()
+        }
+    );
+    assert_eq!(patched.modified_at, Some(EpochMillis::new(T + 12)));
+    let replaced = read(&db.pool, replaced).await.expect("replaced");
+    assert_eq!(replaced.values, values(101.0));
+    assert_eq!(replaced.modified_at, Some(EpochMillis::new(T + 11)));
+    db.close().await;
+}
+
+/// Replaces spanning a full and a partial statement each land on their own row.
+#[tokio::test]
+async fn replace_full_and_partial_chunks() {
+    let db = test_db::open().await;
+    let ids = ids();
+    let rows: Vec<CoreId> = (0..patch_rows_per_chunk() + 3)
+        .map(|_| ids.next_id())
+        .collect();
+    let inserts: Vec<EntryWrite> = rows.iter().map(|id| insert(*id, full_values())).collect();
+    write_at(&db.pool, T, &inserts).await.expect("insert");
+    let replaces: Vec<EntryWrite> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, id)| replace(*id, values(i as f64), Validity::Valid))
+        .collect();
+    let stamps = write_at(&db.pool, T + 10_000, &replaces)
+        .await
+        .expect("replace");
+    for (i, (id, stamp)) in rows.iter().zip(stamps).enumerate() {
+        let entry = read(&db.pool, *id).await.expect("stored");
+        assert_eq!(entry.values, values(i as f64));
+        assert_eq!(entry.modified_at, Some(EpochMillis::new(stamp)));
+    }
+    db.close().await;
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+#[should_panic(expected = "must be unique")]
+async fn duplicate_replace_ids_panic_in_debug() {
+    let db = test_db::open().await;
+    let id = ids().next_id();
+    write_at(&db.pool, T, &[insert(id, values(100.0))])
+        .await
+        .expect("insert");
+    let writes = [110.0, 120.0].map(|sgv| replace(id, values(sgv), Validity::Valid));
+    let _ = write_at(&db.pool, T + 1, &writes).await;
+}

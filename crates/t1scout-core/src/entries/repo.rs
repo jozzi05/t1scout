@@ -3,6 +3,7 @@
 //! Column names, bind order and patch mask bits all come from [`patch_columns`], so they can't drift apart. SQL text
 //! is built only from those `'static` names and integer constants; every value is bound.
 
+use std::borrow::{Borrow, Cow};
 use std::sync::LazyLock;
 
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
@@ -143,7 +144,7 @@ pub(super) async fn insert(
                 values,
                 validity,
             } => Some((id, EntryPatch::set_all(values), *validity, stamp.get())),
-            EntryWrite::Patch { .. } => None,
+            EntryWrite::Patch { .. } | EntryWrite::Replace { .. } => None,
         })
         .collect();
     for chunk in rows.chunks(insert_rows_per_chunk()) {
@@ -172,10 +173,12 @@ fn set_value(change: Change<Bind<'_>>) -> Bind<'_> {
     }
 }
 
-pub(super) fn patch_query(chunk: &[(&CoreId, &EntryPatch, Validity, i64)]) -> QueryBuilder<Sqlite> {
+pub(super) fn patch_query<P: Borrow<EntryPatch>>(
+    chunk: &[(&CoreId, P, Validity, i64)],
+) -> QueryBuilder<Sqlite> {
     let mut query = QueryBuilder::<Sqlite>::new(PATCH_HEAD);
     query.push_values(chunk, |mut row, (id, patch, validity, stamp)| {
-        let columns = patch_columns(patch);
+        let columns = patch_columns(patch.borrow());
         let mask = columns
             .iter()
             .enumerate()
@@ -193,7 +196,8 @@ pub(super) fn patch_query(chunk: &[(&CoreId, &EntryPatch, Validity, i64)]) -> Qu
     query
 }
 
-/// Applies the `Patch` writes; returns the rows the UPDATEs matched.
+/// Applies the `Patch` writes, and the `Replace` writes as a patch of every column; returns the rows the UPDATEs
+/// matched.
 pub(super) async fn patch(
     conn: &mut SqliteConnection,
     writes: &[EntryWrite],
@@ -207,7 +211,17 @@ pub(super) async fn patch(
                 id,
                 patch,
                 validity,
-            } => Some((id, patch, *validity, stamp.get())),
+            } => Some((id, Cow::Borrowed(patch), *validity, stamp.get())),
+            EntryWrite::Replace {
+                id,
+                values,
+                validity,
+            } => Some((
+                id,
+                Cow::Owned(EntryPatch::set_all(values)),
+                *validity,
+                stamp.get(),
+            )),
             EntryWrite::Insert { .. } => None,
         })
         .collect();

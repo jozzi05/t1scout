@@ -18,8 +18,10 @@ use t1scout_core::text::BoundedText;
 use t1scout_core::time::{DocInstant, EpochMillis};
 
 use super::NsEntriesError;
-use super::doc::{NsEntryRow, V1EntryDoc};
+use super::doc::{NsEntryRow, NsId, V1EntryDoc};
+use super::import::StoredId;
 use super::plan::{NsPatch, NsWrite, RowExtra, StoredRow};
+use crate::pipeline::extra::Extra;
 use crate::sql::ns_name;
 
 #[derive(Debug, Clone, Copy)]
@@ -79,6 +81,11 @@ pub(super) fn patch_binds_per_row() -> usize {
     2 + NS_COLUMNS.len()
 }
 
+/// entry_id, ns_id, id_kind, the patchable columns, extra.
+pub(super) fn replace_binds_per_row() -> usize {
+    4 + NS_COLUMNS.len()
+}
+
 /// entry_id, merged text.
 pub(super) const EXTRA_BINDS_PER_ROW: usize = 2;
 
@@ -88,6 +95,10 @@ pub(super) fn insert_rows_per_chunk() -> usize {
 
 pub(super) fn patch_rows_per_chunk() -> usize {
     WRITE_BINDS_PER_STATEMENT / patch_binds_per_row()
+}
+
+pub(super) fn replace_rows_per_chunk() -> usize {
+    WRITE_BINDS_PER_STATEMENT / replace_binds_per_row()
 }
 
 pub(super) const EXTRA_ROWS_PER_CHUNK: usize = WRITE_BINDS_PER_STATEMENT / EXTRA_BINDS_PER_ROW;
@@ -122,6 +133,21 @@ static PATCH_SQL: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+/// Every column set, `_id` and `extra` included: bind `4 + i` is column `i`, the last one `extra`.
+static REPLACE_SQL: LazyLock<String> = LazyLock::new(|| {
+    let set: Vec<String> = NS_COLUMNS
+        .iter()
+        .enumerate()
+        .map(|(i, name)| format!("{name} = v.column{}", i + 4))
+        .collect();
+    format!(
+        ") UPDATE ns_entries SET ns_id = v.column2, id_kind = v.column3, {}, extra = jsonb(v.column{}) FROM v \
+         WHERE ns_entries.entry_id = v.column1 AND ns_entries.entry_id IN (SELECT column1 FROM v)",
+        set.join(", "),
+        NS_COLUMNS.len() + 4
+    )
+});
+
 const EXTRA_UPDATE_SQL: &str = ") UPDATE ns_entries SET extra = jsonb(v.column2) FROM v \
      WHERE ns_entries.entry_id = v.column1 AND ns_entries.entry_id IN (SELECT column1 FROM v)";
 
@@ -135,6 +161,10 @@ pub(super) const KEY_LOOKUP_SQL: &str = "SELECT min(n.entry_id) AS entry_id, n.n
 /// `?1`: `[lowercase hex, …]`.
 pub(super) const ID_LOOKUP_SQL: &str = "SELECT n.entry_id, n.ns_id, n.sys_time_at, n.type_text, \
      coalesce(length(n.extra), 0) AS extra_len \
+     FROM json_each(?1) AS k CROSS JOIN ns_entries AS n ON n.ns_id_match = k.value";
+
+/// `?1`: `[lookup key, …]`.
+pub(super) const FIND_STORED_SQL: &str = "SELECT k.value AS id_key, n.entry_id, n.ns_id, n.id_kind \
      FROM json_each(?1) AS k CROSS JOIN ns_entries AS n ON n.ns_id_match = k.value";
 
 /// `?1`: `[entry_id hex, …]`.
@@ -207,6 +237,20 @@ pub(super) async fn lookup_ids(
         .fetch_all(conn)
         .await?;
     rows.iter().map(stored_row).collect()
+}
+
+/// Stored rows whose `ns_id_match` is one of `keys`, with their `_id`.
+pub(super) async fn find_stored(
+    conn: &mut SqliteConnection,
+    keys: &[&str],
+) -> Result<Vec<StoredId>, sqlx::Error> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(FIND_STORED_SQL)
+        .bind(json!(keys).to_string())
+        .fetch_all(conn)
+        .await
 }
 
 /// The stored `extra` (JSON text) of `ids`.
@@ -349,6 +393,48 @@ pub(super) async fn patch_rows(
             .rows_affected();
     }
     require_all_updated(affected, patches.len())
+}
+
+/// The whole new `ns_entries` row of a replaced entry. `patch` has every column `Set`; a `Keep` would write NULL.
+#[derive(Debug)]
+pub(super) struct NsReplace {
+    pub(super) entry_id: CoreId,
+    pub(super) ns_id: NsId,
+    pub(super) patch: NsPatch,
+    pub(super) extra: Extra,
+}
+
+/// Builds one replace chunk. Production and EXPLAIN tests share this.
+pub(super) fn replace_query(chunk: &[NsReplace]) -> QueryBuilder<Sqlite> {
+    let mut query = QueryBuilder::<Sqlite>::new(CTE_HEAD);
+    query.push_values(chunk, |mut row, replace| {
+        row.push_bind(replace.entry_id.as_bytes().to_vec());
+        row.push_bind(replace.ns_id.as_str().to_owned());
+        row.push_bind(replace.ns_id.id_kind());
+        for (_, change) in ns_columns(&replace.patch) {
+            push(&mut row, change);
+        }
+        row.push_bind(replace.extra.as_text().map(str::to_owned));
+    });
+    query.push(REPLACE_SQL.as_str());
+    query
+}
+
+/// Replaces the rows whole. Distinct `entry_id`s; fails with `Missing` unless every one was updated.
+pub(super) async fn replace_rows(
+    conn: &mut SqliteConnection,
+    replaces: &[NsReplace],
+) -> Result<(), NsEntriesError> {
+    let mut affected = 0_u64;
+    for chunk in replaces.chunks(replace_rows_per_chunk()) {
+        let mut query = replace_query(chunk);
+        affected += build_batch_query(&mut query, chunk.len(), replace_rows_per_chunk())
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+    }
+    require_all_updated(affected, replaces.len())?;
+    Ok(())
 }
 
 /// Decodes an `ns_entries` row. `prefix` is `""` on the get path and `"ext_"` on query aliases.

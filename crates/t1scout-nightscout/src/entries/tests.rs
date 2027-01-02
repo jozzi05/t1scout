@@ -299,6 +299,7 @@ fn shape(p: &WritePlan) -> (Vec<&'static str>, Vec<(usize, bool)>) {
         .map(|w| match w {
             EntryWrite::Insert { .. } => "insert",
             EntryWrite::Patch { .. } => "patch",
+            EntryWrite::Replace { .. } => "replace",
         })
         .collect();
     (rows, p.slots.iter().map(|s| (s.row, s.created)).collect())
@@ -1788,7 +1789,9 @@ async fn ns_full_and_partial_chunks_write_and_only_full_ones_stay_cached() {
         .iter()
         .map(|w| NsWrite::Patch {
             entry_id: match w {
-                EntryWrite::Insert { id, .. } | EntryWrite::Patch { id, .. } => *id,
+                EntryWrite::Insert { id, .. }
+                | EntryWrite::Patch { id, .. }
+                | EntryWrite::Replace { id, .. } => *id,
             },
             patch: NsPatch {
                 app: t1scout_core::entries::Change::Set(Some(txt("synthetic-app"))),
@@ -1832,9 +1835,9 @@ async fn extra_full_and_partial_chunks_write_and_only_full_ones_stay_cached() {
         .core
         .iter()
         .map(|w| match w {
-            EntryWrite::Insert { id, .. } | EntryWrite::Patch { id, .. } => {
-                (*id, r#"{"n":1}"#.to_owned())
-            }
+            EntryWrite::Insert { id, .. }
+            | EntryWrite::Patch { id, .. }
+            | EntryWrite::Replace { id, .. } => (*id, r#"{"n":1}"#.to_owned()),
         })
         .collect();
 
