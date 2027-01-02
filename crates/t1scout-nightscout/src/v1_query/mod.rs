@@ -119,10 +119,6 @@ impl V1Params {
 
     /// JavaScript truthiness of `find`: a single `find=` is absent; a non-empty scalar, a repeated
     /// scalar (an array upstream), any object, or a mix of scalar `find` and `find[…]` is present.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used by the v1 list routes")
-    )]
     pub(crate) fn find_present(&self) -> bool {
         self.find_present
     }

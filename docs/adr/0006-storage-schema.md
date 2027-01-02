@@ -477,7 +477,10 @@ touches.
   them newest first. Nightscout selects `count` rows in that order. The answer has to be reversed before the first byte
   is sent, so it is bounded by one page; newest-first reads stream any `count` up to 100 000. Covered by
   `ascending_is_one_page_at_most` (`crates/t1scout-nightscout/src/v1/entries_list_tests.rs`) and
-  [query.md](../api/v1/query.md#sorting).
+  [query.md](../api/v1/query.md#sorting). The same cap applies to a v1 treatments read with an ascending
+  `sort[created_at]`, which answers oldest first: `Last-Modified` and the 304 need the newest answered row, the last one
+  ascending, before the first byte. Covered by `plan_read_ascending_is_one_page_at_most`
+  (`crates/t1scout-nightscout/src/v1/treatments_tests.rs`).
 - **KD-90** A v1 profile read (`/profile`, `/profiles`) answers at most 1 000 documents (one engine search).
   Nightscout answers any `count`. Nightguard N16 asks for exactly 1 000; Trio, nsfitbit and xDrip4iOS ask for 1 or
   10. Profiles are multi-row documents, so the answer is built in memory, and one search bounds it. Covered by

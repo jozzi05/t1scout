@@ -14,6 +14,7 @@ pub mod status;
 mod stream;
 mod suffix;
 mod text;
+pub mod treatments;
 pub mod verifyauth;
 
 use axum::body::Bytes;

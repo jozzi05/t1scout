@@ -615,7 +615,11 @@ fn sort_refuses_other_directions_fields_and_shapes() {
         "sort[date]=1&sort[sgv]=-1",
         "sort[date]=1&sort[date]=-1",
     ] {
-        assert_eq!(sort(raw), Err(ParseError::BadSort), "{raw}");
+        assert_eq!(
+            sort(raw),
+            Err(ParseError::BadSort { field: "date" }),
+            "{raw}"
+        );
     }
 }
 
@@ -647,11 +651,29 @@ fn sort_created_at_accepts_every_driver_spelling() {
 fn sort_refuses_other_fields_for_the_collection() {
     assert_eq!(
         super::resolve_sort(&decode("sort[date]=1"), "created_at"),
-        Err(ParseError::BadSort)
+        Err(ParseError::BadSort {
+            field: "created_at"
+        })
     );
     assert_eq!(
         super::resolve_sort(&decode("sort[created_at]=1"), "date"),
-        Err(ParseError::BadSort)
+        Err(ParseError::BadSort { field: "date" })
+    );
+}
+
+#[test]
+fn sort_refusal_names_the_collection_sort_key() {
+    assert_eq!(
+        ParseError::BadSort {
+            field: "created_at"
+        }
+        .body()
+        .message,
+        "sort supports only one sort[created_at] key, with 1, -1, asc, desc, ascending or descending"
+    );
+    assert_eq!(
+        ParseError::BadSort { field: "date" }.body().message,
+        "sort supports only one sort[date] key, with 1, -1, asc, desc, ascending or descending"
     );
 }
 

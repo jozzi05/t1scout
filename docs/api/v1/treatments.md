@@ -37,6 +37,30 @@ Auth details: [auth.md](../auth.md).
 
 t1scout notes on GET (ADR 0006 §8, KD-76): a `find` on an unmapped name answers 400. Extra-only query-coercion names that stay unmapped: `amount`, `programmed`, `unabsorbed`, `insulinNeedsScaleFactor`, `absorptionTime`, `percentage`, `timeshift`, `automatic`, `isBasalInsulin`, `mills`, `endmills`. `relative`, `preBolus`, `isAnnouncement`, `readOnly` and `readonly` compare typed; upstream leaves them strings (v1-treatments-006), so `find[relative]=5` matches a stored `5` here and matches nothing upstream.
 
+More t1scout notes on GET:
+- Every read is a database read; there is no in-memory shortcut (v1-treatments-004), so the answer always has the
+  database field set. Test: `xdrip4ios_x7_no_suffix_no_find_answers_json_newest_first`.
+- No `deNormalizeDates` (v1-treatments-008): it is a Nightscout setting that is off by default, and t1scout behaves as
+  "off" (`created_at` in UTC with `Z`, `utcOffset` kept).
+- Only `sort[created_at]` is accepted, with the MongoDB driver's directions; any other key answers 400. Ascending
+  answers the oldest rows oldest first and selects at most 1 000 rows (KD-89, [query.md](query.md#sorting)). Tests:
+  `sort_created_at_ascending_answers_oldest_first`, `sort_other_field_is_400`, `plan_read_ascending_is_one_page_at_most`.
+- A storage failure before the first byte answers 500 `{"status":500,"message":"Query Error","description":"storage
+  error"}` (v1-treatments-010's shape, fixed description). After the first byte the body is aborted, never completed
+  as valid JSON. Tests: `list_storage_failure_before_first_byte_is_500_query_error`,
+  `list_pool_failure_before_first_byte_is_500_query_error`, `treatments_read_aborts_after_first_byte_on_page_failure`.
+- `find[isValid]` is mapped: reads hide soft-deleted treatments unless `find` names `isValid` (v1-query-090). Tests:
+  `is_valid_false_lists_soft_deleted`, `is_valid_exists_lists_every_row`.
+- `$not` answers 400 ([query.md](query.md#t1scout-query-language)), as in Nightscout. Test:
+  `not_operator_is_400_like_nightscout`.
+- A stored `null` `carbs` / `insulin` reads back as `null`. Nightscout applies `Number()` and answers `0` for a stored
+  `null`; t1scout stores `null` and absent alike. Both mean "no carbs" to the surveyed clients. Tests:
+  `stored_null_carbs_renders_null`, `carbs_and_insulin_are_null_when_absent`.
+
+Tests: `crates/t1scout-nightscout/src/v1/treatments_tests.rs` (plan, order, paging, failures), the EXPLAIN tests
+`explain_plan_read_*` in `crates/t1scout-nightscout/src/treatments/query_tests.rs`, and the router tests in
+`crates/t1scout/src/v1_treatments_tests.rs`.
+
 ## POST `/treatments`
 
 | ID | Behaviour | Source |
@@ -103,7 +127,8 @@ GET /api/v1/treatments.json?find[eventType]=Note&count=1
 
 - U-treatments-1: PUT with an array body is not guarded. Upstream `save` validates no shape and `replaceOne` of an array fails as 500 `Mongo Error`. t1scout answers 400 (KD-74).
 - U-treatments-2: Field set of the in-memory answer (cache adds `mills`, possibly `endmills`/`duration` from
-  `durationInMilliseconds`; `lib/data/ddata.js:29-60`) versus the database answer. Compare both paths.
+  `durationInMilliseconds`; `lib/data/ddata.js:29-60`) versus the database answer. Compare both paths. Closed for
+  t1scout: it has no in-memory path, so only the database answer exists.
 - U-treatments-3: A POST array containing a `preBolus` item and an item that fails: response body on partial
   failure (`server/treatments:60-73` collects errors as an array).
 - U-treatments-4: `find[eventType]=a/b/c` is parsed as a regex with invalid flags; expected 500 (not verified).
