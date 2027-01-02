@@ -57,3 +57,5 @@ pub mod v3;
 
 #[cfg(test)]
 mod audit_tests;
+#[cfg(test)]
+mod credentials_migration_tests;
