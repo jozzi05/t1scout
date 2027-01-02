@@ -80,9 +80,11 @@ id (ADR 0006 §2 / §8).
 Storage known differences: a typed device leaf that does not cast is stored empty and kept in the original
 document (KD-39); the Nightscout row keeps the full original document (KD-42); `$exists` on a subtree matches a
 JSON object only (KD-43); a v1 write is all or nothing for remaining conversion failures (KD-44); `original` over
-512 KiB or 256 keys in one object answers 400 (KD-45). `original` is not sanitised yet; the write-time markup
-sanitiser (#125) must run on device-status writes before any route serves `original`. The route issue fills the
-HTTP wording.
+512 KiB or 256 keys in one object answers 400 (KD-45). String leaves of `original` are sanitised at write, with one
+markup budget per request (`post_sanitises_markup_in_original`, `post_markup_budget_is_per_request`). As Nightscout
+(022), `utcOffset` comes from the zone of `created_at` and is 0 when there is none; a sent `utcOffset` is ignored and
+never answers 400 (`sent_utc_offset_is_ignored_for_created_at_zone`, `bad_sent_utc_offset_is_not_a_400`). Query
+differences are KD-93. The route issue fills the HTTP wording.
 
 ## Unknowns
 

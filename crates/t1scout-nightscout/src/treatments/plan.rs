@@ -220,7 +220,7 @@ fn note_rule3_lookup() {
     RULE3_LOOKUPS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-fn client_bit(field: u8) -> i64 {
+pub(super) fn client_bit(field: u8) -> i64 {
     match field {
         0 => 1,
         1 => 2,

@@ -43,9 +43,8 @@ use t1scout_core::time::{DocInstant, EpochMillis};
 use crate::doc::{NsId, StoredNsId};
 use crate::ids::{NsIdSource, ns_id_lookup_key};
 use crate::pipeline::extra::Extra;
-use query::{
-    NsProfileColumn, NsProfileExt, NsProfileJoinRow, PROFILE_V1_DEFAULT_SORT, ProfileField,
-};
+use query::{NsProfileColumn, NsProfileExt, NsProfileJoinRow, PROFILE_V1_DEFAULT_SORT};
+pub(crate) use query::{PROFILES, ProfileField};
 
 /// Rows per prune chunk (≤ `MAX_DELETE_ROWS` 5 000). Measured: 1 000 profiles with 24 schedule rows each plus the
 /// cascade take 49–52 ms under the writer lock; 5 000 Loop-sized profiles (~120 child rows) would hold it about a

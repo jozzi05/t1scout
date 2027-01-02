@@ -1,6 +1,6 @@
-//! Router tests for the v1 profile POST, PUT, DELETE (by id and prune), `/profile` and `/profile/current` on the
-//! production builder: flag gate, caller checks before parsing, and the uploader and follower request shapes from docs/api/clients (Loop L7/L8, Trio
-//! T9/T11, Nightguard N16, xDrip4iOS X12).
+//! Router tests for the v1 profile POST, PUT, DELETE (by id and prune), `/profile`, `/profile/current` and
+//! `/profiles` on the production builder: flag gate, caller checks before parsing, and the uploader and follower
+//! request shapes from docs/api/clients (Loop L7/L8, Trio T9/T11, Nightguard N16, xDrip4iOS X12).
 #![allow(
     clippy::expect_used,
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
@@ -240,6 +240,9 @@ async fn profile_flags_off_answer_like_an_unknown_route() {
         (Method::DELETE, "/api/v1/profile.json"),
         (Method::DELETE, "/api/v1/profile/65a000000000000000000001"),
         (Method::DELETE, "/api/v1/profile/current"),
+        (Method::GET, "/api/v1/profiles"),
+        (Method::GET, "/api/v1/profiles.json"),
+        (Method::HEAD, "/api/v1/profiles"),
     ] {
         let gated = raw_parts(send(h.app(), method.clone(), uri, Some(&body)).await).await;
         let unknown =
@@ -1054,4 +1057,246 @@ async fn delete_profile_current_is_unknown_route() {
     assert_eq!(served, unknown);
     let a = h.send(Method::DELETE, &uri, None).await;
     assert_eq!(a.status, StatusCode::NOT_FOUND);
+}
+
+// ---- GET /profiles ----
+
+/// The router state reads the system clock, so `/profiles` window tests date profiles back from now.
+fn days_ago(days: f64) -> String {
+    #[expect(clippy::cast_possible_truncation, reason = "a few days in ms")]
+    let back = (days * 86_400_000.0) as i64;
+    let at = jiff::Timestamp::from_millisecond(jiff::Timestamp::now().as_millisecond() - back)
+        .expect("instant");
+    format!("{}", at.strftime("%Y-%m-%dT%H:%M:%S%.3fZ"))
+}
+
+impl Harness {
+    async fn profiles(&self, query: &str) -> Answer {
+        let uri = format!("/api/v1/profiles?token={READ}&{query}");
+        self.send(Method::GET, &uri, None).await
+    }
+
+    /// Posts one Trio profile per start date (with an `_id` when given) and answers the stored documents.
+    async fn post_starts(&self, starts: &[(&str, Option<&str>)]) -> Value {
+        let docs: Vec<Value> = starts
+            .iter()
+            .map(|(start, id)| {
+                let mut doc = trio_profile(start);
+                if let Some(id) = id {
+                    doc["_id"] = json!(id);
+                }
+                doc
+            })
+            .collect();
+        let a = self.post(&Value::Array(docs)).await;
+        assert_eq!(a.status, StatusCode::OK);
+        a.body
+    }
+}
+
+fn assert_400(a: &Answer, message: &str) {
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(a.body["message"], message, "{}", a.body);
+}
+
+#[tokio::test]
+async fn profiles_default_window_hides_old_profiles() {
+    let h = Harness::open(true).await;
+    let old = days_ago(10.0);
+    h.post_starts(&[(&old, None)]).await;
+    let a = h.profiles("").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(a.body, json!([]));
+    let recent = days_ago(1.0);
+    h.post_starts(&[(&recent, None)]).await;
+    assert_eq!(start_dates(&h.profiles("").await), [recent.as_str()]);
+}
+
+#[tokio::test]
+async fn profiles_start_date_constraint_skips_the_window() {
+    let h = Harness::open(true).await;
+    let old = days_ago(10.0);
+    h.post_starts(&[(&old, None)]).await;
+    let query = format!("find[startDate][$gte]={}", days_ago(11.0));
+    assert_eq!(start_dates(&h.profiles(&query).await), [old.as_str()]);
+}
+
+#[tokio::test]
+async fn profiles_id_constraint_skips_the_window() {
+    let h = Harness::open(true).await;
+    h.post_starts(&[(&days_ago(10.0), Some("65a0000000000000000000ab"))])
+        .await;
+    let a = h.profiles("find[_id]=65A0000000000000000000AB").await;
+    assert_eq!(ids(&a), ["65a0000000000000000000ab"]);
+}
+
+#[tokio::test]
+async fn profiles_default_count_is_ten() {
+    let h = Harness::open(true).await;
+    let starts: Vec<String> = (0..12)
+        .map(|hour| days_ago(f64::from(hour) / 24.0))
+        .collect();
+    let pairs: Vec<(&str, Option<&str>)> = starts.iter().map(|s| (s.as_str(), None)).collect();
+    h.post_starts(&pairs).await;
+    assert_eq!(start_dates(&h.profiles("").await), starts[..10]);
+}
+
+#[tokio::test]
+async fn profiles_sort_start_date_one_is_ascending_anything_else_descending() {
+    let h = Harness::open(true).await;
+    let (older, newer) = (days_ago(2.0), days_ago(1.0));
+    h.post_starts(&[(&older, None), (&newer, None)]).await;
+    let ascending = [older.as_str(), newer.as_str()];
+    let descending = [newer.as_str(), older.as_str()];
+    assert_eq!(
+        start_dates(&h.profiles("sort[startDate]=1").await),
+        ascending
+    );
+    for value in ["-1", "asc", "x"] {
+        let query = format!("sort[startDate]={value}");
+        assert_eq!(
+            start_dates(&h.profiles(&query).await),
+            descending,
+            "{value}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn profiles_other_sort_key_is_400() {
+    let h = Harness::open(true).await;
+    for query in [
+        "sort[created_at]=1",
+        "sort[startDate]=1&sort[created_at]=-1",
+    ] {
+        assert_400(
+            &h.profiles(query).await,
+            "sort supports only one sort[startDate] key",
+        );
+    }
+}
+
+#[tokio::test]
+async fn profiles_refused_operator_is_400() {
+    let h = Harness::open(true).await;
+    let a = h.profiles("find[startDate][$nor]=x").await;
+    assert_400(
+        &a,
+        "Query operator $nor is not supported by the Nightscout API v1 field filter. Supported operators: $and $or \
+         (top level), $eq $ne $gt $gte $lt $lte $in $nin $regex $options $exists $type (on a field).",
+    );
+}
+
+#[tokio::test]
+async fn profiles_server_side_javascript_is_400() {
+    let h = Harness::open(true).await;
+    let a = h.profiles("find[$where]=1").await;
+    assert_400(
+        &a,
+        "Server-side JavaScript is not allowed in database queries",
+    );
+}
+
+#[tokio::test]
+async fn profiles_typed_server_stamps() {
+    let h = Harness::open(true).await;
+    let stored = h.post_starts(&[(&days_ago(1.0), None)]).await;
+    let stamp = stored[0]["srvModified"].as_i64().expect("srvModified");
+    let at = h
+        .profiles(&format!("find[srvModified][$gte]={stamp}"))
+        .await;
+    assert_eq!(at.body.as_array().expect("array").len(), 1);
+    let after = h.profiles(&format!("find[srvModified][$gt]={stamp}")).await;
+    assert_eq!(after.body, json!([]));
+}
+
+#[tokio::test]
+async fn profiles_loop_settings_and_utc_offset_filters_are_400() {
+    let h = Harness::open(true).await;
+    for query in ["find[loopSettings.dosingEnabled]=true", "find[utcOffset]=0"] {
+        assert_400(&h.profiles(query).await, "unknown or unsupported field");
+    }
+}
+
+#[tokio::test]
+async fn profiles_uuid_id_matches_identifier() {
+    let h = Harness::open(true).await;
+    let uuid = "0b3c5a5e-1d2f-4a6b-8c9d-0e1f2a3b4c5d";
+    let mut doc = trio_profile(&days_ago(10.0));
+    doc["identifier"] = json!(uuid);
+    assert_eq!(h.post(&doc).await.status, StatusCode::OK);
+    h.post_starts(&[(&days_ago(1.0), None)]).await;
+    let a = h.profiles(&format!("find[_id]={uuid}")).await;
+    let found = a.body.as_array().expect("array");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["identifier"], uuid);
+}
+
+#[tokio::test]
+async fn profiles_hide_soft_deleted() {
+    let h = Harness::open(true).await;
+    let mut deleted = trio_profile(&days_ago(1.0));
+    deleted["isValid"] = json!(false);
+    assert_eq!(h.post(&deleted).await.status, StatusCode::OK);
+    assert_eq!(h.profiles("").await.body, json!([]));
+}
+
+/// Posts one live and one soft-deleted profile and answers their start dates (live, deleted).
+async fn seed_live_and_deleted(h: &Harness) -> (String, String) {
+    let live = days_ago(1.0);
+    let gone = days_ago(2.0);
+    h.post_starts(&[(&live, None)]).await;
+    let mut deleted = trio_profile(&gone);
+    deleted["isValid"] = json!(false);
+    assert_eq!(h.post(&deleted).await.status, StatusCode::OK);
+    (live, gone)
+}
+
+/// Naming `isValid` turns off the default hiding: `false` lists the soft-deleted profile only (v1-query-090), the
+/// compat reset query.
+#[tokio::test]
+async fn profiles_is_valid_false_lists_soft_deleted() {
+    let h = Harness::open(true).await;
+    let (_, gone) = seed_live_and_deleted(&h).await;
+    let a = h
+        .profiles("find[isValid]=false&find[_id][$exists]=true")
+        .await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(start_dates(&a), [gone.as_str()]);
+}
+
+/// `find[isValid]=true` lists the live profile only (query.md K2).
+#[tokio::test]
+async fn profiles_is_valid_true_lists_live_only() {
+    let h = Harness::open(true).await;
+    let (live, _) = seed_live_and_deleted(&h).await;
+    let a = h.profiles("find[isValid]=true").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(start_dates(&a), [live.as_str()]);
+}
+
+#[tokio::test]
+async fn profiles_suffix_and_trailing_slash() {
+    let h = Harness::open(true).await;
+    let start = days_ago(1.0);
+    h.post_starts(&[(&start, None)]).await;
+    for path in ["/api/v1/profiles.json", "/api/v1/profiles/"] {
+        let uri = format!("{path}?token={READ}");
+        let a = h.send(Method::GET, &uri, None).await;
+        assert_eq!(a.status, StatusCode::OK, "{path}");
+        assert_eq!(start_dates(&a), [start.as_str()], "{path}");
+    }
+}
+
+#[tokio::test]
+async fn profiles_need_profile_read() {
+    let h = Harness::open(true).await;
+    let anonymous = h.send(Method::GET, "/api/v1/profiles", None).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+    let uri = format!("/api/v1/profiles?token={CREATE}&find[$where]=1");
+    let create_only = h.send(Method::GET, &uri, None).await;
+    assert_eq!(create_only.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(create_only.body, unauthorized());
 }

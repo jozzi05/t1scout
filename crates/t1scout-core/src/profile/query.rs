@@ -11,6 +11,12 @@ use crate::query::{Column, ColumnDef, Shape, Table, ValueType};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileColumn {
     ValidFrom,
+    RecordedAt,
+    DefaultStore,
+    ModifiedAt,
+    ServerCreatedAt,
+    /// Fixed expression: true while the profile is not soft-deleted.
+    IsLive,
 }
 
 impl Column for ProfileColumn {
@@ -20,6 +26,36 @@ impl Column for ProfileColumn {
                 sql: "p.valid_from",
                 ty: ValueType::Instant,
                 nullable: true,
+                shape: Shape::Plain,
+            },
+            Self::RecordedAt => ColumnDef {
+                sql: "p.recorded_at",
+                ty: ValueType::Instant,
+                nullable: false,
+                shape: Shape::Plain,
+            },
+            Self::DefaultStore => ColumnDef {
+                sql: "p.default_store",
+                ty: ValueType::Text,
+                nullable: true,
+                shape: Shape::Plain,
+            },
+            Self::ModifiedAt => ColumnDef {
+                sql: "p.modified_at",
+                ty: ValueType::Instant,
+                nullable: true,
+                shape: Shape::Plain,
+            },
+            Self::ServerCreatedAt => ColumnDef {
+                sql: "p.server_created_at",
+                ty: ValueType::Instant,
+                nullable: true,
+                shape: Shape::Plain,
+            },
+            Self::IsLive => ColumnDef {
+                sql: "(p.deleted_at IS NULL)",
+                ty: ValueType::Bool,
+                nullable: false,
                 shape: Shape::Plain,
             },
         }
@@ -37,7 +73,14 @@ static SELECT: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-static COLUMNS: [ProfileColumn; 1] = [ProfileColumn::ValidFrom];
+static COLUMNS: [ProfileColumn; 6] = [
+    ProfileColumn::ValidFrom,
+    ProfileColumn::RecordedAt,
+    ProfileColumn::DefaultStore,
+    ProfileColumn::ModifiedAt,
+    ProfileColumn::ServerCreatedAt,
+    ProfileColumn::IsLive,
+];
 
 impl Table for ProfileTable {
     const TABLE: &'static str = "profile";

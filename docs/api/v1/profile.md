@@ -47,7 +47,7 @@ Auth details: [auth.md](../auth.md). All responses are JSON regardless of suffix
 
 POST and PUT `/api/v1/profile` are served behind the `v1.profile.write` flag, GET `/api/v1/profile` and
 `/api/v1/profile/current` behind `v1.profile.read` ([legacy-flags.md](../legacy-flags.md)); all also with the `.json`
-suffix and a trailing slash. PUT and DELETE have their own notes below; `/profiles` is not served yet.
+suffix and a trailing slash. PUT, DELETE and `/profiles` have their own notes below.
 
 - POST needs `api:profile:create` and `api:profile:read`; the reads need `api:profile:read`. The check runs
   before the body is read, so a missing credential answers 401 before any 400 or 413.
@@ -70,6 +70,34 @@ suffix and a trailing slash. PUT and DELETE have their own notes below; `/profil
 Tests: `crates/t1scout/src/v1_profile_tests.rs` (routes, auth, client shapes),
 `crates/t1scout-nightscout/src/v1/profile_tests.rs` (answer, clock, batch, error bodies, the `/profile` cap) and
 `crates/t1scout-nightscout/src/profile/query_tests.rs` (`/profile` tie order and query plans).
+
+## t1scout notes on `/profiles`
+
+GET `/api/v1/profiles` is served behind `v1.profile.read`, with the `.json` suffix and a trailing slash, and needs
+`api:profile:read`.
+
+- `find` goes through the shared parser ([query.md](query.md#t1scout-query-language)): the 4-day window on
+  `startDate` unless `startDate` or `_id` is constrained (v1-profile-005, v1-query-060/072), `_id` in either hex case,
+  a UUID `_id` matched against `identifier` (v1-query-071), soft-deleted profiles hidden (v1-profile-008).
+- Filterable fields are the modelled ones: `_id`, `identifier`, `startDate`, `created_at`, `defaultProfile`, `units`
+  (as sent), `srvModified`, `srvCreated`, `app`, `subject`, `modifiedBy`, `isReadOnly`, `readOnly`, `readonly`.
+  `startDate` and `created_at` compare as instants, `srvModified` and `srvCreated` as numbers (v1-profile-007).
+  `loopSettings.*`, `utcOffset`, `dateString`, `enteredBy`, `store.*` and any other field answer **400** (Nightscout
+  filters `loopSettings.*` and `utcOffset` as typed values: a known difference, ADR 0006 decision 4).
+- `find[isValid]` filters on whether the profile is live, and naming it turns off the default hiding:
+  `find[isValid]=false` lists soft-deleted profiles, `find[isValid]=true` only live ones (v1-query-090,
+  v1-profile-008). Tests: `profiles_is_valid_false_lists_soft_deleted`, `profiles_is_valid_true_lists_live_only`.
+- Order and cap as `/profile`: `startDate` desc, ties ObjectIds first then `_id` desc, at most 1 000 (KD-90). Only
+  `sort[startDate]` is accepted ([query.md](query.md#sorting)). `sort[startDate]=1` reverses the whole order, ties
+  included (strings first, then `_id` asc, missing `startDate` first): t1scout's stated choice, since Nightscout's
+  sort has no `_id` key and MongoDB leaves the tie order unspecified.
+- Errors: a refused operator, server-side JavaScript, a bad date operand, an unknown field or an engine cap (binds,
+  depth, list items) answers 400 (v1-profile-006; dates are t1scout's "400 not 500" rule). Any read failure answers
+  500 `{"status":500,"message":"Unable to read profiles"}`.
+
+Tests: `crates/t1scout/src/v1_profile_tests.rs` (`profiles_*`), `crates/t1scout-nightscout/src/v1/profile_tests.rs`
+(error split, tie direction), `crates/t1scout-nightscout/src/v1_query/tests.rs` (`profile_sort_*`) and
+`crates/t1scout-nightscout/src/profile/query_tests.rs` (field map, `/profiles` query plans).
 
 ## PUT `/profile`
 
@@ -166,4 +194,5 @@ Store- and item-level unknown keys and Loop L7 / Trio T9 spellings round-trip in
 
 - U-profile-1: Whether `/profile` and `/profiles` accept a `startDate` stored as a number in the 4-day window
   comparison (string bound vs number value never match in MongoDB). Assumed: numeric `startDate` profiles are
-  invisible to plain `/profiles`.
+  invisible to plain `/profiles`. For t1scout this is answered by KD-52: a numeric `startDate` is stored as an instant
+  and is visible to `/profiles`; the Nightscout question stays open.

@@ -1,12 +1,16 @@
-//! Nightscout device-status store: v1 writes that skip a resent `_id`, reads by `_id`, and v1/v3 deletes.
+//! Nightscout device-status store: v1 writes that skip a resent `_id`, reads by `_id`, allow-listed keyset pages,
+//! delete-by-filter, and the v3 soft delete.
 //!
 //! The store runs SQL only on `ns_devicestatus` and reaches `devicestatus` through
 //! `t1scout_core::devicestatus`. A write is one `WriteTx` (`BEGIN IMMEDIATE`) holding the lookup, the clock
 //! tick, the core rows and the ns rows: all or nothing. Core writes record Create/Delete events on that
-//! transaction; they publish after commit. Skip planning is O(n) hash work and runs inline.
+//! transaction; they publish after commit. Skip planning is O(n) hash work and runs inline. A page runs one
+//! statement on an acquired connection; delete-by-filter commits chunks of at most
+//! [`DevicestatusStore::delete_chunk_rows`] matching rows.
 
 mod doc;
 mod original;
+pub(crate) mod query;
 mod sql;
 #[cfg_attr(
     not(test),
@@ -23,18 +27,24 @@ use t1scout_core::change_feed::ChangeFeed;
 use t1scout_core::clock::{Clock, DriftWarner};
 use t1scout_core::db::{CommitError, WriteTx};
 use t1scout_core::devicestatus::{
-    self as core, DeviceStatusError, DeviceStatusWrite, MAX_WRITE_DEVICESTATUS, Validity,
+    self as core, DeviceStatusError, DeviceStatusWrite, MAX_WRITE_DEVICESTATUS,
 };
 use t1scout_core::id::{CoreId, IdSource};
+use t1scout_core::query::{
+    Cursor, Filter, MAX_DELETE_ROWS, Page, PageQuery, QueryError, delete_by_filter, search_page,
+};
 
 pub(crate) use doc::{NsDevicestatus, V1DevicestatusDoc, WrittenDevicestatus};
+use query::{DevicestatusField, NsDevicestatusExt, NsDevicestatusHit};
 #[cfg(test)]
 pub(crate) use v1::{PrepareV1DevicestatusError, prepare_v1_devicestatus_post_sync};
 
 use crate::doc::NsId;
 use crate::ids::{NsIdSource, ns_id_lookup_key};
 
-/// Errors of the device-status store. Every variant is a 500. Logged at `error` with the variant name only.
+/// Errors of the device-status store. Every variant is a 500 except `Core(Query(Invalid))`, a later 400. Logged at
+/// `error` with the variant name only (query `Invalid` at `warn`). A delete-by-filter chunk failure is logged once,
+/// by [`t1scout_core::query::delete_by_filter`], with the collection, the variant and `deleted_so_far`.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NsDevicestatusError {
     #[error(transparent)]
@@ -60,6 +70,12 @@ impl From<CommitError> for NsDevicestatusError {
     }
 }
 
+impl From<QueryError> for NsDevicestatusError {
+    fn from(err: QueryError) -> Self {
+        Self::Core(DeviceStatusError::Query(err))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct DevicestatusStore {
     pool: SqlitePool,
@@ -68,6 +84,8 @@ pub(crate) struct DevicestatusStore {
     ids: IdSource,
     ns_ids: NsIdSource,
     feed: ChangeFeed,
+    /// Rows per delete-by-filter chunk. Production uses [`MAX_DELETE_ROWS`]; tests may set 2.
+    pub(crate) delete_chunk_rows: u32,
 }
 
 struct PlannedInsert {
@@ -99,6 +117,7 @@ impl DevicestatusStore {
             ids,
             ns_ids,
             feed,
+            delete_chunk_rows: MAX_DELETE_ROWS,
         }
     }
 
@@ -185,7 +204,7 @@ impl DevicestatusStore {
                 Ok(DeviceStatusWrite::Insert {
                     id: insert.id,
                     values: doc.values.clone(),
-                    validity: Validity::Valid,
+                    validity: doc.validity,
                 })
             })
             .collect::<Result<_, NsDevicestatusError>>()?;
@@ -254,24 +273,48 @@ impl DevicestatusStore {
         Ok(Some(NsDevicestatus { core, ns }))
     }
 
-    /// v1 DELETE by `_id`: hard delete; cascade. Empty id → `Ok(0)`. Unknown → `Ok(0)`. No clock tick.
-    pub(crate) async fn delete_v1_by_id(
+    /// Keyset page for v1 reads, one statement under `budget` (the request's remaining read time, at most
+    /// [`t1scout_core::query::DEFAULT_STATEMENT_BUDGET`]). The connection is released before the page is returned,
+    /// so none is held across client I/O.
+    pub(crate) async fn search_page(
+        &self,
+        q: &PageQuery<DevicestatusField>,
+        after: Option<&Cursor>,
+        budget: std::time::Duration,
+    ) -> Result<Page<NsDevicestatusHit>, NsDevicestatusError> {
+        let mut conn = self.pool.acquire().await?;
+        let page = search_page::<NsDevicestatusExt>(&mut conn, q, after, budget).await?;
+        drop(conn);
+        Ok(Page {
+            rows: page
+                .rows
+                .into_iter()
+                .map(NsDevicestatusHit::from_row)
+                .collect(),
+            next: page.next,
+        })
+    }
+
+    /// v1 DELETE by `find` and by `/{id}` (v1-devicestatus-041/042): hard delete in chunks of
+    /// [`Self::delete_chunk_rows`], each its own [`WriteTx`] with one audit row and one Delete event per removed row.
+    /// Soft-deleted rows match (v1-query-091); child and ns rows cascade. Partial progress if a later chunk fails.
+    /// Returns the total deleted count.
+    pub(crate) async fn delete_by_filter(
         &self,
         ctx: AuditContext,
-        id: &str,
+        filter: &Filter<DevicestatusField>,
     ) -> Result<u64, NsDevicestatusError> {
-        if id.is_empty() {
-            return Ok(0);
-        }
         let at = self.clock.now();
-        let mut tx = WriteTx::begin(&self.pool, self.feed.clone(), ctx, at).await?;
-        let Some(core_id) = sql::lookup_one(&mut tx, &ns_id_lookup_key(id)).await? else {
-            tx.commit().await?;
-            return Ok(0);
-        };
-        let n = core::delete(&mut tx, &[core_id]).await?;
-        tx.commit().await?;
-        Ok(n)
+        delete_by_filter::<NsDevicestatusExt>(
+            &self.pool,
+            self.feed.clone(),
+            ctx,
+            at,
+            filter,
+            self.delete_chunk_rows,
+        )
+        .await
+        .map_err(Into::into)
     }
 
     /// v3 path later; store method matches treatments. Empty → `Ok(vec![])` with no SQL.
@@ -299,5 +342,9 @@ fn distinct_lookup_keys(docs: &[V1DevicestatusDoc]) -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
+mod explain_tests;
+#[cfg(test)]
+mod query_tests;
 #[cfg(test)]
 mod tests;

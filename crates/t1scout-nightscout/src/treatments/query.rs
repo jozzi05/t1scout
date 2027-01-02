@@ -5,10 +5,12 @@ use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 use t1scout_core::query::{
     Column, ColumnDef, Dir, Field, FieldMap, Join, QueryExtension, Shape, SortKey, ValueType,
+    Visibility,
 };
 use t1scout_core::treatments::{Treatment, TreatmentColumn, TreatmentTable};
 
 use super::doc::{NsJoinRow, NsTreatmentRow};
+use crate::v1_query::{InstantSrc, V1Collection};
 
 /// Filterable `ns_treatments` columns. Nightscout names live in [`TREATMENT_FIELDS`].
 /// `ns_id`, `id_kind`, `client_ids_numeric` and `extra` are selected for decode and are not
@@ -233,6 +235,7 @@ impl<'r> FromRow<'r, SqliteRow> for NsJoinRow {
 pub(crate) type TreatmentField = Field<TreatmentColumn, NsTreatmentsColumn>;
 
 /// Nightscout API names → [`TreatmentField`]. Exact, case-sensitive. Unknown → [`t1scout_core::query::InvalidQuery::UnknownField`].
+/// `isValid` maps to the live expression; naming it also turns off the default hiding of soft-deleted rows.
 pub(crate) const TREATMENT_FIELDS: FieldMap<TreatmentField> = FieldMap::new(&[
     ("created_at", Field::Core(TreatmentColumn::OccurredAt)),
     ("utcOffset", Field::Core(TreatmentColumn::UtcOffsetMin)),
@@ -255,6 +258,7 @@ pub(crate) const TREATMENT_FIELDS: FieldMap<TreatmentField> = FieldMap::new(&[
     ("profile", Field::Core(TreatmentColumn::ProfileName)),
     ("srvModified", Field::Core(TreatmentColumn::ModifiedAt)),
     ("srvCreated", Field::Core(TreatmentColumn::ServerCreatedAt)),
+    ("isValid", Field::Core(TreatmentColumn::IsLive)),
     ("_id", Field::Ext(NsTreatmentsColumn::NsIdMatch)),
     ("identifier", Field::Ext(NsTreatmentsColumn::Identifier)),
     ("subject", Field::Ext(NsTreatmentsColumn::Subject)),
@@ -304,3 +308,26 @@ impl NsTreatmentHit {
         Self { core, ns: join.0 }
     }
 }
+
+/// v1 `find` names → [`TreatmentField`] and the Instant fields of a treatment, for [`crate::v1_query::build_find`].
+/// `eventType`, `notes` and `enteredBy` take a `/pattern/flags` value as a regular expression (v1-treatments-005).
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v1 treatments read")
+)]
+pub(crate) const TREATMENTS: V1Collection<TreatmentField> = V1Collection {
+    fields: &TREATMENT_FIELDS,
+    slash_regex: &["eventType", "notes", "enteredBy"],
+    default_visibility: Visibility::Live,
+    date_field: "created_at",
+    date_col: Field::Core(TreatmentColumn::OccurredAt),
+    date_string_field: None,
+    id_col: Field::Ext(NsTreatmentsColumn::NsIdMatch),
+    identifier_col: Some(Field::Ext(NsTreatmentsColumn::Identifier)),
+    instant_src: &[
+        ("created_at", InstantSrc::NsDate),
+        ("date", InstantSrc::NsNumber),
+        ("srvModified", InstantSrc::NsNumber),
+        ("srvCreated", InstantSrc::NsNumber),
+    ],
+};

@@ -1,18 +1,22 @@
 //! Age delete of device status: chunks, audit, cascade, index plan, feed.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sqlx::SqlitePool;
 
-use super::query::{DEVICESTATUS_FIELDS, DeviceStatusColumn, DeviceStatusTable};
+use super::query::{DeviceStatusColumn, DeviceStatusTable};
 use super::{DeviceStatusError, delete_older_than};
 use crate::audit::{TEST_AUDIT_AT, test_audit_context};
 use crate::change_feed::{ChangeFeed, Collection, Op};
 use crate::clock::DriftWarner;
 use crate::db::WriteTx;
 use crate::id::{CoreId, IdSource};
+use crate::number::FiniteF64;
 use crate::query::test_support::{assert_table_contract, explain_delete_where};
-use crate::query::{CHUNK_PAUSE, CmpOp, Field, Filter, MAX_DELETE_ROWS, NoExt, QueryError, Value};
+use crate::query::{
+    CHUNK_PAUSE, CmpOp, Field, FieldMap, Filter, MAX_DELETE_ROWS, NoExt, Query, QueryError, Value,
+    Visibility, search,
+};
 use crate::row::Validity;
 use crate::test_db::{self, TestDb};
 use crate::time::{DocInstant, EpochMillis};
@@ -373,10 +377,10 @@ async fn delete_older_than_publishes_two_feed_batches_after_commit() {
 }
 
 #[tokio::test]
-async fn device_status_table_contract() {
+async fn columns_prepare_against_from() {
     let db = test_db::open().await;
     let mut conn = db.pool.acquire().await.expect("acquire");
-    assert_table_contract::<DeviceStatusTable>(&mut conn, &DEVICESTATUS_FIELDS).await;
+    assert_table_contract::<DeviceStatusTable>(&mut conn, &FieldMap::new(&[])).await;
     drop(conn);
     db.close().await;
 }
@@ -405,5 +409,214 @@ async fn delete_older_than_exact_multiple_of_chunk() {
     assert_eq!(first.len(), 5_000);
     assert_eq!(second.len(), 5_000);
     assert!(rx.try_recv().is_err());
+    db.close().await;
+}
+
+type Col = Field<DeviceStatusColumn, crate::query::NoColumn>;
+
+fn bare(recorded_at: i64) -> DeviceStatusValues {
+    DeviceStatusValues {
+        recorded_at: instant(recorded_at),
+        utc_offset: None,
+        device: None,
+        uploader: None,
+        pump: None,
+        loop_status: None,
+        openaps: None,
+    }
+}
+
+fn empty_loop() -> LoopValues {
+    LoopValues {
+        iob: None,
+        cob: None,
+        enacted: false,
+        enacted_at: None,
+        failure_reason: None,
+    }
+}
+
+fn real(v: f64) -> FiniteF64 {
+    FiniteF64::try_from(v).expect("finite")
+}
+
+/// Writes one row per `(values, validity)` in one transaction; returns the ids in order.
+async fn seed(pool: &SqlitePool, rows: Vec<(DeviceStatusValues, Validity)>) -> Vec<CoreId> {
+    let ids = IdSource::sequence(T as u64, 1);
+    let writes: Vec<DeviceStatusWrite> = rows
+        .into_iter()
+        .map(|(values, validity)| DeviceStatusWrite::Insert {
+            id: ids.next_id(),
+            values,
+            validity,
+        })
+        .collect();
+    let out = writes
+        .iter()
+        .map(|DeviceStatusWrite::Insert { id, .. }| *id)
+        .collect();
+    let mut tx = WriteTx::begin_for_tests(pool, ChangeFeed::new())
+        .await
+        .expect("begin");
+    write(&mut tx, EpochMillis::new(T), &DriftWarner::new(), &writes)
+        .await
+        .expect("write");
+    tx.commit().await.expect("commit");
+    out
+}
+
+/// Ids matching `filter` under `visibility`, oldest id first.
+async fn matching(pool: &SqlitePool, filter: Filter<Col>, visibility: Visibility) -> Vec<CoreId> {
+    let q = Query {
+        filter,
+        visibility,
+        sort: Vec::new(),
+        limit: 100,
+        skip: 0,
+    };
+    let mut conn = pool.acquire().await.expect("acquire");
+    let rows = search::<NoExt<DeviceStatusTable>>(&mut conn, &q, Duration::from_secs(5))
+        .await
+        .expect("search");
+    drop(conn);
+    rows.into_iter().map(|(head, _)| head.id).collect()
+}
+
+#[tokio::test]
+async fn uploader_battery_ne_matches_rows_without_uploader() {
+    let db = test_db::open().await;
+    let mut with_80 = bare(OLD);
+    with_80.uploader = Some(UploaderValues { battery: Some(80) });
+    let mut with_50 = bare(OLD);
+    with_50.uploader = Some(UploaderValues { battery: Some(50) });
+    let ids = seed(
+        &db.pool,
+        vec![
+            (with_80, Validity::Valid),
+            (with_50, Validity::Valid),
+            (bare(OLD), Validity::Valid),
+        ],
+    )
+    .await;
+    let filter = Filter::Cmp {
+        col: Field::Core(DeviceStatusColumn::UploaderBattery),
+        op: CmpOp::Ne,
+        value: Value::Int(80),
+    };
+    let got = matching(&db.pool, filter, Visibility::Live).await;
+    assert_eq!(got, vec![ids[1], ids[2]]);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn pump_reservoir_nin_matches_rows_without_pump() {
+    let db = test_db::open().await;
+    let pump = |reservoir: Option<f64>| PumpValues {
+        reservoir: reservoir.map(real),
+        battery_percent: None,
+        clock: None,
+    };
+    let mut full = bare(OLD);
+    full.pump = Some(pump(Some(100.5)));
+    let mut low = bare(OLD);
+    low.pump = Some(pump(Some(12.0)));
+    let mut unknown = bare(OLD);
+    unknown.pump = Some(pump(None));
+    let ids = seed(
+        &db.pool,
+        vec![
+            (full, Validity::Valid),
+            (low, Validity::Valid),
+            (unknown, Validity::Valid),
+            (bare(OLD), Validity::Valid),
+        ],
+    )
+    .await;
+    let filter = Filter::In {
+        col: Field::Core(DeviceStatusColumn::PumpReservoir),
+        values: vec![Value::Real(real(100.5)), Value::Int(7)],
+        negated: true,
+    };
+    let got = matching(&db.pool, filter, Visibility::Live).await;
+    assert_eq!(got, vec![ids[1], ids[2], ids[3]]);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn loop_enacted_presence_needs_enacted_1() {
+    let db = test_db::open().await;
+    let mut enacted = bare(OLD);
+    enacted.loop_status = Some(LoopValues {
+        enacted: true,
+        ..empty_loop()
+    });
+    let mut not_enacted = bare(OLD);
+    not_enacted.loop_status = Some(empty_loop());
+    let ids = seed(
+        &db.pool,
+        vec![
+            (enacted, Validity::Valid),
+            (not_enacted, Validity::Valid),
+            (bare(OLD), Validity::Valid),
+        ],
+    )
+    .await;
+    let present = Filter::Exists {
+        col: Field::Core(DeviceStatusColumn::LoopEnacted),
+        exists: true,
+    };
+    assert_eq!(
+        matching(&db.pool, present, Visibility::Live).await,
+        vec![ids[0]]
+    );
+    let loop_present = Filter::Exists {
+        col: Field::Core(DeviceStatusColumn::Loop),
+        exists: true,
+    };
+    assert_eq!(
+        matching(&db.pool, loop_present, Visibility::Live).await,
+        vec![ids[0], ids[1]]
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn uploader_exists_false_matches_rows_without_uploader() {
+    let db = test_db::open().await;
+    let mut with = bare(OLD);
+    with.uploader = Some(UploaderValues { battery: None });
+    let ids = seed(
+        &db.pool,
+        vec![(with, Validity::Valid), (bare(OLD), Validity::Valid)],
+    )
+    .await;
+    let absent = Filter::Exists {
+        col: Field::Core(DeviceStatusColumn::Uploader),
+        exists: false,
+    };
+    assert_eq!(
+        matching(&db.pool, absent, Visibility::Live).await,
+        vec![ids[1]]
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn is_live_false_lists_soft_deleted_only() {
+    let db = test_db::open().await;
+    let ids = seed(
+        &db.pool,
+        vec![(bare(OLD), Validity::Valid), (bare(OLD), Validity::Deleted)],
+    )
+    .await;
+    let deleted = Filter::Cmp {
+        col: Field::Core(DeviceStatusColumn::IsLive),
+        op: CmpOp::Eq,
+        value: Value::Bool(false),
+    };
+    assert_eq!(
+        matching(&db.pool, deleted, Visibility::All).await,
+        vec![ids[1]]
+    );
     db.close().await;
 }
