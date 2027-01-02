@@ -1,6 +1,7 @@
-//! Router tests for GET `/api/v1/devicestatus` on the production builder: flag gate, the caller check before the
-//! query, and the follower request shapes from docs/api/clients (xDrip+ F4, Nightguard N13, xDrip4iOS X13/X16,
-//! Nightscout Reporter R8, pebble watchfaces U3/U6). Statuses are seeded with SQL: the v1 POST is a later route.
+//! Router tests for GET and DELETE `/api/v1/devicestatus` on the production builder: flag gates, the caller check
+//! before the query (and the path), the follower request shapes from docs/api/clients (xDrip+ F4, Nightguard N13,
+//! xDrip4iOS X13/X16, Nightscout Reporter R8, pebble watchfaces U3/U6) and the deletes with their audit rows. Statuses
+//! are seeded with SQL: the v1 POST is a later route.
 #![allow(
     clippy::expect_used,
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
@@ -29,6 +30,10 @@ use crate::{AppState, ClientIpSource};
 
 const READ: &str = "stub-read";
 const PROFILE: &str = "stub-profile";
+/// `devicestatus:delete` and `devicestatus:read`.
+const WRITE: &str = "stub-write";
+/// `devicestatus:delete` without `devicestatus:read`.
+const DELETE_ONLY: &str = "stub-delete-only";
 const JSON_UTF8: &str = "application/json; charset=utf-8";
 const T: i64 = 1_768_464_000_000;
 const MINUTE: i64 = 60_000;
@@ -49,11 +54,24 @@ struct Status {
     original: Value,
     uploader_battery: Option<i64>,
     top_uploader_battery: Option<i64>,
+    /// Soft-deleted (`deleted_at` set).
+    deleted: bool,
 }
 
 impl Harness {
-    /// No API secret configured. `served` turns on the `v1` group and `v1.devicestatus.read`.
+    /// No API secret configured. `served` turns on the `v1` group, `v1.devicestatus.read` and
+    /// `v1.devicestatus.write`.
     async fn open(served: bool) -> Self {
+        let flags: &[Flag] = if served {
+            &[Flag::V1DevicestatusRead, Flag::V1DevicestatusWrite]
+        } else {
+            &[]
+        };
+        Self::open_with(flags).await
+    }
+
+    /// No API secret configured; the `v1` group and `flags` on (the group stays off for no flags).
+    async fn open_with(flags: &[Flag]) -> Self {
         let dir = TempDir::new().expect("temp dir");
         let store = Store::open(&dir.path().join(DATABASE_FILE_NAME))
             .await
@@ -68,6 +86,16 @@ impl Harness {
             (
                 PROFILE,
                 PermissionSet::empty().with(Permission::ProfileRead),
+            ),
+            (
+                WRITE,
+                PermissionSet::empty()
+                    .with(Permission::DevicestatusDelete)
+                    .with(Permission::DevicestatusRead),
+            ),
+            (
+                DELETE_ONLY,
+                PermissionSet::empty().with(Permission::DevicestatusDelete),
             ),
         ] {
             let id: CoreId = token_with(&store, &ids, name, permissions).await;
@@ -89,11 +117,10 @@ impl Harness {
             ),
             None,
         );
-        if served {
-            for switch in [
-                Switch::Group(Group::V1),
-                Switch::Flag(Flag::V1DevicestatusRead),
-            ] {
+        if !flags.is_empty() {
+            let switches = std::iter::once(Switch::Group(Group::V1))
+                .chain(flags.iter().copied().map(Switch::Flag));
+            for switch in switches {
                 state
                     .legacy_flags()
                     .set(switch, true, test_audit_context(), EpochMillis::new(T))
@@ -148,10 +175,11 @@ impl Harness {
         let pool = self.store.pool();
         sqlx::query(
             "INSERT INTO devicestatus (id, modified_at, server_created_at, deleted_at, recorded_at, utc_offset_min, device)
-             VALUES (?1, ?2, ?2, NULL, ?3, 0, 'synthetic-uploader')",
+             VALUES (?1, ?2, ?2, ?3, ?4, 0, 'synthetic-uploader')",
         )
         .bind(&id)
         .bind(T)
+        .bind(status.deleted.then_some(T))
         .bind(status.at)
         .execute(pool)
         .await
@@ -189,6 +217,29 @@ impl Harness {
             })
             .await;
         }
+    }
+
+    /// DELETE `uri` (which carries its own `token`, or none).
+    async fn delete(&self, uri: &str) -> Answer {
+        answer(send(self.app(), Method::DELETE, uri, None).await).await
+    }
+
+    /// Stored statuses, live and soft-deleted.
+    async fn stored(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM devicestatus")
+            .fetch_one(self.store.pool())
+            .await
+            .expect("count")
+    }
+
+    /// Device-status audit rows: `action`, `count`, `actor_kind`.
+    async fn audit(&self) -> Vec<(String, i64, String)> {
+        sqlx::query_as(
+            "SELECT action, count, actor_kind FROM audit_log WHERE subject = 'devicestatus' ORDER BY id",
+        )
+        .fetch_all(self.store.pool())
+        .await
+        .expect("audit")
     }
 
     async fn audit_rows(&self) -> i64 {
@@ -372,6 +423,7 @@ async fn pebble_u3_or_exists_matches_either() {
             original: json!({"device": format!("synthetic-{i}")}),
             top_uploader_battery: top,
             uploader_battery: child,
+            deleted: false,
         })
         .await;
     }
@@ -500,4 +552,259 @@ async fn get_writes_no_audit_row() {
     h.seed_recent(2).await;
     ok_json(&h.list("count=2").await);
     assert_eq!(h.audit_rows().await, 0);
+}
+
+// ---- DELETE: gate and auth ----
+
+fn deleted(n: u64) -> Value {
+    json!({"acknowledged": true, "deletedCount": n, "n": n})
+}
+
+/// `v1.devicestatus.read` on, `v1.devicestatus.write` off: both DELETE routes answer like unknown ones.
+#[tokio::test]
+async fn write_flag_off_deletes_answer_like_unknown() {
+    let h = Harness::open_with(&[Flag::V1DevicestatusRead]).await;
+    h.seed_recent(1).await;
+    for uri in [
+        format!("/api/v1/devicestatus?token={WRITE}"),
+        format!("/api/v1/devicestatus.json?token={WRITE}"),
+        format!("/api/v1/devicestatus/*?token={WRITE}"),
+        format!("/api/v1/devicestatus/000000000000000000000001?token={WRITE}"),
+    ] {
+        let gated = raw_parts(send(h.app(), Method::DELETE, &uri, None).await).await;
+        let unknown = raw_parts(send(h.unregistered(), Method::DELETE, &uri, None).await).await;
+        assert_eq!(gated, unknown, "{uri}");
+    }
+    assert_eq!(h.stored().await, 1);
+    ok_json(&h.list("").await);
+}
+
+/// Both DELETEs need `devicestatus:delete` and `devicestatus:read`; the check runs before the query.
+#[tokio::test]
+async fn delete_needs_delete_and_read_permission() {
+    let h = Harness::open(true).await;
+    h.seed_recent(1).await;
+    for token in ["", "token=stub-read&", "token=stub-delete-only&"] {
+        for path in ["", "/*", "/000000000000000000000001"] {
+            let uri = format!("/api/v1/devicestatus{path}?{token}count=-1");
+            let a = h.delete(&uri).await;
+            assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{uri}");
+            assert_eq!(a.body, unauthorized(), "{uri}");
+        }
+    }
+    assert_eq!(h.stored().await, 1);
+    assert!(h.audit().await.is_empty());
+}
+
+/// 401 comes before the malformed-id 400.
+#[tokio::test]
+async fn delete_id_caller_check_runs_before_the_path() {
+    let h = Harness::open(true).await;
+    let a = h.delete("/api/v1/devicestatus/abc").await;
+    assert_eq!(a.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(a.body, unauthorized());
+    let a = h
+        .delete(&format!("/api/v1/devicestatus/abc?token={WRITE}"))
+        .await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+}
+
+// ---- DELETE ----
+
+/// The compat runner reset shape (ISO bound, KD-1): every status, one audit row.
+#[tokio::test]
+async fn delete_star_with_1970_deletes_all_and_writes_one_audit_row() {
+    let h = Harness::open(true).await;
+    h.seed_recent(3).await;
+    h.seed(Status {
+        at: T,
+        original: json!({"device": "synthetic-old"}),
+        ..Status::default()
+    })
+    .await;
+    let a = h
+        .delete(&format!(
+            "/api/v1/devicestatus/*?token={WRITE}&find[created_at][$gte]=1970-01-01T00:00:00.000Z"
+        ))
+        .await;
+    ok_json(&a);
+    assert_eq!(a.body, deleted(4));
+    assert_eq!(h.stored().await, 0);
+    assert_eq!(
+        h.audit().await,
+        [("delete_by_filter".to_owned(), 4, "token".to_owned())]
+    );
+}
+
+/// v1-devicestatus-041: without a `created_at` or `_id` bound only the last 4 days are deleted.
+#[tokio::test]
+async fn delete_find_respects_window() {
+    let h = Harness::open(true).await;
+    let old = h
+        .seed(Status {
+            at: T,
+            original: json!({"device": "synthetic-old"}),
+            ..Status::default()
+        })
+        .await;
+    h.seed_recent(2).await;
+    let a = h
+        .delete(&format!(
+            "/api/v1/devicestatus.json?token={WRITE}&find[device]=synthetic-uploader"
+        ))
+        .await;
+    assert_eq!(a.body, deleted(2));
+    assert_eq!(
+        devices(&h.list(&format!("find[_id]={old}")).await),
+        ["synthetic-old"]
+    );
+}
+
+/// v1-devicestatus-041: a valid `count` does not limit a delete.
+#[tokio::test]
+async fn delete_count_does_not_limit() {
+    let h = Harness::open(true).await;
+    h.seed_recent(3).await;
+    let a = h
+        .delete(&format!("/api/v1/devicestatus?token={WRITE}&count=1"))
+        .await;
+    assert_eq!(a.body, deleted(3));
+    assert_eq!(h.stored().await, 0);
+}
+
+/// v1-devicestatus-042: one status by id, outside the window; one audit row.
+#[tokio::test]
+async fn delete_id_hex_deletes_one() {
+    let h = Harness::open(true).await;
+    let old = h
+        .seed(Status {
+            at: T,
+            original: json!({"device": "synthetic-old"}),
+            ..Status::default()
+        })
+        .await;
+    h.seed_recent(1).await;
+    let a = h
+        .delete(&format!("/api/v1/devicestatus/{old}?token={WRITE}"))
+        .await;
+    ok_json(&a);
+    assert_eq!(a.body, deleted(1));
+    assert_eq!(h.stored().await, 1);
+    assert_eq!(
+        h.audit().await,
+        [("delete_by_filter".to_owned(), 1, "token".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn delete_id_uppercase_hex_deletes_one() {
+    let h = Harness::open(true).await;
+    let id = h
+        .seed(Status {
+            at: now_ms() - MINUTE,
+            original: json!({"device": "synthetic-0"}),
+            ..Status::default()
+        })
+        .await;
+    let a = h
+        .delete(&format!(
+            "/api/v1/devicestatus/{}?token={WRITE}",
+            id.to_uppercase()
+        ))
+        .await;
+    assert_eq!(a.body, deleted(1));
+    assert_eq!(h.stored().await, 0);
+}
+
+#[tokio::test]
+async fn delete_id_unknown_is_deleted_count_0_without_audit() {
+    let h = Harness::open(true).await;
+    h.seed_recent(1).await;
+    let a = h
+        .delete(&format!(
+            "/api/v1/devicestatus/00000000000000000000ffff?token={WRITE}"
+        ))
+        .await;
+    ok_json(&a);
+    assert_eq!(a.body, deleted(0));
+    assert_eq!(h.stored().await, 1);
+    assert!(h.audit().await.is_empty());
+}
+
+/// v1-devicestatus-040; KD-57: the id is not echoed.
+#[tokio::test]
+async fn delete_id_not_hex_is_400_invalid_id_format() {
+    let h = Harness::open(true).await;
+    let a = h
+        .delete(&format!("/api/v1/devicestatus/not-an-id?token={WRITE}"))
+        .await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(
+        a.body,
+        json!({"status": 400, "message": "Invalid _id format", "description": "Must be 24-character hex string."})
+    );
+}
+
+/// The path id is ANDed with the other `find` keys, as Nightscout does.
+#[tokio::test]
+async fn delete_id_with_other_find_keys_ands_them() {
+    let h = Harness::open(true).await;
+    let id = h
+        .seed(Status {
+            at: T,
+            original: json!({"device": "synthetic-old"}),
+            ..Status::default()
+        })
+        .await;
+    let a = h
+        .delete(&format!(
+            "/api/v1/devicestatus/{id}?token={WRITE}&find[device]=synthetic-other"
+        ))
+        .await;
+    assert_eq!(a.body, deleted(0));
+    assert!(h.audit().await.is_empty());
+    let a = h
+        .delete(&format!(
+            "/api/v1/devicestatus/{id}?token={WRITE}&find[device]=synthetic-uploader"
+        ))
+        .await;
+    assert_eq!(a.body, deleted(1));
+    assert_eq!(h.stored().await, 0);
+}
+
+/// v1-query-091: a delete matches soft-deleted statuses too.
+#[tokio::test]
+async fn delete_includes_soft_deleted() {
+    let h = Harness::open(true).await;
+    h.seed_recent(1).await;
+    h.seed(Status {
+        at: now_ms() - 2 * MINUTE,
+        original: json!({"device": "synthetic-hidden"}),
+        deleted: true,
+        ..Status::default()
+    })
+    .await;
+    assert_eq!(devices(&h.list("").await), ["synthetic-0"]);
+    let a = h
+        .delete(&format!("/api/v1/devicestatus?token={WRITE}"))
+        .await;
+    assert_eq!(a.body, deleted(2));
+    assert_eq!(h.stored().await, 0);
+}
+
+/// v1-query-042: an unsupported operator answers 400 and deletes nothing.
+#[tokio::test]
+async fn delete_refused_operator_is_400() {
+    let h = Harness::open(true).await;
+    h.seed_recent(1).await;
+    let a = h
+        .delete(&format!(
+            "/api/v1/devicestatus/*?token={WRITE}&find[device][$nor]=x"
+        ))
+        .await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(h.stored().await, 1);
+    assert!(h.audit().await.is_empty());
 }

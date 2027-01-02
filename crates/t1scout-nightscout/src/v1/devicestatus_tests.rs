@@ -1,6 +1,6 @@
-//! `V1Devicestatus::list` and `plan_read` tests: `count`, window, `sort[created_at]`, visibility, keyset pages of 100,
-//! failures before and after the first byte, and EXPLAIN of the statements the surveyed clients' query strings
-//! produce. Generated values only.
+//! `V1Devicestatus::list`, `delete` and `plan_read` / `plan_delete` tests: `count`, window, `sort[created_at]`,
+//! visibility, keyset pages of 100, failures before and after the first byte, and EXPLAIN of the statements the
+//! surveyed clients' query strings produce. Generated values only.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,10 +20,10 @@ use t1scout_core::query::{
 use t1scout_core::test_db::{self, TestDb, capture_logs};
 use t1scout_core::time::{DocInstant, EpochMillis};
 
-use super::{PAGE_ROWS, V1Devicestatus, plan_read, read_failure};
+use super::{PAGE_ROWS, V1Devicestatus, plan_delete, plan_read, read_failure};
 use crate::devicestatus::explain_tests::{
     END, FOUR_DAYS_MS, HEX_ID, NS_BY_ID, NS_BY_PK, RECORDED_AT_WINDOW, UUID, analyze,
-    assert_child_by_pk, assert_read_plan, plan_page, seeded, store,
+    assert_child_by_pk, assert_delete_plans, assert_read_plan, ns_id, plan_page, seeded, store,
 };
 use crate::devicestatus::query::DevicestatusField;
 use crate::devicestatus::{
@@ -556,4 +556,169 @@ async fn explain_find_id_uuid() {
 #[tokio::test]
 async fn explain_sort_ascending() {
     assert_read_plans("sort[created_at]=1&count=200", window_plan).await;
+}
+
+// ---- plan_delete ----
+
+fn delete_filter(query: &str, id: Option<&str>) -> Filter<DevicestatusField> {
+    plan_delete(query, id, EpochMillis::new(NOW)).expect("plan")
+}
+
+/// v1-devicestatus-041: `/*` is the query's `find` alone (the runner reset shape lifts the window).
+#[test]
+fn plan_delete_star_uses_query_find() {
+    let query = "find[created_at][$gte]=1970-01-01T00:00:00.000Z";
+    let star = delete_filter(query, Some("*"));
+    assert_eq!(star, delete_filter(query, None));
+    assert!(!mentions(&star, &window_term(NOW)), "{star:?}");
+    let windowed = delete_filter("find[device]=synthetic", Some("*"));
+    assert!(mentions(&windowed, &window_term(NOW)), "{windowed:?}");
+}
+
+/// v1-devicestatus-041: `/*` drops a sent `find[_id]`, as Nightscout does.
+#[test]
+fn plan_delete_star_drops_find_id() {
+    let star = delete_filter(&format!("find[_id]={HEX_ID}"), Some("*"));
+    assert!(!mentions(&star, &ns_id(HEX_ID)), "{star:?}");
+    assert!(mentions(&star, &window_term(NOW)), "{star:?}");
+}
+
+/// A path id without `find` is the `_id` filter alone: no window (v1-query-072).
+#[test]
+fn plan_delete_id_without_find_sets_id_filter() {
+    let filter = delete_filter("", Some(HEX_ID));
+    assert!(mentions(&filter, &ns_id(HEX_ID)), "{filter:?}");
+    assert!(!mentions(&filter, &window_term(NOW)), "{filter:?}");
+}
+
+/// The path id is ANDed with the other `find` keys and lifts the window.
+#[test]
+fn plan_delete_id_with_find_ands_id() {
+    let filter = delete_filter("find[device]=synthetic-1", Some(HEX_ID));
+    assert!(
+        matches!(&filter, Filter::And(parts) if parts.len() == 2),
+        "{filter:?}"
+    );
+    assert!(mentions(&filter, &ns_id(HEX_ID)), "{filter:?}");
+    assert!(!mentions(&filter, &window_term(NOW)), "{filter:?}");
+}
+
+/// `/{id}?find[_id][$in][]=…`: the path id replaces the sent `_id`, it is not ANDed with it.
+#[test]
+fn plan_delete_id_replaces_find_id() {
+    let other = "000000000000000000000001";
+    let filter = delete_filter(&format!("find[_id][$in][]={other}"), Some(HEX_ID));
+    assert_eq!(filter, delete_filter("", Some(HEX_ID)));
+}
+
+/// v1-query-032: a bad `count` answers 400 on every DELETE; a valid one is accepted.
+#[test]
+fn plan_delete_bad_count_is_400() {
+    for id in [None, Some("*"), Some(HEX_ID)] {
+        let err = plan_delete("count=-1", id, EpochMillis::new(NOW)).expect_err("refused");
+        assert!(matches!(err, ParseError::BadCountDelete), "{id:?}: {err:?}");
+        plan_delete("count=1", id, EpochMillis::new(NOW)).expect("valid count");
+    }
+}
+
+/// KD-1: a numeric `created_at` before 2000 (`find[created_at][$gte]=1970`) answers 400, on DELETE as on GET.
+#[test]
+fn plan_delete_numeric_created_at_before_2000_is_400() {
+    let err = plan_delete(
+        "find[created_at][$gte]=1970",
+        Some("*"),
+        EpochMillis::new(NOW),
+    )
+    .expect_err("refused");
+    assert!(matches!(err, ParseError::BadDate), "{err:?}");
+}
+
+// ---- delete ----
+
+#[tokio::test]
+async fn delete_storage_failure_is_500_mongo_error_logged_once() {
+    let fx = open().await;
+    fx.seed_series(2).await;
+    sqlx::query(
+        "CREATE TRIGGER fail_delete BEFORE DELETE ON devicestatus BEGIN SELECT RAISE(ABORT, 't'); END",
+    )
+    .execute(&fx.db.pool)
+    .await
+    .expect("trigger");
+    let (logs, guard) = capture_logs();
+    let err = fx
+        .facade
+        .delete_id(
+            test_audit_context(),
+            "*",
+            "find[created_at][$gte]=1970-01-01",
+        )
+        .await
+        .err()
+        .expect("trigger aborts");
+    drop(guard);
+    assert_eq!(
+        err.status_and_body(),
+        (
+            500,
+            json!({"status": 500, "message": "Mongo Error", "description": "storage error"})
+        )
+    );
+    let text = logs.text();
+    assert_eq!(text.matches("ERROR").count(), 1, "{text}");
+    assert!(text.contains("delete-by-filter chunk failed"), "{text}");
+    assert!(text.contains("DEBUG"), "{text}");
+    fx.db.close().await;
+}
+
+/// v1-devicestatus-040: not 24-hex and not `*` → 400 before the query is read (a bad `count` loses).
+#[tokio::test]
+async fn delete_id_not_hex_is_400_before_the_query() {
+    let fx = open().await;
+    let err = fx
+        .facade
+        .delete_id(test_audit_context(), "abc", "count=-1")
+        .await
+        .err()
+        .expect("refused");
+    assert_eq!(
+        err.status_and_body(),
+        (
+            400,
+            json!({"status": 400, "message": "Invalid _id format", "description": "Must be 24-character hex string."})
+        )
+    );
+    fx.db.close().await;
+}
+
+// ---- EXPLAIN of the production `plan_delete` filter (full and partial chunk) ----
+
+/// The reset shape `DELETE /api/v1/devicestatus/*?find[created_at][$gte]=1970-01-01T00:00:00.000Z`.
+#[tokio::test]
+async fn explain_delete_reset_1970() {
+    let filter = plan_delete(
+        "find[created_at][$gte]=1970-01-01T00:00:00.000Z",
+        Some("*"),
+        EpochMillis::new(END + 1),
+    )
+    .expect("plan");
+    assert_delete_plans(filter, |plan| {
+        assert!(
+            plan.contains("SEARCH d USING COVERING INDEX devicestatus_recorded_at (recorded_at>?)"),
+            "{plan}"
+        );
+        assert!(!plan.contains("SCAN "), "{plan}");
+    })
+    .await;
+}
+
+/// `DELETE /api/v1/devicestatus/{id}` without `find`: the unique `ns_id_match` index.
+#[tokio::test]
+async fn explain_delete_id_without_find() {
+    let filter = plan_delete("", Some(HEX_ID), EpochMillis::new(END + 1)).expect("plan");
+    assert_delete_plans(filter, |plan| {
+        assert!(plan.contains(NS_BY_ID), "{plan}");
+        assert!(!plan.contains("SCAN "), "{plan}");
+    })
+    .await;
 }
