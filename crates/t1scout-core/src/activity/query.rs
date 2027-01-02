@@ -23,6 +23,8 @@ pub enum ActivityColumn {
     Heartrate,
     Author,
     DeletedAt,
+    /// `deleted_at IS NULL`: the live expression a client `isValid` filter compares.
+    IsLive,
 }
 
 impl Column for ActivityColumn {
@@ -76,6 +78,12 @@ impl Column for ActivityColumn {
                 nullable: true,
                 shape: Shape::Plain,
             },
+            Self::IsLive => ColumnDef {
+                sql: "(a.deleted_at IS NULL)",
+                ty: ValueType::Bool,
+                nullable: false,
+                shape: Shape::Plain,
+            },
         }
     }
 }
@@ -90,7 +98,7 @@ static SELECT: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-static COLUMNS: [ActivityColumn; 8] = [
+static COLUMNS: [ActivityColumn; 9] = [
     ActivityColumn::OccurredAt,
     ActivityColumn::Kind,
     ActivityColumn::Bpm,
@@ -99,6 +107,7 @@ static COLUMNS: [ActivityColumn; 8] = [
     ActivityColumn::Heartrate,
     ActivityColumn::Author,
     ActivityColumn::DeletedAt,
+    ActivityColumn::IsLive,
 ];
 
 impl Table for ActivityTable {
