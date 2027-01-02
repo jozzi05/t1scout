@@ -19,7 +19,9 @@ The plan names the modules, types, data flow, new crates and tests. Check:
    - Secrets wrapped (`secrecy`, `zeroize`) and never logged.
    - Crypto only from well-vetted crates (RustCrypto, `ring`/`aws-lc-rs`), constant-time comparisons (`subtle`, or
      `Mac::verify` / `verify_slice` for RustCrypto MACs, which use `ctutils`),
-     `OsRng`, and the hashing/encryption decisions in [auth.md](../api/auth.md) (D1–D4).
+     `OsRng`, and the hashing/encryption decisions in [auth.md](../api/auth.md) (D1–D4). An indexed equality lookup
+     on an HMAC tag keyed with a secret held outside the database is allowed (no per-row verify loop); comparing a
+     presented value with one stored value still uses `Mac::verify_slice` or `subtle`.
    - Error bodies don't leak internals; audit entries as required by [ADR 0003](../adr/0003-auth-and-audit.md).
    - Unauthenticated routes (`/healthz`, `/api/v1/status.json` where public, `/api/v3/version`) expose nothing
      derived from stored data: no last-write times, cursors, counts or sizes. Nightscout guards `lastModified` and
