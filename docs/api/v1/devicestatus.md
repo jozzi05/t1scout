@@ -148,6 +148,9 @@ A resent 24-hex `_id` is skipped, including when the stored row is soft-deleted.
 find (`lib/server/devicestatus.js:63`), which does not go through `softDeleted.visible`. Hex-case `_id`s are one
 id (ADR 0006 §2 / §8).
 
+Top-level `token` and `secret` are dropped from the original document before it is stored and skipped when an
+older row is read; nested keys of that name are kept (KD-97).
+
 Storage known differences: a typed device leaf that does not cast is stored empty and kept in the original
 document (KD-39); the Nightscout row keeps the full original document (KD-42); `$exists` on a subtree matches a
 JSON object only (KD-43); a v1 write is all or nothing for remaining conversion failures (KD-44); `original` over
