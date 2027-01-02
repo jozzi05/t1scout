@@ -156,3 +156,25 @@ fn stored_unparsable_original_logs_and_renders_parent() {
     assert!(text.contains("variant=\"Original\""), "{text}");
     assert!(!text.contains("synthetic-secret"), "{text}");
 }
+
+#[test]
+fn stored_credentials_are_not_rendered_nested_ones_are() {
+    // A row stored before KD-97 may hold top-level `token` / `secret`.
+    let original = ns(
+        r#"{"token":"tok-canary-537","device":"synthetic-uploader","secret":"sec-canary-537","pump":{"token":"p"}}"#,
+    );
+    let doc = from_stored(&head(), Some(&original));
+    assert_eq!(
+        keys(&doc),
+        [
+            "device",
+            "pump",
+            "_id",
+            "created_at",
+            "utcOffset",
+            "srvModified",
+            "srvCreated"
+        ]
+    );
+    assert_eq!(doc["pump"], json!({"token": "p"}));
+}

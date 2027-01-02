@@ -11,6 +11,7 @@ use t1scout_core::devicestatus::DeviceStatusHead;
 
 use super::query::NsDevicestatusJoinRow;
 use crate::doc::iso_utc;
+use crate::pipeline::extra::drop_credentials;
 
 /// The stored document of a device status for the v1 reads. `utcOffset` comes from its column (every v1 write sets
 /// it); `srvModified` / `srvCreated` come from the row and are omitted when NULL (a client-sent stamp never reaches
@@ -49,10 +50,14 @@ pub(crate) fn from_stored(core: &DeviceStatusHead, ns: Option<&NsDevicestatusJoi
     Value::Object(map)
 }
 
-/// The stored `original` as a map; empty (and logged) when it is not a JSON object.
+/// The stored `original` as a map without top-level `token` / `secret` (rows stored before KD-97); empty (and
+/// logged) when it is not a JSON object.
 fn original(ns: &NsDevicestatusJoinRow) -> Map<String, Value> {
     match serde_json::from_str::<Map<String, Value>>(&ns.original) {
-        Ok(map) => map,
+        Ok(mut map) => {
+            drop_credentials(&mut map);
+            map
+        }
         Err(_) => {
             tracing::error!(
                 variant = "Original",
