@@ -5,7 +5,12 @@ import { Text } from '../components/Text/Text';
 import { expectNoAxeViolations } from '../test/axe';
 import { en, renderWithProviders, screenshot } from '../test/render';
 import { CatalogPage } from './CatalogPage';
-import { CatalogPageObject } from './CatalogPage.po';
+import {
+  CatalogPageObject,
+  expectAddressTheme,
+  expectDocumentTheme,
+  startCatalogAt,
+} from './CatalogPage.po';
 import type { CatalogEntry } from './entry';
 
 function FixtureTagline() {
@@ -96,6 +101,58 @@ describe('CatalogPage', () => {
 
     await expectNoAxeViolations();
     await screenshot();
+  });
+
+  test('design direction: the switcher starts on the default and sets nothing', async () => {
+    startCatalogAt('?');
+    const { locator } = await renderWithProviders(<CatalogPage entries={fullPageFixtures} />);
+
+    const catalog = CatalogPageObject.find(locator);
+    await catalog.expectThemeSwitcher('calm');
+    await catalog.fullPagePreviewLink('AppShell', 'with-nav').expectAccessible();
+    expectDocumentTheme(undefined);
+    expectAddressTheme(undefined);
+
+    await expectNoAxeViolations();
+  });
+
+  test('design direction: choosing Signal restyles the document and the links carry it', async () => {
+    startCatalogAt('?');
+    const { locator } = await renderWithProviders(<CatalogPage entries={fullPageFixtures} />);
+
+    const catalog = CatalogPageObject.find(locator);
+    await catalog.themeSwitcher().choose('signal');
+    await catalog.expectThemeSwitcher('signal');
+    await catalog.fullPagePreviewLink('AppShell', 'with-nav', 'signal').expectAccessible();
+    expectDocumentTheme('signal');
+    expectAddressTheme('signal');
+
+    await expectNoAxeViolations();
+    await screenshot();
+  });
+
+  test('design direction: choosing Calm again removes the direction from the document and links', async () => {
+    startCatalogAt('?theme=signal');
+    const { locator } = await renderWithProviders(<CatalogPage entries={fullPageFixtures} />);
+
+    const catalog = CatalogPageObject.find(locator);
+    await catalog.themeSwitcher().choose('calm');
+    await catalog.expectThemeSwitcher('calm');
+    await catalog.fullPagePreviewLink('AppShell', 'with-nav').expectAccessible();
+    expectDocumentTheme(undefined);
+    expectAddressTheme(undefined);
+  });
+
+  test('design direction: an address with ?theme=warm opens the catalog in Warm', async () => {
+    startCatalogAt('?theme=warm');
+    const { locator } = await renderWithProviders(<CatalogPage entries={fullPageFixtures} />);
+
+    const catalog = CatalogPageObject.find(locator);
+    await catalog.expectThemeSwitcher('warm');
+    await catalog.fullPagePreviewLink('AppShell', 'with-nav', 'warm').expectAccessible();
+    expectDocumentTheme('warm');
+
+    await expectNoAxeViolations();
   });
 
   test('renders default discovered entries accessibly', async () => {

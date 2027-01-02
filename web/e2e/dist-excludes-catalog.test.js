@@ -14,6 +14,15 @@ const FORBIDDEN_MARKERS = [
   'catalog-state-preview',
   'catalog-open-full-page-',
   '/dev/components',
+  // The design prototypes (a test id on every prototype root) and the candidate themes of directions.css,
+  // unquoted as minified CSS writes them and quoted as the source does.
+  'prototype-screen',
+  'data-theme=signal',
+  'data-theme=warm',
+  "data-theme='signal'",
+  "data-theme='warm'",
+  'data-theme="signal"',
+  'data-theme="warm"',
 ];
 
 async function listFiles(dir) {

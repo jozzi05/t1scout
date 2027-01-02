@@ -7,6 +7,7 @@ import { expectNoAxeViolations } from '../test/axe';
 import { en, renderWithProviders, screenshot } from '../test/render';
 import { CatalogStatePreview } from './CatalogStatePreview';
 import { CatalogStatePreviewObject } from './CatalogStatePreview.po';
+import { expectDocumentTheme, startCatalogAt } from './CatalogPage.po';
 import type { CatalogEntry } from './entry';
 
 function FixtureFullPage() {
@@ -87,5 +88,27 @@ describe('CatalogStatePreview', () => {
 
     await expectNoAxeViolations();
     await screenshot();
+  });
+
+  test('applies the design direction named in the address', async () => {
+    startCatalogAt('?theme=warm');
+    const { locator } = await renderWithProviders(
+      <CatalogStatePreview entrySlug="app-shell" stateId="with-nav" entries={fixtures} />,
+    );
+
+    await CatalogStatePreviewObject.find(locator).expectShowsState(en('app.name'));
+    expectDocumentTheme('warm');
+
+    await expectNoAxeViolations();
+  });
+
+  test('an unknown design direction falls back to the default', async () => {
+    startCatalogAt('?theme=neon');
+    const { locator } = await renderWithProviders(
+      <CatalogStatePreview entrySlug="app-shell" stateId="with-nav" entries={fixtures} />,
+    );
+
+    await CatalogStatePreviewObject.find(locator).expectShowsState(en('app.name'));
+    expectDocumentTheme(undefined);
   });
 });
