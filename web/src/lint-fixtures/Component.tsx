@@ -35,6 +35,8 @@ export const Shadow = () => <div className="shadow-2xl" />;
 export const Size = () => <div className="text-4xl" />;
 // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- fixture: font weight
 export const Weight = () => <div className="font-bold" />;
+// eslint-disable-next-line better-tailwindcss/no-unknown-classes -- fixture: a theme variable is not a utility
+export const Corner = () => <div className="rounded-corner" />;
 
 // eslint-disable-next-line better-tailwindcss/no-restricted-classes -- fixture: padding
 export const Padding = () => <div className="p-[7px]" />;
@@ -46,6 +48,8 @@ export const Hover = () => <div className="hover:text-[13px]" />;
 export const Property = () => <div className="[color:red]" />;
 // eslint-disable-next-line better-tailwindcss/no-restricted-classes -- fixture: CSS variable
 export const Variable = () => <div className="bg-(--color-primary)" />;
+// eslint-disable-next-line better-tailwindcss/no-restricted-classes -- fixture: component variable shorthand
+export const ComponentVariable = () => <div className="rounded-(--button-radius)" />;
 // eslint-disable-next-line better-tailwindcss/no-restricted-classes -- fixture: data brackets
 export const Pressed = () => <div className="data-[pressed]:bg-primary" />;
 // eslint-disable-next-line better-tailwindcss/no-restricted-classes -- fixture: ARIA brackets

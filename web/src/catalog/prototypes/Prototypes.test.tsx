@@ -1,6 +1,7 @@
 // The design prototypes (docs/design/README.md): every direction × screen × colour scheme renders, passes axe
 // (contrast on real screens, reflow at 320 px) and saves the screenshot the design document shows. Then the
-// Glucose states and the figures that must agree with the chart.
+// Glucose states and the figures that must agree with the chart, and the theme sample in each component-variable
+// theme: the before/after pictures of a theme that changes one component variable.
 import type { ReactNode } from 'react';
 import { describe, onTestFinished, test } from 'vitest';
 
@@ -14,6 +15,8 @@ import { GlucoseScreen } from './GlucoseScreen/GlucoseScreen';
 import { PrototypeScreenObject } from './PrototypeScreen.po';
 import { ReportScreen } from './ReportScreen/ReportScreen';
 import { SettingsScreen } from './SettingsScreen/SettingsScreen';
+import { ThemeSample } from './ThemeSample/ThemeSample';
+import { ThemeSampleObject } from './ThemeSample/ThemeSample.po';
 import { TreatmentsScreen } from './TreatmentsScreen/TreatmentsScreen';
 
 type Scheme = 'light' | 'dark';
@@ -90,6 +93,14 @@ describe('every direction and screen', () => {
     { theme: 'warm', attribute: 'warm', screen: 'report', scheme: 'dark' },
     { theme: 'warm', attribute: 'warm', screen: 'settings', scheme: 'light' },
     { theme: 'warm', attribute: 'warm', screen: 'settings', scheme: 'dark' },
+    { theme: 'example', attribute: 'example', screen: 'glucose', scheme: 'light' },
+    { theme: 'example', attribute: 'example', screen: 'glucose', scheme: 'dark' },
+    { theme: 'example', attribute: 'example', screen: 'treatments', scheme: 'light' },
+    { theme: 'example', attribute: 'example', screen: 'treatments', scheme: 'dark' },
+    { theme: 'example', attribute: 'example', screen: 'report', scheme: 'light' },
+    { theme: 'example', attribute: 'example', screen: 'report', scheme: 'dark' },
+    { theme: 'example', attribute: 'example', screen: 'settings', scheme: 'light' },
+    { theme: 'example', attribute: 'example', screen: 'settings', scheme: 'dark' },
   ] as const)('$theme-$screen-$scheme', async ({ theme, attribute, screen, scheme }) => {
     useDirection(theme, scheme);
     await renderWithProviders(SCREENS[screen].ui());
@@ -259,5 +270,75 @@ describe('Settings screen', () => {
     await prototype.unit().expectOptionChecked('mmol', true);
 
     await expectNoAxeViolations();
+  });
+});
+
+/** Selects a catalog theme on `<html>` in the colour scheme of the test setup, and removes it when the test ends. */
+function useTheme(theme: CatalogTheme) {
+  applyCatalogTheme(theme);
+  onTestFinished(() => {
+    applyCatalogTheme('calm');
+  });
+}
+
+describe('Theme sample', () => {
+  // `calm` is the default; `round-buttons` changes only `--button-radius`; `example` changes shape and colours.
+  const themes = [
+    { theme: 'calm', attribute: undefined },
+    { theme: 'round-buttons', attribute: 'round-buttons' },
+    { theme: 'example', attribute: 'example' },
+  ] as const;
+
+  test.each(themes)('$theme: the page', async ({ theme, attribute }) => {
+    useTheme(theme);
+    await renderWithProviders(<ThemeSample />);
+
+    const sample = ThemeSampleObject.find();
+    await sample.expectAccessible();
+    await sample.current().expectAccessible();
+    expectDocumentTheme(attribute);
+
+    await expectNoAxeViolations();
+    await screenshot();
+  });
+
+  test.each(themes)('$theme: the dialog open', async ({ theme }) => {
+    useTheme(theme);
+    await renderWithProviders(<ThemeSample />);
+
+    const dialog = await ThemeSampleObject.find().current().openDialog();
+    await dialog.expectOpen();
+    await dialog.expectAccessible();
+    await dialog.action('dialog-cancel', en('common.action.cancel')).expectAccessible();
+    await dialog.action('dialog-save', en('common.action.save')).expectAccessible();
+
+    await expectNoAxeViolations();
+    await screenshot();
+  });
+
+  test.each(themes)('$theme: a toast shown', async ({ theme }) => {
+    useTheme(theme);
+    await renderWithProviders(<ThemeSample />);
+
+    const region = await ThemeSampleObject.find().current().showToast();
+    await region.expectAccessible();
+    await region.expectContainsTitle(en('catalog.sample.toastInfoTitle'));
+    await region.toast().expectAccessible();
+
+    await expectNoAxeViolations();
+    await screenshot();
+  });
+
+  test('subtree: the example theme on one section, the default around it', async () => {
+    await renderWithProviders(<ThemeSample withSubtree />);
+
+    const sample = ThemeSampleObject.find();
+    await sample.expectAccessible();
+    await sample.current().expectAccessible();
+    await sample.subtree().expectAccessible();
+    expectDocumentTheme(undefined);
+
+    await expectNoAxeViolations();
+    await screenshot();
   });
 });

@@ -58,7 +58,7 @@ const triggerClasses = `${inputSurfaceClasses} flex items-start justify-between 
 const valueClasses = 'min-w-0 flex-1 whitespace-normal break-words data-placeholder:text-muted';
 const chevronClasses = 'mt-0.5 shrink-0 text-muted';
 const popoverClasses =
-  'min-w-trigger flex flex-col overflow-hidden rounded-md border border-border bg-surface-raised shadow-lg';
+  'min-w-trigger flex flex-col overflow-hidden rounded-popover border border-border bg-surface-raised shadow-popover';
 const listBoxClasses = 'min-h-0 flex-1 overflow-y-auto p-1 outline-none';
 const optionClasses =
   'group flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-sm px-3 py-2 text-base text-on-surface outline-none select-none data-focused:bg-surface data-focused:outline-2 data-focused:outline-solid data-focused:-outline-offset-2 data-focused:outline-focus-ring data-selected:font-medium data-disabled:cursor-not-allowed data-disabled:text-muted';

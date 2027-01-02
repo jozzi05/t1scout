@@ -15,7 +15,7 @@ export interface PillProps {
 }
 
 const layoutClasses =
-  'inline-flex max-w-full items-start gap-1 rounded-lg px-3 py-1 align-middle text-sm';
+  'inline-flex max-w-full items-start gap-1 rounded-pill px-3 py-1 align-middle text-sm';
 
 const toneClasses: Record<PillTone, string> = {
   neutral: 'border border-border bg-surface text-on-surface',

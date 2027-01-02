@@ -1,12 +1,16 @@
 // The design directions of docs/design/README.md as themes of the development catalog. Only the lazily loaded
 // catalog modules (CatalogPage, CatalogStatePreview, the prototypes and their specs) import this file, so the
-// candidate themes in directions.css never reach a production build.
+// candidate themes in directions.css and the example theme never reach a production build.
 import './directions.css';
+import './example-theme.css';
 
 import { useEffect, useState } from 'react';
 
-/** `calm` is the default theme (the `@theme` block of styles.css); the others are blocks in directions.css. */
-export const CATALOG_THEMES = ['calm', 'signal', 'warm'] as const;
+/**
+ * `calm` is the default theme (the `@theme` block of styles.css); `signal` and `warm` are blocks in directions.css,
+ * `example` and `round-buttons` (which only rounds every button) in example-theme.css.
+ */
+export const CATALOG_THEMES = ['calm', 'signal', 'warm', 'example', 'round-buttons'] as const;
 export type CatalogTheme = (typeof CATALOG_THEMES)[number];
 export const DEFAULT_CATALOG_THEME: CatalogTheme = 'calm';
 

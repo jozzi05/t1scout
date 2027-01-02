@@ -44,10 +44,13 @@ Rules:
    minimal layout).
    Design prototypes (whole screens with made-up data, [docs/design/README.md](../design/README.md)) live in
    `web/src/catalog/prototypes/<Name>/` with the same entry format, all states full-page. The catalog's
-   "Design direction" switch (`?theme=calm|signal|warm`, carried by preview links) sets `data-theme` on
-   `<html>`, so every component and prototype can be seen in each candidate direction. The candidate themes
-   live in `web/src/catalog/directions.css` until one is picked; `docs/design/screenshots/` is the one set of
-   committed pictures (a design record, not test output).
+   "Theme" switch (`?theme=calm|signal|warm|example|round-buttons`, carried by preview links) sets `data-theme`
+   on `<html>`, so every component and prototype can be seen in each theme. `web/src/catalog/directions.css` holds
+   earlier design directions, kept for the catalog only and not the product's look. The switch also offers `example` (a theme that
+   changes shape and colours through variables only) and `round-buttons` (only `--button-radius`), both in
+   `web/src/catalog/example-theme.css`: they show how theming works and are not candidate looks. The
+   `ThemeSample` prototype puts the components with their own variables on one screen, to compare themes.
+   `docs/design/screenshots/` is the one set of committed pictures (a design record, not test output).
 3. Feature work only assembles catalog components. No styled elements inside features or pages.
    Pages live in `web/src/pages/` (`<Name>Page.tsx`, plus `<Name>Page.po.ts` and `<Name>Page.test.tsx` once a
    page has its own content or interactions), compose only catalog components, and are registered in

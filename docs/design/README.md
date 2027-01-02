@@ -5,7 +5,7 @@ are and how few steps each takes, how navigation works on a phone and on a deskt
 were tried, which one is recommended and why, and the rules every later screen follows.
 
 The three directions are working prototypes in the development catalog (`pnpm dev`, then `/dev/components`,
-"Design direction" switch). The recommended one, **Calm**, is the default theme in `web/src/styles.css`. The
+"Theme" switch). The recommended one, **Calm**, is the default theme in `web/src/styles.css`. The
 maintainer picks the final direction on the issue; a different pick is a follow-up change.
 
 - [Who it is for](#who-it-is-for)
@@ -405,8 +405,12 @@ them).
 
 ## Variables for #514
 
-#514 (component-level CSS variables) is not merged, so the directions use only the shared theme variables. To
-express them fully, #514 should add these per-component variables, each defaulting to the shared token:
+The table records what the directions asked #514 (component-level CSS variables) for. #514 added the radius, height,
+border width and shadow variables of buttons, inputs, cards, dialogs and pills, among others
+([the list](../../web/src/components/README.md#component-variables)); the directions themselves still use only the
+shared theme variables. Not added, because they need more than a shape variable: the current glucose size and
+weight, navigation items and the chart. The catalog's theme switch also offers an example theme and a round-buttons
+demo: they show how the variables work and are not directions.
 
 | Variable (suggested) | Calm | Signal | Warm |
 | --- | --- | --- | --- |
