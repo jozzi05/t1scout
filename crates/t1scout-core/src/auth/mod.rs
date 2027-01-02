@@ -1,11 +1,13 @@
 //! Permission model (ADR 0005): explicit `resource:action` permissions, role templates, and
-//! storage for roles, tokens, token-role assignments and the legacy API secret's keyed tags.
+//! storage for roles, tokens and their secret tags, token-role assignments and the legacy API
+//! secret's keyed tags.
 //!
 //! [`Permission`] is the closed permission list, [`PermissionSet`] is a set of those permissions,
 //! and [`Template`] is a named preset used when creating a role. The service works on the caller's
 //! [`WriteTx`] and never commits (ADR 0006 §1). A successful role or token write records one
-//! explicit audit entry; [`WriteTx::commit`] inserts it. A write that changes nothing (duplicate
-//! name, missing role) sets no entry.
+//! explicit audit entry ([`create_token`]: one for the token and one per role);
+//! [`WriteTx::commit`] inserts them. A write that changes nothing (duplicate name, missing role)
+//! sets no entry.
 
 mod api_secret;
 mod name;
@@ -13,6 +15,7 @@ mod origin;
 mod permission;
 mod repo;
 mod template;
+mod token;
 
 use sqlx::SqliteConnection;
 
@@ -27,6 +30,10 @@ pub use name::{RoleName, TokenName, parse_notes};
 pub use origin::Origin;
 pub use permission::{Permission, PermissionSet};
 pub use template::Template;
+pub use token::{
+    TokenGrant, TokenSecretTags, TokenSummary, TokenTagForm, create_token, find_token_by_tag,
+    list_tokens, revoke_token,
+};
 
 /// A stored role and its permission rows. Templates are copied in; there is no template reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +48,7 @@ pub struct Role {
     pub permissions: PermissionSet,
 }
 
-/// Token identity. Secrets live in a later child table (#146).
+/// Token identity. Its secret tags live in child table `token_secrets` ([`create_token`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {
     pub id: CoreId,
@@ -81,6 +88,12 @@ pub enum AccessModelError {
     TokenNotFound,
     #[error("this role is already assigned to the token")]
     AlreadyAssigned,
+    #[error("a token needs at least one role")]
+    NoRoles,
+    #[error("role '{name}' is given more than once")]
+    DuplicateRoleInList { name: String },
+    #[error("roles not found: {}", names.join(", "))]
+    RolesNotFound { names: Vec<String> },
     #[error("created_by_token_id is only allowed when origin is client")]
     OriginTokenMismatch,
     #[error("stored auth data in column {column} is not a known value")]
@@ -191,8 +204,10 @@ pub async fn delete_role(tx: &mut WriteTx, id: CoreId) -> Result<(), AccessModel
     }
 }
 
-/// Inserts a token identity row. #146 adds `token_secrets` and refuses a token without a secret.
+/// Inserts a token identity row without a secret (such a token never resolves). Tests only: production
+/// creates tokens with [`create_token`]; the migration issue adds its own import service.
 /// Needs the caller's [`WriteTx`]. Never commits. `created_at` is the transaction's [`WriteTx::at`].
+#[cfg(any(test, feature = "test-support"))]
 pub async fn insert_token(
     tx: &mut WriteTx,
     ids: &IdSource,
@@ -293,3 +308,5 @@ pub async fn permissions_of_role(
 mod storage_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod token_tests;

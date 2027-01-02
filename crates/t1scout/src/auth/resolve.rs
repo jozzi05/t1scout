@@ -11,6 +11,7 @@ use t1scout_core::id::CoreId;
 
 use super::secret::{self, ApiSecretState, CredentialMac};
 use super::sources::{BearerSlot, Presented, Slot, V3Header};
+use super::token;
 use super::{ApiSurface, Caller, Identity};
 
 /// Storage failure while loading permissions. Never carries SQL or credential text.
@@ -29,13 +30,14 @@ pub(crate) enum StorageKind {
 }
 
 /// Looks up presented secrets, access tokens and JWTs. The API secret is checked against the tags loaded at
-/// startup; access tokens and JWTs stay unresolved until later issues fill in their methods. Test stubs for
-/// tokens and JWTs exist only under `cfg(test)`. `Arc`: the state is cloned per request.
+/// startup; access tokens are looked up in the database on every request (no cache, so a revoke applies to the
+/// next request); JWTs stay unresolved until a later issue fills in their method. Test stubs for tokens and
+/// JWTs exist only under `cfg(test)`. `Arc`: the state is cloned per request.
 #[derive(Clone)]
 pub(crate) struct CredentialResolver(Arc<Inner>);
 
 struct Inner {
-    /// Shared by every stored-credential check; #146 adds token lookup with its own labels.
+    /// Shared by every stored-credential check; API-secret and token tags use their own labels.
     mac: CredentialMac,
     /// Loaded once at startup. Nothing writes the row at runtime yet; #162 / #171 must swap this in commit order
     /// (or restart) when they add a writer.
@@ -80,21 +82,40 @@ impl CredentialResolver {
             .is_some_and(|stored| secret::matches(&self.0.mac, stored, presented)))
     }
 
-    /// Exact access token or exact SHA-1 hex.
+    /// Access token (its secret part after the last `-`) or the exact lower-case SHA-1 hex of the whole token,
+    /// with the token's permissions. `Ok(None)`: not a token.
     ///
-    /// #146 tags the presented value with the same `CredentialMac` and its own token labels and compares the
-    /// tags with `Mac::verify_slice`, never `==` on raw strings.
+    /// The presented value is tagged with the same `CredentialMac` and the token labels (`token.rs`), then found
+    /// by one indexed equality lookup on the stored tag that also returns the permissions, on one connection.
+    /// That lookup replaces `Mac::verify_slice` here: the tag is an HMAC under a key held outside the database,
+    /// so a caller cannot choose its bytes and the b-tree comparison leaks nothing usable. A value that cannot
+    /// be a token (wrong length) causes no query.
     pub async fn find_access_token(
         &self,
+        pool: &SqlitePool,
         presented: &SecretString,
-    ) -> Result<Option<CoreId>, ResolveError> {
+    ) -> Result<Option<Caller>, ResolveError> {
         #[cfg(test)]
         if let Some(stubs) = &self.0.stubs {
             stubs.record_call();
-            return Ok(stubs.access_tokens.get(presented.expose_secret()).copied());
+            return match stubs.access_tokens.get(presented.expose_secret()).copied() {
+                Some(id) => Ok(Some(token_caller(pool, id).await?)),
+                None => Ok(None),
+            };
         }
-        let _ = presented;
-        Ok(None)
+        let Some((form, tag)) = token::lookup_tag(&self.0.mac, presented) else {
+            return Ok(None);
+        };
+        let mut conn = acquire(pool).await?;
+        let found = auth::find_token_by_tag(&mut conn, form, &tag).await;
+        drop(conn);
+        match found {
+            Ok(grant) => Ok(grant.map(|grant| Caller {
+                permissions: grant.permissions,
+                identity: Identity::Token(grant.id),
+            })),
+            Err(err) => Err(storage_error(err)),
+        }
     }
 
     /// HS256 JWT → token id. Filled in by a later issue.
@@ -214,13 +235,13 @@ async fn resolve_v1(
         presented_any = true;
     }
 
+    // The identity checks on `find_access_token` results only matter for the cfg(test) stub, which can
+    // return an unresolved caller; the production lookup returns a token caller or `None`.
     if let Slot::Value(secret) = &presented.secret
-        && let Some(id) = resolver.find_access_token(secret).await?
+        && let Some(caller) = resolver.find_access_token(pool, secret).await?
+        && matches!(caller.identity, Identity::Token(_))
     {
-        match token_caller(pool, id).await? {
-            caller if matches!(caller.identity, Identity::Token(_)) => return Ok(caller),
-            _ => {}
-        }
+        return Ok(caller);
     }
 
     if !bearer_blocks_query {
@@ -235,13 +256,10 @@ async fn resolve_v1(
                         _ => {}
                     }
                 }
-                if let Some(id) = resolver.find_access_token(token).await? {
-                    match token_caller(pool, id).await? {
-                        caller if matches!(caller.identity, Identity::Token(_)) => {
-                            return Ok(caller);
-                        }
-                        _ => {}
-                    }
+                if let Some(caller) = resolver.find_access_token(pool, token).await?
+                    && matches!(caller.identity, Identity::Token(_))
+                {
+                    return Ok(caller);
                 }
             }
             Slot::Unresolved => presented_any = true,
@@ -326,6 +344,9 @@ fn storage_error(err: AccessModelError) -> ResolveError {
         | AccessModelError::RoleNotFound
         | AccessModelError::TokenNotFound
         | AccessModelError::AlreadyAssigned
+        | AccessModelError::NoRoles
+        | AccessModelError::DuplicateRoleInList { .. }
+        | AccessModelError::RolesNotFound { .. }
         | AccessModelError::OriginTokenMismatch => {
             tracing::error!("auth storage failed");
             ResolveError::Storage {
