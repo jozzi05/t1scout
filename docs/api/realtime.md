@@ -42,10 +42,12 @@ Examples use generated data only: token `phone-0123456789abcdef`, device `synthe
 |---|---|---|
 | AAPS | `/storage` (`subscribe`, `create`/`update`/`delete`) always when "use websockets" is on; `/alarm` (`subscribe`, `announcement`/`alarm`/`urgent_alarm`/`clear_alarm`, `ack`) only if alarm or announcement notifications are enabled. Library `io.socket:socket.io-client` 2.1.2. **While the storage socket is up AAPS does no REST polling**; a (re)connect triggers one catch-up round. | AAPS: `SocketNsConnection.kt:143-178`, `:42-47`; `NsConnectHandler.kt:53-89`; `NSClientV3Plugin.kt:1205-1207`; `gradle/libs.versions.toml:199` |
 | Nightscout web page | `/` (`authorize`, `dataUpdate`, `loadRetro`/`retroUpdate`) and `/alarm` (`subscribe`, every alarm event, `ack`), polling transport only | `client:1061-1064`, `:1092-1123`, `:1151-1158`, `:832` |
+| LoopFollow | `/` (`authorize` `{client, history, secret: <access token>}`, then `connected` and `dataUpdate`); handshake query `token`. On by default. `dataUpdate` only decides which REST reads run now; while the socket is authorized LoopFollow polls less often. Library `socket.io-client-swift` 16.1.1. | [loopfollow.md](clients/loopfollow.md#socketio-lf18) |
 | xDrip+, Juggluco, Loop, Trio, Nightguard | none | client survey README, "Realtime" section |
 
 So for drop-in compatibility the **must-have** surface is `/storage` and `/alarm` (AAPS). The legacy `/` namespace
-matters only to the Nightscout web page and unsurveyed followers; t1scout's own UI does not need to speak it.
+matters to the Nightscout web page and to LoopFollow, which treats it as optional (it polls at its normal rate
+without it); t1scout's own UI does not need to speak it.
 
 ## Transport and protocol
 
