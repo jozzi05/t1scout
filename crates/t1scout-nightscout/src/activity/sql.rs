@@ -37,8 +37,8 @@ pub(super) const LOOKUP_ACTIVITY_ID_SQL: &str =
 
 /// Test helper. `?1` lookup key.
 #[cfg(test)]
-pub(super) const LOOKUP_MATCH_SQL: &str = "SELECT activity_id, ns_id, id_kind, json(extra) AS extra \
-     FROM ns_activity WHERE ns_id_match = ?1";
+pub(super) const LOOKUP_MATCH_SQL: &str = "SELECT activity_id, ns_id AS ext_ns_id, id_kind AS ext_id_kind, \
+     json(extra) AS ext_extra FROM ns_activity WHERE ns_id_match = ?1";
 
 /// One `ns_activity` row matched by `ns_id_match`. Test helper only.
 #[cfg(test)]
