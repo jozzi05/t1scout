@@ -14,6 +14,9 @@ mod v1_profile;
 mod v1_status;
 mod v1_treatments;
 
+#[cfg(test)]
+mod jobs_trial;
+
 use std::future::Future;
 use std::sync::Arc;
 
@@ -480,4 +483,70 @@ mod legacy_composition {
             );
         }
     }
+}
+
+/// Trial only (#523, never merged): `serve` plus one no-op saved-job worker and one no-op hourly schedule on the
+/// store's pool, stopped by the same signal within [`SHUTDOWN_GRACE`]. Exists to measure the binary size.
+#[cfg(feature = "jobs-trial")]
+pub async fn serve_with_trial_jobs(
+    listener: TcpListener,
+    app: Router,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    store: &store::Store,
+) -> std::io::Result<()> {
+    use apalis::prelude::*;
+    use apalis_cron::CronScheduler;
+    use jiff_cron::jiff::tz::TimeZone;
+    type Tick = apalis_cron::Tick<TimeZone>;
+    use apalis_sqlite::{Config, SqliteStorage};
+
+    async fn noop(_: u64) -> Result<(), BoxDynError> {
+        Ok(())
+    }
+    async fn hourly(_: Tick) -> Result<(), BoxDynError> {
+        Ok(())
+    }
+
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let stopped = move |mut rx: tokio::sync::watch::Receiver<bool>| async move {
+        rx.wait_for(|stop| *stop).await.map(|_| ()).map_err(std::io::Error::other)
+    };
+    let pool = store.pool().clone();
+    let jobs = WorkerBuilder::new("t1scout-jobs")
+        .backend(
+            SqliteStorage::<u64>::new(&pool)
+                .with_config(Config::default().queue("jobs"))
+                .poll_with_strategy(Strategy::new().interval(std::time::Duration::from_secs(1))),
+        )
+        .build(noop)
+        .run_until(stopped(rx.clone()));
+    let schedule = std::str::FromStr::from_str("0 0 * * * *").map_err(std::io::Error::other)?;
+    let cron = WorkerBuilder::new("t1scout-hourly")
+        .backend(CronScheduler::<jiff_cron::Schedule>::new(schedule).with_timezone(TimeZone::UTC).pipe_to(
+            SqliteStorage::<Tick>::new(&pool).with_config(Config::default().queue("hourly")),
+        ))
+        .build(hourly)
+        .run_until(stopped(rx));
+    let workers = async move {
+        let joined = async { tokio::join!(jobs, cron) };
+        if let Ok((a, b)) = tokio::time::timeout(SHUTDOWN_GRACE, joined).await {
+            for result in [a, b] {
+                if let Err(err) = result {
+                    tracing::error!(error = %err, "job worker stopped with an error");
+                }
+            }
+        } else {
+            tracing::warn!("job workers did not stop within the grace period");
+        }
+    };
+    let server = async move {
+        let result = serve(listener, app, async move {
+            shutdown.await;
+            let _ = tx.send(true);
+        })
+        .await;
+        result
+    };
+    let (result, ()) = tokio::join!(server, workers);
+    result
 }

@@ -158,7 +158,10 @@ async fn main() -> ExitCode {
         "t1scout server listening"
     );
 
+    #[cfg(not(feature = "jobs-trial"))]
     let result = t1scout::serve(listener, app, shutdown).await;
+    #[cfg(feature = "jobs-trial")]
+    let result = t1scout::serve_with_trial_jobs(listener, app, shutdown, &store).await;
 
     // After the server stopped, so the last window is complete, and before the database closes.
     failure_flush
