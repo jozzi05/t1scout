@@ -256,7 +256,7 @@ values of props, and template literals in attributes (`` aria-label={`Close`} ``
 - **Specs test behaviour, never styling.** They render (`renderWithProviders()` from `src/test/render.tsx`)
   and check content, roles and accessible names, keyboard and focus, interactions and states. No assertions on
   class names, computed styles, colours or sizes, and no screenshot comparison: visual regressions are checked
-  separately. The token rules are static analysis (lint and theme test), not UI tests.
+  from the pictures in the pull request. The token rules are static analysis (lint and theme test), not UI tests.
 - **Elements are found by `data-testid`** (`page.getByTestId('app-heading')`), never by CSS selector, tag,
   text or role; accessibility is then asserted on the found element (`toHaveRole`, `toHaveAccessibleName`,
   `aria-*` state) plus `expectNoAxeViolations()`. Test ids are kebab-case, describe the thing, and live in the
@@ -270,10 +270,12 @@ values of props, and template literals in attributes (`` aria-label={`Close`} ``
 - **Two browser setups:** every spec runs on desktop (1280×800, light) and on a narrow phone (320×640, dark)
   — revised 2026-12-20 from 390×844 to 320×640 (narrowest width for WCAG 1.4.10 reflow) rather than adding a
   third setup, to keep test runs and CI fast.
-- **Screenshots are for review and debugging only.** `screenshot()` saves one per call to
-  `web/test-results/screenshots/<setup>/`, and Vitest saves one of every failed test to
-  `web/test-results/attachments/`. They are gitignored, never committed and never compared. CI uploads
-  `web/test-results/` as an artifact when the `web` job fails.
+- **Screenshots are for review and debugging only.** Vitest saves one of every failed test to
+  `web/test-results/attachments/`, and CI uploads `web/test-results/` as an artifact when the `web` job fails.
+  `screenshot()` saves a picture to `web/test-results/screenshots/<setup>/` only on demand (`mise run
+  screenshots:web [spec…]`, amended 2027-01-02, #520): taking one in every run cost time and nobody looked at
+  them. A pull request that changes the UI shows the pictures of its changed states. They are gitignored, never
+  committed and never compared.
 - **One fixed image:** CI runs the web job in the Playwright image `mcr.microsoft.com/playwright:v<version>-noble`
   pinned by digest, with the same version as the installed `playwright` package; `mise run test:web:docker`
   runs the same image locally, so screenshots look the same everywhere. `web/playwright-image.test.js` keeps
@@ -327,7 +329,7 @@ same directive order, in `crates/t1scout/tests/ui.rs` and `web/e2e/csp-smoke.tes
   otherwise build.
 - **Screenshot comparison (`toMatchScreenshot` baselines):** catches visual regressions automatically, but
   pixel comparisons are flaky across font rendering and browser updates and turn every token change into a
-  baseline update. Rejected for now; visual regressions are reviewed from the screenshots instead.
+  baseline update. Rejected for now; visual regressions are reviewed from the pictures in the pull request instead.
 - **Default Tailwind scales with a "use tokens" convention:** less setup, but nothing stops `bg-blue-500` or
   `rounded-lg` from creeping in, and then a restyle means editing components. Rejected: cleared scales plus lint.
 - **Component-named tokens (`rounded-card`, `shadow-dialog`):** read nicely, but every new component adds a

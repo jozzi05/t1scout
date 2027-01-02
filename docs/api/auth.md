@@ -279,8 +279,8 @@ the [decisions](#decisions) below.
 | Plain-text secret not accepted | auth-secret-006 | **Keep** (accepting it would widen the attack surface). | None. |
 | Minimum length 12 | auth-secret-002 | **Change:** 32 for new secrets (ADR), with generator and permanent UI warning; legacy secret can be turned off. An imported 12–31 character secret is accepted as legacy and expires after 90 days (D1). | None on migration; devices must be given a new credential within 90 days (D1). |
 | Secret grants `*` | auth-secret-009 | **Keep** for compatibility; the UI offers one-click replacement by per-device tokens. | None. |
-| Secret slot also accepts an access token or its SHA-1 | auth-secret-010, auth-token-005 | **Keep**, matching only the exact token or exact SHA-1 hex of it. Prefix matching (16–40 hex) is not reproduced. | A client that sends a truncated hash would fail; none surveyed does (U-auth-2). |
-| Access tokens derived from `API_SECRET` + subject `_id`; not stored; change when the secret changes; served by `GET /subjects` | auth-token-002…005, auth-v2-003 | **Change:** new tokens are random, stored as keyed hashes, individually revocable (ADR). Token format `<name>-<16+ hex>` kept so clients that parse or validate it keep working. Existing tokens are re-derived at import and kept as legacy (D2). `GET /subjects` serves `accessToken` only for migrated tokens and tokens created through the v2 API (D3). | None on migration; legacy tokens expire after 90 days (D1). |
+| Secret slot also accepts an access token or its SHA-1 | auth-secret-010, auth-token-005 | **Keep**, matching only the exact secret part after the last `-`, or the exact lower-case SHA-1 hex of the full token (upper case fails in Nightscout too). Prefix matching (16–40 hex) is not reproduced (KD-89). | A client that sends a truncated hash would fail; none surveyed does (U-auth-2). |
+| Access tokens derived from `API_SECRET` + subject `_id`; not stored; change when the secret changes; served by `GET /subjects` | auth-token-002…005, auth-v2-003 | **Change:** new tokens are random, stored as keyed hashes, individually revocable (ADR). Token format `<name>-<16+ hex>` kept so clients that parse or validate it keep working (new tokens: 32 hex, #146). Existing tokens are re-derived at import and kept as legacy (D2). `GET /subjects` serves `accessToken` only for migrated tokens and tokens created through the v2 API (D3). | None on migration; legacy tokens expire after 90 days (D1). |
 | Tokens also get the default roles | auth-token-007, auth-v3-006 | **Change:** t1scout has no default roles; a credential has exactly its roles. Migration adds the source site's default roles to every migrated subject explicitly (D4). | None on migration (D4). |
 | Roles and Shiro permission strings, built-in roles | auth-role-001…002, auth-perm-001…003,005 | **Keep at the edge only:** the v2 admin API and migration accept and return these strings with their matching semantics (including comma = all, `*` per part), translated to and from t1scout's explicit permission model and never stored ([ADR 0005](../adr/0005-roles-and-permissions.md)). | None. |
 | Comma check whose expansions sit on two roles | auth-perm-005 | **Change:** t1scout presents the caller's union as one list, so the check passes. Nightscout ORs per-role `check()` results, so the check fails. | `GET /api/v2/authorization/debug/check/{permission}` and the `*:*:` checks of `GET /api/v1/verifyauth` (every read spread over two roles gives `canRead`) only. Endpoint authorization uses explicit permissions. |
@@ -352,6 +352,43 @@ t1scout API secret (issue #142) adds these, on top of the table and the list abo
 - Compatibility cases for auth-secret-006…008 are recorded against Nightscout in a follow-up and stay pending for
   t1scout until `GET /api/v1/verifyauth` exists (#166).
 
+t1scout access tokens (issue #146) add these, on top of the table and the lists above:
+
+- **Format:** `<name prefix>-<32 lower-case hex>`, 128 bits from the OS random source. The prefix follows
+  auth-token-003: the name lower-cased, everything but ASCII letters, digits and `_` removed (JS `\W` without the
+  `u` flag), first 10 characters; it may be empty (`-<hex>`). Created on the host and shown once.
+- **Storage:** table `token_secrets` holds HMAC-SHA256 tags, keyed with `T1SCOUT_PEPPER`, over the secret part
+  (after the last `-`) and over the SHA-1 of the whole token (D2), never the token or a plain digest. A token
+  without a row (imported before the migration issue adds theirs) never resolves.
+- **Matching** (`?token=`, and the secret slot after the API secret, auth-secret-010): a value of exactly 40
+  lower-case hex is looked up as the SHA-1 only. Otherwise the part after the last `-` (the whole value if there is
+  none) is the secret part, looked up only when it is 32 characters. So the name part is ignored, as in Nightscout:
+  a `token=` prefix (Nightguard puts `token=<token>` in the path of `/api/v2/authorization/request/`, so the rule keeps that form working once that route lands; a v1 `?token=token=<token>` resolves as a side effect), an old or different name prefix, and the bare 32-hex secret resolve. A 40-character
+  raw token (7-character prefix) is not hex and takes the secret-part path. An upper-case SHA-1 is refused
+  (**Keep**: Nightscout compares with a lower-case digest).
+- **KD-89** No prefix matching: Nightscout also accepts any 16+ character prefix of the token's SHA-1 and 16–40 hex
+  of its digest (auth-token-005). t1scout matches only the full secret part or the full SHA-1, because the stored
+  tags are keyed hashes. The 32-character gate widens to 16 when the migration issue imports re-derived tokens.
+- `Authorization: Bearer` is never looked up as an access token (auth-v1-003): a raw token there is 401 on v1 and
+  `Bad access token or JWT` on v3, and a present Bearer still blocks `?token=`.
+- **Cost and timing:** at most one indexed point lookup per presented value (UNIQUE tag index), one statement that
+  also returns the permissions; none for a value of the wrong length. The tag is compared by equality in SQLite,
+  not with `Mac::verify_slice`: it is an HMAC under a key held outside the database, so a caller cannot choose the
+  compared bytes and the comparison timing reveals nothing usable. A presented value compared with one stored
+  value (the API secret) still uses `verify_slice`.
+- **Permissions** are exactly the union of the token's roles (D4). A token whose roles were all deleted resolves
+  with no permissions (401 on every v1 route).
+- **Revocation** deletes the token; its secret row and role assignments cascade. There is no cache, so the next
+  request with it is refused, also when another process (the host command) revoked it (auth-token-008). Recorded
+  limitation: a socket.io connection authenticated at CONNECT keeps its caller; revocation applies to the next
+  request and the next CONNECT.
+- **Audit:** creating a token writes `insert_token` plus one `assign_role` per role (target = role id) in one
+  multi-row INSERT; revoking writes one `revoke_token` row. Host commands write with actor `system`.
+- **Compatibility cases** by id: auth-token-001, -002 out of scope (MongoDB storage); -003 Change (derivation, table
+  above); -004 KD-89 and the Change row; -005 applies, covered by router tests now, compat case with the v2 subjects
+  API (M3-11), which the harness uses to create tokens; -006 the array rule (#141 list); -007 Change (D4); -008
+  applies, router test revoking from a second connection pool, compat case at M3-11; -009 out of scope (v2 API).
+
 ## Decisions
 
 Taken with the maintainer on 2026-12-19; recorded in the amendment to [ADR 0003](../adr/0003-auth-and-audit.md).
@@ -393,8 +430,8 @@ legacy credentials are always visible in the UI and easy to replace.
 ## Unknowns
 
 - U-auth-1: Endpoint-level container cases for auth-perm-001…003 and auth-perm-005 still to record.
-- U-auth-2: Does any client send a truncated SHA-1 of an access token, or a token with a different name prefix
-  (both match in Nightscout, auth-token-005)? Not seen in the surveyed clients.
+- U-auth-2: Does any client send a truncated SHA-1 of an access token (it matches in Nightscout, auth-token-005)?
+  Not seen in the surveyed clients. A token with a different name prefix is accepted since #146.
 - U-auth-3 (settled by D3): What `GET /api/v2/authorization/subjects` should return for `accessToken` in t1scout, and whether
   AAPS client control reads it there (the AAPS survey lists the call, not the fields it reads).
 - U-auth-4: Behaviour when `secret` or `api-secret` arrives as an array (`?secret[]=…`): `isApiKey` calls

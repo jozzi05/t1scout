@@ -127,7 +127,6 @@ describe('Card', () => {
     await card.expectAccessible();
     await card.expectHeading(2, headingName);
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('renders heading level 3 with the given name', async () => {
@@ -141,7 +140,6 @@ describe('Card', () => {
     await card.expectAccessible();
     await card.expectHeading(3, headingName);
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('renders heading level 4 with the given name', async () => {
@@ -155,7 +153,6 @@ describe('Card', () => {
     await card.expectAccessible();
     await card.expectHeading(4, headingName);
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('exposes a region named by the heading when landmark is set', async () => {
@@ -168,7 +165,6 @@ describe('Card', () => {
     const card = CardObject.find(locator, { heading: headingName, landmark: true });
     await card.expectAccessible();
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('is not a region when landmark is off or there is no heading', async () => {
@@ -182,7 +178,6 @@ describe('Card', () => {
     await plain.expectAccessible();
     await plain.expectBody(bodyText);
     await expectNoAxeViolations(withoutHeading.container);
-    await screenshot();
   });
 
   test('renders actions with a heading and without a heading', async () => {
@@ -205,7 +200,6 @@ describe('Card', () => {
     const plainSave = ButtonObject.find(plain.actions(), { name: saveName });
     await plainSave.expectAccessible();
     await expectNoAxeViolations(withoutHeading.container);
-    await screenshot();
   });
 
   test('finds two cards by their test ids', async () => {
@@ -230,6 +224,5 @@ describe('Card', () => {
     await history.expectAccessible();
     await history.expectBody(en('catalog.sample.cardHistoryBody'));
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 });

@@ -11,7 +11,7 @@ colour that can't be read is a safety problem, not a cosmetic one.
 
 **Design system first.** Screens are assembled from the component catalog (`web/src/components/`, indexed in its
 `README.md`). Check the catalog before writing UI. A missing component is built as a catalog component, with its
-states, tests and screenshots, in its own pull request before the feature that needs it. Components compose
+states, tests and the pictures of its states, in its own pull request before the feature that needs it. Components compose
 catalog components (`Card`, `Button`, …) rather than redefining their look, so a change in one place applies
 everywhere. Styling elements inside a page, or adding a near-duplicate of an existing component, is not
 accepted.
@@ -148,8 +148,8 @@ dependencies and tests. Check:
    text is specific to that place.
 6. **Tests:** behaviour only (see above): component states, page states (loading, empty, error) against the mocked
    API client through page objects (a simple spec may call `getByTestId` directly; elements found by test id,
-   accessibility asserted); screenshots (light/dark, mobile/desktop where relevant) for review;
-   end-to-end only for API + UI paths.
+   accessibility asserted); pictures of the changed states in the PR (desktop light and phone dark, from
+   `mise run screenshots:web`); end-to-end only for API + UI paths.
 7. **Data graphics:** every chart is `aria-hidden`, backed by a text summary and a data table that agree with the
    plot (including meter vs sensor values). Marks are told apart by shape and colour, never colour alone, with a
    minimum drawn size of 10 CSS px and non-scaling strokes of at least 1.5 px (WCAG 1.4.11). Size and position
@@ -177,7 +177,7 @@ Run first; any failure blocks:
 
 ```bash
 mise run lint:web    # ESLint (strict types, hooks, literal strings, token rules) + tsc
-mise run test:web    # Vitest browser mode; writes screenshots for review (not compared)
+mise run test:web    # Vitest browser mode; no review screenshots (pictures only of failed tests)
 mise run audit:web   # pnpm audit --audit-level high
 mise run test:ui:embedded  # runs `mise run build` first, then the CSP smoke test against the release binary
 ```
@@ -186,9 +186,10 @@ mise run test:ui:embedded  # runs `mise run build` first, then the CSP smoke tes
 unit formatting outside `Intl` and the i18n library, no fetch or cache wrappers the API client or router already
 handles, and no handling of edge cases the product does not face. Each is a major, with the replacement named.
 
-Then check every point above in the code and look at the screenshots. They are a review aid and are attached to
-failed CI runs; CI does not compare them (pixel comparison is flaky). Clipped or overflowing text is a finding; for
-layouts with long labels, check the Polish text by hand (it is often longer).
+Then check every point above in the code and look at the pictures in the PR (made with `mise run screenshots:web
+<spec…>`, see [ui.md](ui.md)). They are a review aid; CI does not compare them (pixel comparison is flaky).
+Clipped or overflowing text is a finding; for layouts with long labels, check the Polish text by hand (it is
+often longer).
 
 For data graphics, also check:
 - Plot, text summary and data table agree, including meter vs sensor values, and the chart itself is `aria-hidden`.

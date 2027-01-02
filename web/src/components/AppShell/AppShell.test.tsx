@@ -99,7 +99,6 @@ test('desktop shows the selected dark preference', async () => {
     checked: true,
   });
   await expectNoAxeViolations();
-  await screenshot();
 });
 
 test('no-current: a page outside navigation has no current link', async () => {
@@ -127,7 +126,6 @@ test('phone exposes the menu button instead of the sidebar', async () => {
   await shell.expectPhone();
   await shell.menu.expectClosed();
   await expectNoAxeViolations();
-  await screenshot();
 });
 
 test('phone menu opens by keyboard and restores focus on Escape, outside press and Close', async () => {
@@ -178,7 +176,6 @@ test('following a phone navigation link dismisses the menu', async () => {
   await shell.menu.expectClosed();
   await expect.poll(() => location.hash).toBe(reports.href);
   await expectNoAxeViolations();
-  await screenshot();
 });
 
 test('resizing an open phone menu to desktop closes it and exposes the sidebar', async () => {
@@ -192,7 +189,6 @@ test('resizing an open phone menu to desktop closes it and exposes the sidebar',
   await shell.menu.expectClosed();
   await shell.expectSidebar();
   await expectNoAxeViolations();
-  await screenshot();
   await page.viewport(320, 640);
   await shell.expectPhone();
   await shell.menu.expectClosed();
@@ -210,7 +206,6 @@ test('desktop Tab moves directly from the skip link to navigation', async () => 
   await shell.link(dashboard).expectAccessible();
   await shell.link(dashboard).expectFocused();
   await expectNoAxeViolations();
-  await screenshot();
 });
 
 test('first Tab reveals the skip link and Enter focuses main on phone', async () => {
@@ -248,7 +243,6 @@ test('phone menu theme choice sends the selected preference and stays open', asy
   expect(change).toHaveBeenCalledExactlyOnceWith('dark');
   await shell.menu.expectOpen();
   await expectNoAxeViolations();
-  await screenshot();
 });
 
 test('desktop theme choice sends the selected preference on click and arrow key', async () => {
@@ -275,7 +269,6 @@ test('desktop theme choice sends the selected preference on click and arrow key'
   await shell.theme.pressKey('{ArrowDown}');
   expect(change).toHaveBeenCalledExactlyOnceWith('dark');
   await expectNoAxeViolations();
-  await screenshot();
 });
 
 test('with-status: the status region comes first in main and holds the alert', async () => {

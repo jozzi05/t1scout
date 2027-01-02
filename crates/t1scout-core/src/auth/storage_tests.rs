@@ -113,6 +113,7 @@ async fn no_rows_after_migration() {
             "role_permissions",
             "roles",
             "token_role_assignments",
+            "token_secrets",
             "tokens"
         ]
     );
@@ -1072,6 +1073,7 @@ async fn auth_tables_are_strict_and_without_rowid() {
         "tokens",
         "role_permissions",
         "token_role_assignments",
+        "token_secrets",
     ] {
         let strict: i64 =
             sqlx::query_scalar("SELECT strict FROM pragma_table_list WHERE name = ?1")
@@ -1081,7 +1083,11 @@ async fn auth_tables_are_strict_and_without_rowid() {
                 .expect("table exists");
         assert_eq!(strict, 1, "{table} strict");
     }
-    for table in ["role_permissions", "token_role_assignments"] {
+    for table in [
+        "role_permissions",
+        "token_role_assignments",
+        "token_secrets",
+    ] {
         let wr: i64 = sqlx::query_scalar("SELECT wr FROM pragma_table_list WHERE name = ?1")
             .bind(table)
             .fetch_one(&db.pool)
