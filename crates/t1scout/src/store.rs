@@ -14,13 +14,20 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sqlx::SqlitePool;
-use sqlx::migrate::MigrateError;
+use sqlx::migrate::{MigrateError, Migrator};
 use t1scout_core::change_feed::ChangeFeed;
-use t1scout_core::clock::{self, ClockHealth};
+use t1scout_core::clock::{self, Clock, ClockHealth};
 use t1scout_core::db;
 use t1scout_core::time::EpochMillis;
 
+mod upgrade_copy;
+
+pub use upgrade_copy::{CopyError, UpgradeCopies};
+
 const PING_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The workspace migrations, embedded once.
+static MIGRATOR: Migrator = sqlx::migrate!("../../migrations");
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -42,11 +49,42 @@ pub enum StoreError {
         #[source]
         source: sqlx::Error,
     },
-    #[error("database migration failed for '{}'", path.display())]
+    #[error("database migration failed for '{}'{}", path.display(), copies_note(copies.as_ref()))]
     Migrate {
         path: PathBuf,
+        copies: Option<UpgradeCopies>,
         #[source]
         source: MigrateError,
+    },
+    #[error(
+        "cannot copy the database '{}' to '{}' before upgrading it; the database was not changed. The copy needs \
+         about {needed_mib} MiB free next to the database: free disk space and start again, or start the previous \
+         version",
+        path.display(),
+        copy.display()
+    )]
+    Copy {
+        path: PathBuf,
+        copy: PathBuf,
+        needed_mib: u64,
+        #[source]
+        source: CopyError,
+    },
+    #[error(
+        "earlier starts of this version failed to upgrade the database and left {} copies: {}. The database before \
+         the upgrade is the first copy made after the new version was started, whatever its schema number (copies \
+         kept from earlier successful upgrades are older; later failed starts can show a higher number because \
+         the database was already half-upgraded). Start the previous version again, or restore that copy (see \
+         'Going back after a failed upgrade' in docs/deploy/docker.md), then remove the copies you no longer need",
+        copies.len(),
+        upgrade_copy::list(copies)
+    )]
+    TooManyCopies { copies: Vec<PathBuf> },
+    #[error("cannot list the files in '{}' to find the database copies", dir.display())]
+    ListCopies {
+        dir: PathBuf,
+        #[source]
+        source: io::Error,
     },
     #[error("database is unavailable")]
     Unavailable,
@@ -68,8 +106,17 @@ impl Store {
     /// Missing parent directories are created with mode `0700` on Unix and a missing database file
     /// is created with mode `0600` (SQLite inherits the file mode for `-wal` and `-shm`). Existing
     /// directories and files keep their permissions.
+    ///
+    /// When migrations are pending on a database that already has a schema, a checked copy of it is written
+    /// next to it first (`upgrade_copy`); if that fails, nothing is migrated.
     pub async fn open(path: &Path) -> Result<Self, StoreError> {
-        Self::open_with(path, db::sqlite_pool_options()).await
+        Self::open_with(
+            path,
+            db::sqlite_pool_options(),
+            &MIGRATOR,
+            Clock::System.now(),
+        )
+        .await
     }
 
     /// Check that the database responds to a trivial query within [`PING_TIMEOUT`].
@@ -116,6 +163,8 @@ impl Store {
         Self::open_with(
             path,
             db::sqlite_pool_options().max_connections(max_connections),
+            &MIGRATOR,
+            Clock::System.now(),
         )
         .await
     }
@@ -123,23 +172,42 @@ impl Store {
     async fn open_with(
         path: &Path,
         options: sqlx::sqlite::SqlitePoolOptions,
+        migrator: &Migrator,
+        now: EpochMillis,
     ) -> Result<Self, StoreError> {
         ensure_owner_only_paths(path).await?;
 
+        let open_error = |source| StoreError::Open {
+            path: path.to_path_buf(),
+            source,
+        };
         let pool = options
             .connect_with(db::sqlite_connect_options(path))
             .await
-            .map_err(|source| StoreError::Open {
-                path: path.to_path_buf(),
-                source,
-            })?;
+            .map_err(open_error)?;
 
-        if let Err(source) = sqlx::migrate!("../../migrations").run(&pool).await {
+        let copies = match pool.acquire().await {
+            Ok(mut conn) => upgrade_copy::before_migrations(&mut conn, path, migrator, now).await,
+            Err(source) => Err(open_error(source)),
+        };
+        let copies = match copies {
+            Ok(copies) => copies,
+            Err(err) => {
+                pool.close().await;
+                return Err(err);
+            }
+        };
+
+        if let Err(source) = migrator.run(&pool).await {
             pool.close().await;
             return Err(StoreError::Migrate {
                 path: path.to_path_buf(),
+                copies,
                 source,
             });
+        }
+        if let Some(copies) = &copies {
+            upgrade_copy::prune(path, copies).await;
         }
 
         Ok(Self {
@@ -154,6 +222,11 @@ impl Store {
     pub fn change_feed(&self) -> ChangeFeed {
         self.feed.clone()
     }
+}
+
+/// The copies part of the migration error; empty when no copy was made.
+fn copies_note(copies: Option<&UpgradeCopies>) -> String {
+    copies.map(ToString::to_string).unwrap_or_default()
 }
 
 async fn ensure_owner_only_paths(path: &Path) -> Result<(), StoreError> {
