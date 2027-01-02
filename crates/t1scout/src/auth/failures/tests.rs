@@ -506,3 +506,46 @@ async fn finish_writes_the_last_window() {
     );
     store.close().await;
 }
+
+const HEADER: Flag = Flag::ApiSecretHeader;
+const QUERY: Flag = Flag::ApiSecretQuery;
+
+#[test]
+fn disabled_source_is_first_once_per_address_source_and_window() {
+    let (recorder, _) = recorder();
+    assert!(recorder.first_disabled_source(Some(v4(1)), HEADER));
+    assert!(!recorder.first_disabled_source(Some(v4(1)), HEADER));
+    assert!(recorder.first_disabled_source(Some(v4(1)), QUERY));
+    assert!(recorder.first_disabled_source(Some(v4(2)), HEADER));
+    assert!(recorder.first_disabled_source(None, HEADER));
+    assert!(!recorder.first_disabled_source(None, HEADER));
+    // The warned set never reaches the audit log, and the next window starts empty.
+    assert_eq!(recorder.drain(), []);
+    assert_eq!(recorder.warned_count(), 0);
+    assert!(recorder.first_disabled_source(Some(v4(1)), HEADER));
+}
+
+#[test]
+fn disabled_source_groups_ipv6_by_64() {
+    let (recorder, _) = recorder();
+    assert!(recorder.first_disabled_source(Some(v6(7, 1)), HEADER));
+    assert!(!recorder.first_disabled_source(Some(v6(7, 2)), HEADER));
+    assert!(recorder.first_disabled_source(Some(v6(8, 1)), HEADER));
+}
+
+#[test]
+fn disabled_source_keys_are_capped_with_one_overflow_key_per_source() {
+    let (recorder, _) = recorder();
+    for n in 0..u32::try_from(MAX_GROUPS).expect("small") {
+        assert!(recorder.first_disabled_source(Some(v4(n)), HEADER));
+    }
+    assert!(recorder.first_disabled_source(Some(v4(1000)), HEADER));
+    for n in 1001..1010 {
+        assert!(!recorder.first_disabled_source(Some(v4(n)), HEADER));
+    }
+    assert!(recorder.first_disabled_source(Some(v4(2000)), QUERY));
+    assert!(!recorder.first_disabled_source(Some(v4(2001)), QUERY));
+    // An address kept before the cap still has its own key.
+    assert!(!recorder.first_disabled_source(Some(v4(0)), HEADER));
+    assert_eq!(recorder.warned_count(), MAX_GROUPS + 2);
+}

@@ -30,6 +30,10 @@ fn app(h: &Harness) -> Router {
 }
 
 fn request(uri: &str, headers: &[(&str, &str)]) -> Request<Body> {
+    request_from(PEER, uri, headers)
+}
+
+fn request_from(peer: IpAddr, uri: &str, headers: &[(&str, &str)]) -> Request<Body> {
     let mut builder = Request::builder().uri(uri);
     for (name, value) in headers {
         builder = builder.header(*name, *value);
@@ -37,7 +41,7 @@ fn request(uri: &str, headers: &[(&str, &str)]) -> Request<Body> {
     let mut request = builder.body(Body::empty()).expect("request");
     request
         .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::new(PEER, 50_000)));
+        .insert(ConnectInfo(SocketAddr::new(peer, 50_000)));
     request
 }
 
@@ -489,4 +493,153 @@ async fn presented_secrets_are_never_stored() {
             }
         }
     }
+}
+
+const DISABLED: &str = "legacy credential source is disabled";
+const OTHER_PEER: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
+
+/// A v1 site with both API secret sources turned off.
+async fn sources_off() -> Harness {
+    Harness::new(
+        PublicRead::Off,
+        FlagsOn {
+            header: false,
+            query: false,
+            group: true,
+        },
+    )
+    .await
+}
+
+async fn get_from(h: &Harness, peer: IpAddr, uri: &str, headers: &[(&str, &str)]) -> StatusCode {
+    app(h)
+        .oneshot(request_from(peer, uri, headers))
+        .await
+        .expect("oneshot")
+        .status()
+}
+
+/// `(level, flag id)` of each disabled-source line, in log order.
+fn disabled_lines(text: &str) -> Vec<(&'static str, &'static str)> {
+    text.lines()
+        .filter(|line| line.contains(DISABLED))
+        .map(|line| {
+            let level = if line.contains(" WARN ") {
+                "WARN"
+            } else if line.contains("DEBUG ") {
+                "DEBUG"
+            } else {
+                "other"
+            };
+            let flag = if line.contains("api-secret.header") {
+                "api-secret.header"
+            } else if line.contains("api-secret.query") {
+                "api-secret.query"
+            } else {
+                "other"
+            };
+            (level, flag)
+        })
+        .collect()
+}
+
+const HEADER_WARN: (&str, &str) = ("WARN", "api-secret.header");
+const HEADER_DEBUG: (&str, &str) = ("DEBUG", "api-secret.header");
+const QUERY_WARN: (&str, &str) = ("WARN", "api-secret.query");
+
+#[tokio::test]
+async fn disabled_source_warns_once_per_client_in_a_window() {
+    let h = sources_off().await;
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("debug"));
+    for _ in 0..3 {
+        let status = get(&h, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(
+        disabled_lines(&buf.text()),
+        [HEADER_WARN, HEADER_DEBUG, HEADER_DEBUG]
+    );
+    // The log is quieter, the audit count is not: every request is still counted.
+    assert_eq!(counted(&h), [(Some(PEER), AuthFailureKind::ApiSecret, 3)]);
+}
+
+#[tokio::test]
+async fn disabled_source_warns_again_after_the_window() {
+    let h = sources_off().await;
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("debug"));
+    get(&h, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    get(&h, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    // What the flush task does when a window ends.
+    h.state.auth_failures.drain();
+    get(&h, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    assert_eq!(
+        disabled_lines(&buf.text()),
+        [HEADER_WARN, HEADER_DEBUG, HEADER_WARN]
+    );
+}
+
+#[tokio::test]
+async fn disabled_source_warns_per_client() {
+    let h = sources_off().await;
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("debug"));
+    get_from(&h, PEER, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    get_from(&h, OTHER_PEER, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    get_from(&h, PEER, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    get_from(&h, OTHER_PEER, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    let text = buf.text();
+    assert_eq!(
+        disabled_lines(&text),
+        [HEADER_WARN, HEADER_WARN, HEADER_DEBUG, HEADER_DEBUG]
+    );
+    // The warning names the client through the request span, so the owner can tell which device it is.
+    let warns: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains(DISABLED) && line.contains(" WARN "))
+        .collect();
+    assert_eq!(warns.len(), 2, "{text}");
+    assert!(warns[0].contains(&format!("client_ip={PEER}")), "{text}");
+    assert!(
+        warns[1].contains(&format!("client_ip={OTHER_PEER}")),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn disabled_source_warns_per_source() {
+    let h = sources_off().await;
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("debug"));
+    get(&h, &format!("{ENTRIES}?secret={S32_SHA1}"), &[]).await;
+    get(&h, ENTRIES, &[("api-secret", S32_SHA1)]).await;
+    assert_eq!(disabled_lines(&buf.text()), [QUERY_WARN, HEADER_WARN]);
+}
+
+#[tokio::test]
+async fn disabled_source_log_never_contains_the_secret() {
+    let h = sources_off().await;
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("trace"));
+    for value in [S32, S32_SHA1, WRONG_SHA1] {
+        get(&h, &format!("{ENTRIES}?secret={value}"), &[]).await;
+        get(&h, ENTRIES, &[("api-secret", value)]).await;
+        get_from(&h, OTHER_PEER, &format!("{ENTRIES}?secret={value}"), &[]).await;
+    }
+    let text = buf.text();
+    assert_eq!(text.matches(DISABLED).count(), 9, "{text}");
+    for needle in [S32, S32_SHA1, WRONG_SHA1, "secret="] {
+        assert!(!text.contains(needle), "leaked {needle} in {text}");
+    }
+}
+
+#[tokio::test]
+async fn disabled_source_ignores_forwarding_headers_by_default() {
+    let h = sources_off().await;
+    let (buf, _guard) = capture_logs_with(EnvFilter::new("debug"));
+    for forwarded in ["192.0.2.1", "192.0.2.2"] {
+        get(
+            &h,
+            ENTRIES,
+            &[("api-secret", S32_SHA1), ("x-forwarded-for", forwarded)],
+        )
+        .await;
+    }
+    assert_eq!(disabled_lines(&buf.text()), [HEADER_WARN, HEADER_DEBUG]);
 }
