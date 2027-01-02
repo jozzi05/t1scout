@@ -5,7 +5,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::pipeline::extra::has_object_over;
+use crate::pipeline::extra::{drop_credentials, has_object_over};
 
 /// ADR 0006 §7 `extra` per document, reused as the `original` cap (KD-45).
 pub(crate) const ORIGINAL_MAX_BYTES: usize = 512 * 1024;
@@ -17,8 +17,10 @@ pub(crate) const ORIGINAL_MAX_KEYS: usize = 256;
 pub(crate) struct Original(String);
 
 impl Original {
-    /// Always produces text, including `{}`. Over a cap → [`OriginalError`].
-    pub(crate) fn check(map: Map<String, Value>) -> Result<Self, OriginalError> {
+    /// Always produces text, including `{}`. Over a cap → [`OriginalError`]. Drops top-level `token` and `secret`
+    /// first ([`drop_credentials`], KD-97); nested keys of that name are device data and stay.
+    pub(crate) fn check(mut map: Map<String, Value>) -> Result<Self, OriginalError> {
+        drop_credentials(&mut map);
         if has_object_over(&map, ORIGINAL_MAX_KEYS) {
             return Err(OriginalError::TooManyKeys {
                 max: ORIGINAL_MAX_KEYS,
@@ -66,6 +68,17 @@ mod tests {
 
     fn keys(n: usize) -> Map<String, Value> {
         (0..n).map(|i| (format!("k{i}"), json!(0))).collect()
+    }
+
+    #[test]
+    fn check_drops_top_level_credentials_and_keeps_nested_ones() {
+        let sent = map(
+            json!({"device": "d", "token": "tok-canary-537", "pump": {"token": "p"}, "secret": "sec-canary-537"}),
+        );
+        let original = Original::check(sent).expect("small");
+        assert_eq!(original.as_text(), r#"{"device":"d","pump":{"token":"p"}}"#);
+        let only = map(json!({"token": "tok-canary-537", "secret": "sec-canary-537"}));
+        assert_eq!(Original::check(only).expect("small").as_text(), "{}");
     }
 
     #[test]

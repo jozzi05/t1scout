@@ -634,3 +634,25 @@ async fn count_zero_has_deprecation_headers() {
     let a = answer(response).await;
     assert_eq!(events(&a), ["Note"]);
 }
+
+// ---- stored credentials (KD-97) ----
+
+/// A row stored before KD-97 may hold top-level `token` / `secret` in `extra`; the read skips them and keeps the
+/// other unknown fields.
+#[tokio::test]
+async fn a_treatment_stored_with_credentials_is_read_without_them() {
+    let h = Harness::open(true).await;
+    h.seed(&[note(1, now_ms() - MINUTE)]).await;
+    sqlx::query(
+        "UPDATE ns_treatments SET extra = jsonb(json_object('token', 'tok-canary-537', 'customFlag', 1, \
+         'secret', 'sec-canary-537'))",
+    )
+    .execute(h.store.pool())
+    .await
+    .expect("pre-fix row");
+    let a = h.get("/api/v1/treatments", "").await;
+    assert_eq!(a.status, StatusCode::OK);
+    let text = a.body.to_string();
+    assert!(!text.contains("canary-537"), "{text}");
+    assert_eq!(array(&a)[0]["customFlag"], 1, "{text}");
+}

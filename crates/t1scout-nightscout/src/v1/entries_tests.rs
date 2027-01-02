@@ -526,3 +526,6 @@ async fn delete_storage_failure_is_logged_at_error_once() {
     assert!(text.contains("DEBUG"), "{text}");
     fx.db.close().await;
 }
+
+#[path = "entries_credentials_tests.rs"]
+mod credentials;

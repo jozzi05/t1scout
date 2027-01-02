@@ -522,6 +522,17 @@ touches.
   outside 1–1000 mg/dL reports the default) and `customTitle` come from the site settings; every other key is
   Nightscout's default. No surveyed client reads `authorized` or `apiEnabled`. Covered by the document tests in
   `crates/t1scout-nightscout/src/v1/status_tests.rs`.
+- **KD-97** `token` and `secret` sent as fields of a record are never stored or returned. Nightscout deletes a body
+  `token` only when the request has no `Authorization: Bearer` header and no `?token=`, a body `secret` only when it
+  has no `?secret=` and no `api-secret` header, in both cases only a truthy value and, for an array, only from the
+  first element; otherwise it stores them and returns them to every reader. API v3 reads a token only from the
+  `Authorization: Bearer` header, so Nightscout v3 stores and returns a body `token` or `secret` in every case.
+  t1scout drops both from the top level of every document, whatever the credential source: v1 writes of every
+  collection, the stores the v3 facades use, device status's original copy (KD-42) and imports. `Extra::check` and
+  `Original::check`, the only ways to store a record's free-form JSON, do it, so no collection can skip it;
+  `Extra::check` drops them at nested unknown-field levels too (profile stores and schedule items). Rows stored
+  earlier keep them in the database; every read skips them, so they are never returned. Body credentials are
+  not read as credentials yet (#374). No client reads them back from a record.
 - Dotted filters only for modelled nested fields; JavaScript-only regex syntax answers 400.
 - Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500; the `extra` caps, which
   Nightscout doesn't have, answer 400 too.

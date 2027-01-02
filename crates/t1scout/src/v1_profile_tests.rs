@@ -1300,3 +1300,6 @@ async fn profiles_need_profile_read() {
     assert_eq!(create_only.status, StatusCode::UNAUTHORIZED);
     assert_eq!(create_only.body, unauthorized());
 }
+
+#[path = "v1_profile_credentials_tests.rs"]
+mod credentials;
