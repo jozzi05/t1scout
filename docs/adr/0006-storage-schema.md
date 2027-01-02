@@ -842,3 +842,54 @@ described as 1:1 with a core table.
 
 Migration files keep the `<version>_<name>.sql` form. Versions 0001–0030 (0029 unused) are four-digit
 numbers; later migrations use a UTC timestamp `YYYYMMDDHHMMSS`.
+
+## Amendment (2027-01-02): durability, `synchronous = FULL`
+
+Every connection runs WAL with `synchronous = FULL` (`db::sqlite_connect_options`). With `NORMAL`, COMMIT
+appended to the WAL without flushing it, so a power cut (not a process crash) could undo the last commits. The
+database stayed consistent, but an uploader that had received 200 would not resend them. `FULL` flushes the WAL
+at every COMMIT, so a 2xx means the write is on disk, as long as the disk honours flushes. Checkpoints flush the
+same way under both settings; the only added cost is one flush per committed transaction, not per row.
+
+**Where the flush is paid.** Reads pay nothing. Each write request is one `BEGIN IMMEDIATE` transaction, so the
+cost is one flush per request: a v1 POST array pays one flush for all of its documents (chunked INSERTs at
+`WRITE_BINDS_PER_STATEMENT`). A delete-by-filter and the chunked device-status delete pay one per chunk of at
+most `MAX_DELETE_ROWS` (5 000). An import keeps this cheap by writing many documents per transaction.
+
+**Measured** with the ignored test `entries::tests::synchronous_normal_vs_full`: the real v1 entries write path
+(lookups, clock tick, inserts, audit row, COMMIT) on fresh databases, NORMAL and FULL alternating over two
+rounds, two runs. The disk is ext4 on a WSL2 virtual disk on an SSD host, not bare metal. One 4 KiB `O_DSYNC`
+write takes about 9 ms there, so the flushes do reach the host. Ranges across the four samples per setting:
+
+| Measurement | NORMAL | FULL |
+|---|---|---|
+| Single upload (one entry), median | 0.7–1.2 ms | 7.9–8.5 ms |
+| Single upload, p95 | 1.5–5.5 ms | 10–16 ms |
+| Back-to-back uploads per minute | 29 000–46 000 | 5 900–7 300 |
+| Import of 105 000 entries (one year at 5 min) in requests of 5 000 | 2.2–3.2 s | 1.7–2.9 s |
+| Slowest of those 5 000-entry requests (writer-lock hold) | 150–255 ms | 105–200 ms |
+| Same import in requests of 100 | 4.7–7.9 s | 13.9–17.4 s |
+| One upload started 5 ms into a 5 000-entry request (second run only) | 82–112 ms | 135–150 ms |
+
+An uploader sends a few requests a minute and tolerates seconds of latency, so about 8 ms per upload is no
+concern. A well-batched import is not measurably slower (the run-to-run spread is larger than the difference).
+Only a chatty backfill of small requests slows down, by
+about one flush (about 8 ms here) per request, still well under a minute for a year of data. The writer lock is
+never held near the 5 s busy timeout that a concurrent upload waits on.
+
+**Decision rule:** keep FULL while the median single upload stays well below 100 ms, a 5 000-entry import stays
+within about 1.5× of NORMAL, and the slowest request stays far below the busy timeout. **Revisit** if a
+measurement on real slow storage (an SD card in a small home server) shows a median single upload above about
+100 ms, or a 5 000-entry request whose lock hold approaches the busy timeout. The alternative is NORMAL, which
+trades the last commits on power loss for speed. There is no setting for it: at single-user scale one safe
+default is enough.
+
+**Slow storage:** these numbers do not include an SD card. This machine cannot simulate one honestly
+(block-level throttling needs root or Docker). On the hardware, put `TMPDIR` on the SD card and run:
+
+```bash
+mkdir -p /path/on/sd-card/bench-tmp
+TMPDIR=/path/on/sd-card/bench-tmp cargo test --release -p t1scout-nightscout synchronous_normal_vs_full -- --ignored --nocapture
+```
+
+Every line prints the directory used. On tmpfs (often `/tmp`) a flush does nothing and both settings look alike.

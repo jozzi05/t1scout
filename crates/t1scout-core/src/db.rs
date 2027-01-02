@@ -70,15 +70,17 @@ where
 }
 
 /// The connection settings every t1scout database uses, production and tests alike: create if missing, WAL,
-/// `synchronous = NORMAL`, `foreign_keys = ON`, a 5 s busy timeout, `journal_size_limit` of 64 MiB, and REGEXP.
-/// Patterns are compiled and rejected in Rust before any SQL runs (ADR 0006 §4), so sqlx's "invalid regex" log
-/// line never sees user input.
+/// `synchronous = FULL`, `foreign_keys = ON`, a 5 s busy timeout, `journal_size_limit` of 64 MiB, and REGEXP.
+/// `FULL` syncs the WAL at every COMMIT, so a write the client got a 2xx for survives a power cut; `NORMAL` could
+/// lose the last commits and the uploader would not resend them (ADR 0006, durability amendment). Patterns are
+/// compiled and rejected in Rust before any SQL runs (ADR 0006 §4), so sqlx's "invalid regex" log line never
+/// sees user input.
 pub fn sqlite_connect_options(path: &Path) -> SqliteConnectOptions {
     SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal)
+        .synchronous(SqliteSynchronous::Full)
         .foreign_keys(true)
         .busy_timeout(BUSY_TIMEOUT)
         .pragma("journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES.to_string())
@@ -423,7 +425,7 @@ mod tests {
 
         assert_eq!(foreign_keys, 1);
         assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
-        assert_eq!(synchronous, 1, "expected synchronous = NORMAL (1)");
+        assert_eq!(synchronous, 2, "expected synchronous = FULL (2)");
         assert_eq!(busy_timeout, 5000);
         assert_eq!(regexp, 1);
 
@@ -432,9 +434,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_pooled_connections_report_journal_size_limit() {
+    async fn two_pooled_connections_report_production_pragmas() {
         let dir = tempfile::TempDir::new().expect("temp dir should be created");
-        let path = dir.path().join("journal-size-limit.sqlite");
+        let path = dir.path().join("production-pragmas.sqlite");
         let pool = sqlite_pool_options()
             .connect_with(sqlite_connect_options(&path))
             .await
@@ -449,17 +451,19 @@ mod tests {
             .await
             .expect("should acquire the second connection");
 
-        let first_limit: i64 = sqlx::query_scalar("PRAGMA journal_size_limit")
-            .fetch_one(&mut *first)
-            .await
-            .expect("PRAGMA journal_size_limit should succeed on the first connection");
-        let second_limit: i64 = sqlx::query_scalar("PRAGMA journal_size_limit")
-            .fetch_one(&mut *second)
-            .await
-            .expect("PRAGMA journal_size_limit should succeed on the second connection");
+        for conn in [&mut first, &mut second] {
+            let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+                .fetch_one(&mut **conn)
+                .await
+                .expect("PRAGMA synchronous should succeed");
+            let limit: i64 = sqlx::query_scalar("PRAGMA journal_size_limit")
+                .fetch_one(&mut **conn)
+                .await
+                .expect("PRAGMA journal_size_limit should succeed");
 
-        assert_eq!(first_limit, JOURNAL_SIZE_LIMIT_BYTES);
-        assert_eq!(second_limit, JOURNAL_SIZE_LIMIT_BYTES);
+            assert_eq!(synchronous, 2, "expected synchronous = FULL (2)");
+            assert_eq!(limit, JOURNAL_SIZE_LIMIT_BYTES);
+        }
 
         drop(first);
         drop(second);
