@@ -1592,6 +1592,131 @@ async fn write_v1_5000_fresh_then_retry() {
     fx.db.close().await;
 }
 
+/// Times the v1 write path under `synchronous = NORMAL` and `FULL` (ADR 0006, durability amendment): single
+/// uploads, a one-year import in 5 000- and 100-entry requests with its slowest request (the writer-lock hold),
+/// and an upload during a 5 000-entry request. Put `TMPDIR` on the disk under test: on tmpfs fsync does
+/// nothing and both settings look the same.
+///
+/// `TMPDIR=~/bench-tmp cargo test --release -p t1scout-nightscout synchronous_normal_vs_full -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "benchmark: release build, TMPDIR on the disk under test"]
+async fn synchronous_normal_vs_full() {
+    use sqlx::sqlite::SqliteSynchronous;
+    use std::time::{Duration, Instant};
+    use t1scout_core::db;
+
+    const STEP_MS: i64 = 300_000;
+    const YEAR: i64 = 105_000;
+
+    async fn open(mode: SqliteSynchronous) -> (tempfile::TempDir, EntriesStore, SqlitePool) {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let options =
+            db::sqlite_connect_options(&dir.path().join("bench.sqlite")).synchronous(mode);
+        let pool = db::sqlite_pool_options()
+            .connect_with(options)
+            .await
+            .expect("open");
+        for path in test_db::migration_files() {
+            test_db::apply_sql_file(&pool, &path).await;
+        }
+        let store = EntriesStore::new(
+            pool.clone(),
+            Clock::fixed(EpochMillis::new(T + 2 * YEAR * STEP_MS)),
+            Arc::new(DriftWarner::new()),
+            IdSource::sequence(T as u64, 1),
+            NsIdSource::sequence(1_768_464_000, 1),
+            ChangeFeed::new(),
+        );
+        (dir, store, pool)
+    }
+    async fn rows(pool: &SqlitePool) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM entries")
+            .fetch_one(pool)
+            .await
+            .expect("count")
+    }
+    fn entries(range: std::ops::Range<i64>) -> Vec<V1EntryDoc> {
+        range
+            .map(|i| sgv(T + i * STEP_MS, 100.0 + (i % 50) as f64))
+            .collect()
+    }
+    let ctx = t1scout_core::audit::test_audit_context;
+    let tmp = std::env::temp_dir();
+    let tmp = tmp.display();
+
+    for round in 1..=2 {
+        for (name, mode) in [
+            ("NORMAL", SqliteSynchronous::Normal),
+            ("FULL", SqliteSynchronous::Full),
+        ] {
+            let (dir, store, pool) = open(mode).await;
+            let mut times = Vec::with_capacity(300);
+            let started = Instant::now();
+            for i in 0..300 {
+                let docs = entries(i..i + 1);
+                let t = Instant::now();
+                store.write_v1(ctx(), docs).await.expect("upload");
+                times.push(t.elapsed());
+            }
+            let per_minute = 300.0 * 60.0 / started.elapsed().as_secs_f64();
+            times.sort();
+            assert_eq!(rows(&pool).await, 300);
+            println!(
+                "{name} round {round} [{tmp}] single upload: median {:?}, p95 {:?}, {per_minute:.0} uploads/min",
+                times[times.len() / 2],
+                times[times.len() * 95 / 100],
+            );
+            pool.close().await;
+            drop(dir);
+
+            for per_request in [5_000_i64, 100] {
+                let (dir, store, pool) = open(mode).await;
+                let mut slowest = Duration::ZERO;
+                let started = Instant::now();
+                for first in (0..YEAR).step_by(usize::try_from(per_request).expect("positive")) {
+                    let docs = entries(first..first + per_request);
+                    let t = Instant::now();
+                    store.write_v1(ctx(), docs).await.expect("import");
+                    slowest = slowest.max(t.elapsed());
+                }
+                let total = started.elapsed();
+                assert_eq!(rows(&pool).await, YEAR);
+                println!(
+                    "{name} round {round} [{tmp}] import {YEAR} in requests of {per_request}: {total:?}, {:.0} entries/s, slowest request {slowest:?}",
+                    YEAR as f64 / total.as_secs_f64(),
+                );
+
+                if per_request == 5_000 {
+                    let batch_store = store.clone();
+                    let batch = entries(YEAR..YEAR + 5_000);
+                    let batch_task = tokio::spawn(async move {
+                        let t = Instant::now();
+                        batch_store.write_v1(ctx(), batch).await.expect("batch");
+                        t.elapsed()
+                    });
+                    // Let the batch take the writer lock first. The batch request still builds its response
+                    // after COMMIT, so the upload can return before it: compare the two times, not the order.
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    let docs = entries(YEAR + 5_000..YEAR + 5_001);
+                    let t = Instant::now();
+                    store
+                        .write_v1(ctx(), docs)
+                        .await
+                        .expect("upload during import");
+                    let waited = t.elapsed();
+                    let batch_took = batch_task.await.expect("batch task");
+                    assert_eq!(rows(&pool).await, YEAR + 5_001);
+                    println!(
+                        "{name} round {round} [{tmp}] upload started 5 ms into a 5000-entry request: upload {waited:?}, the 5000-entry request {batch_took:?}",
+                    );
+                }
+                pool.close().await;
+                drop(dir);
+            }
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_writes_of_one_key_make_one_row() {
     let fx = fx().await;
