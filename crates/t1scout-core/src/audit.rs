@@ -58,6 +58,21 @@ impl Actor {
             Self::System | Self::ApiSecret | Self::Anonymous => None,
         }
     }
+
+    /// The actor of a stored `(actor_kind, actor_id)` pair, as [`Self::as_str`] and [`Self::actor_id`] wrote it.
+    /// `None` for a pair no variant writes: a kind without a Rust variant (`user`), a token without a 16-byte id,
+    /// or an id on a kind that has none. Callers treat `None` as an internal error.
+    pub fn from_stored(kind: &str, id: Option<&[u8]>) -> Option<Self> {
+        match (kind, id) {
+            ("system", None) => Some(Self::System),
+            ("api_secret", None) => Some(Self::ApiSecret),
+            ("anonymous", None) => Some(Self::Anonymous),
+            ("token", Some(bytes)) => <[u8; 16]>::try_from(bytes)
+                .ok()
+                .map(|bytes| Self::Token(CoreId::from_bytes(bytes))),
+            _ => None,
+        }
+    }
 }
 
 /// Request (or test) context stored on the open write transaction.

@@ -1035,3 +1035,32 @@ async fn second_set_import_audit_fails_commit() {
     assert_eq!(entries_count(&db.pool).await, 0);
     db.close().await;
 }
+
+#[test]
+fn actor_from_stored_round_trips_every_variant() {
+    let token = IdSource::sequence(T as u64, 7).next_id();
+    for actor in [
+        Actor::System,
+        Actor::Token(token),
+        Actor::ApiSecret,
+        Actor::Anonymous,
+    ] {
+        let id = actor.actor_id().map(|id| id.as_bytes().to_vec());
+        assert_eq!(
+            Actor::from_stored(actor.as_str(), id.as_deref()),
+            Some(actor)
+        );
+    }
+}
+
+#[test]
+fn actor_from_stored_refuses_pairs_no_variant_writes() {
+    let id = [7_u8; 16];
+    assert_eq!(Actor::from_stored("user", Some(&id)), None);
+    assert_eq!(Actor::from_stored("token", None), None);
+    assert_eq!(Actor::from_stored("token", Some(&id[..15])), None);
+    assert_eq!(Actor::from_stored("system", Some(&id)), None);
+    assert_eq!(Actor::from_stored("api_secret", Some(&id)), None);
+    assert_eq!(Actor::from_stored("anonymous", Some(&id)), None);
+    assert_eq!(Actor::from_stored("", None), None);
+}
