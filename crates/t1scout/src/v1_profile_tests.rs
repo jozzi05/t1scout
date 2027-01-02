@@ -1,6 +1,6 @@
-//! Router tests for the v1 profile POST, PUT, `/profile`, `/profile/current` and `/profiles` on the production
-//! builder: flag gate, caller checks before parsing, and the uploader and follower request shapes from docs/api/clients
-//! (Loop L7/L8, Trio T9/T11, Nightguard N16, xDrip4iOS X12).
+//! Router tests for the v1 profile POST, PUT, DELETE (by id and prune), `/profile`, `/profile/current` and
+//! `/profiles` on the production builder: flag gate, caller checks before parsing, and the uploader and follower
+//! request shapes from docs/api/clients (Loop L7/L8, Trio T9/T11, Nightguard N16, xDrip4iOS X12).
 #![allow(
     clippy::expect_used,
     reason = "helpers outside #[test] fns; a failed expectation fails the test"
@@ -34,6 +34,7 @@ const READ: &str = "stub-read";
 const CREATE: &str = "stub-create";
 const UPDATE: &str = "stub-update";
 const POSTER: &str = "stub-poster";
+const DELETER: &str = "stub-deleter";
 const JSON_UTF8: &str = "application/json; charset=utf-8";
 const T: i64 = 1_768_464_000_000;
 
@@ -58,7 +59,8 @@ impl Harness {
             (
                 FULL,
                 read.with(Permission::ProfileCreate)
-                    .with(Permission::ProfileUpdate),
+                    .with(Permission::ProfileUpdate)
+                    .with(Permission::ProfileDelete),
             ),
             (READ, read),
             (POSTER, read.with(Permission::ProfileCreate)),
@@ -69,6 +71,10 @@ impl Harness {
             (
                 CREATE,
                 PermissionSet::empty().with(Permission::ProfileCreate),
+            ),
+            (
+                DELETER,
+                PermissionSet::empty().with(Permission::ProfileDelete),
             ),
         ] {
             let id = token_with(&store, &ids, name, permissions).await;
@@ -230,6 +236,10 @@ async fn profile_flags_off_answer_like_an_unknown_route() {
         (Method::PUT, "/api/v1/profile"),
         (Method::PUT, "/api/v1/profile.json"),
         (Method::PUT, "/api/v1/profile/current"),
+        (Method::DELETE, "/api/v1/profile"),
+        (Method::DELETE, "/api/v1/profile.json"),
+        (Method::DELETE, "/api/v1/profile/65a000000000000000000001"),
+        (Method::DELETE, "/api/v1/profile/current"),
         (Method::GET, "/api/v1/profiles"),
         (Method::GET, "/api/v1/profiles.json"),
         (Method::HEAD, "/api/v1/profiles"),
@@ -854,6 +864,199 @@ async fn put_suffix_and_trailing_slash_are_served() {
         assert!(a.body.is_object(), "{path}");
     }
     assert_eq!(h.rows().await, 2);
+}
+
+// ---- DELETE /profile/{id} and prune ----
+
+const PROFILE_ID: &str = "65a000000000000000000001";
+
+impl Harness {
+    async fn delete_as(&self, token: &str, path: &str, query: &str) -> Answer {
+        let uri = format!("{path}?{query}token={token}");
+        self.send(Method::DELETE, &uri, None).await
+    }
+
+    async fn delete(&self, path: &str, query: &str) -> Answer {
+        self.delete_as(FULL, path, query).await
+    }
+}
+
+fn invalid_keep() -> Value {
+    json!({
+        "status": 400,
+        "message": "Invalid keep count",
+        "description": "Must be a whole number between 10 and 10000."
+    })
+}
+
+/// v1-profile-040: `200 {}` for a stored `_id` (sent upper-case) and for an unknown one.
+#[tokio::test]
+async fn delete_by_id_answers_empty_object() {
+    let h = Harness::open(true).await;
+    let mut doc = trio_profile("2026-01-15T00:00:00.000Z");
+    doc["_id"] = json!(PROFILE_ID);
+    h.post(&doc).await;
+    let path = format!("/api/v1/profile/{}", PROFILE_ID.to_ascii_uppercase());
+    let a = h.delete(&path, "").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(a.body, json!({}));
+    assert_eq!(h.rows().await, 0);
+    let unknown = h.delete(&path, "").await;
+    assert_eq!(unknown.status, StatusCode::OK);
+    assert_eq!(unknown.body, json!({}));
+}
+
+#[tokio::test]
+async fn delete_by_id_non_hex_is_400() {
+    let h = Harness::open(true).await;
+    h.post(&trio_profile("2026-01-15T00:00:00.000Z")).await;
+    let a = h.delete("/api/v1/profile/abc", "").await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(
+        a.body,
+        json!({
+            "status": 400,
+            "message": "Invalid _id format",
+            "description": "Must be 24-character hex string."
+        })
+    );
+    assert_eq!(h.rows().await, 1);
+}
+
+/// v1-query-032: `count=0` on a DELETE answers 400 before anything is deleted.
+#[tokio::test]
+async fn delete_count_zero_is_400() {
+    let h = Harness::open(true).await;
+    h.post_days(11).await;
+    let by_id = h
+        .delete(&format!("/api/v1/profile/{PROFILE_ID}"), "count=0&")
+        .await;
+    assert_eq!(by_id.status, StatusCode::BAD_REQUEST);
+    let prune = h.delete("/api/v1/profile", "keep=10&count=0&").await;
+    assert_eq!(prune.status, StatusCode::BAD_REQUEST);
+    assert_eq!(prune.body["message"], by_id.body["message"]);
+    assert_eq!(h.rows().await, 11);
+}
+
+/// v1-profile-041: without `keep` the newest 100 stay.
+#[tokio::test]
+async fn prune_default_keep_is_100() {
+    let h = Harness::open(true).await;
+    h.post_days(101).await;
+    let a = h.delete("/api/v1/profile", "").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.body["deletedCount"], 1);
+    assert_eq!(h.rows().await, 100);
+}
+
+#[tokio::test]
+async fn prune_answers_the_acknowledged_shape() {
+    let h = Harness::open(true).await;
+    h.post_days(12).await;
+    let a = h.delete("/api/v1/profile.json", "keep=10&").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.content_type, JSON_UTF8);
+    assert_eq!(
+        a.body,
+        json!({"acknowledged": true, "deletedCount": 2, "n": 2})
+    );
+    assert_eq!(h.rows().await, 10);
+}
+
+#[tokio::test]
+async fn prune_nothing_answers_the_zero_shape() {
+    let h = Harness::open(true).await;
+    h.post_days(3).await;
+    let a = h.delete("/api/v1/profile", "keep=10&").await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.body, json!({"deletedCount": 0, "n": 0}));
+    assert_eq!(h.rows().await, 3);
+}
+
+#[tokio::test]
+async fn prune_keep_outside_10_to_10000_is_400() {
+    let h = Harness::open(true).await;
+    h.post_days(11).await;
+    for query in [
+        "keep=5&",
+        "keep=10001&",
+        "keep=abc&",
+        "keep=1e2&",
+        "keep=&",
+        "keep=20&keep=20&",
+        "keep[]=20&",
+    ] {
+        let a = h.delete("/api/v1/profile", query).await;
+        assert_eq!(a.status, StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(a.content_type, JSON_UTF8, "{query}");
+        assert_eq!(a.body, invalid_keep(), "{query}");
+    }
+    assert_eq!(h.rows().await, 11);
+    for query in ["keep=10000&", "keep=%2010%20&"] {
+        let a = h.delete("/api/v1/profile", query).await;
+        assert_eq!(a.status, StatusCode::OK, "{query}");
+    }
+    assert_eq!(h.rows().await, 10);
+}
+
+#[tokio::test]
+async fn deletes_need_delete_and_read() {
+    let h = Harness::open(true).await;
+    h.post_days(11).await;
+    let by_id = format!("/api/v1/profile/{PROFILE_ID}");
+    for path in [by_id.as_str(), "/api/v1/profile"] {
+        let anonymous = h
+            .send(Method::DELETE, &format!("{path}?keep=10"), None)
+            .await;
+        assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED, "{path}");
+        assert_eq!(anonymous.body, unauthorized(), "{path}");
+        for token in [READ, POSTER, DELETER] {
+            let a = h.delete_as(token, path, "keep=10&").await;
+            assert_eq!(a.status, StatusCode::UNAUTHORIZED, "{token} {path}");
+            assert_eq!(a.body, unauthorized(), "{token} {path}");
+        }
+    }
+    assert_eq!(h.rows().await, 11);
+    assert_eq!(
+        h.delete("/api/v1/profile", "keep=10&").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(h.rows().await, 10);
+}
+
+#[tokio::test]
+async fn delete_writes_a_delete_audit_row() {
+    let h = Harness::open(true).await;
+    let mut doc = trio_profile("2026-01-15T00:00:00.000Z");
+    doc["_id"] = json!(PROFILE_ID);
+    h.post(&doc).await;
+    h.post_days(11).await;
+    h.delete(&format!("/api/v1/profile/{PROFILE_ID}"), "").await;
+    h.delete("/api/v1/profile", "keep=10&").await;
+    let token = Some(h.tokens[FULL].as_bytes().to_vec());
+    let rows: Vec<_> = h.audit().await.into_iter().skip(2).collect();
+    assert_eq!(
+        rows,
+        [
+            ("delete".to_owned(), 1, "token".to_owned(), token.clone()),
+            ("delete_by_filter".to_owned(), 1, "token".to_owned(), token)
+        ]
+    );
+}
+
+/// The static `current` path has no DELETE, so DELETE `/profile/current` answers like an unknown route (Nightscout:
+/// 400 `Invalid _id format`; docs/api/v1/profile.md).
+#[tokio::test]
+async fn delete_profile_current_is_unknown_route() {
+    let h = Harness::open(true).await;
+    let uri = format!("/api/v1/profile/current?token={FULL}");
+    let served = raw_parts(send(h.app(), Method::DELETE, &uri, None).await).await;
+    let unknown = raw_parts(send(h.unregistered(), Method::DELETE, &uri, None).await).await;
+    assert_eq!(served, unknown);
+    let a = h.send(Method::DELETE, &uri, None).await;
+    assert_eq!(a.status, StatusCode::NOT_FOUND);
 }
 
 // ---- GET /profiles ----

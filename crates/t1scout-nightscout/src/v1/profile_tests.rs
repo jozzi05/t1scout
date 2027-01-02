@@ -19,7 +19,7 @@ use t1scout_core::profile::{self as core, ProfileValues, ProfileWrite, Validity}
 use t1scout_core::query::{
     DEFAULT_STATEMENT_BUDGET, Dir, Filter, InvalidQuery, QueryError, Visibility,
 };
-use t1scout_core::test_db::{self, TestDb};
+use t1scout_core::test_db::{self, TestDb, capture_logs};
 use t1scout_core::time::{DocInstant, EpochMillis};
 
 use super::{V1Profile, profiles_read_error, v1_document, write_documents};
@@ -356,6 +356,75 @@ async fn list_answer_is_the_stored_documents_newest_first() {
     let values = Value::Array(stored.iter().map(v1_document).collect());
     assert_eq!(fx.list("").await, values);
     fx.db.close().await;
+}
+
+// ---- DELETE ----
+
+/// v1-profile-040: a storage failure still answers `200 {}`.
+#[tokio::test]
+async fn delete_by_id_storage_failure_still_answers_empty_object() {
+    let fx = open().await;
+    fx.pool().close().await;
+    let payload = fx
+        .profile
+        .delete_by_id(test_audit_context(), "65a000000000000000000001", "")
+        .await
+        .expect("200");
+    assert_eq!(payload_json(payload).await, (200, json!({})));
+}
+
+/// v1-profile-041: a failed prune boundary read answers 500 `Mongo Error`, logged at `error` once by the facade.
+#[tokio::test]
+async fn prune_boundary_failure_is_mongo_error_logged_once() {
+    let fx = open().await;
+    fx.pool().close().await;
+    let (logs, guard) = capture_logs();
+    let err = fx
+        .profile
+        .prune(test_audit_context(), "")
+        .await
+        .err()
+        .expect("closed pool");
+    drop(guard);
+    assert_eq!(err.status_and_body().0, 500);
+    assert!(matches!(err, V1Error::Mongo), "{err:?}");
+    let text = logs.text();
+    assert_eq!(text.matches("ERROR").count(), 1, "{text}");
+    assert!(text.contains("v1 profile request failed"), "{text}");
+}
+
+/// v1-profile-041: a failed prune chunk answers 500 `Mongo Error` and is logged at `error` once, by
+/// delete-by-filter with the SQLite code; the facade adds only a `debug` line.
+#[tokio::test]
+async fn prune_storage_failure_is_logged_at_error_once() {
+    let fx = open().await;
+    let docs = Value::Array((0..11).map(|_| loop_profile()).collect());
+    fx.post(&docs).await.expect("post");
+    sqlx::query(
+        "CREATE TRIGGER fail_delete BEFORE DELETE ON profile BEGIN SELECT RAISE(ABORT, 't'); END",
+    )
+    .execute(fx.pool())
+    .await
+    .expect("trigger");
+    let (logs, guard) = capture_logs();
+    let err = fx
+        .profile
+        .prune(test_audit_context(), "keep=10")
+        .await
+        .err()
+        .expect("trigger aborts");
+    drop(guard);
+    assert!(matches!(err, V1Error::Mongo), "{err:?}");
+    let text = logs.text();
+    assert_eq!(text.matches("ERROR").count(), 1, "{text}");
+    assert!(text.contains("delete-by-filter chunk failed"), "{text}");
+    let error_line = text
+        .lines()
+        .find(|line| line.contains("ERROR"))
+        .unwrap_or_default();
+    assert!(error_line.contains("code="), "{text}");
+    assert!(text.contains("DEBUG"), "{text}");
+    assert_eq!(fx.rows().await, 11);
 }
 
 // ---- GET /profiles ----

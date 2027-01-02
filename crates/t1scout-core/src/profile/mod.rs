@@ -402,5 +402,24 @@ pub async fn current(conn: &mut SqliteConnection) -> Result<Option<Profile>, Pro
     Ok(loaded)
 }
 
+/// Hard-deletes the profiles with these core ids, soft-deleted included; stores, schedules and every `ns_profile*`
+/// row cascade. Records one hard Delete event per removed row with its last `modified_at` (audit `delete`). Unknown
+/// ids are skipped and record nothing. Empty → no SQL. Returns the removed count.
+pub async fn delete(tx: &mut WriteTx, ids: &[CoreId]) -> Result<u64, ProfileError> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let deleted = repo::delete(tx, ids).await.map_err(ProfileError::Db)?;
+    for (id, srv_modified) in &deleted {
+        tx.record_hard_delete(ChangeEvent {
+            collection: Collection::Profile,
+            op: Op::Delete,
+            id: *id,
+            srv_modified: *srv_modified,
+        });
+    }
+    Ok(u64::try_from(deleted.len()).unwrap_or(u64::MAX))
+}
+
 #[cfg(test)]
 mod tests;

@@ -24,7 +24,7 @@ mod tests_dates;
 #[cfg(test)]
 mod tests_window;
 
-pub(crate) use count::{COUNT_CLAMP, resolve as resolve_count};
+pub(crate) use count::{COUNT_CLAMP, parse_whole, resolve as resolve_count};
 pub(crate) use dates::InstantSrc;
 pub(crate) use error::ParseError;
 pub(crate) use find::{V1Collection, build as build_find};

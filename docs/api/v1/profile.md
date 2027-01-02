@@ -47,7 +47,7 @@ Auth details: [auth.md](../auth.md). All responses are JSON regardless of suffix
 
 POST and PUT `/api/v1/profile` are served behind the `v1.profile.write` flag, GET `/api/v1/profile` and
 `/api/v1/profile/current` behind `v1.profile.read` ([legacy-flags.md](../legacy-flags.md)); all also with the `.json`
-suffix and a trailing slash. PUT and `/profiles` have their own notes below; DELETE is not served yet.
+suffix and a trailing slash. PUT, DELETE and `/profiles` have their own notes below.
 
 - POST needs `api:profile:create` and `api:profile:read`; the reads need `api:profile:read`. The check runs
   before the body is read, so a missing credential answers 401 before any 400 or 413.
@@ -136,7 +136,34 @@ Tests: `put_*` in `crates/t1scout/src/v1_profile_tests.rs` and `replace_v1_*` in
 | ID | Behaviour | Source |
 |---|---|---|
 | v1-profile-040 | `DELETE /profile/{id}`: `id` must be 24-hex, else 400 `Invalid _id format`. Deletes the profile in both id forms. Response is always **`200 {}`**, even if nothing was deleted or the delete failed. | `api/profile:169-179`, `server/profile:202-212` |
-| v1-profile-041 | `DELETE /profile?keep=N` prunes: keeps the newest `N` profiles (default 100, allowed 10…10 000, else **400** `Invalid keep count` / `Must be a whole number between 10 and 10000.`) and deletes older ones, plus all without `startDate`. Response `{"acknowledged":true,"deletedCount":N,"n":N}` (`{"deletedCount":0,"n":0}` when nothing to prune). | `api/profile:80-89,150-167`, `server/profile:214-257` |
+| v1-profile-041 | `DELETE /profile?keep=N` prunes: keeps the newest `N` profiles (default 100, allowed 10…10 000, else **400** `Invalid keep count` / `Must be a whole number between 10 and 10000.`) and deletes older ones, plus all without `startDate`. The order is `startDate` desc, then `_id` desc, over **every** profile, soft-deleted included (`find({})`); the row at position `N` is the boundary, and it and everything after it go. "Plus all without `startDate`" holds only when the total is over `N`: with at most `N` profiles there is no boundary and nothing is deleted, profiles without `startDate` included (`lib/server/profile.js` `prune`, pinned image `nightscout/cgm-remote-monitor:15.0.9@sha256:28ec928271a293745724f934df2ed9f2cddaf66442de734c2780662171b611a2`). Response `{"acknowledged":true,"deletedCount":N,"n":N}` (`{"deletedCount":0,"n":0}` when nothing to prune). | `api/profile:80-89,150-167`, `server/profile:214-257` |
+
+## t1scout notes on DELETE
+
+DELETE `/api/v1/profile/{id}` and DELETE `/api/v1/profile` (prune) are served behind the `v1.profile.write` flag,
+also with the `.json` suffix and a trailing slash.
+
+- Both need `api:profile:delete` and `api:profile:read`, checked before the path and the query string. Both validate
+  `count` (`count=0` answers 400, v1-query-032) and never limit with it.
+- `/profile/{id}` takes a 24-hex `_id` of either case and hard-deletes that profile, soft-deleted included
+  (v1-query-091), with its stores and schedules. A non-hex `id` answers 400
+  `{"status":400,"message":"Invalid _id format","description":"Must be 24-character hex string."}` (KD-57: no
+  `Got: …`). Otherwise the answer is always **`200 {}`**: also when nothing matched, and when storage failed (the
+  failure is logged). One `delete` audit row when a profile was deleted, none otherwise.
+- DELETE `/api/v1/profile/current` answers like an unknown route (404): the static `current` path has no DELETE.
+  Nightscout answers 400 `Invalid _id format`. No surveyed client sends it.
+- Prune follows v1-profile-041. On a `startDate` tie with the boundary, only `_id`s of the boundary's type at or
+  below it are deleted, as MongoDB `$lte` compares only same-type `_id`s: an ObjectId boundary keeps string `_id`s and
+  a string boundary keeps ObjectIds. `keep` accepts one value of decimal digits (surrounding whitespace trimmed) in
+  10…10 000; `1e2`, `0x10`, `20.0`, an empty, repeated or bracketed `keep` answer the 400 above (Nightscout's
+  `Number()` accepts some of these). The boundary is read once, so a profile posted during the prune is kept. Rows are deleted in chunks of
+  1 000, each in its own transaction with one `delete_by_filter` audit row; a failed chunk answers 500 `Mongo
+  Error` and the chunks before it stay deleted, as `deleteMany`. Nothing to delete writes no audit row.
+
+Tests: `delete_*`, `deletes_*` and `prune_*` in `crates/t1scout/src/v1_profile_tests.rs`,
+`crates/t1scout-nightscout/src/profile/delete_tests.rs` (`prune_under_keep_keeps_missing_start_dates`,
+`prune_keeps_the_newest_and_deletes_the_rest_and_missing_start_dates`, ties by `_id` type, chunks, query plans) and
+`crates/t1scout-nightscout/src/v1/profile_tests.rs` (storage failures).
 
 ## Examples (generated data)
 
