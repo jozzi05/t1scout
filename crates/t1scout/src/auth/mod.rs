@@ -30,7 +30,7 @@ pub(crate) use failures::{FailedAuthRecorder, count_denied};
 pub use reject::AuthRejection;
 #[cfg(test)]
 pub(crate) use resolve::StubTable;
-pub(crate) use resolve::{CredentialResolver, resolve};
+pub(crate) use resolve::{CredentialResolver, Resolved, resolve};
 pub use secret::{
     ApiSecretError, ApiSecretInput, ApiSecretSources, ApiSecretState, CredentialMac,
     ENV_API_SECRET, ENV_API_SECRET_FILE, bootstrap_api_secret,
@@ -117,7 +117,12 @@ impl DataPermission {
 /// Handlers take this extractor first. Where v1 puts 401 before a query or path 400, take `Query`/`Path`
 /// as `Result<_, _Rejection>` and call `require*` first.
 #[derive(Debug, Clone, Copy)]
-pub struct V1Caller(pub Caller);
+pub struct V1Caller(
+    pub Caller,
+    /// The extractor already counted a failed credential for this request (an unresolved credential, or a
+    /// failed API secret next to a valid token). A refusal is then not counted again as a denial.
+    pub(crate) bool,
+);
 
 /// v3 caller. Missing or unresolved `Authorization` is rejected in the extractor.
 ///
@@ -127,10 +132,10 @@ pub struct V1Caller(pub Caller);
 pub struct V3Caller(pub Caller);
 
 impl V1Caller {
-    /// The v1 401. A caller whose credential did not resolve was counted as a failed credential by the
-    /// extractor; every other refusal is a denial, counted from the response.
+    /// The v1 401. A request whose failed credential the extractor already counted is not counted again;
+    /// every other refusal is a denial, counted from the response.
     fn refusal(&self) -> AuthRejection {
-        if self.0.identity == Identity::Unresolved {
+        if self.1 {
             AuthRejection::UnauthorizedV1
         } else {
             AuthRejection::DeniedV1
@@ -281,11 +286,6 @@ impl FromRequestParts<AppState> for V1Caller {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let presented = sources::read_v1(parts, state);
-        // The secret is checked first, so it is the slot that failed whenever it was presented.
-        let failed_slot = match presented.secret {
-            sources::Slot::Absent => AuthFailureKind::Token,
-            sources::Slot::Value(_) | sources::Slot::Unresolved => AuthFailureKind::ApiSecret,
-        };
         match resolve(
             ApiSurface::V1,
             presented,
@@ -295,11 +295,23 @@ impl FromRequestParts<AppState> for V1Caller {
         )
         .await
         {
-            Ok(caller) => {
-                if caller.identity == Identity::Unresolved {
-                    state.auth_failures.record(client_ip(parts), failed_slot);
+            Ok(Resolved {
+                caller,
+                secret_failed,
+            }) => {
+                // The secret is checked first, so a failed secret is the kind counted, also when a token
+                // resolved the request (which is then served as without the secret).
+                let failed = if secret_failed {
+                    Some(AuthFailureKind::ApiSecret)
+                } else if caller.identity == Identity::Unresolved {
+                    Some(AuthFailureKind::Token)
+                } else {
+                    None
+                };
+                if let Some(kind) = failed {
+                    state.auth_failures.record(client_ip(parts), kind);
                 }
-                Ok(Self(caller))
+                Ok(Self(caller, failed.is_some()))
             }
             Err(err) => Err(AuthRejection::from_storage(ApiSurface::V1, err)),
         }
@@ -335,7 +347,9 @@ impl FromRequestParts<AppState> for V3Caller {
             )
             .await
             {
-                Ok(caller) if matches!(caller.identity, Identity::Token(_)) => Ok(Self(caller)),
+                Ok(Resolved { caller, .. }) if matches!(caller.identity, Identity::Token(_)) => {
+                    Ok(Self(caller))
+                }
                 Ok(_) => {
                     tracing::debug!(surface = "v3", outcome = "bad", "authorization unresolved");
                     state
