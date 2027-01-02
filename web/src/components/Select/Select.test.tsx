@@ -171,7 +171,6 @@ describe('Select', () => {
       expanded: false,
     });
     await expectNoAxeViolations(container);
-    await screenshot();
 
     await select.open();
     await select.expectOpen(label);

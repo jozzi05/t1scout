@@ -33,7 +33,6 @@ describe('RouteErrorFallback', () => {
     expect(onReload).toHaveBeenCalledOnce();
     expect(onRetry).not.toHaveBeenCalled();
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('calls onRetry when Retry is pressed for a non-chunk error', async () => {
@@ -50,6 +49,5 @@ describe('RouteErrorFallback', () => {
     expect(onRetry).toHaveBeenCalledOnce();
     expect(onReload).not.toHaveBeenCalled();
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 });

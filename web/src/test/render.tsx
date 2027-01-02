@@ -1,8 +1,8 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { createMemoryHistory } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
-import { onTestFinished } from 'vitest';
-import { page } from 'vitest/browser';
+import { inject, onTestFinished } from 'vitest';
+import { page, server } from 'vitest/browser';
 import { render } from 'vitest-browser-react';
 
 import type { ApiClient } from '../api/client';
@@ -92,13 +92,18 @@ export async function renderApp(options: RenderAppOptions = {}) {
 }
 
 /**
- * Saves a screenshot of the page for reviewing the change (test-results/screenshots/, not committed, never
- * compared). Waits for web fonts first so the picture shows the real typography. The test frame paints only
- * its viewport, so a taller page is captured by growing the viewport to the page height for the shot (same
- * width) and restoring it afterwards. `viewportOnly` captures just what is on screen without resizing, for a
- * state a resize would undo (a hover tooltip, which the re-laid-out chart closes).
+ * Saves a screenshot of the page for showing a UI change in its pull request (test-results/screenshots/, not
+ * committed, never compared). Does nothing unless screenshots are on (`mise run screenshots:web [spec…]`), and
+ * nothing when the window is not as wide as its setup, so a picture under phone-dark/ is always phone-sized
+ * (a test that sets a desktop window is pictured only under desktop-light/). Call it only for states a pull
+ * request has to show, once per state. Waits for web fonts first so the picture shows the real typography.
+ * The test frame paints only its viewport, so a taller page is captured by growing the viewport to the page
+ * height for the shot (same width) and restoring it afterwards. `viewportOnly` captures just what is on
+ * screen without resizing, for a state a resize would undo (a hover tooltip, which the re-laid-out chart
+ * closes).
  */
 export async function screenshot({ viewportOnly = false }: { viewportOnly?: boolean } = {}) {
+  if (!inject('screenshots') || window.innerWidth !== server.config.browser.viewport.width) return;
   await document.fonts.ready;
   const { innerWidth: width, innerHeight: height } = window;
   const pageHeight = document.documentElement.scrollHeight;
