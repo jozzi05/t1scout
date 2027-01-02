@@ -550,3 +550,108 @@ async fn profiles_tie_set_follows_the_requested_direction() {
     );
     fx.db.close().await;
 }
+
+const PROFILES_READ_FAILED: &str = "t1scout_nightscout::v1::profile: v1 profile read failed";
+
+async fn sqlite_error(pool: &SqlitePool) -> sqlx::Error {
+    sqlx::query("SELECT * FROM no_such_table")
+        .execute(pool)
+        .await
+        .expect_err("missing table")
+}
+
+/// `profiles_read_error`'s answer and log text for one store error.
+fn profiles_failure(err: NsProfileError) -> ((u16, Value), String) {
+    let (logs, guard) = capture_logs();
+    let answer = profiles_read_error(err).status_and_body();
+    drop(guard);
+    (answer, logs.text())
+}
+
+/// v1-profile-006: every database failure of a `/profiles` read answers 500 `Unable to read profiles`, logged once at
+/// `error` under the profile target with the variant and SQLite code, never the SQL.
+#[tokio::test]
+async fn profiles_read_error_logs_variant_and_sqlite_code() {
+    let db = test_db::open().await;
+    let cases = [
+        ("Db", NsProfileError::Db(sqlite_error(&db.pool).await)),
+        (
+            "Core(Db)",
+            NsProfileError::Core(core::ProfileError::Db(sqlite_error(&db.pool).await)),
+        ),
+        (
+            "Query(Db)",
+            NsProfileError::Query(QueryError::Db(sqlite_error(&db.pool).await)),
+        ),
+        (
+            "PruneDelete(Db)",
+            NsProfileError::PruneDelete(QueryError::Db(sqlite_error(&db.pool).await)),
+        ),
+    ];
+    for (variant, err) in cases {
+        let (answer, text) = profiles_failure(err);
+        assert_eq!(answer, unable_to_read_profiles(), "{variant}");
+        assert_eq!(text.matches("ERROR").count(), 1, "{text}");
+        let line = text
+            .lines()
+            .find(|l| l.contains("ERROR"))
+            .unwrap_or_default();
+        assert!(
+            line.contains(&format!("{PROFILES_READ_FAILED} variant=\"{variant}\"")),
+            "{text}"
+        );
+        assert!(line.contains("code=\"1\""), "{text}");
+        assert!(!text.contains("no_such_table"), "{text}");
+    }
+    let cases = [
+        ("Query(Timeout)", NsProfileError::Query(QueryError::Timeout)),
+        (
+            "PruneDelete(Invalid)",
+            NsProfileError::PruneDelete(QueryError::Invalid(InvalidQuery::Limit)),
+        ),
+    ];
+    for (variant, err) in cases {
+        let (answer, text) = profiles_failure(err);
+        assert_eq!(answer, unable_to_read_profiles(), "{variant}");
+        assert_eq!(text.matches("ERROR").count(), 1, "{text}");
+        assert!(
+            text.contains(&format!("{PROFILES_READ_FAILED} variant=\"{variant}\"")),
+            "{text}"
+        );
+        assert!(!text.contains("code="), "{text}");
+    }
+    db.close().await;
+}
+
+/// Our own clamp is a server fault (`error`); an engine cap the client hit is a refusal (`warn`, 400).
+#[test]
+fn profiles_read_error_log_levels() {
+    let (answer, text) = profiles_failure(NsProfileError::Query(QueryError::Invalid(
+        InvalidQuery::Limit,
+    )));
+    assert_eq!(answer, unable_to_read_profiles());
+    assert_eq!(text.matches("ERROR").count(), 1, "{text}");
+    assert!(
+        text.contains(&format!(
+            "{PROFILES_READ_FAILED} variant=\"Query(Invalid)\""
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("code="), "{text}");
+
+    let (answer, text) = profiles_failure(NsProfileError::Query(QueryError::Invalid(
+        InvalidQuery::TooManyBinds,
+    )));
+    assert_eq!(
+        answer,
+        V1Error::Query(ParseError::Invalid(InvalidQuery::TooManyBinds)).status_and_body()
+    );
+    assert!(!text.contains("ERROR"), "{text}");
+    assert_eq!(text.matches("WARN").count(), 1, "{text}");
+    assert!(
+        text.contains(
+            "t1scout_nightscout::v1::profile: v1 query refused variant=\"Query(Invalid)\""
+        ),
+        "{text}"
+    );
+}

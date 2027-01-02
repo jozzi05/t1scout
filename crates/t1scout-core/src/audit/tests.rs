@@ -119,7 +119,9 @@ async fn audit_log_columns_are_exactly() {
             "subject",
             "document_ids",
             "count",
-            "target"
+            "target",
+            "first_at",
+            "last_at"
         ]
     );
     db.close().await;

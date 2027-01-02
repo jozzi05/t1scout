@@ -4,6 +4,7 @@
 //! socket.io. The legacy API secret is verified in `secret`, access tokens are generated, tagged and looked up
 //! through `token`; JWTs are filled in by a later issue and stay unresolved until then.
 
+mod failures;
 mod reject;
 mod resolve;
 mod secret;
@@ -15,9 +16,11 @@ mod token;
 mod token_tests;
 mod verify;
 
+use std::net::IpAddr;
+
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use t1scout_core::audit::{Actor, AuditContext};
+use t1scout_core::audit::{Actor, AuditContext, AuthFailureKind};
 use t1scout_core::auth::{Permission, PermissionSet};
 use t1scout_core::id::CoreId;
 use t1scout_nightscout::nightscout_string;
@@ -25,6 +28,8 @@ use t1scout_nightscout::nightscout_string;
 use crate::AppState;
 use crate::client_ip::ResolvedClientIp;
 
+pub use failures::{FLUSH_ON_SHUTDOWN_TIMEOUT, FailureFlush, spawn_failure_flush};
+pub(crate) use failures::{FailedAuthRecorder, count_denied};
 pub use reject::AuthRejection;
 #[cfg(test)]
 pub(crate) use resolve::StubTable;
@@ -126,6 +131,16 @@ pub struct V1Caller(pub Caller);
 pub struct V3Caller(pub Caller);
 
 impl V1Caller {
+    /// The v1 401. A caller whose credential did not resolve was counted as a failed credential by the
+    /// extractor; every other refusal is a denial, counted from the response.
+    fn refusal(&self) -> AuthRejection {
+        if self.0.identity == Identity::Unresolved {
+            AuthRejection::UnauthorizedV1
+        } else {
+            AuthRejection::DeniedV1
+        }
+    }
+
     pub fn require(&self, permission: Permission) -> Result<(), AuthRejection> {
         if self.0.permissions.contains(permission) {
             Ok(())
@@ -135,7 +150,7 @@ impl V1Caller {
                 outcome = "denied",
                 "permission check failed"
             );
-            Err(AuthRejection::UnauthorizedV1)
+            Err(self.refusal())
         }
     }
 
@@ -157,7 +172,7 @@ impl V1Caller {
                     outcome = "unauthenticated",
                     "credential required"
                 );
-                Err(AuthRejection::UnauthorizedV1)
+                Err(self.refusal())
             }
         }
     }
@@ -254,6 +269,14 @@ fn v1_read_for_write(write: Permission) -> Option<Permission> {
     }
 }
 
+/// The address failed attempts are counted under: the resolved client IP, never a forwarding header.
+fn client_ip(parts: &Parts) -> Option<IpAddr> {
+    parts
+        .extensions
+        .get::<ResolvedClientIp>()
+        .map(|ResolvedClientIp(ip)| *ip)
+}
+
 impl FromRequestParts<AppState> for V1Caller {
     type Rejection = AuthRejection;
 
@@ -262,6 +285,11 @@ impl FromRequestParts<AppState> for V1Caller {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let presented = sources::read_v1(parts, state);
+        // The secret is checked first, so it is the slot that failed whenever it was presented.
+        let failed_slot = match presented.secret {
+            sources::Slot::Absent => AuthFailureKind::Token,
+            sources::Slot::Value(_) | sources::Slot::Unresolved => AuthFailureKind::ApiSecret,
+        };
         match resolve(
             ApiSurface::V1,
             presented,
@@ -271,7 +299,12 @@ impl FromRequestParts<AppState> for V1Caller {
         )
         .await
         {
-            Ok(caller) => Ok(Self(caller)),
+            Ok(caller) => {
+                if caller.identity == Identity::Unresolved {
+                    state.auth_failures.record(client_ip(parts), failed_slot);
+                }
+                Ok(Self(caller))
+            }
             Err(err) => Err(AuthRejection::from_storage(ApiSurface::V1, err)),
         }
     }
@@ -292,6 +325,9 @@ impl FromRequestParts<AppState> for V3Caller {
             }
             sources::V3Header::Bad => {
                 tracing::debug!(surface = "v3", outcome = "bad", "authorization unresolved");
+                state
+                    .auth_failures
+                    .record(client_ip(parts), AuthFailureKind::Token);
                 Err(AuthRejection::V3Bad)
             }
             sources::V3Header::Value(_) => match resolve(
@@ -306,6 +342,9 @@ impl FromRequestParts<AppState> for V3Caller {
                 Ok(caller) if matches!(caller.identity, Identity::Token(_)) => Ok(Self(caller)),
                 Ok(_) => {
                     tracing::debug!(surface = "v3", outcome = "bad", "authorization unresolved");
+                    state
+                        .auth_failures
+                        .record(client_ip(parts), AuthFailureKind::Token);
                     Err(AuthRejection::V3Bad)
                 }
                 Err(err) => Err(AuthRejection::from_storage(ApiSurface::V3, err)),

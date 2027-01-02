@@ -120,6 +120,8 @@ async fn main() -> ExitCode {
         }
     };
 
+    let failure_flush = t1scout::auth::spawn_failure_flush(&state);
+
     let app = match t1scout::try_router(state, config.client_ip_source.clone()) {
         Ok(app) => app,
         Err(err) => {
@@ -158,6 +160,10 @@ async fn main() -> ExitCode {
 
     let result = t1scout::serve(listener, app, shutdown).await;
 
+    // After the server stopped, so the last window is complete, and before the database closes.
+    failure_flush
+        .finish(t1scout::auth::FLUSH_ON_SHUTDOWN_TIMEOUT)
+        .await;
     store.close().await;
     // Held for the server's lifetime: the pepper now lives in the `CredentialMac` inside `AppState`; #147 moves
     // the JWT key.

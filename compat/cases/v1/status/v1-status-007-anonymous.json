@@ -1,0 +1,8 @@
+{
+  "id": "v1-status-007-anonymous",
+  "title": "Status without a credential (default roles denied) answers the v1 401",
+  "spec": "docs/api/v1/status.md",
+  "request": { "method": "GET", "path": "/api/v1/status.json", "auth": false },
+  "expect": { "status": 401 },
+  "t1scout": { "pending": true }
+}

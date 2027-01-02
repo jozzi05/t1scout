@@ -26,6 +26,7 @@ pub enum Flag {
     V1DevicestatusRead,
     V1Verifyauth,
     V1ExperimentsTest,
+    V1Status,
     V2AuthorizationRequest,
     V2Properties,
     ApiSecretHeader,
@@ -86,6 +87,8 @@ pub struct FlagInfo {
 ///
 /// Paths are unsuffixed: the v1 suffix rewrite strips a recognised suffix (`.json`, `.csv`, …) and sets
 /// `Accept` before routing, so `/api/v1/entries.json` reaches the `/api/v1/entries` route.
+/// One exception: [`route::V1_STATUS_JS_GET`]. Nightscout accepts `.js` only on its status router
+/// (`lib/api/status.js:10-12`), so the shared rewrite does not know `.js` and that path is bound as is.
 pub mod route {
     use super::{Flag, LegacyRoute};
     use axum::http::Method;
@@ -160,6 +163,17 @@ pub mod route {
         method: Method::GET,
         path: "/api/v1/experiments/test",
     };
+    pub const V1_STATUS_GET: LegacyRoute = LegacyRoute {
+        flag: Flag::V1Status,
+        method: Method::GET,
+        path: "/api/v1/status",
+    };
+    /// Suffixed on purpose: see the module doc.
+    pub const V1_STATUS_JS_GET: LegacyRoute = LegacyRoute {
+        flag: Flag::V1Status,
+        method: Method::GET,
+        path: "/api/v1/status.js",
+    };
     pub const V2_AUTHORIZATION_REQUEST_GET: LegacyRoute = LegacyRoute {
         flag: Flag::V2AuthorizationRequest,
         method: Method::GET,
@@ -193,6 +207,7 @@ const V1_PROFILE_WRITE_ROUTES: &[LegacyRoute] = &[
 const V1_DEVICESTATUS_READ_ROUTES: &[LegacyRoute] = &[route::V1_DEVICESTATUS_GET];
 const V1_VERIFYAUTH_ROUTES: &[LegacyRoute] = &[route::V1_VERIFYAUTH_GET];
 const V1_EXPERIMENTS_TEST_ROUTES: &[LegacyRoute] = &[route::V1_EXPERIMENTS_TEST_GET];
+const V1_STATUS_ROUTES: &[LegacyRoute] = &[route::V1_STATUS_GET, route::V1_STATUS_JS_GET];
 const V2_AUTHORIZATION_REQUEST_ROUTES: &[LegacyRoute] = &[route::V2_AUTHORIZATION_REQUEST_GET];
 const V2_PROPERTIES_ROUTES: &[LegacyRoute] = &[route::V2_PROPERTIES_GET];
 const WATCH_PEBBLE_ROUTES: &[LegacyRoute] = &[route::WATCH_PEBBLE_GET];
@@ -303,6 +318,24 @@ const V1_EXPERIMENTS_TEST: FlagInfo = FlagInfo {
     data: &[Data::Credentials],
 };
 
+const V1_STATUS: FlagInfo = FlagInfo {
+    id: "v1.status",
+    group: Group::V1,
+    default: false,
+    routes: V1_STATUS_ROUTES,
+    clients: &[
+        "xdrip",
+        "nightguard",
+        "home-assistant",
+        "nightscout-reporter",
+        "nightwear",
+        "zightscout",
+        "gluroo",
+    ],
+    replacement: Replacement::NotYet,
+    data: &[Data::SiteSettings],
+};
+
 const V2_AUTHORIZATION_REQUEST: FlagInfo = FlagInfo {
     id: "v2.authorization.request",
     group: Group::V2,
@@ -392,7 +425,7 @@ impl Group {
 }
 
 impl Flag {
-    pub const ALL: [Flag; 12] = [
+    pub const ALL: [Flag; 13] = [
         Self::V1EntriesRead,
         Self::V1EntriesWrite,
         Self::V1ProfileRead,
@@ -400,6 +433,7 @@ impl Flag {
         Self::V1DevicestatusRead,
         Self::V1Verifyauth,
         Self::V1ExperimentsTest,
+        Self::V1Status,
         Self::V2AuthorizationRequest,
         Self::V2Properties,
         Self::ApiSecretHeader,
@@ -416,6 +450,7 @@ impl Flag {
             Self::V1DevicestatusRead => &V1_DEVICESTATUS_READ,
             Self::V1Verifyauth => &V1_VERIFYAUTH,
             Self::V1ExperimentsTest => &V1_EXPERIMENTS_TEST,
+            Self::V1Status => &V1_STATUS,
             Self::V2AuthorizationRequest => &V2_AUTHORIZATION_REQUEST,
             Self::V2Properties => &V2_PROPERTIES,
             Self::ApiSecretHeader => &API_SECRET_HEADER,
@@ -535,6 +570,7 @@ mod tests {
         assert!(!Flag::V1DevicestatusRead.info().default);
         assert!(!Flag::V1Verifyauth.info().default);
         assert!(!Flag::V1ExperimentsTest.info().default);
+        assert!(!Flag::V1Status.info().default);
         assert!(!Flag::V2AuthorizationRequest.info().default);
         assert!(!Flag::V2Properties.info().default);
         assert!(!Flag::ApiSecretHeader.info().default);
@@ -611,6 +647,23 @@ mod tests {
             route::V1_EXPERIMENTS_TEST_GET.path,
             "/api/v1/experiments/test"
         );
+    }
+
+    #[test]
+    fn v1_status_routes() {
+        let info = Flag::V1Status.info();
+        assert_eq!(info.id, "v1.status");
+        assert_eq!(info.group, Group::V1);
+        assert_eq!(
+            info.routes,
+            &[route::V1_STATUS_GET, route::V1_STATUS_JS_GET]
+        );
+        assert_eq!(route::V1_STATUS_GET.method, Method::GET);
+        assert_eq!(route::V1_STATUS_GET.path, "/api/v1/status");
+        assert_eq!(route::V1_STATUS_JS_GET.method, Method::GET);
+        assert_eq!(route::V1_STATUS_JS_GET.path, "/api/v1/status.js");
+        assert_eq!(info.data, &[Data::SiteSettings]);
+        assert_eq!(info.replacement, Replacement::NotYet);
     }
 
     #[test]

@@ -1430,3 +1430,5 @@ async fn t31_secret_wins_over_a_token_with_the_same_text() {
         r#"{"identity":"ApiSecret","nightscout_admin":true}"#
     );
 }
+
+mod failures;

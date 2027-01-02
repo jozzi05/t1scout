@@ -59,7 +59,8 @@ the role id as 32 lowercase hex characters in `target`. A legacy-flag change sto
 `ns_legacy_flags.changed_by` is the actor kind, or `token:<32 hex>` for a token.
 
 Permission strings, role notes, token names and presented secrets are not stored. Failed
-authentication is not written on the request path; aggregation is a later change.
+authentication is not written on the request path; it is aggregated as described in the
+[amendment of 2027-01-02](#amendment-2027-01-02-failed-authentication-audit-entries).
 
 Storing the secret on first start writes one `secret_enable` row with actor `system` and no subject
 or target; if the audit write fails startup stops with nothing stored and a restart retries.
@@ -80,3 +81,71 @@ insert when they are designed.
 - Access tokens are stored as HMAC tags of the secret part and of the token's SHA-1 (table `token_secrets`) and found
   by an indexed equality lookup on the tag. That is allowed for HMAC tags keyed with a secret held outside the
   database; comparing a presented value with one stored value still uses a constant-time compare.
+
+## Amendment (2027-01-02): failed-authentication audit entries
+
+Failed authentication is counted in memory and written to `audit_log` in batches. A failed request
+only adds 1 to a counter: it never opens a write transaction, so a client without credentials cannot
+cause one database write per request.
+
+| Column | Value |
+|---|---|
+| `action` | `auth_failed` |
+| actor | `anonymous`, also when the refused caller held a valid token: the row says that an address was refused, not who it was |
+| `client_ip` | the client address from `ResolvedClientIp`: an IPv4 address, or the /64 network address of an IPv6 client; NULL for the overflow group (below) |
+| `target` | the kind: `api_secret`, `token` or `denied` |
+| `count` | failed attempts of that kind from that address in the window |
+| `first_at`, `last_at` | time of the first and the last of those attempts (epoch ms); NULL on every other action |
+| `at` | when the window was written |
+
+There is one row per address and kind per **15-minute window**, and all rows of a window are written
+in one transaction with one multi-row insert. A window without failed attempts writes nothing.
+
+**What counts.** One request counts once.
+
+- `api_secret`: a v1 request whose API secret slot held a value and that did not authenticate. This
+  includes the right secret sent through a source that is turned off. The secret is checked first, so
+  a request with a wrong secret and a wrong token is `api_secret`.
+- `token`: a v1 request with a token or JWT that does not resolve and no secret, and a v3 request
+  whose bearer value does not resolve or whose `Authorization` header is unusable (sent twice,
+  oversized, or not printable ASCII).
+- `denied`: a v1 request answered 401 for lack of permission without a bad credential, that is with
+  no credential at all or with a valid one that lacks the permission. This is the permission denial
+  the Decision section stores as a failed authentication.
+- `GET /api/v1/verifyauth` with a bad credential counts although it answers 200, and so does a refused
+  Socket.IO CONNECT.
+
+Not counted: a request without any credential that is allowed; a v3 request without a bearer
+credential (no `Authorization`, or one that is not `Bearer <value>`); a v3 403, which is an
+authenticated token without the permission; a storage failure (500). Two known limits: a wrong API
+secret sent together with a valid token leaves no row, because the request authenticated; and a
+credential sent to a path no route serves (an unknown path or a legacy route that is turned off) is
+never looked at.
+
+**Nothing of the presented credential is stored or logged:** no value, digest, prefix or length. The
+counter is keyed by address and kind only.
+
+**Bounds.** At most 256 groups with an address are kept per window. Attempts from further addresses
+are not dropped: they are counted in one overflow group per kind, stored with `client_ip` NULL, and
+the server logs one warning for that window. So a window writes at most 259 rows, and memory stays
+fixed at about 25 KiB. IPv6 clients are grouped by /64 so that a host rotating addresses inside its
+network uses one group; a client with a larger prefix can still fill the groups, which is what the
+cap is for. Worst case, with the groups full in every window, is about 25 000 rows or 2 MB a day,
+close to 800 MB a year under a sustained attack. The rate is bounded but the total is not:
+`audit_log` is insert-only, so retention is a later change.
+
+**What can be lost.** Counts live in memory until their window ends. A graceful stop writes the open
+window after the server stopped and before the database closes, waiting at most 1 second. Lost are:
+
+- the open window (up to 15 minutes) on a crash, a kill, or a stop that runs past the container's
+  stop timeout;
+- a window whose write fails, for example while the database is locked or the disk is full. It is
+  logged with the number of groups and attempts and not retried, so memory does not depend on how
+  long the database stays unavailable;
+- at shutdown, a write that does not finish within the 1 second, and attempts on connections that are
+  still being closed after the grace period.
+
+Behind a reverse proxy the client address is only meaningful with `T1SCOUT_CLIENT_IP_SOURCE` set;
+without it every attempt is recorded under the proxy's address.
+
+Blocking or slowing down clients that keep failing is a separate decision (rate limiting, above).
