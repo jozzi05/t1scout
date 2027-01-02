@@ -24,60 +24,60 @@ use crate::pipeline::sanitise::{MarkupBudget, purify_document};
 /// Modelled v1 entry fields except `_id`, `sysTime`, `utcOffset`, `date` and `dateString`.
 /// Every `Sent` field carries `#[serde(default)]` so a missing key is `Absent`, not `Null`.
 #[derive(Debug, Deserialize)]
-struct V1EntryDto {
+pub(super) struct V1EntryDto {
     #[serde(default)]
-    identifier: Sent<Text<1024>>,
+    pub(super) identifier: Sent<Text<1024>>,
     #[serde(default, rename = "type")]
-    type_text: Sent<Text<1024>>,
+    pub(super) type_text: Sent<Text<1024>>,
     #[serde(default)]
-    sgv: Sent<Real>,
+    pub(super) sgv: Sent<Real>,
     #[serde(default)]
-    mbg: Sent<Real>,
+    pub(super) mbg: Sent<Real>,
     #[serde(default)]
-    direction: Sent<Text<1024>>,
+    pub(super) direction: Sent<Text<1024>>,
     #[serde(default)]
-    trend: Sent<Integer>,
+    pub(super) trend: Sent<Integer>,
     #[serde(default, rename = "trendRate")]
-    trend_rate: Sent<Real>,
+    pub(super) trend_rate: Sent<Real>,
     #[serde(default)]
-    delta: Sent<Real>,
+    pub(super) delta: Sent<Real>,
     #[serde(default)]
-    noise: Sent<Integer>,
+    pub(super) noise: Sent<Integer>,
     #[serde(default)]
-    filtered: Sent<Real>,
+    pub(super) filtered: Sent<Real>,
     #[serde(default)]
-    unfiltered: Sent<Real>,
+    pub(super) unfiltered: Sent<Real>,
     #[serde(default)]
-    rssi: Sent<Integer>,
+    pub(super) rssi: Sent<Integer>,
     #[serde(default)]
-    device: Sent<Text<1024>>,
+    pub(super) device: Sent<Text<1024>>,
     #[serde(default)]
-    slope: Sent<Real>,
+    pub(super) slope: Sent<Real>,
     #[serde(default)]
-    intercept: Sent<Real>,
+    pub(super) intercept: Sent<Real>,
     #[serde(default)]
-    scale: Sent<Real>,
+    pub(super) scale: Sent<Real>,
     #[serde(default, rename = "isCalibration")]
-    is_calibration: Sent<Bool>,
+    pub(super) is_calibration: Sent<Bool>,
     /// Trio `id`.
     #[serde(default)]
-    id: Sent<Text<1024>>,
+    pub(super) id: Sent<Text<1024>>,
     #[serde(default)]
-    app: Sent<Text<1024>>,
+    pub(super) app: Sent<Text<1024>>,
     #[serde(default)]
-    subject: Sent<Text<256>>,
+    pub(super) subject: Sent<Text<256>>,
     #[serde(default, rename = "modifiedBy")]
-    modified_by: Sent<Text<256>>,
+    pub(super) modified_by: Sent<Text<256>>,
     #[serde(default, rename = "isReadOnly")]
-    is_read_only: Sent<Bool>,
+    pub(super) is_read_only: Sent<Bool>,
     #[serde(default, rename = "readOnly")]
-    read_only: Sent<Bool>,
+    pub(super) read_only: Sent<Bool>,
     #[serde(default)]
-    readonly: Sent<Bool>,
+    pub(super) readonly: Sent<Bool>,
     #[serde(default, rename = "isValid")]
-    is_valid: Sent<Bool>,
+    pub(super) is_valid: Sent<Bool>,
     #[serde(flatten)]
-    extra: Map<String, Value>,
+    pub(super) extra: Map<String, Value>,
 }
 
 /// Pieces assembled per document before [`TryFrom`] into [`V1EntryDoc`].

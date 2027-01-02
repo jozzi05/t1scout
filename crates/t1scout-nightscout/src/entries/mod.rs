@@ -9,6 +9,14 @@
 
 mod doc;
 mod extra;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "first used by the import engine's batch write (#203)"
+    )
+)]
+mod import;
 mod plan;
 mod query;
 pub(crate) mod render;
@@ -204,7 +212,9 @@ impl EntriesStore {
             .core
             .iter()
             .map(|w| match w {
-                core::EntryWrite::Insert { id, .. } | core::EntryWrite::Patch { id, .. } => *id,
+                core::EntryWrite::Insert { id, .. }
+                | core::EntryWrite::Patch { id, .. }
+                | core::EntryWrite::Replace { id, .. } => *id,
             })
             .collect();
         let rows: Vec<_> = core_ids.into_iter().zip(plan.ns_ids).zip(stamps).collect();
@@ -441,6 +451,8 @@ impl EntriesStore {
     }
 }
 
+#[cfg(test)]
+mod import_tests;
 #[cfg(test)]
 mod query_seed;
 #[cfg(test)]

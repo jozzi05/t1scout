@@ -219,7 +219,7 @@ pub struct EntryPatch {
 }
 
 impl EntryPatch {
-    /// Every column set to `values`: the insert form of a row.
+    /// Every column set to `values`: the insert and replace form of a row.
     fn set_all(values: &EntryValues) -> Self {
         Self {
             measured_at: Change::Set(values.measured_at),
@@ -260,6 +260,15 @@ pub enum EntryWrite {
         patch: EntryPatch,
         validity: Validity,
     },
+    /// Whole-row replace of an existing row (an import of a changed document, mig-id-014): every value column set
+    /// to `values` (a field the replacement lacks is NULL afterwards), otherwise as `Patch`: `modified_at` = its
+    /// stamp, `server_created_at` kept, `Valid` → `deleted_at` NULL, `Deleted` → `coalesce(deleted_at, stamp)`.
+    /// Only the import engine builds it; the v1 and v3 write paths never do.
+    Replace {
+        id: CoreId,
+        values: EntryValues,
+        validity: Validity,
+    },
 }
 
 /// A stored entry.
@@ -279,8 +288,8 @@ pub struct Entry {
 pub enum EntriesError {
     #[error("more than {MAX_WRITE_ENTRIES} entries in one write")]
     TooMany,
-    /// An UPDATE matched fewer rows than it targeted (a `Patch` write, a soft delete, or a Nightscout `extra` /
-    /// `modified_by` update).
+    /// An UPDATE matched fewer rows than it targeted (a `Patch` or `Replace` write, a soft delete, or a Nightscout
+    /// `extra` / `modified_by` update).
     #[error("an entry to patch does not exist")]
     Missing,
     #[error("change clock exhausted: stamps must stay below 10000-01-01")]
@@ -320,10 +329,10 @@ pub async fn write(
     #[cfg(debug_assertions)]
     debug_assert!(
         all_unique(writes.iter().filter_map(|write| match write {
-            EntryWrite::Patch { id, .. } => Some(*id),
+            EntryWrite::Patch { id, .. } | EntryWrite::Replace { id, .. } => Some(*id),
             EntryWrite::Insert { .. } => None,
         })),
-        "patch ids must be unique within a write"
+        "patch and replace ids must be unique within a write"
     );
     let stamps: Vec<EpochMillis> = tick(
         tx,
@@ -339,7 +348,7 @@ pub async fn write(
         .map_err(EntriesError::Db)?;
     let patches = writes
         .iter()
-        .filter(|w| matches!(w, EntryWrite::Patch { .. }))
+        .filter(|w| matches!(w, EntryWrite::Patch { .. } | EntryWrite::Replace { .. }))
         .count();
     let patched = repo::patch(tx, writes, &stamps)
         .await
@@ -350,7 +359,7 @@ pub async fn write(
     for (write, stamp) in writes.iter().zip(&stamps) {
         let (op, id) = match write {
             EntryWrite::Insert { id, .. } => (Op::Create, *id),
-            EntryWrite::Patch { id, .. } => (Op::Update, *id),
+            EntryWrite::Patch { id, .. } | EntryWrite::Replace { id, .. } => (Op::Update, *id),
         };
         tx.record(ChangeEvent {
             collection: Collection::Entries,
