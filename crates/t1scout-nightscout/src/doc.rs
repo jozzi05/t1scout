@@ -8,6 +8,7 @@ use t1scout_core::number::FiniteF64;
 use t1scout_core::text::{BoundedText, TextTooLong};
 
 use crate::ids::parse_object_id;
+use crate::pipeline::extra::is_credential_key;
 
 /// A field as the client sent it: needed for `$set` (a `null` clears) and for echoing the posted document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -184,6 +185,7 @@ pub(crate) fn json_real(number: FiniteF64) -> Value {
 }
 
 /// Merges the unknown fields stored as `extra` JSON text into `map`; a key already in `map` (a modelled field) wins.
+/// `token` and `secret` are skipped: rows stored before KD-97 may still hold them.
 /// `level` names the document kind in the log line when the text is not an object.
 pub(crate) fn merge_extra(map: &mut Map<String, Value>, extra: Option<&str>, level: &str) {
     let Some(text) = extra else {
@@ -192,7 +194,9 @@ pub(crate) fn merge_extra(map: &mut Map<String, Value>, extra: Option<&str>, lev
     match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(extra)) => {
             for (key, value) in extra {
-                map.entry(key).or_insert(value);
+                if !is_credential_key(&key) {
+                    map.entry(key).or_insert(value);
+                }
             }
         }
         _ => {
@@ -304,5 +308,18 @@ mod tests {
         map.insert("sgv".to_owned(), json!(104));
         merge_extra(&mut map, Some(r#"{"sgv":1,"mills":5}"#), "entry");
         assert_eq!(Value::Object(map), json!({"sgv": 104, "mills": 5}));
+    }
+
+    #[test]
+    fn merge_extra_skips_stored_credentials() {
+        let mut map = Map::new();
+        map.insert("sgv".to_owned(), json!(104));
+        let stored =
+            r#"{"token":"tok-canary-537","xDripCustom":{"a":1},"secret":"sec-canary-537","z":2}"#;
+        merge_extra(&mut map, Some(stored), "entry");
+        assert_eq!(
+            Value::Object(map),
+            json!({"sgv": 104, "xDripCustom": {"a": 1}, "z": 2})
+        );
     }
 }

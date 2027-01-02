@@ -10,6 +10,9 @@
 //! 4. **Validate** v3 input (#126+) with the spec's verbatim messages.
 //! 5. **Deserialise**: [`error::deserialize_document`] into the DTO; the error names the field path.
 //!    Then [`extra::Extra::check`] for the unknown fields of each modelled level.
+//!    `Extra::check` (and the device-status `Original::check`) drop `token` and `secret` first (KD-97): the one
+//!    step every stored record goes through, v1 and v3 writes and imports alike, so a body credential is never
+//!    stored. An importer builds the same types and inherits it.
 //! 6. **Map errors**: [`error::PipelineError::v1_body`] / [`error::PipelineError::v3_body`].
 //! 7. **Convert** (#126+): `TryFrom<Dto>` into the core input.
 //!
