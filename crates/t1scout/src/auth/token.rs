@@ -15,6 +15,7 @@ use secrecy::{ExposeSecret, ExposeSecretMut, SecretBox, SecretString};
 use sha1::{Digest, Sha1};
 use t1scout_core::auth::{TAG_LEN, TokenName, TokenSecretTags, TokenTagForm};
 
+use super::random::{RandomError, random_lower_hex};
 use super::secret::{CredentialMac, SHA1_HEX_LEN, SHA1_LEN};
 
 const LABEL_TOKEN_SECRET: &[u8] = b"t1scout/token/secret\0";
@@ -26,10 +27,8 @@ const PREFIX_CHARS: usize = 10;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TokenGenerateError {
-    #[error("cannot generate an access token: the system random source failed")]
-    Random(#[source] getrandom::Error),
-    #[error("cannot generate an access token: hex encoding failed")]
-    Encode,
+    #[error("cannot generate an access token")]
+    Random(#[source] RandomError),
 }
 
 /// Nightscout's name prefix (auth-token-003): lower-case, ASCII word characters only, first 10.
@@ -43,17 +42,13 @@ fn name_prefix(name: &str) -> String {
 
 /// A new token for `name`: `<prefix>-<32 hex>`. Shown once by the caller; only [`token_tags`] are stored.
 pub fn generate_token(name: &TokenName) -> Result<SecretString, TokenGenerateError> {
-    let mut random = SecretBox::new(Box::new([0_u8; SECRET_BYTES]));
-    getrandom::fill(random.expose_secret_mut()).map_err(TokenGenerateError::Random)?;
-    let mut hex = SecretBox::new(Box::new([0_u8; SECRET_HEX_LEN]));
-    let secret = base16ct::lower::encode_str(random.expose_secret(), hex.expose_secret_mut())
-        .map_err(|_| TokenGenerateError::Encode)?;
+    let secret = random_lower_hex::<SECRET_BYTES>().map_err(TokenGenerateError::Random)?;
     let prefix = name_prefix(name.as_str());
     // Sized up front so the string never reallocates and leaves a copy behind.
     let mut token = String::with_capacity(prefix.len() + 1 + SECRET_HEX_LEN);
     token.push_str(&prefix);
     token.push('-');
-    token.push_str(secret);
+    token.push_str(secret.expose_secret());
     Ok(SecretString::from(token))
 }
 

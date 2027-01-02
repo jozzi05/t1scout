@@ -98,6 +98,8 @@ pub(crate) enum AuditAction {
     RevokeToken,
     LegacyFlag,
     SecretEnable,
+    /// Host recovery (`t1scout admin reset-secret`): the stored API secret was replaced.
+    ResetSecret,
     /// One entry per import run (mig-rep-040), recorded with the run's first write.
     Import,
 }
@@ -118,6 +120,7 @@ impl AuditAction {
             Self::RevokeToken => "revoke_token",
             Self::LegacyFlag => "legacy_flag",
             Self::SecretEnable => "secret_enable",
+            Self::ResetSecret => "reset_secret",
             Self::Import => "import",
         }
     }
@@ -337,6 +340,7 @@ pub(crate) fn entry_from_events(
                 | AuditAction::RevokeToken
                 | AuditAction::LegacyFlag
                 | AuditAction::SecretEnable
+                | AuditAction::ResetSecret
                 | AuditAction::Import,
             ) => return Err(AuditError::Invalid),
         }

@@ -1064,3 +1064,16 @@ fn actor_from_stored_refuses_pairs_no_variant_writes() {
     assert_eq!(Actor::from_stored("anonymous", Some(&id)), None);
     assert_eq!(Actor::from_stored("", None), None);
 }
+
+#[test]
+fn reset_secret_is_not_an_override_for_change_events() {
+    let write = [event(Collection::Entries, Op::Create, 1)];
+    let delete = [event(Collection::Entries, Op::Delete, 2)];
+    for pending in [&write[..], &delete[..]] {
+        assert!(matches!(
+            entry_from_events(pending, Some(AuditAction::ResetSecret)),
+            Err(AuditError::Invalid)
+        ));
+    }
+    assert_eq!(AuditAction::ResetSecret.as_str(), "reset_secret");
+}

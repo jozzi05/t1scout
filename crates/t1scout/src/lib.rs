@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod cli;
 pub mod client_ip;
 pub mod config;
 pub mod keys;
@@ -49,6 +50,18 @@ use crate::store::Store;
 pub use crate::serve::{HEADER_READ_TIMEOUT, SHUTDOWN_GRACE, serve_with};
 pub use axum_client_ip::ClientIpSource;
 pub use t1scout_nightscout::legacy;
+
+/// `err` and every `source()` after it, joined with ": ", for start-up and host-command errors.
+pub fn error_chain(err: &dyn std::error::Error) -> String {
+    let mut out = err.to_string();
+    let mut current = err.source();
+    while let Some(source) = current {
+        out.push_str(": ");
+        out.push_str(&source.to_string());
+        current = source.source();
+    }
+    out
+}
 
 /// Shared application state passed to HTTP handlers via axum `State`.
 #[derive(Debug, Clone)]

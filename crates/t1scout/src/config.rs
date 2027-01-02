@@ -6,7 +6,7 @@ use axum_client_ip::ClientIpSource;
 use clap::builder::TypedValueParser;
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
-use clap::{Arg, Command, CommandFactory, FromArgMatches};
+use clap::{Arg, CommandFactory, FromArgMatches};
 use secrecy::SecretString;
 
 pub use crate::auth::{ENV_API_SECRET, ENV_API_SECRET_FILE};
@@ -140,6 +140,25 @@ pub struct Config {
         value_parser = non_empty_path,
     )]
     pub api_secret_file: Option<PathBuf>,
+
+    /// Host command to run instead of the server. None: serve.
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// Commands run on the host with the server's settings (same environment), instead of the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::Subcommand)]
+pub enum Command {
+    /// Administration of the stored data.
+    #[command(subcommand)]
+    Admin(AdminCommand),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::Subcommand)]
+pub enum AdminCommand {
+    /// Replace the legacy API secret with a new random one, print it once and record it in the audit log. Restart
+    /// the server afterwards: it keeps the old secret until then.
+    ResetSecret,
 }
 
 fn non_empty_path(s: &str) -> Result<PathBuf, String> {
@@ -160,7 +179,7 @@ impl TypedValueParser for KeyInputParser {
 
     fn parse_ref(
         &self,
-        _: &Command,
+        _: &clap::Command,
         _: Option<&Arg>,
         value: &OsStr,
     ) -> Result<KeyInput, clap::Error> {
@@ -178,7 +197,7 @@ impl Config {
         Self::load_with(Self::command(), std::env::args_os())
     }
 
-    pub(crate) fn load_with<I, T>(mut cmd: Command, args: I) -> Result<Self, clap::Error>
+    pub(crate) fn load_with<I, T>(mut cmd: clap::Command, args: I) -> Result<Self, clap::Error>
     where
         I: IntoIterator<Item = T>,
         T: Into<OsString> + Clone,
@@ -214,6 +233,24 @@ impl Config {
 }
 
 #[cfg(test)]
+impl Config {
+    /// Parses `args` (after the program name) with every `env` removed, so no test depends on the process
+    /// environment.
+    pub(crate) fn parse_without_env(args: &[&str]) -> Result<Self, clap::Error> {
+        let mut cmd = Self::command();
+        let ids: Vec<_> = cmd
+            .get_arguments()
+            .filter(|arg| arg.get_env().is_some())
+            .map(|arg| arg.get_id().clone())
+            .collect();
+        for id in ids {
+            cmd = cmd.mut_arg(id, |arg| arg.env(None::<&'static str>));
+        }
+        Self::load_with(cmd, std::iter::once("t1scout").chain(args.iter().copied()))
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
 
@@ -224,25 +261,8 @@ mod tests {
 
     const HEX: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
-    /// `Config::command()` with every `env` removed, so no test depends on the process environment.
-    fn command_without_env() -> Command {
-        let mut cmd = Config::command();
-        let ids: Vec<_> = cmd
-            .get_arguments()
-            .filter(|arg| arg.get_env().is_some())
-            .map(|arg| arg.get_id().clone())
-            .collect();
-        for id in ids {
-            cmd = cmd.mut_arg(id, |arg| arg.env(None::<&'static str>));
-        }
-        cmd
-    }
-
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
-        Config::load_with(
-            command_without_env(),
-            std::iter::once("t1scout").chain(args.iter().copied()),
-        )
+        Config::parse_without_env(args)
     }
 
     // Must stay: the ClientIpSource default is a string that `debug_assert` does not parse,
@@ -462,5 +482,17 @@ mod tests {
                 "long help should contain [env: {var}:\n{help}"
             );
         }
+    }
+
+    #[test]
+    fn no_subcommand_means_serve() {
+        let cfg = parse(&[]).expect("defaults should parse");
+        assert_eq!(cfg.command, None);
+    }
+
+    #[test]
+    fn admin_reset_secret_parses() {
+        let cfg = parse(&["admin", "reset-secret"]).expect("subcommand should parse");
+        assert_eq!(cfg.command, Some(Command::Admin(AdminCommand::ResetSecret)));
     }
 }
