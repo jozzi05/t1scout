@@ -114,10 +114,24 @@ them, not `/apiary`) to `mise run dev:server`. Vitest never gets this proxy: spe
   Storage. Non-shell requests bypass the worker completely. Client-route navigations fall back to cached
   `/index.html` on network failure or reverse-proxy `502`/`503`/`504` responses; other HTTP errors pass
   through.
-- **Offline behaviour:** when `navigator.onLine` is `false` (or on the `offline` event), `AppLayout` renders
-  a warning `Alert` in `AppShell`'s `status` slot stating that data is not live. On data pages, offline with
-  no data shows `Skeleton` or `ErrorState`, **never** `EmptyState` ("No readings"): absent data is not "no
-  data".
+- **Offline behaviour:** `AppLayout` renders a warning `Alert` in `AppShell`'s `status` slot stating that
+  data is not live, for either of two causes, with different words:
+  1. **This device is offline** (`offline-alert`): `navigator.onLine` is `false` (or on the `offline` event).
+     This wins; while the device is offline the server is not checked at all.
+  2. **The server can't be reached** (`server-unreachable-alert`): `useServerStatus()` checks `GET /healthz`
+     through TanStack Query (every 30 s, every 10 s while failing, not in a hidden tab, again on focus and
+     reconnect; a check without an answer fails after 10 s). The notice shows only after the query's retry
+     also failed, so one short failure never shows it, and goes away on the next successful check without a
+     reload. Only no answer (network error or timeout) and 5xx count; 401/403 and other 4xx mean the server
+     is there and are never shown as "can't be reached".
+     The notice says when the server last answered (a fixed time, so the status region announces it once)
+     and that the app keeps trying by itself.
+  Both are announced politely by the always-present status region; neither `Alert` sets `announce`. Known
+  limit: a failing data query does not raise the notice by itself; it appears with the next failed check,
+  normally within a minute. The notice tells people they don't need to reload, so data pages must refetch by
+  themselves once the server is reachable again.
+  On data pages, offline or unreachable with no data shows `Skeleton` or `ErrorState`, **never**
+  `EmptyState` ("No readings"): absent data is not "no data".
 
 ## Testing
 

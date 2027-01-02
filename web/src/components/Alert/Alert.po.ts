@@ -36,6 +36,10 @@ export class AlertObject extends ComponentObject {
     await expect.element(this.part('alert-title')).toBeInTheDocument();
   }
 
+  async expectAbsent(): Promise<void> {
+    await expect.element(this.root).not.toBeInTheDocument();
+  }
+
   async expectTone(tone: AlertTone): Promise<void> {
     await expect.element(this.part('alert-tone')).toHaveAttribute('aria-hidden', 'true');
     await expect.element(this.part('alert-tone-word')).toHaveTextContent(toneWords[tone]);
