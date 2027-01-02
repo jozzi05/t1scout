@@ -31,7 +31,7 @@ export function TreatmentsScreen({ unit = 'mg/dL' }: TreatmentsScreenProps) {
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   const time = new Intl.DateTimeFormat(locale, {
-    hour: '2-digit',
+    hour: 'numeric',
     minute: '2-digit',
     timeZone: 'UTC',
   });

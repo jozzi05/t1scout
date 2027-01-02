@@ -42,6 +42,12 @@ Rules:
    pathname matcher sit behind the same `import.meta.env.DEV` + lazy gate as `/dev/components`.
    `web/src/catalog/` is dev tooling, the one place with styled elements outside catalog components (tokens only,
    minimal layout).
+   Design prototypes (whole screens with made-up data, [docs/design/README.md](../design/README.md)) live in
+   `web/src/catalog/prototypes/<Name>/` with the same entry format, all states full-page. The catalog's
+   "Design direction" switch (`?theme=calm|signal|warm`, carried by preview links) sets `data-theme` on
+   `<html>`, so every component and prototype can be seen in each candidate direction. The candidate themes
+   live in `web/src/catalog/directions.css` until one is picked; `docs/design/screenshots/` is the one set of
+   committed pictures (a design record, not test output).
 3. Feature work only assembles catalog components. No styled elements inside features or pages.
    Pages live in `web/src/pages/` (`<Name>Page.tsx`, plus `<Name>Page.po.ts` and `<Name>Page.test.tsx` once a
    page has its own content or interactions), compose only catalog components, and are registered in

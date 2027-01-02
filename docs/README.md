@@ -11,6 +11,7 @@
 | [../AGENTS.md](../AGENTS.md) | Instructions for AI agents (any tool; `CLAUDE.md` imports it) |
 | [process/agent-workflow.md](process/agent-workflow.md) | How changes flow from issue to release; worktrees; safety nets |
 | [process/tickets.md](process/tickets.md) | Issue size, labels, milestones |
+| [design/](design/README.md) | Design directions, task flows, navigation and the principles screens follow |
 | [process/ui.md](process/ui.md) | Component catalog, UI testing, i18n |
 | [process/review-rust.md](process/review-rust.md) | Review standard for Rust changes: plan and code |
 | [process/review-frontend.md](process/review-frontend.md) | Review standard for frontend changes: design system, tokens, plan and code |
