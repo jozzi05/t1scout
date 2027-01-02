@@ -25,7 +25,9 @@ use crate::id::{CoreId, IdSource};
 use crate::text::BoundedText;
 use crate::time::EpochMillis;
 
-pub use api_secret::{ApiSecretTags, TAG_LEN, insert_api_secret, load_api_secret};
+pub use api_secret::{
+    ApiSecretTags, TAG_LEN, insert_api_secret, load_api_secret, replace_api_secret,
+};
 pub use name::{RoleName, TokenName, parse_notes};
 pub use origin::Origin;
 pub use permission::{Permission, PermissionSet};

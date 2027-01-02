@@ -328,7 +328,8 @@ t1scout API secret (issue #142) adds these, on top of the table and the list abo
   | yes | same secret | Stored secret used; `API_SECRET` gives a `warn` to remove it from the environment, `API_SECRET_FILE` a `debug` line. |
   | yes | different (any length) | Stored secret used; the value is ignored with a `warn` naming the variable and pointing at [Changing or recovering the API secret](../deploy/docker.md#changing-or-recovering-the-api-secret). |
 
-  Replacing the stored secret is host recovery (#162 `t1scout admin reset-secret`, by hand until then).
+  Replacing the stored secret is host recovery: `t1scout admin reset-secret` stores a new random secret, prints it
+  once and writes one `reset_secret` audit row. A running server uses the new secret after a restart.
 - **32 characters** for a new secret, counted in Unicode scalar values (JS counts UTF-16 units; they differ only
   for characters outside the BMP). Nightscout accepts 12 (auth-secret-002) and has no entropy or MongoDB-password
   notices here (auth-secret-004). Shorter legacy secrets arrive only through import (#208, D1).
