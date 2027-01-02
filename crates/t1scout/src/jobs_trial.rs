@@ -26,6 +26,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use apalis::prelude::*;
+use apalis::layers::retry::HasherRng;
+use apalis::layers::retry::backoff::{ExponentialBackoffMaker, MakeBackoff};
 use apalis_cron::CronScheduler;
 use jiff_cron::jiff::tz::TimeZone;
 
@@ -355,6 +357,7 @@ fn stop_after(d: Duration) -> impl Future<Output = Result<(), std::io::Error>> +
 const CHILD_DB: &str = "T1SCOUT_TRIAL_DB";
 const CHILD_NAME: &str = "T1SCOUT_TRIAL_WORKER";
 const CHILD_HEARTBEAT: &str = "T1SCOUT_TRIAL_HEARTBEAT_S";
+const CHILD_RESET: &str = "T1SCOUT_TRIAL_RESET";
 const CHILD_SLEEP: &str = "T1SCOUT_TRIAL_SLEEP_S";
 const Q1_QUEUE: &str = "trial-q1";
 
@@ -369,6 +372,9 @@ async fn child_worker() {
     let sleep = Duration::from_secs(std::env::var(CHILD_SLEEP).unwrap().parse().unwrap());
     let store = Store::open(&path).await.unwrap();
     let pool = store.pool().clone();
+    if std::env::var_os(CHILD_RESET).is_some() {
+        sqlx::query("UPDATE Workers SET last_seen = 0").execute(&pool).await.unwrap();
+    }
     let backend = storage::<u64>(&pool, Q1_QUEUE, heartbeat)
         .poll_with_strategy(Strategy::new().interval(Duration::from_millis(200)));
     let result = WorkerBuilder::new(name)
@@ -382,19 +388,22 @@ async fn child_worker() {
     result.unwrap();
 }
 
-fn spawn_child(path: &Path, name: &str, heartbeat_s: u64, sleep_s: u64, log: &Path) -> Child {
+fn spawn_child(path: &Path, name: &str, case: &Q1, log: &Path) -> Child {
     let out = std::fs::File::create(log).unwrap();
-    Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args(["jobs_trial::child_worker", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
         .env(CHILD_DB, path)
         .env(CHILD_NAME, name)
-        .env(CHILD_HEARTBEAT, heartbeat_s.to_string())
-        .env(CHILD_SLEEP, sleep_s.to_string())
+        .env(CHILD_HEARTBEAT, case.heartbeat_s.to_string())
+        .env(CHILD_SLEEP, case.sleep_s.to_string())
         .stdout(out.try_clone().unwrap())
         .stderr(out)
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap()
+        .stdin(Stdio::null());
+    if case.reset_at_boot {
+        command.env(CHILD_RESET, "1");
+    }
+    command.spawn().unwrap()
 }
 
 struct Q1 {
@@ -404,16 +413,20 @@ struct Q1 {
     heartbeat_s: u64,
     sleep_s: u64,
     kill_after_row: Duration,
+    /// Before the restart's worker starts: mark every worker as gone (only one server process uses the file).
+    reset_at_boot: bool,
+    give_up: Duration,
 }
 
-async fn q1_run(case: Q1) {
+/// Whether the job ran again.
+async fn q1_run(case: Q1) -> bool {
     let env = Env::open().await;
     let pool = env.pool();
     let logdir = env.dir.path().to_owned();
     enqueue(&pool, Q1_QUEUE, 1).await;
     let first = if case.new_name { "trial-boot-1" } else { "t1scout" };
     let second = if case.new_name { "trial-boot-2" } else { "t1scout" };
-    let mut child = spawn_child(&env.path(), first, case.heartbeat_s, case.sleep_s, &logdir.join("boot1.log"));
+    let mut child = spawn_child(&env.path(), first, &case, &logdir.join("boot1.log"));
     let runs = "SELECT count(*) FROM trial_runs";
     wait_for(&pool, runs, 1, Duration::from_secs(30)).await.expect("first run");
     tokio::time::sleep(case.kill_after_row).await;
@@ -424,10 +437,10 @@ async fn q1_run(case: Q1) {
     // Docker `restart: unless-stopped`: start again whenever the process exits.
     let restarted = Instant::now();
     let mut boots = 1;
-    let mut child = spawn_child(&env.path(), second, case.heartbeat_s, case.sleep_s, &logdir.join("boot2.log"));
+    let mut child = spawn_child(&env.path(), second, &case, &logdir.join("boot2.log"));
     let mut rerun = None;
     let mut exits = Vec::new();
-    while restarted.elapsed() < Duration::from_secs(150) {
+    while restarted.elapsed() < case.give_up {
         if count(&pool, runs).await >= 2 {
             rerun = Some(restarted.elapsed());
             break;
@@ -439,8 +452,7 @@ async fn q1_run(case: Q1) {
             child = spawn_child(
                 &env.path(),
                 second,
-                case.heartbeat_s,
-                case.sleep_s,
+                &case,
                 &logdir.join(format!("boot{}.log", boots + 1)),
             );
         }
@@ -468,6 +480,7 @@ async fn q1_run(case: Q1) {
     if !first_log.is_empty() {
         println!("[{}] first failed restart log (tail):\n{}", case.label, tail(&first_log, 12));
     }
+    rerun.is_some()
 }
 
 fn tail(text: &str, lines: usize) -> String {
@@ -480,10 +493,11 @@ fn tail(text: &str, lines: usize) -> String {
 async fn q1_killed_during_job() {
     logs("info");
     for case in [
-        Q1 { label: "same name, restart after 1 s, heartbeat 30 s", new_name: false, restart_after: Duration::from_secs(1), heartbeat_s: 30, sleep_s: 60, kill_after_row: Duration::from_millis(500) },
-        Q1 { label: "same name, restart after 35 s, heartbeat 30 s", new_name: false, restart_after: Duration::from_secs(35), heartbeat_s: 30, sleep_s: 60, kill_after_row: Duration::from_millis(500) },
-        Q1 { label: "new name per boot, restart after 1 s, heartbeat 30 s", new_name: true, restart_after: Duration::from_secs(1), heartbeat_s: 30, sleep_s: 60, kill_after_row: Duration::from_millis(500) },
-        Q1 { label: "same name, restart after 1 s, heartbeat 5 s", new_name: false, restart_after: Duration::from_secs(1), heartbeat_s: 5, sleep_s: 60, kill_after_row: Duration::from_millis(500) },
+        Q1 { label: "same name, restart after 1 s, heartbeat 30 s", new_name: false, restart_after: Duration::from_secs(1), heartbeat_s: 30, sleep_s: 60, kill_after_row: Duration::from_millis(500), reset_at_boot: false, give_up: Duration::from_secs(150) },
+        Q1 { label: "same name, restart after 35 s, heartbeat 30 s", new_name: false, restart_after: Duration::from_secs(35), heartbeat_s: 30, sleep_s: 60, kill_after_row: Duration::from_millis(500), reset_at_boot: false, give_up: Duration::from_secs(150) },
+        Q1 { label: "new name per boot, restart after 1 s, heartbeat 30 s", new_name: true, restart_after: Duration::from_secs(1), heartbeat_s: 30, sleep_s: 60, kill_after_row: Duration::from_millis(500), reset_at_boot: false, give_up: Duration::from_secs(150) },
+        Q1 { label: "same name, restart after 1 s, heartbeat 5 s", new_name: false, restart_after: Duration::from_secs(1), heartbeat_s: 5, sleep_s: 60, kill_after_row: Duration::from_millis(500), reset_at_boot: false, give_up: Duration::from_secs(150) },
+        Q1 { label: "same name, restart after 1 s, heartbeat 30 s, Workers.last_seen reset at boot", new_name: false, restart_after: Duration::from_secs(1), heartbeat_s: 30, sleep_s: 60, kill_after_row: Duration::from_millis(500), reset_at_boot: true, give_up: Duration::from_secs(150) },
     ] {
         q1_run(case).await;
     }
@@ -493,15 +507,24 @@ async fn q1_killed_during_job() {
 #[ignore = "trial #523"]
 async fn q1b_killed_after_finish_before_ack() {
     logs("info");
-    q1_run(Q1 {
-        label: "job finished, killed 50 ms later, same name, heartbeat 5 s, restart after 6 s",
-        new_name: false,
-        restart_after: Duration::from_secs(6),
-        heartbeat_s: 5,
-        sleep_s: 0,
-        kill_after_row: Duration::from_millis(50),
-    })
-    .await;
+    for kill_after_ms in [0, 50] {
+        let mut again = 0;
+        for _ in 0..10 {
+            let reran = q1_run(Q1 {
+                label: "job finished, then killed; same name, heartbeat 1 s, restart after 3 s",
+                new_name: false,
+                restart_after: Duration::from_secs(3),
+                heartbeat_s: 1,
+                sleep_s: 0,
+                kill_after_row: Duration::from_millis(kill_after_ms),
+                reset_at_boot: false,
+                give_up: Duration::from_secs(5),
+            })
+            .await;
+            again += usize::from(reran);
+        }
+        println!("[Q1b] SIGKILL {kill_after_ms} ms after the finished job's row was seen: ran again in {again} of 10");
+    }
 }
 
 // ---------------------------------------------------------------- Q2, Q3: schedules
@@ -621,7 +644,7 @@ async fn failing_job(n: u64, ctx: Data<Ctx>, attempt: Attempt) -> Result<(), Box
 #[ignore = "trial #523"]
 async fn q4_retries_used_up() {
     let capture = logs("info");
-    for retry_layer in [true, false] {
+    for (retry_layer, backoff) in [(true, false), (true, true), (false, false)] {
         let env = Env::open().await;
         let pool = env.pool();
         let queue = "trial-q4";
@@ -639,7 +662,13 @@ async fn q4_retries_used_up() {
         let ctx = Ctx::new(pool.clone(), Duration::ZERO);
         let before = capture.text().len();
         let run = stop_after(Duration::from_secs(if retry_layer { 10 } else { 20 }));
-        if retry_layer {
+        if backoff {
+            // 1 s, then 2 s (no jitter); tower's own exponential backoff through the retry layer.
+            let waits = ExponentialBackoffMaker::new(Duration::from_secs(1), Duration::from_secs(60), 0.0, HasherRng::new())
+                .unwrap()
+                .make_backoff();
+            WorkerBuilder::new("q4").backend(backend).data(ctx).on_event(on_event).retry(RetryPolicy::retries(2).with_backoff(waits)).build(failing_job).run_until(run).await.unwrap();
+        } else if retry_layer {
             WorkerBuilder::new("q4").backend(backend).data(ctx).on_event(on_event).retry(RetryPolicy::retries(2)).build(failing_job).run_until(run).await.unwrap();
         } else {
             WorkerBuilder::new("q4").backend(backend).data(ctx).on_event(on_event).build(failing_job).run_until(run).await.unwrap();
@@ -649,12 +678,12 @@ async fn q4_retries_used_up() {
         let failed = sqlx::query("SELECT id, attempts, last_result FROM Jobs WHERE status IN ('Failed', 'Killed') AND attempts >= max_attempts")
             .fetch_all(&pool).await.unwrap().len();
         println!(
-            "[Q4 retry_layer={retry_layer}] runs {}, gaps ms {gaps:?}, error events {}, final {:?}, listed by the failed-jobs query: {failed}",
+            "[Q4 retry_layer={retry_layer} backoff={backoff}] runs {}, gaps ms {gaps:?}, error events {}, final {:?}, listed by the failed-jobs query: {failed}",
             starts.len(),
             errors.load(Ordering::SeqCst),
             jobs_rows(&pool).await
         );
-        println!("[Q4 retry_layer={retry_layer}] log lines:\n{}", &capture.text()[before..]);
+        println!("[Q4 retry_layer={retry_layer} backoff={backoff}] log lines:\n{}", &capture.text()[before..]);
     }
 }
 
@@ -815,6 +844,8 @@ async fn upload_run(load: Load, batch: usize, requests: usize, warmup: usize, ga
     (latencies, failures, errors, log_lines)
 }
 
+const Q5_ROUNDS: usize = 5;
+
 fn q5_scenarios() -> Vec<(&'static str, Load)> {
     vec![
         ("(a) no worker", Load::None),
@@ -831,22 +862,31 @@ fn q5_scenarios() -> Vec<(&'static str, Load)> {
 async fn q5_upload_cost() {
     logs("info");
     println!("300 xDrip+ X2 rounds (one sgv) 50 ms apart after 20 warm-up, 105 000 entries seeded; ms");
-    for (label, load) in q5_scenarios() {
-        let mut cols: [Vec<f64>; 4] = Default::default();
-        for run in 1..=3 {
+    let scenarios = q5_scenarios();
+    let mut cols: Vec<[Vec<f64>; 4]> = vec![Default::default(); scenarios.len()];
+    // Interleaved: every round runs all scenarios, in alternating order, so drift on the machine hits all alike.
+    for round in 1..=Q5_ROUNDS {
+        let mut order: Vec<usize> = (0..scenarios.len()).collect();
+        if round % 2 == 0 {
+            order.reverse();
+        }
+        for i in order {
+            let (label, load) = scenarios[i];
             let (lat, failures, errors, log_lines) = upload_run(load, 1, 300, 20, Duration::from_millis(50)).await;
             let s = summary(&lat);
             println!(
-                "{label} run {run}: p50 {:.2} p95 {:.2} p99 {:.2} max {:.2}; non-200 {failures}; apalis error events {errors}; warn/error lines {log_lines}",
+                "{label} round {round}: p50 {:.2} p95 {:.2} p99 {:.2} max {:.2}; non-200 {failures}; apalis error events {errors}; warn/error lines {log_lines}",
                 s[0], s[1], s[2], s[3]
             );
-            for (c, v) in cols.iter_mut().zip(s) {
+            for (c, v) in cols[i].iter_mut().zip(s) {
                 c.push(v);
             }
         }
+    }
+    for ((label, _), cols) in scenarios.iter().zip(cols) {
         let [a, b, c, d] = cols;
         println!(
-            "{label} MEDIAN: p50 {:.2} p95 {:.2} p99 {:.2} max {:.2}",
+            "{label} MEDIAN of {Q5_ROUNDS}: p50 {:.2} p95 {:.2} p99 {:.2} max {:.2}",
             median(a), median(b), median(c), median(d)
         );
     }
@@ -858,8 +898,8 @@ async fn q5g_large_uploads() {
     logs("info");
     println!("20 Juggluco-sized POSTs of 5 000 entries 1 s apart after 2 warm-up, 105 000 entries seeded; ms");
     let scenarios = q5_scenarios();
-    for (label, load) in [&scenarios[0], &scenarios[2], &scenarios[3]] {
-        for run in 1..=3 {
+    for run in 1..=3 {
+        for (label, load) in [&scenarios[0], &scenarios[2], &scenarios[3]] {
             let (lat, failures, errors, log_lines) = upload_run(*load, 5_000, 20, 2, Duration::from_secs(1)).await;
             let mut v: Vec<f64> = lat.iter().map(|d| ms(*d)).collect();
             v.sort_by(f64::total_cmp);
@@ -1077,16 +1117,18 @@ async fn q8_run(case: Q8) {
         .data(Ctx::new(pool.clone(), case.job))
         .build(sleepy_job)
         .run_until(signal.clone().map(Ok::<(), std::io::Error>));
+    let mut running = tokio::spawn(worker);
+    let stop = signal.clone();
     let worker = tokio::spawn(async move {
-        if case.deadline {
-            match tokio::time::timeout(SHUTDOWN_GRACE, worker).await {
-                Ok(r) => format!("stopped: {r:?}"),
-                Err(_) => "deadline hit, worker dropped".to_owned(),
-            }
-        } else {
-            match tokio::time::timeout(Duration::from_secs(40), worker).await {
-                Ok(r) => format!("stopped: {r:?}"),
-                Err(_) => "still running 40 s after the signal (test gave up)".to_owned(),
+        // The deadline counts from the signal; a timeout around the whole worker would count from its start.
+        stop.await;
+        let limit = if case.deadline { SHUTDOWN_GRACE } else { Duration::from_secs(40) };
+        match tokio::time::timeout(limit, &mut running).await {
+            Ok(r) => format!("stopped: {r:?}"),
+            Err(_) => {
+                running.abort();
+                running.await.ok();
+                format!("{} s deadline hit, worker aborted", limit.as_secs())
             }
         }
     });
@@ -1131,6 +1173,7 @@ async fn q8_shutdown() {
         Q8 { label: "2 s job running at the signal, with deadline", job: Duration::from_secs(2), signal_after: Duration::from_millis(500), deadline: true },
         Q8 { label: "30 s job running at the signal, with deadline", job: Duration::from_secs(30), signal_after: Duration::from_millis(500), deadline: true },
         Q8 { label: "job finished 100 ms before the signal, with deadline", job: Duration::ZERO, signal_after: Duration::from_millis(100), deadline: true },
+        Q8 { label: "12 s job, signal 9 s after it started (worker older than the grace period), with deadline", job: Duration::from_secs(12), signal_after: Duration::from_secs(9), deadline: true },
         Q8 { label: "30 s job running at the signal, no deadline", job: Duration::from_secs(30), signal_after: Duration::from_millis(500), deadline: false },
     ] {
         q8_run(case).await;
@@ -1198,7 +1241,17 @@ async fn q11_idle_cost() {
     // sqlx logs every statement at debug under `sqlx::query`; counted below.
     let capture = logs("info,sqlx::query=debug");
     let minutes = std::env::var("T1SCOUT_TRIAL_IDLE_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(10_u64);
-    for (label, poll) in [("poll 1 s", Some(Duration::from_secs(1))), ("no poll strategy (default)", None)] {
+    let only: usize = std::env::var("T1SCOUT_TRIAL_IDLE").unwrap().parse().unwrap();
+    for (label, poll, heartbeat) in [
+        ("poll 1 s, heartbeat 30 s", Some(Duration::from_secs(1)), 30),
+        ("poll 1 s, heartbeat 5 s", Some(Duration::from_secs(1)), 5),
+        ("no poll strategy (default), heartbeat 30 s", None, 30),
+    ]
+    .into_iter()
+    .skip(only)
+    .take(1)
+    {
+        let heartbeat = Duration::from_secs(heartbeat);
         let env = Env::open().await;
         let pool = env.pool();
         let wal = env.path().with_extension("sqlite-wal");
@@ -1208,8 +1261,8 @@ async fn q11_idle_cost() {
         let ctx = Ctx::new(pool.clone(), Duration::ZERO);
         let run = stop_after(Duration::from_secs(minutes * 60));
         match poll {
-            Some(p) => WorkerBuilder::new("q11").backend(storage::<u64>(&pool, "trial-q11", Duration::from_secs(30)).poll_with_strategy(Strategy::new().interval(p))).data(ctx).build(small_write_job).run_until(run).await.unwrap(),
-            None => WorkerBuilder::new("q11").backend(storage::<u64>(&pool, "trial-q11", Duration::from_secs(30))).data(ctx).build(small_write_job).run_until(run).await.unwrap(),
+            Some(p) => WorkerBuilder::new("q11").backend(storage::<u64>(&pool, "trial-q11", heartbeat).poll_with_strategy(Strategy::new().interval(p))).data(ctx).build(small_write_job).run_until(run).await.unwrap(),
+            None => WorkerBuilder::new("q11").backend(storage::<u64>(&pool, "trial-q11", heartbeat)).data(ctx).build(small_write_job).run_until(run).await.unwrap(),
         }
         let text = capture.text()[log_start..].to_owned();
         let statements = text.lines().filter(|l| l.contains("sqlx::query")).count();
@@ -1227,7 +1280,12 @@ async fn q11_idle_cost() {
         }
     }
 
-    // (iii) fetch with 500 000 finished rows.
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "trial #523"]
+async fn q11_fetch_with_many_finished_rows() {
+    logs("info");
     let env = Env::open().await;
     let pool = env.pool();
     sqlx::raw_sql(

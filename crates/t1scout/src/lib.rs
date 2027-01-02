@@ -511,6 +511,7 @@ pub async fn serve_with_trial_jobs(
     let stopped = move |mut rx: tokio::sync::watch::Receiver<bool>| async move {
         rx.wait_for(|stop| *stop).await.map(|_| ()).map_err(std::io::Error::other)
     };
+    let mut stop = rx.clone();
     let pool = store.pool().clone();
     let jobs = WorkerBuilder::new("t1scout-jobs")
         .backend(
@@ -527,26 +528,32 @@ pub async fn serve_with_trial_jobs(
         ))
         .build(hourly)
         .run_until(stopped(rx));
-    let workers = async move {
-        let joined = async { tokio::join!(jobs, cron) };
-        if let Ok((a, b)) = tokio::time::timeout(SHUTDOWN_GRACE, joined).await {
-            for result in [a, b] {
-                if let Err(err) = result {
-                    tracing::error!(error = %err, "job worker stopped with an error");
-                }
-            }
-        } else {
-            tracing::warn!("job workers did not stop within the grace period");
-        }
-    };
+    let mut workers = tokio::spawn(async move { tokio::join!(jobs, cron) });
     let server = async move {
-        let result = serve(listener, app, async move {
+        serve(listener, app, async move {
             shutdown.await;
             let _ = tx.send(true);
         })
-        .await;
-        result
+        .await
     };
-    let (result, ()) = tokio::join!(server, workers);
+    let stop_workers = async move {
+        // The grace period counts from the signal (or from the server's end, which drops tx).
+        let _ = stop.wait_for(|stop| *stop).await;
+        match tokio::time::timeout(SHUTDOWN_GRACE, &mut workers).await {
+            Ok(Ok((a, b))) => {
+                for result in [a, b] {
+                    if let Err(err) = result {
+                        tracing::error!(error = %err, "job worker stopped with an error");
+                    }
+                }
+            }
+            Ok(Err(err)) => tracing::error!(error = %err, "job worker task failed"),
+            Err(_) => {
+                workers.abort();
+                tracing::warn!("job workers did not stop within the grace period");
+            }
+        }
+    };
+    let (result, ()) = tokio::join!(server, stop_workers);
     result
 }
