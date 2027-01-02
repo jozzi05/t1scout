@@ -1,6 +1,7 @@
 //! Read credential slots from headers and the query string. Body sources are a later issue.
 
 use std::borrow::Cow;
+use std::net::IpAddr;
 
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
@@ -68,7 +69,7 @@ pub(crate) fn read_v1(parts: &Parts, state: &AppState) -> Presented {
     let query = parts.uri.query().unwrap_or("");
     let (query_secret, query_token) = classify_query(query);
     let header_secret = classify_api_secret_header(&parts.headers);
-    let secret = secret_slot(query_secret, header_secret, state);
+    let secret = secret_slot(query_secret, header_secret, state, super::client_ip(parts));
     let bearer = classify_v1_bearer(&parts.headers);
     Presented {
         secret,
@@ -82,27 +83,32 @@ pub(crate) fn read_v3(parts: &Parts) -> Presented {
     Presented::v3_only(classify_v3_authorization(&parts.headers))
 }
 
-fn secret_slot(query: Slot, header: Slot, state: &AppState) -> Slot {
-    if !matches!(query, Slot::Absent) {
-        return gate_source(
+fn secret_slot(query: Slot, header: Slot, state: &AppState, ip: Option<IpAddr>) -> Slot {
+    let (slot, enabled, source) = if matches!(query, Slot::Absent) {
+        (
+            header,
+            state.legacy_flags().is_served(Flag::ApiSecretHeader),
+            Flag::ApiSecretHeader,
+        )
+    } else {
+        (
             query,
             query_secret_accepted(state.legacy_flags()),
-            Flag::ApiSecretQuery.info().id,
-        );
-    }
-    gate_source(
-        header,
-        state.legacy_flags().is_served(Flag::ApiSecretHeader),
-        Flag::ApiSecretHeader.info().id,
-    )
-}
-
-fn gate_source(slot: Slot, enabled: bool, flag_id: &'static str) -> Slot {
+            Flag::ApiSecretQuery,
+        )
+    };
     match slot {
         Slot::Absent => Slot::Absent,
         other if enabled => other,
         _ => {
-            tracing::warn!(flag_id, "legacy credential source is disabled");
+            // A polling client would repeat this on every request: warn once per source, address and
+            // failed-authentication window, and log the rest at debug.
+            let flag_id = source.info().id;
+            if state.auth_failures.first_disabled_source(ip, source) {
+                tracing::warn!(flag_id, "legacy credential source is disabled");
+            } else {
+                tracing::debug!(flag_id, "legacy credential source is disabled");
+            }
             Slot::Unresolved
         }
     }

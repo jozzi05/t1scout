@@ -3,9 +3,12 @@
 //!
 //! A failed request only updates a counter: [`FailedAuthRecorder`] holds no database handle, so the request
 //! path cannot write. The flush task owns the writes: one transaction per window, none when nothing failed.
+//!
+//! The window also remembers which client addresses were already warned about a disabled credential source,
+//! so that warning is logged once per source and address per window.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr};
@@ -19,6 +22,7 @@ use sqlx::SqlitePool;
 use t1scout_core::audit::{AuthFailureGroup, AuthFailureKind, insert_auth_failures};
 use t1scout_core::clock::Clock;
 use t1scout_core::time::EpochMillis;
+use t1scout_nightscout::legacy::Flag;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
@@ -48,6 +52,9 @@ struct Window {
     groups: HashMap<GroupKey, Counts>,
     /// Keys in `groups` that have an address; never above [`MAX_GROUPS`].
     with_ip: usize,
+    /// Disabled credential sources already warned about, per client address. At most [`MAX_GROUPS`] keys,
+    /// then one overflow key (no address) per source.
+    warned: HashSet<(Option<IpAddr>, Flag)>,
 }
 
 impl Window {
@@ -55,6 +62,7 @@ impl Window {
         Self {
             groups: HashMap::with_capacity(MAX_GROUPS + 3),
             with_ip: 0,
+            warned: HashSet::new(),
         }
     }
 }
@@ -83,7 +91,8 @@ impl FailedAuthRecorder {
         }))
     }
 
-    /// The counters are plain numbers, so a panic while the lock was held leaves nothing to repair.
+    /// The window holds plain numbers and sets of keys, so a panic while the lock was held leaves nothing
+    /// to repair.
     fn lock(&self) -> std::sync::MutexGuard<'_, Window> {
         self.0.window.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -95,7 +104,9 @@ impl FailedAuthRecorder {
         let mut window = self.lock();
         // Read under the lock, so two requests cannot store their times out of order.
         let now = self.0.clock.now();
-        let Window { groups, with_ip } = &mut *window;
+        let Window {
+            groups, with_ip, ..
+        } = &mut *window;
         let is_new_address = ip.is_some() && !groups.contains_key(&(ip, kind));
         let ip = if is_new_address && *with_ip >= MAX_GROUPS {
             None
@@ -122,6 +133,20 @@ impl FailedAuthRecorder {
         }
     }
 
+    /// Whether this is the first request in the window from `ip` (grouped as in [`record`](Self::record))
+    /// with a credential through the disabled `source`. Once [`MAX_GROUPS`] keys are kept, further addresses
+    /// share one key per source. One lock and one set insert: never awaits, never does I/O, never logs.
+    pub(crate) fn first_disabled_source(&self, ip: Option<IpAddr>, source: Flag) -> bool {
+        let key = (ip.map(group_address), source);
+        let mut window = self.lock();
+        let warned = &mut window.warned;
+        if warned.len() >= MAX_GROUPS && !warned.contains(&key) {
+            warned.insert((None, source))
+        } else {
+            warned.insert(key)
+        }
+    }
+
     /// Start a new window and return the groups of the old one, in no particular order.
     pub(crate) fn drain(&self) -> Vec<AuthFailureGroup> {
         let old = std::mem::replace(&mut *self.lock(), Window::new());
@@ -144,6 +169,11 @@ impl FailedAuthRecorder {
     #[cfg(test)]
     pub(crate) fn group_count(&self) -> usize {
         self.lock().groups.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn warned_count(&self) -> usize {
+        self.lock().warned.len()
     }
 }
 
