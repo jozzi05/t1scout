@@ -240,8 +240,8 @@ permission as well as the write one** (e.g. `lib/api/entries/index.js:58`).
 
 ## t1scout query language
 
-These notes apply to every v1 route that calls the `find` parser (entries GET and DELETE, devicestatus GET, GET
-`/profiles`). Nightscout rows above stay the compatibility baseline.
+These notes apply to every v1 route that calls the `find` parser (entries GET and DELETE, devicestatus GET and
+DELETE, GET `/profiles`). Nightscout rows above stay the compatibility baseline.
 
 - `+` in a query value is decoded as a space (Trio `Temporary+Target`, urchin `Temp+Basal`).
 - A stray `'` in a value is kept. `find[device]=a'` does not match `a`.

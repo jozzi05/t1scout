@@ -21,7 +21,11 @@ use crate::AppState;
 use crate::auth::V1Caller;
 
 /// Served flags that accept v1 writes: `apiEnabled` reports whether any is on.
-const WRITE_FLAGS: [Flag; 2] = [Flag::V1EntriesWrite, Flag::V1ProfileWrite];
+const WRITE_FLAGS: [Flag; 3] = [
+    Flag::V1EntriesWrite,
+    Flag::V1ProfileWrite,
+    Flag::V1DevicestatusWrite,
+];
 
 pub(crate) fn bind(
     routes: LegacyRoutes<AppState>,

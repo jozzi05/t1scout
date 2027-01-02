@@ -107,7 +107,7 @@ fn windowed(term: Filter<DevicestatusField>) -> Filter<DevicestatusField> {
     Filter::And(vec![term, window()])
 }
 
-fn ns_id(id: &str) -> Filter<DevicestatusField> {
+pub(crate) fn ns_id(id: &str) -> Filter<DevicestatusField> {
     Filter::Cmp {
         col: Field::Ext(NsDevicestatusColumn::NsIdMatch),
         op: CmpOp::Eq,
@@ -207,7 +207,7 @@ where
 }
 
 /// Full and partial delete chunk, before and after `ANALYZE`.
-async fn assert_delete_plans<F>(filter: Filter<DevicestatusField>, check: F)
+pub(crate) async fn assert_delete_plans<F>(filter: Filter<DevicestatusField>, check: F)
 where
     F: Fn(&str),
 {
