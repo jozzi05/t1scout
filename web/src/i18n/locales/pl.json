@@ -96,6 +96,11 @@
     "title": "Jesteś offline. Dane nie są aktualne.",
     "body": "Wyświetlane wartości mogą być nieaktualne, a nowe dane nie wczytają się do czasu przywrócenia połączenia."
   },
+  "serverUnreachable": {
+    "title": "Brak połączenia z serwerem. Dane nie są aktualne.",
+    "body": "Wyświetlane wartości mogą być nieaktualne. t1scout sam próbuje połączyć się ponownie. Nie musisz odświeżać strony.",
+    "bodySince": "Ostatnia odpowiedź serwera: {{time, datetime(dateStyle: medium; timeStyle: short)}}. t1scout sam próbuje połączyć się ponownie. Nie musisz odświeżać strony."
+  },
   "toast": {
     "region": "Powiadomienia",
     "dismiss": "Zamknij powiadomienie"

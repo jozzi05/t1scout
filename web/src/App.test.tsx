@@ -1,3 +1,4 @@
+import { onlineManager } from '@tanstack/react-query';
 import { beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 
@@ -444,6 +445,8 @@ describe('App', () => {
     const spy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
     onTestFinished(() => {
       spy.mockRestore();
+      // The offline event also switches TanStack Query's global onlineManager; undo it for later tests.
+      onlineManager.setOnline(true);
     });
 
     await page.viewport(1280, 800);

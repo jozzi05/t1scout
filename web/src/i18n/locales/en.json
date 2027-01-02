@@ -96,6 +96,11 @@
     "title": "You're offline. Data is not live.",
     "body": "Values shown may be out of date, and nothing new loads until the connection is back."
   },
+  "serverUnreachable": {
+    "title": "Can't reach the server. Data is not live.",
+    "body": "Values shown may be out of date. t1scout keeps trying to connect. You don't need to reload.",
+    "bodySince": "Last answer from the server: {{time, datetime(dateStyle: medium; timeStyle: short)}}. t1scout keeps trying to connect. You don't need to reload."
+  },
   "toast": {
     "region": "Notifications",
     "dismiss": "Dismiss notification"
