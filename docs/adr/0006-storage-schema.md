@@ -893,3 +893,32 @@ TMPDIR=/path/on/sd-card/bench-tmp cargo test --release -p t1scout-nightscout syn
 ```
 
 Every line prints the directory used. On tmpfs (often `/tmp`) a flush does nothing and both settings look alike.
+
+## Amendment (2027-01-02): copy before migrations
+
+`Store::open` copies the database before it applies pending migrations to one that already has a schema. New
+databases, normal starts and databases from a newer version (which sqlx refuses) get no copy. There is no setting.
+
+- **How:** SQLite's `VACUUM INTO` on a pooled connection, into a `.partial` file with the database's file mode. The file is
+  flushed, opened read-only for `PRAGMA integrity_check`, its applied migrations are compared with the source's, and
+  only then is it renamed. SQLite's online backup API was rejected: sqlx does not wrap it, so it needs `unsafe` calls.
+- **If the copy fails**, no migration runs and the server exits. Free space is not checked beforehand (std can't);
+  a full disk makes `VACUUM INTO` fail, which has the same effect.
+- **Name:** `<file>.before-upgrade-schema-<version>-<UTC time>`, where the version is the highest applied migration.
+  Copies are ordered by version, then time, because a board without a battery-backed clock can start with a wrong time.
+- **Half-upgraded databases are never copied.** Each migration file commits on its own, so a failed upgrade can leave some
+  of them applied. The server doesn't serve such a database, so nothing is written to it and the copy from before the
+  upgrade stays exact; the next start just continues. `PRAGMA user_version` tells the two apart: it holds the number of
+  applied migrations at the last complete upgrade (0: not recorded yet). It is written before the first copy and after
+  every complete upgrade, and a start that can't write it fails. Nothing else may use `user_version`,
+  and migrations can't use `-- no-transaction`: the count relies on each file committing with its bookkeeping row.
+- **Finding the copy from before an unfinished upgrade:** `VACUUM INTO` carries `user_version` along, so it is the newest
+  copy with the same value as the database. Names alone are not enough: after going back more than one version, another
+  copy can have a higher schema.
+- **Removing old copies** happens only after a successful upgrade: the copy from before it and the newest other one (by version, then time) stay.
+  If that copy is gone, nothing is removed.
+- **Cap:** with five copies present, a start that would make another one stops before copying, so a restart loop can't
+  fill the disk.
+
+The owner's steps are in [docs/deploy/docker.md](../deploy/docker.md#upgrades-and-going-back). Copies share the disk with
+the database and are not backups.

@@ -161,6 +161,10 @@ handling of edge cases the product does not face. Either is a major, with the re
 - The binary embeds the workspace-root `migrations/` once with `sqlx::migrate!("../../migrations")`.
   Every crate that embeds it sets `cargo:rerun-if-changed=../../migrations` in `build.rs`.
   Migrations are additive and never edited after merge.
+- No `-- no-transaction` migrations: recognising an unfinished upgrade (ADR 0006) relies on each file committing with
+  its bookkeeping row.
+- Automatic removal of backups or copies is tested after repeated failures followed by a success; the last copy the
+  previous version can open is never removed.
 - Tables referenced by foreign keys can't be rebuilt safely in a migration (PRAGMA foreign_keys does nothing inside
   sqlx's migration transaction, and DROP TABLE fires ON DELETE actions on children). Design parent tables so later
   changes are nullable or defaulted ADD COLUMNs or new child tables; a CHECK change on a parent is a design-review
