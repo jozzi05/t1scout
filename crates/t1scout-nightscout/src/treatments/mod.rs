@@ -8,9 +8,20 @@
 //! commits chunks of at most [`t1scout_core::query::MAX_DELETE_ROWS`] matching rows.
 
 pub(crate) mod doc;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
+)]
 mod plan;
 mod query;
 pub(crate) mod render;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the write and v3 statements are first used by the v1 POST/PUT and v3 routes"
+    )
+)]
 mod sql;
 #[cfg_attr(
     not(test),
@@ -62,11 +73,19 @@ pub(crate) enum NsTreatmentsError {
     #[error("treatments storage failed")]
     Db(#[source] sqlx::Error),
     #[error("an ns treatments row to replace or read is missing")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
+    )]
     MissingNsRow,
     /// Unreachable planner or result-mapping invariant. Logged as this variant, not as a missing row.
     #[error("treatments write invariant failed")]
     Internal,
     #[error("write planning failed")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
+    )]
     Plan(#[source] tokio::task::JoinError),
     /// Invalid → later 400; Timeout / Db / Cursor → later 500.
     #[error(transparent)]
@@ -89,8 +108,20 @@ impl From<CommitError> for NsTreatmentsError {
 pub(crate) struct TreatmentsStore {
     pool: SqlitePool,
     clock: Clock,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
+    )]
     warner: Arc<DriftWarner>,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
+    )]
     ids: IdSource,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
+    )]
     ns_ids: NsIdSource,
     feed: ChangeFeed,
 }
@@ -116,6 +147,10 @@ impl TreatmentsStore {
 
     /// v1 POST and PUT storage: one `BEGIN IMMEDIATE`, all or nothing. Empty → `Ok(vec![])` with no BEGIN.
     /// `docs.len() > MAX_WRITE_TREATMENTS` → `Core(TooMany)` before BEGIN.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
+    )]
     pub(crate) async fn write_v1(
         &self,
         ctx: AuditContext,
@@ -204,6 +239,10 @@ impl TreatmentsStore {
 
     /// v1-treatments-050 / v1-query-070/071: 24-hex either case → that id; UUID → identifier or string `_id`;
     /// other → `_id` exactly. Soft-deleted rows included. Ordered by core id.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v3 treatments routes (#149)")
+    )]
     pub(crate) async fn get_by_ns_id(
         &self,
         id: &str,
@@ -227,6 +266,10 @@ impl TreatmentsStore {
 
     /// v3-common-051 winner. Soft-deleted rows **are returned** (v3-doc-031 needs 410 vs 404).
     /// Empty identifier → `Ok(None)`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v3 treatments routes (#149)")
+    )]
     pub(crate) async fn get_by_identifier(
         &self,
         identifier: &str,
@@ -293,6 +336,10 @@ impl TreatmentsStore {
     /// Winner read-only → `ReadOnly` (no tick, no write). every-form rows empty → `NotFound`.
     /// Soft-deletes every-form ids after sorting by `treatment_id`. `modified_by` is written on those
     /// ns rows when `Some`; `None` leaves the stored value (v3-common-055).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v3 treatments routes (#149)")
+    )]
     pub(crate) async fn soft_delete(
         &self,
         ctx: AuditContext,
@@ -323,6 +370,10 @@ impl TreatmentsStore {
 
     /// v3-doc-060/062/070. Same lookup as `soft_delete`. Permanent: `core::delete`. `modified_by` is
     /// not written. No clock tick.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v3 treatments routes (#149)")
+    )]
     pub(crate) async fn delete_permanently(
         &self,
         ctx: AuditContext,
@@ -347,6 +398,10 @@ impl TreatmentsStore {
     }
 
     /// One SELECT, `limit` ≤ [`t1scout_core::query::MAX_LIMIT`].
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v3 treatments routes (#149)")
+    )]
     pub(crate) async fn search(
         &self,
         q: &Query<TreatmentField>,
@@ -381,6 +436,10 @@ impl TreatmentsStore {
     /// Counts rows matching `filter` under `visibility`.
     /// Production caller: `GET /api/v1/count/treatments/where` (v1-entries-080), same filter
     /// and date window as a list.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by GET /api/v1/count/treatments/where")
+    )]
     pub(crate) async fn count(
         &self,
         filter: &Filter<TreatmentField>,
@@ -415,6 +474,10 @@ impl TreatmentsStore {
     }
 
     /// v3-history-002…006. Includes soft-deleted. `exclusive`: path form `>`; header form `>=`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by the v3 treatments routes (#149)")
+    )]
     pub(crate) async fn history(
         &self,
         since: EpochMillis,
@@ -506,6 +569,10 @@ fn expect_all(n: u64, len: usize) -> Result<u64, NsTreatmentsError> {
     Ok(n)
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v3 treatments routes (#149)")
+)]
 enum V3Prep {
     Early(V3Delete),
     Ids(Vec<CoreId>),
@@ -513,6 +580,10 @@ enum V3Prep {
 
 /// Shared v3 DELETE step: lookup, cap, winner, read-only, every-form ids sorted. The caller opened
 /// `BEGIN IMMEDIATE`. Does not take a `permanent` flag.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v3 treatments routes (#149)")
+)]
 async fn v3_delete_prep(
     conn: &mut sqlx::SqliteConnection,
     identifier: &str,

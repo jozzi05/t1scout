@@ -98,6 +98,26 @@ Tests: `crates/t1scout-nightscout/src/v1/treatments_tests.rs` (plan, order, pagi
 | v1-treatments-051 | `DELETE /treatments/*` and `DELETE /treatments?find[...]` delete **everything** matching, within the default 4-day `created_at` window unless `find` constrains dates. `count` does not limit it (default 10 is set but unused). | `api/treatments:153-172,183-186,191`, `server/treatments:312-330` |
 | v1-treatments-052 | Response `200 {"acknowledged":true,"deletedCount":N,"n":N}`; unknown id → `deletedCount: 0`. | `api/treatments:168` |
 
+t1scout notes on DELETE:
+- A bad `count` answers 400 on every DELETE, `/{id}` included ([v1-query-032](query.md#count)); a valid one never
+  limits the delete. Tests: `delete_id_bad_count_is_400`, `delete_refused_operator_and_bad_count_are_400`.
+- `/{id}` without a `find` deletes that id (24-hex in either case, UUID through `identifier` or `_id`, any other text as
+  `_id`) in one transaction; an unknown id answers `deletedCount: 0` and writes no audit row. With a `find` the id is
+  set as `find[_id]` and ANDed with the other keys, as Nightscout does. `/*` deletes what `find` matches, and a sent
+  `find[_id]` is dropped there, as upstream drops the `*` it set as `_id`. Soft-deleted treatments are deleted too
+  (v1-query-091). Tests: `loop_l5_delete_by_24_hex_id`, `loop_l5_delete_by_uuid_matches_identifier`,
+  `unknown_id_is_deleted_count_0_without_audit`, `delete_id_without_find_uses_the_id_path`,
+  `delete_id_with_other_find_keys_ands_them`, `trio_t7_delete_by_client_id`,
+  `trio_t10_delete_by_created_at_and_event_type`, `delete_star_uses_the_query_find`, `delete_includes_soft_deleted`,
+  `plan_delete_star_drops_a_sent_find_id`.
+- A UUID id with a `find` is served from the `find`'s own index, not the id's: SQLite walks the rows the other keys
+  select (for example every row of one `eventType`) and checks the id on each. A 24-hex id with a `find`, and any id
+  without one, is a point lookup. No surveyed client sends a UUID id with a `find`. Test:
+  `explain_plan_delete_uuid_id_with_event_type`.
+- A storage failure answers 500 `Mongo Error` (v1-treatments-033's shape, fixed description). Each delete writes one
+  audit row per committed 5 000-row chunk (one for the id path). Tests: `delete_storage_failure_is_500_mongo_error`,
+  `delete_by_find_records_one_audit_row_per_chunk`.
+
 ## Examples (generated data)
 
 ```http

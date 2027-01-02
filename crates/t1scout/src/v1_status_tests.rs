@@ -497,9 +497,28 @@ async fn public_read_fact_follows_the_role() {
 }
 
 #[tokio::test]
-async fn careportal_is_off_while_no_flag_accepts_treatment_writes() {
+async fn careportal_is_off_while_no_flag_creates_treatments() {
     let h = Harness::open(SERVED).await;
     assert!(!super::facts(&h.state).careportal);
+}
+
+/// Deleting treatments turns `apiEnabled` on but is not the careportal, which creates them.
+#[tokio::test]
+async fn treatment_deletes_enable_the_api_but_not_the_careportal() {
+    let h = Harness::open(SERVED).await;
+    h.state
+        .legacy_flags()
+        .set(
+            Switch::Flag(Flag::V1TreatmentsWrite),
+            true,
+            test_audit_context(),
+            EpochMillis::new(T),
+        )
+        .await
+        .expect("flag");
+    let facts = super::facts(&h.state);
+    assert!(facts.api_enabled);
+    assert!(!facts.careportal);
 }
 
 #[test]

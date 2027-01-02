@@ -13,6 +13,10 @@ use crate::pipeline::extra::Extra;
 
 /// Which rule wrote this document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v1 treatments POST and PUT")
+)]
 pub(crate) enum Rule {
     Identifier,
     ObjectId,
@@ -161,6 +165,10 @@ pub(crate) struct NsTreatmentRow {
 
 /// A stored treatment: the core row and its Nightscout companion.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first used by the v3 treatments routes (#149)")
+)]
 pub(crate) struct NsTreatment {
     pub(crate) core: Treatment,
     pub(crate) ns: NsTreatmentRow,
