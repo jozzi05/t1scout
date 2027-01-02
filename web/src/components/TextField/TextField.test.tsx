@@ -140,7 +140,6 @@ describe('TextField', () => {
     await field.expectError(en('field.error.required'));
     await field.expectFocused();
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('email shows translated typeMismatch error on blur and clears when corrected', async () => {

@@ -197,7 +197,6 @@ describe('Alert', () => {
     await userEvent.tab();
     await alert.expectDismissFocused();
     await expectNoAxeViolations(container);
-    await screenshot();
     await userEvent.keyboard('{Enter}');
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });

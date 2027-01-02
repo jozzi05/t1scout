@@ -751,7 +751,6 @@ describe('Table', () => {
     await table.expectCellText('r2', 'note', en('catalog.sample.tableNoteMeal'));
 
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('T2 sorts by pointer and ignores a non-sortable header', async () => {
@@ -775,7 +774,6 @@ describe('Table', () => {
     expect(onSortChange).toHaveBeenCalledTimes(1);
 
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('T2 asks for descending on the next press of an ascending column', async () => {
@@ -796,7 +794,6 @@ describe('Table', () => {
     expect(onSortChange).toHaveBeenCalledTimes(1);
     expect(onSortChange).toHaveBeenCalledWith({ column: 'glucose', direction: 'descending' });
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('T3 sorts from the keyboard with Enter', async () => {
@@ -834,7 +831,6 @@ describe('Table', () => {
     expect(onSortChange).toHaveBeenCalledWith({ column: 'glucose', direction: 'ascending' });
 
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('T3 sorts from the keyboard with Space', async () => {
@@ -871,7 +867,6 @@ describe('Table', () => {
     expect(onSortChange).toHaveBeenCalledWith({ column: 'glucose', direction: 'ascending' });
 
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('T4 reflects aria-sort and keeps header names equal to their labels', async () => {
@@ -917,7 +912,6 @@ describe('Table', () => {
     await table.column('glucose').expectName(en('catalog.sample.tableGlucose'));
 
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('T4b announces the sorted column by its label', async () => {
@@ -935,7 +929,6 @@ describe('Table', () => {
     await table.expectSortDescription(en('catalog.sample.tableGlucose'), 'descending');
 
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('T5 re-sorts rows in both directions from a stateful harness', async () => {
@@ -968,7 +961,6 @@ describe('Table', () => {
     await table.expectCellText('r3', 'glucose', '98');
 
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('T6 uses one Tab stop and arrow keys to move focus without trapping', async () => {
@@ -1015,7 +1007,6 @@ describe('Table', () => {
     await after.expectFocused();
 
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 
   test('T8 keeps many columns usable at phone width and can focus the last cell', async () => {
@@ -1047,7 +1038,6 @@ describe('Table', () => {
     await table.expectRowFocused('r1');
     await table.pressKey('{ArrowRight}');
     await table.expectCellFocused('r1', 'time');
-    await screenshot();
 
     await table.pressKey('{ArrowRight}');
     await table.pressKey('{ArrowRight}');
@@ -1077,6 +1067,5 @@ describe('Table', () => {
     await table.expectCellText('r1', 'note', en('catalog.sample.tableNoteLong'));
 
     await expectNoAxeViolations(container);
-    await screenshot();
   });
 });

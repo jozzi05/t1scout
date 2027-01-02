@@ -329,6 +329,5 @@ describe('ConfirmDialog', () => {
     await dialog.expectOpen();
     await dialog.confirmButton.expectName(confirmLabel);
     await expectNoAxeViolations();
-    await screenshot();
   });
 });
