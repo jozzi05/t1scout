@@ -98,8 +98,9 @@ export async function renderApp(options: RenderAppOptions = {}) {
  * (a test that sets a desktop window is pictured only under desktop-light/). Call it only for states a pull
  * request has to show, once per state. Waits for web fonts first so the picture shows the real typography.
  * The test frame paints only its viewport, so a taller page is captured by growing the viewport to the page
- * height for the shot (same width) and restoring it afterwards. `viewportOnly` captures just what is on screen without resizing, for a
- * state a resize would undo (a hover tooltip, which the re-laid-out chart closes).
+ * height for the shot (same width) and restoring it afterwards. `viewportOnly` captures just what is on
+ * screen without resizing, for a state a resize would undo (a hover tooltip, which the re-laid-out chart
+ * closes).
  */
 export async function screenshot({ viewportOnly = false }: { viewportOnly?: boolean } = {}) {
   if (!inject('screenshots') || window.innerWidth !== server.config.browser.viewport.width) return;
