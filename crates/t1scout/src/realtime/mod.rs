@@ -84,8 +84,8 @@ pub(crate) fn register_namespaces(_io: &SocketIo, _state: &AppState) {}
 async fn authenticate(socket: SocketRef, state: AppState) -> Result<(), &'static str> {
     let mut parts = socket.req_parts().clone();
     match V1Caller::from_request_parts(&mut parts, &state).await {
-        Ok(V1Caller(caller)) if caller.identity == Identity::Unresolved => Err("Unauthorized"),
-        Ok(V1Caller(caller)) => {
+        Ok(V1Caller(caller, _)) if caller.identity == Identity::Unresolved => Err("Unauthorized"),
+        Ok(V1Caller(caller, _)) => {
             socket.extensions.insert(caller);
             Ok(())
         }

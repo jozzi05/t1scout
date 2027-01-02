@@ -17,7 +17,7 @@ struct ExperimentsOk {
 }
 
 /// Always 200 once the caller resolved; a storage failure while resolving is the extractor's 500.
-pub(crate) async fn verifyauth(V1Caller(caller): V1Caller) -> V1Payload {
+pub(crate) async fn verifyauth(V1Caller(caller, _failure_counted): V1Caller) -> V1Payload {
     let outcome = match caller.identity {
         Identity::Anonymous => CredentialOutcome::Anonymous,
         Identity::Unresolved => CredentialOutcome::Unresolved,
