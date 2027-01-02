@@ -47,7 +47,7 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 t1scout-core = { path = "../t1scout-core" }
 t1scout-nightscout = { path = "../t1scout-nightscout" }
 thiserror = "2"
-tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "time"] }
+tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 # Fixed response headers, request ids, request tracing, CORS, gzip request bodies, the wire body cap and the
 # trailing-slash trim (`normalize-path`, v1-query-003).
 tower-http = { version = "0.7.1", features = ["cors", "decompression-gzip", "limit", "normalize-path", "request-id", "set-header", "trace"] }
