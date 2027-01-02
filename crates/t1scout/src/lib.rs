@@ -11,6 +11,7 @@ pub mod ui;
 mod v1_devicestatus;
 mod v1_entries;
 mod v1_profile;
+mod v1_status;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -280,7 +281,8 @@ pub fn with_outer_layers(inner: Router, client_ip_source: ClientIpSource) -> Rou
 fn legacy_routes(r: LegacyRoutes<AppState>) -> Result<LegacyRoutes<AppState>, LegacyRouteError> {
     v1_entries::bind(r)
         .and_then(v1_profile::bind)
-        .and_then(v1_devicestatus::bind)?
+        .and_then(v1_devicestatus::bind)
+        .and_then(v1_status::bind)?
         .handle(route::V1_VERIFYAUTH_GET, get(auth::verifyauth))?
         .handle(route::V1_EXPERIMENTS_TEST_GET, get(auth::experiments_test))
 }

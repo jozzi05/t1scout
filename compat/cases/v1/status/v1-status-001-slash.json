@@ -1,0 +1,9 @@
+{
+  "id": "v1-status-001-slash",
+  "title": "Status with a trailing slash answers like status",
+  "spec": "docs/api/v1/status.md",
+  "request": { "method": "GET", "path": "/api/v1/status/", "headers": { "accept": "application/json" } },
+  "expect": { "status": 200 },
+  "normalise": { "ignoreKeys": ["serverTime", "serverTimeEpoch"] },
+  "t1scout": { "pending": true, "differs": { "reason": "t1scout answers 503 while the site units are not set, and reports its own apiEnabled, careportal, authDefaultRoles and insecureUseHttp.", "decision": "docs/adr/0006-storage-schema.md" } }
+}

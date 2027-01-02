@@ -87,6 +87,10 @@ that the list is `[]`, and posts `setup.profile` as one array to `POST /api/v1/p
 soft-deleted profiles (`isValid: false`), so no case seeds one: the reset could not remove it.
 Every `v1-profile-*` case is `t1scout.pending`: the compat stack starts t1scout without the legacy flags that
 serve the profile routes, and t1scout does not yet serve the list and delete routes the reset needs.
+Every `v1-status-*` case is `t1scout.pending` for the same flag reason. The `.png` and `.svg` badges are not
+cases: Nightscout redirects them to an outside host, which `fetch` follows and the compat network cannot reach.
+The `.js` variant is not a case either: its body carries the server time inside a script, which `ignoreKeys`
+cannot normalise. Router tests in `crates/t1scout/src/v1_status_tests.rs` cover both.
 
 Generated data starts at `2026-01-15T00:00:00Z`, so cases set explicit date bounds: Nightscout only looks at the
 last 4 days otherwise (`v1-query-060`). Only generated data may be recorded; never point the recorder at a real site.

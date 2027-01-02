@@ -490,6 +490,29 @@ touches.
   holds `openaps.iob[0].iob` only (`openaps_iob_array_filters_first_element_only`). A storage failure on GET answers
   500 `Query Error`, as the other v1 collections, where Nightscout answers 500 `[]`; no surveyed client parses that
   body. Covered by the tests in `crates/t1scout-nightscout/src/devicestatus/query_tests.rs`.
+- **KD-94** v1 `status` as JSON or JS (`.json`, `.js`, `Accept: application/json` or `application/javascript`)
+  answers 503 `{"status":503,"message":"Service Unavailable","description":"Site settings are not set"}` while the
+  site's display units are not set: `settings.units` has no safe default, and a follower app shown the wrong unit
+  shows every reading wrong. The server has no site settings yet (#173), so today every JSON/JS status answer is
+  this 503; a fresh install keeps it until the owner sets the units. HTML and text still answer `STATUS OK`.
+  Covered by `json_suffix_without_site_is_503` and `js_path_without_site_is_503`
+  (`crates/t1scout/src/v1_status_tests.rs`).
+- **KD-95** Where Nightscout's v1 `status` redirects to a badge on `img.shields.io` (`.png`, `.svg`, an `Accept`
+  that picks `image/png` or `image/svg+xml`), t1scout answers 406 `406 Not Acceptable`, as for any type it does not
+  serve: a redirect to a third party tells that host about the site and the client's address. No surveyed client
+  reads the badge. An `Accept` header with one malformed entry is refused as a whole (406), where Nightscout skips
+  the entry; no client sends one. Covered by `image_png_preferred_over_html_is_not_acceptable` and
+  `unparsable_accept_is_not_acceptable` (`crates/t1scout-nightscout/src/v1/status_tests.rs`).
+- **KD-96** v1 `status` reports t1scout's state, not Nightscout's configuration: `authorized` is always `null`
+  (status never mints a JWT; Nightscout fills it for a valid `?token=`); `apiEnabled` is true when a legacy flag
+  that accepts v1 writes is served (Nightscout: an API secret is configured; in t1scout device tokens write without
+  one, and a set secret may be unusable while the `api-secret` flags are off); `careportal` in `settings.enable`
+  (and `careportalEnabled`) needs a served flag that accepts treatment writes, none yet; `cors` is always in
+  `enable`; `authDefaultRoles` is `"readable"` with public read on, else `"denied"`; `insecureUseHttp` is `false`.
+  Units (`"mg/dl"` or `"mmol"`), thresholds (mg/dL; mmol/L values converted and rounded, mg/dL values as set; a value
+  outside 1–1000 mg/dL reports the default) and `customTitle` come from the site settings; every other key is
+  Nightscout's default. No surveyed client reads `authorized` or `apiEnabled`. Covered by the document tests in
+  `crates/t1scout-nightscout/src/v1/status_tests.rs`.
 - Dotted filters only for modelled nested fields; JavaScript-only regex syntax answers 400.
 - Write-size errors (objects, properties, markup) answer 400 instead of Nightscout's 500; the `extra` caps, which
   Nightscout doesn't have, answer 400 too.

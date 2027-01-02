@@ -47,7 +47,7 @@ const PROBE_METHODS: [Method; 7] = [
 ];
 
 /// Nightscout paths a later ticket might mount without a catalogue flag.
-const KNOWN_LEGACY_PATHS: [&str; 21] = [
+const KNOWN_LEGACY_PATHS: [&str; 22] = [
     "/api/v1/entries",
     "/api/v1/entries.json",
     "/api/v1/entries/sample",
@@ -61,6 +61,7 @@ const KNOWN_LEGACY_PATHS: [&str; 21] = [
     "/api/v1/profile/sample",
     "/api/v1/status",
     "/api/v1/status.json",
+    "/api/v1/status.js",
     "/api/v1/food",
     "/api/v1/activity",
     "/api/v1/verifyauth",
