@@ -41,6 +41,13 @@ impl ImportSource {
             Self::MongoDb => "mongodb",
         }
     }
+
+    /// The source of a stored token written by [`Self::as_str`]; `None` for any other text.
+    pub fn from_stored(token: &str) -> Option<Self> {
+        [Self::Api, Self::V1Json, Self::MongoExport, Self::MongoDb]
+            .into_iter()
+            .find(|source| source.as_str() == token)
+    }
 }
 
 /// `modified_at` of one imported row.
