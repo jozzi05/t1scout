@@ -3,8 +3,10 @@ import { useTranslation } from 'react-i18next';
 import { Heading } from '../components/Heading/Heading';
 import { Text } from '../components/Text/Text';
 import { Link } from '../components/Link/Link';
+import { RadioGroup } from '../components/RadioGroup/RadioGroup';
 import { entries as discoveredEntries } from './entries';
 import { catalogStatePreviewPath, toKebabCase, type CatalogEntry } from './entry';
+import { CATALOG_THEMES, useCatalogTheme, withCatalogTheme } from './theme';
 
 export interface CatalogPageProps {
   /** Override discovered catalog entries (used by tests). */
@@ -12,11 +14,18 @@ export interface CatalogPageProps {
 }
 
 /**
- * Dev-only page mounted at `/dev/components` that renders every catalog component in every state.
+ * Dev-only page mounted at `/dev/components` that renders every catalog component in every state, in the
+ * design direction chosen at the top (`?theme=`, docs/design/README.md).
  * Excluded from production builds because `main.tsx` only imports it behind `import.meta.env.DEV`.
  */
 export function CatalogPage({ entries = discoveredEntries }: CatalogPageProps) {
   const { t } = useTranslation();
+  const [theme, setTheme] = useCatalogTheme();
+  const themeItems = [
+    { id: 'calm', label: t('catalog.theme.calm') },
+    { id: 'signal', label: t('catalog.theme.signal') },
+    { id: 'warm', label: t('catalog.theme.warm') },
+  ];
   const sortedEntries = [...entries].sort((a, b) => a.name.localeCompare(b.name, 'en'));
 
   return (
@@ -27,6 +36,19 @@ export function CatalogPage({ entries = discoveredEntries }: CatalogPageProps) {
       <Heading level={1} data-testid="catalog-heading">
         {t('catalog.title')}
       </Heading>
+
+      <RadioGroup
+        data-testid="catalog-theme"
+        label={t('catalog.theme.label')}
+        description={t('catalog.theme.description')}
+        orientation="horizontal"
+        value={theme}
+        onChange={(value) => {
+          const next = CATALOG_THEMES.find((candidate) => candidate === value);
+          if (next !== undefined) setTheme(next);
+        }}
+        items={themeItems}
+      />
 
       {sortedEntries.length === 0 ? (
         <Text variant="muted" data-testid="catalog-empty">
@@ -70,7 +92,10 @@ export function CatalogPage({ entries = discoveredEntries }: CatalogPageProps) {
                         <div data-testid={`catalog-state-content-${entrySlug}-${state.id}`}>
                           {state.fullPage === true ? (
                             <Link
-                              href={catalogStatePreviewPath(entry.name, state.id)}
+                              href={withCatalogTheme(
+                                catalogStatePreviewPath(entry.name, state.id),
+                                theme,
+                              )}
                               data-testid={`catalog-open-full-page-${entrySlug}-${state.id}`}
                             >
                               {t('catalog.openFullPagePreview')}

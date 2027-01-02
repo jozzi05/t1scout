@@ -145,6 +145,14 @@ Choosing the system setting removes the key. If storage is blocked, changes last
 Only `public/color-scheme.js` sets the initial scheme on `html`, before paint; the hook applies changes
 from the user and other tabs.
 
+The default theme is the "Calm" design direction ([docs/design/README.md](../../../docs/design/README.md)).
+The other candidate directions ("Signal", "Warm") live in `src/catalog/directions.css`, imported only by the
+development catalog, and are picked there with the "Design direction" switch (`?theme=signal`). They are not
+product themes and never reach a production build; after the maintainer picks a direction, the losing blocks are
+deleted. Shadows are themed through `--elevation-sm/md/lg`: Tailwind copies a `--shadow-*` value into its
+utility, so `--shadow-*` points at `--elevation-*` and a theme overrides those (a flat theme sets
+`0 0 #0000`, never `none`).
+
 To add a theme (high contrast, colour-vision friendly, …):
 
 1. In `src/styles.css`, add a block that overrides only the colours that change, each as
